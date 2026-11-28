@@ -106,7 +106,7 @@ describe("NEW-26 investment notification preference saves are audited in the sam
     const auditFor = (action: string, metadataAction: string) => rows.find(row => row.action === action
       && (row.details as { action?: string }).action === metadataAction);
     expect(auditFor("CREATE", "investment_notification_preference_create")).toMatchObject({
-      householdId, entityId: created.body.id,
+      householdId, entityId: created.body.data.id,
       details: expect.objectContaining({ newValue: {
         notificationType: createdType, inAppEnabled: true, emailEnabled: false, pushEnabled: false, thresholdAmount: null,
       } }),
