@@ -157,7 +157,12 @@ test.describe("Recurring create form", () => {
     expect(refused.status()).toBe(400);
     const { error } = await refused.json() as { error: { fields: Array<{ field: string; message: string; code?: string }> } };
     expect(error.fields).toContainEqual(expect.objectContaining({ field: "amount.amount", message: "Invalid amount format" }));
-    await expect(dialog.getByText("Invalid amount format", { exact: true })).toBeVisible();
+    // On the amount field itself: its control is invalid and describedby the message that shows the server's text.
+    const amountControl = dialog.getByPlaceholder("0.00", { exact: true }).locator("xpath=..");
+    await expect(amountControl).toHaveAttribute("aria-invalid", "true");
+    const messageId = (await amountControl.getAttribute("aria-describedby"))?.split(/\s+/).find((id) => id.endsWith("-form-item-message"));
+    expect(messageId, "the amount control references no form message").toBeDefined();
+    await expect(dialog.locator(`[id="${messageId}"]`)).toHaveText("Invalid amount format");
     await expect(dialog.getByText("Check the highlighted fields.")).toBeVisible();
     expect(await accountRows()).toEqual([{ transactions: 0, rules: 0, balance: "500.00" }]);
 

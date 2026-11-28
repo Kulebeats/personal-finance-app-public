@@ -232,6 +232,8 @@ test("a mail outage at sign-in says no code was sent, and a resend recovers once
     expect(await login.json()).toMatchObject({ data: { requiresMfa: true, codeSent: false } });
     await expect(page.getByRole("alert").filter({ hasText: "We couldn't send a code to" })).toBeVisible();
     await expect(page.getByText(/Enter the 6-digit code sent to/)).toHaveCount(0);
+    // The password alone grants nothing, before any resend regenerates the session.
+    expect((await page.request.get("/api/accounts")).status()).toBe(401);
 
     const [resend] = await Promise.all([page.waitForResponse(isCall("/api/auth/mfa/resend")),
       page.getByRole("button", { name: "Resend code", exact: true }).click()]);
