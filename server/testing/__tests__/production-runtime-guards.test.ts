@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { validateManifest } from "../test-target.mjs";
+import { freeLoopbackPort } from "../tls-front";
+import { envSchema } from "../../utils/validateEnv";
 
 /**
  * The production runtime widens the test guards by exactly three things, each
@@ -39,6 +41,16 @@ describe("production runtime manifest", () => {
     ["a remote https origin", { ...tlsTarget, server: { origin: "https://app.example.invalid:5443" } }, /loopback http\(s\) origin/],
   ])("refuses %s", (_case, target, message) => {
     expect(() => validateManifest(target, RUN_ID)).toThrow(message);
+  });
+});
+
+describe("the app port behind the TLS front", () => {
+  const portRule = envSchema.innerType().shape.PORT;
+
+  it("is a free loopback port the app's own PORT validation accepts (listen(0)'s \"0\" is refused)", async () => {
+    const port = await freeLoopbackPort("127.0.0.1");
+    expect(portRule.safeParse(String(port))).toMatchObject({ success: true, data: port });
+    expect(portRule.safeParse("0").success).toBe(false);
   });
 });
 

@@ -83,6 +83,7 @@ test("the session and CSRF cookies are Secure, and the CSRF cookie is __Host- pr
 
 test("the app talks to its database over TLS, and readiness reports the database and Redis healthy", async ({ request }) => {
   const ready = await request.get("/health/ready", { headers: { Authorization: `Bearer ${process.env.CRON_SECRET}` } });
+  expect(ready.status()).toBe(200);
   const body = await ready.json() as { checks?: Record<string, { status: string }> };
   expect(body.checks).toMatchObject({ database: { status: "healthy" }, cache: { status: "healthy" } });
 

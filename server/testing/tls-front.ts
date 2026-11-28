@@ -15,9 +15,27 @@
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import net from "node:net";
 import type { TlsFiles } from "./production-profile";
 
 const BAD_GATEWAY = 502;
+
+/**
+ * A free port on the loopback host, for the app behind the front. The app's
+ * env validation requires PORT in 1-65535, so the port is chosen here rather
+ * than by listen(0). The port is released before the app binds it; a clash
+ * in that gap fails the boot loudly (EADDRINUSE), never silently.
+ */
+export function freeLoopbackPort(host: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once("error", reject);
+    probe.listen({ host, port: 0 }, () => {
+      const { port } = probe.address() as net.AddressInfo;
+      probe.close((error) => (error ? reject(error) : resolve(port)));
+    });
+  });
+}
 
 export interface TlsFrontOptions {
   /** The manifest origin's loopback host and port. */

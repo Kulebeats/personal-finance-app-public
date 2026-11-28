@@ -6,7 +6,7 @@ import { installPostgresGuard } from "./postgres-guard.mjs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { applyProductionProfile, isProductionProfile, isProductionRuntime, startProfileMailSink, tlsFilesFrom } from "./production-profile";
-import { startTlsFront } from "./tls-front";
+import { freeLoopbackPort, startTlsFront } from "./tls-front";
 
 const environment = prepareTestEnvironment();
 if (environment.mode !== "database" || !environment.target?.server) {
@@ -19,7 +19,7 @@ const origin = new URL(target.server!.origin);
 const host = origin.hostname.replace(/^\[|\]$/g, "");
 // The production runtime's TLS front owns the manifest port; the app listens on a free loopback port behind it.
 const tlsFront = isProductionProfile() && isProductionRuntime() ? tlsFilesFrom() : undefined;
-process.env.PORT = tlsFront ? "0" : origin.port;
+process.env.PORT = tlsFront ? String(await freeLoopbackPort(host)) : origin.port;
 process.env.HOST = host;
 process.env.CLIENT_URL = origin.origin;
 process.env.APP_URL = origin.origin;
