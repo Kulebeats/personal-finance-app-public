@@ -167,7 +167,11 @@ describe("ORG-003 rule apply re-resolves category and tag ids in the transaction
       const res = await signed(request(app).post(`/api/rules/${rule.id}/dry-run`)).send({ transactionId });
       expect(res.status).toBe(400);
       expect(res.body).toMatchObject({ success: false, error: { code: "VALIDATION_ERROR" } });
-      expect(res.body.error.fields).toEqual([{ field: "transactionId", message: "Must be a valid UUID" }]);
+      // One entry, on transactionId, with the uuid-param text. The Zod code (invalid_string for a
+      // string, invalid_type for 42) is not part of the contract this pins.
+      expect(res.body.error.fields).toEqual([
+        expect.objectContaining({ field: "transactionId", message: "Must be a valid UUID" }),
+      ]);
     });
 
   it("dry-run proposes no foreign effect, reports the blocked ids, and writes nothing", async () => {
