@@ -5,6 +5,7 @@ import { and, eq } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { accounts, auditLogs, households, recurringTransactionHistory, recurringTransactionLinks, recurringTransactions, transactions } from "@shared/schema";
 import { db, pool } from "../../../db";
+import { appStatementWaitsOn } from "../../../testing/app-lock-wait";
 import { recurringService } from "../../../services/RecurringService";
 import { getVerifiedRecurringRuleCurrency, verifiedRecurringCurrencySql } from "../../../services/recurring/RecurringPatternProvenance";
 import { a, actors, app, ids, reset, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
@@ -258,18 +259,12 @@ describe("R04 recurring financial denomination receipts and explicit recovery", 
     const blocker = await pool.connect(); let pending: Promise<request.Response> | undefined, waiting = false;
     try {
       await blocker.query("BEGIN");
-      const { rows: [{ pid }] } = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
       await blocker.query("UPDATE transactions SET is_private=true WHERE id=$1", [sourceId]);
       let settled = false;
       pending = request(app).post("/api/recurring/process").set("Cookie", actors.get("owner")!.cookie).send({}).timeout(10_000)
         .then(response => { settled = true; return response; });
       void pending.catch(() => { settled = true; });
-      const deadline = Date.now() + 5_000;
-      while (!waiting && !settled && Date.now() < deadline) {
-        const { rows } = await pool.query<{ blocked: boolean }>("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked", [pid]);
-        waiting = rows[0].blocked;
-        if (!waiting) await new Promise(resolve => setTimeout(resolve, 25));
-      }
+      waiting = await appStatementWaitsOn(blocker, { from: "transactions", isSettled: () => settled });
       await blocker.query("COMMIT");
     } finally {
       try { await blocker.query("ROLLBACK"); } finally { blocker.release(); }

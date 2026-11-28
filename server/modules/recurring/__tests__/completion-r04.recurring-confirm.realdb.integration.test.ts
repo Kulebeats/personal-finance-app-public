@@ -7,6 +7,7 @@ import {
   recurringTransactionHistory, recurringTransactionLinks, recurringTransactions, transactions,
 } from "@shared/schema";
 import { db, pool } from "../../../db";
+import { appStatementWaitsOn } from "../../../testing/app-lock-wait";
 import { recurringRepository } from "../../../repositories/RecurringRepository";
 import { businessAuditService } from "../../../services/BusinessAuditService";
 import { a, actors, app, b, ids, reset, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
@@ -234,7 +235,6 @@ describe("R04 signed recurring confirmation is authorized, complete and atomic",
     let waiting = false;
     try {
       await blocker.query("BEGIN");
-      const { rows: [{ pid }] } = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
       if (change === "removed grant") {
         await blocker.query("DELETE FROM household_members WHERE household_id=$1 AND user_id=$2", [a, actors.get("member")!.id]);
       } else if (change === "downgraded grant") {
@@ -247,14 +247,8 @@ describe("R04 signed recurring confirmation is authorized, complete and atomic",
       let settled = false;
       pending = confirm("member", payload).timeout(10_000).then(response => { settled = true; return response; });
       void pending.catch(() => { settled = true; });
-      const deadline = Date.now() + 5_000;
-      while (!waiting && !settled && Date.now() < deadline) {
-        const { rows } = await pool.query<{ blocked: boolean }>(
-          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked", [pid],
-        );
-        waiting = rows[0].blocked;
-        if (!waiting) await new Promise(resolve => setTimeout(resolve, 25));
-      }
+      waiting = await appStatementWaitsOn(blocker, { isSettled: () => settled,
+        from: change.endsWith("grant") ? "household_members" : change === "source transaction" ? "transactions" : "accounts" });
       await blocker.query("COMMIT");
     } finally {
       try { await blocker.query("ROLLBACK"); } finally { blocker.release(); }

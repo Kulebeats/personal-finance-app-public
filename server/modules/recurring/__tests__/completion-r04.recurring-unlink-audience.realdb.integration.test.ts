@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { eq, inArray } from "drizzle-orm";
 import { accounts, auditLogs, outboxEvents, recurringTransactionHistory, recurringTransactionLinks, recurringTransactions, transactions } from "@shared/schema";
 import { db, pool } from "../../../db";
+import { appStatementWaitsOn } from "../../../testing/app-lock-wait";
 import { a, actors, app, b, ids, reset, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
 
 const targetId = randomUUID(), survivorId = randomUUID(), selectedId = randomUUID(), otherSourceId = randomUUID(), originalAccountId = randomUUID();
@@ -79,18 +80,13 @@ describe("signed unlink holds the complete target and survivor audience", () => 
       let pending: Promise<request.Response> | undefined, waiting = false;
       try {
         await blocker.query("BEGIN");
-        const { rows: [{ pid }] } = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
         if (origin === "different contributor") await blocker.query("UPDATE transactions SET is_private=true WHERE id=$1", [otherSourceId]);
         else await blocker.query("UPDATE accounts SET is_private=true WHERE id=$1", [originalAccountId]);
         let settled = false;
         pending = unlink().timeout(10_000).then(response => { settled = true; return response; });
         void pending.catch(() => { settled = true; });
-        const deadline = Date.now() + 5_000;
-        while (!waiting && !settled && Date.now() < deadline) {
-          const { rows } = await pool.query<{ blocked: boolean }>("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked", [pid]);
-          waiting = rows[0].blocked;
-          if (!waiting) await new Promise(resolve => setTimeout(resolve, 25));
-        }
+        waiting = await appStatementWaitsOn(blocker, { isSettled: () => settled,
+          from: origin === "different contributor" ? "transactions" : "accounts" });
         await blocker.query("COMMIT");
       } finally {
         try { await blocker.query("ROLLBACK"); } finally { blocker.release(); }

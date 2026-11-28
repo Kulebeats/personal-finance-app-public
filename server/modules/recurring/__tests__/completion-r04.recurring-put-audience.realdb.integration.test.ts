@@ -7,6 +7,7 @@ import {
   recurringTransactionLinks, recurringTransactions, transactions,
 } from "@shared/schema";
 import { db, pool } from "../../../db";
+import { appStatementWaitsOn } from "../../../testing/app-lock-wait";
 import { a, actors, app, ids, reset, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
 
 const ruleId = randomUUID();
@@ -135,7 +136,6 @@ describe("ordinary recurring PUT preserves the full actor audience", () => {
     let blocked = false;
     try {
       await blocker.query("BEGIN");
-      const { rows: [{ pid }] } = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
       if (origin === "linked transaction") {
         await blocker.query("UPDATE transactions SET is_private=true WHERE id=$1", [ids.sharedTx]);
       } else {
@@ -144,14 +144,8 @@ describe("ordinary recurring PUT preserves the full actor audience", () => {
       let settled = false;
       pending = put("member").timeout(10_000).then(response => { settled = true; return response; });
       void pending.catch(() => { settled = true; });
-      const deadline = Date.now() + 5_000;
-      while (!blocked && !settled && Date.now() < deadline) {
-        const { rows } = await pool.query<{ blocked: boolean }>(
-          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked", [pid],
-        );
-        blocked = rows[0].blocked;
-        if (!blocked) await new Promise(resolve => setTimeout(resolve, 25));
-      }
+      blocked = await appStatementWaitsOn(blocker, { isSettled: () => settled,
+        from: origin === "linked transaction" ? "transactions" : "accounts" });
       await blocker.query("COMMIT");
     } finally {
       await blocker.query("ROLLBACK");

@@ -5,6 +5,7 @@ import type { PoolClient } from "pg";
 import request from "supertest";
 import { accounts, auditLogs, householdMembers, outboxEvents, recurringTransactionHistory, recurringTransactionLinks, recurringTransactions, transactions } from "@shared/schema";
 import { db, pool } from "../../../db";
+import { appStatementWaitsOn } from "../../../testing/app-lock-wait";
 import { recurringRepository } from "../../../repositories/RecurringRepository";
 import { a, actors, app, b, ids, reset, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
 
@@ -268,14 +269,9 @@ describe("R04 recurring PUT account privacy on marked PostgreSQL", () => {
     let blocked = false;
     try {
       await blocker.query("BEGIN");
-      const pid = (await blocker.query("SELECT pg_backend_pid() AS pid")).rows[0].pid as number;
       await blocker.query("UPDATE accounts SET is_private = TRUE WHERE id = $1", [ids.sharedAccount]);
       pending = update(ruleIds.shared, "admin", { name: "RACE_DENIED" }).then(response => ({ status: response.status, body: response.body }));
-      for (let attempt = 0; attempt < 120; attempt++) {
-        const result = await pool.query("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid <> $1 AND $1 = ANY(pg_blocking_pids(pid))) AS blocked", [pid]);
-        if (result.rows[0].blocked) { blocked = true; break; }
-        await new Promise(resolve => setTimeout(resolve, 25));
-      }
+      blocked = await appStatementWaitsOn(blocker, { from: "accounts", timeoutMs: 3_000 });
       await blocker.query("COMMIT");
     } finally {
       await blocker.query("ROLLBACK").catch(() => {});

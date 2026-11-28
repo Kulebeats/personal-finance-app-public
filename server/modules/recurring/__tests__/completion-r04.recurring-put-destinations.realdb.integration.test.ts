@@ -7,6 +7,7 @@ import {
   recurringTransactionHistory, recurringTransactions,
 } from "@shared/schema";
 import { db, pool } from "../../../db";
+import { appStatementWaitsOn } from "../../../testing/app-lock-wait";
 import { a, actors, app, b, ids, reset, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
 
 const ruleId = randomUUID();
@@ -31,8 +32,13 @@ async function clean() {
   await db.delete(merchants).where(inArray(merchants.id, [refs.merchant, refs.foreignMerchant]));
 }
 
-/** Observe a real PostgreSQL wait or completed request before releasing the row. */
-async function compete(statement: string, id: string, body: Record<string, unknown>) {
+/**
+ * Observe a real PostgreSQL wait or completed request before releasing the
+ * row. With `waitsOn`, wait for the app's locking select on that table.
+ * Without it, for any backend: the callers that expect no wait keep the
+ * broadest check, so a wait anywhere still fails them.
+ */
+async function compete(statement: string, id: string, body: Record<string, unknown>, waitsOn?: string) {
   const blocker = await pool.connect();
   let pending: Promise<request.Response> | undefined;
   let blocked = false;
@@ -43,13 +49,16 @@ async function compete(statement: string, id: string, body: Record<string, unkno
     let settled = false;
     pending = put(body).timeout(10_000).then(response => { settled = true; return response; });
     void pending.catch(() => { settled = true; });
-    const deadline = Date.now() + 5_000;
-    while (!blocked && !settled && Date.now() < deadline) {
-      const { rows } = await pool.query<{ blocked: boolean }>(
-        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked", [pid],
-      );
-      blocked = rows[0].blocked;
-      if (!blocked) await new Promise(resolve => setTimeout(resolve, 25));
+    if (waitsOn) blocked = await appStatementWaitsOn(blocker, { from: waitsOn, isSettled: () => settled });
+    else {
+      const deadline = Date.now() + 5_000;
+      while (!blocked && !settled && Date.now() < deadline) {
+        const { rows } = await pool.query<{ blocked: boolean }>(
+          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked", [pid],
+        );
+        blocked = rows[0].blocked;
+        if (!blocked) await new Promise(resolve => setTimeout(resolve, 25));
+      }
     }
     await blocker.query("COMMIT");
   } finally {
@@ -91,7 +100,7 @@ describe("R04 recurring PUT locks only authorized destination references", () =>
   it("waits on a proposed category's soft delete then rejects its fresh deleted state", async () => {
     const before = await state();
     const result = await compete("UPDATE categories SET deleted_at=now() WHERE id=$1", refs.category,
-      { categoryId: refs.category });
+      { categoryId: refs.category }, "categories");
     expect(result.blocked).toBe(true);
     expect(result.response.status).toBe(404);
     expect(await state()).toEqual(before);
@@ -107,19 +116,11 @@ describe("R04 recurring PUT locks only authorized destination references", () =>
     let blocked = false;
     try {
       await blocker.query("BEGIN");
-      const { rows: [{ pid }] } = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
       await blocker.query("UPDATE merchants SET household_id=$1 WHERE id=$2", [b, refs.merchant]);
       let settled = false;
       pending = put({ merchantId: refs.merchant }).timeout(10_000).then(response => { settled = true; return response; });
       void pending.catch(() => { settled = true; });
-      const deadline = Date.now() + 5_000;
-      while (!blocked && !settled && Date.now() < deadline) {
-        const { rows } = await pool.query<{ blocked: boolean }>(
-          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked", [pid],
-        );
-        blocked = rows[0].blocked;
-        if (!blocked) await new Promise(resolve => setTimeout(resolve, 25));
-      }
+      blocked = await appStatementWaitsOn(blocker, { from: "merchants", isSettled: () => settled });
       await blocker.query("COMMIT");
     } finally {
       await blocker.query("ROLLBACK");
