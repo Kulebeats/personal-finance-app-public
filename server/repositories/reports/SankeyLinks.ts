@@ -10,6 +10,7 @@ import {
 import { Money } from "../../core/money";
 import { moneyFromValue } from "./moneyUtils";
 import { buildFxRateExpr } from "./fxRateExpr";
+import { footToTotal, toCents } from "./footing";
 import { allocationAmount, allocationCategoryId, splitAllocationJoin } from "./splitAllocation";
 import {
   buildSankeyBaseConditions,
@@ -97,15 +98,14 @@ export async function buildIncomeToExpenseGroups(
     }
   }
 
-  const sortedGroups = Array.from(groupTotals.entries())
+  const rankedGroups = Array.from(groupTotals.entries())
     .filter(([, g]) => g.total.isPositive())
     .sort((a, b) => b[1].total.amount.comparedTo(a[1].total.amount))
     .slice(0, maxNodes);
-
-  const totalExpenses = sortedGroups.reduce(
-    (sum, [, g]) => sum.add(g.total),
-    Money.zero(filters.baseCurrency),
-  );
+  // NEW-34 (RC-11): expenses round once; the group links foot to them.
+  const footed = footToTotal(rankedGroups.map(([, g]) => g.total), filters.baseCurrency);
+  const sortedGroups = rankedGroups.map(([id, g], index): [string, GroupTotal] => [id, { ...g, total: footed.parts[index] }]);
+  const totalExpenses = footed.total;
 
   const incomeNodeId = "synthetic:income";
   const savingsNodeId = "synthetic:savings";
@@ -181,7 +181,7 @@ export async function buildIncomeToExpenseGroups(
       links.push({
         source: refundsNodeId,
         target: savingsNodeId,
-        value: totalRefunds,
+        value: toCents(totalRefunds, filters.baseCurrency),
         meta: { entityType: "synthetic", entityId: "refunds" },
       });
     } else {
@@ -283,11 +283,6 @@ export async function buildAccountToExpenseGroups(
     .sort((a, b) => b[1].total.amount.comparedTo(a[1].total.amount))
     .slice(0, maxNodes);
   const topGroups = new Set(sortedGroups.map(([groupId]) => groupId));
-  const totalExpenses = sortedGroups.reduce(
-    (sum, [, g]) => sum.add(g.total),
-    Money.zero(filters.baseCurrency),
-  );
-
   const nodes: SankeyNode[] = [];
   const links: SankeyLink[] = [];
   const accountNodes = new Set<string>();
@@ -334,7 +329,10 @@ export async function buildAccountToExpenseGroups(
     });
   }
 
-  return { nodes, links, totalIncome, totalExpenses };
+  // NEW-34 (RC-11): expenses round once; the links shown foot to them.
+  const footed = footToTotal(links.map((link) => link.value), filters.baseCurrency);
+  const footedLinks = links.map((link, index) => ({ ...link, value: footed.parts[index] }));
+  return { nodes, links: footedLinks, totalIncome, totalExpenses: footed.total };
 }
 
 export async function buildIncomeToCategories(
@@ -423,11 +421,6 @@ export async function buildIncomeToCategories(
   const topCategories = new Set(
     sortedCategories.map(([categoryId]) => categoryId),
   );
-  const totalExpenses = sortedCategories.reduce(
-    (sum, [, c]) => sum.add(c.total),
-    Money.zero(filters.baseCurrency),
-  );
-
   const nodes: SankeyNode[] = [];
   const links: SankeyLink[] = [];
   const groupNodes = new Set<string>();
@@ -473,5 +466,8 @@ export async function buildIncomeToCategories(
     });
   }
 
-  return { nodes, links, totalIncome, totalExpenses };
+  // NEW-34 (RC-11): expenses round once; the links shown foot to them.
+  const footed = footToTotal(links.map((link) => link.value), filters.baseCurrency);
+  const footedLinks = links.map((link, index) => ({ ...link, value: footed.parts[index] }));
+  return { nodes, links: footedLinks, totalIncome, totalExpenses: footed.total };
 }

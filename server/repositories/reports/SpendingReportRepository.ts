@@ -45,6 +45,7 @@ import {
 
 // Import cashflow for trend comparison
 import { CashflowReportRepository } from "./CashflowReportRepository";
+import { footToTotal } from "./footing";
 
 /**
  * Repository for spending analytics.
@@ -265,14 +266,13 @@ export class SpendingReportRepository extends BaseReportRepository {
         AND (a.hide_transactions = FALSE OR a.hide_transactions IS NULL)
     `);
 
-    const totalAll = moneyFromValue(
-      totalResult.rows?.[0]?.total,
-      currency
-    );
+    const totalAll = moneyFromValue(totalResult.rows?.[0]?.total, currency);
+    // NEW-34 (RC-11): the total rounds once; the items and Other foot to it.
+    const footed = footToTotal([...rows.map((row) => moneyFromValue(row.value, currency)), totalAll.subtract(totalTop)], currency);
     const toMoneyValue = (value: Money) => toMoneyDtoSafe(value, currency);
 
-    const items = rows.map((row) => {
-      const rowValue = moneyFromValue(row.value, currency);
+    const items = rows.map((row, index) => {
+      const rowValue = footed.parts[index];
       return {
         id: row.entity_id,
         label: row.label || "Uncategorized",
@@ -290,7 +290,7 @@ export class SpendingReportRepository extends BaseReportRepository {
     });
 
     if (includeOther && totalAll.gt(totalTop)) {
-      const otherValue = totalAll.subtract(totalTop);
+      const otherValue = footed.parts[rows.length];
       items.push({
         id: "other",
         label: "Other",
@@ -310,7 +310,7 @@ export class SpendingReportRepository extends BaseReportRepository {
     return {
       range: { from, to, baseCurrency: currency },
       groupBy,
-      total: toMoneyValue(totalAll),
+      total: toMoneyValue(footed.total),
       items,
     };
   }
