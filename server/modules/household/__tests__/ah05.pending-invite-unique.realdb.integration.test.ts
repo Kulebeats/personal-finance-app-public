@@ -6,7 +6,7 @@
  * concurrent invites for one address both passed the check and both landed,
  * and a legacy row stored in another letter case was never found by it.
  * The index `household_invitations_pending_email_unique` now refuses the
- * second row, HouseholdRepository.createInvitation maps that to 409, and an
+ * second row, invitations.create.ts maps that to 409, and an
  * expired, never accepted invitation is cleared first so the address can be
  * invited again. The last case runs the migration file itself against
  * duplicates, inside a transaction that is rolled back.
