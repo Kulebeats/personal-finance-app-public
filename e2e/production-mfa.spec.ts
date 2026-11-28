@@ -8,6 +8,12 @@
  *
  * A provider outage is the sink refusing every recipient (`setMailOutage`):
  * the app's send fails exactly as it does when a real provider is down.
+ *
+ * The MFA settings router answers at most 5 requests a minute per client
+ * address (`strictLimiter`), and the status read and the step-up count too.
+ * One enrolment is six of them (status, enable answered 401, step-up, enable,
+ * confirm, the status refresh), so the specs move a context to a new address
+ * between steps (`moveTo`) instead of spending one bucket past its limit.
  */
 import type { Browser, BrowserContext, Page, Response } from "@playwright/test";
 import { test, expect } from "./protected-test";
@@ -74,6 +80,11 @@ async function verifySignIn(page: Page, code: string, isBackup: boolean): Promis
   return response;
 }
 
+/** Gives the context a fresh client address, so a later step starts a new strictLimiter bucket. */
+async function moveTo(context: BrowserContext, lastOctet: number): Promise<void> {
+  await context.setExtraHTTPHeaders({ "X-Forwarded-For": `203.0.113.${lastOctet}` });
+}
+
 const toast = (page: Page, copy: string) => page.locator("[data-sonner-toast]").filter({ hasText: copy }).first();
 
 const enrolmentDialog = (page: Page) => page.getByRole("dialog", { name: "Turn on two-step verification", exact: true });
@@ -125,6 +136,7 @@ test("enrol with a mailed code, sign in with a backup code once, then turn it of
   await openEnrolment(enrolling.page);
   expect((await askForEnrolmentCode(enrolling.page, fixture, true)).status()).toBe(200);
   expect(await mfaRow(fixture.userId)).toEqual(OFF);
+  await moveTo(enrolling.context, 95); // .90 has spent 4: status, enable 401, step-up, enable.
   const backupCodes = await confirmEnrolment(enrolling.page, await nextCode(request, fixture.email, "settings", 0));
   expect(backupCodes).toHaveLength(BACKUP_CODE_COUNT);
   expect(new Set(backupCodes).size).toBe(BACKUP_CODE_COUNT);
@@ -165,6 +177,7 @@ test("enrol with a mailed code, sign in with a backup code once, then turn it of
   expect(sent.status()).toBe(200);
   await disable.getByLabel("6-digit code from your email", { exact: true }).fill(await nextCode(request, fixture.email, "settings", 3));
   await disable.getByLabel("Current password", { exact: true }).fill(fixture.password);
+  await moveTo(second.context, 96); // .92 has spent 2 here: status, code.
   const turnedOff = await finalAnswer(second.page, `${MFA}/disable`, async () => {
     await disable.getByRole("button", { name: "Turn off", exact: true }).click();
     const stepUp = second.page.getByRole("dialog", { name: "Confirm it's you", exact: true });
@@ -199,6 +212,7 @@ test("a mail outage during enrolment leaves MFA off and the dialog ready to retr
   }
 
   // The provider is back: the same dialog sends a code (step-up still fresh) and enrolment completes.
+  await moveTo(context, 97); // .93 has spent 4: status, enable 401, step-up, the refused enable.
   expect((await askForEnrolmentCode(page, fixture, false)).status()).toBe(200);
   await confirmEnrolment(page, await nextCode(request, fixture.email, "settings", 0));
   expect(await mfaRow(fixture.userId)).toEqual({ ...OFF, mfa_enabled: true, mfa_method: "email",

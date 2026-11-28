@@ -15,7 +15,6 @@ import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import type { ReportsAnnualResponse } from "../shared/reports";
 import { test, expect } from "./protected-test";
 import { signInAs } from "./utils/fixture-session";
-import { selectRadixOption } from "./utils/locators";
 import { exactKwacha } from "./utils/observe";
 import { moneyValue, sameValue, valueText } from "./utils/money-value";
 
@@ -101,7 +100,10 @@ test("the trends chart shows each seeded month, and the quarter, as the annual A
   await expect(monthlyWidget).not.toContainText("Invalid Date");
 
   // Grouped: Q1 is exactly Jan + Feb.
-  await selectRadixOption(page, page.getByRole("combobox", { name: "Aggregation Period", exact: true }), /^Quarterly$/);
+  // The period is chosen in the header's "Customize report settings" menu, under "Period:".
+  await page.getByRole("button", { name: "Customize report settings", exact: true }).click();
+  await page.getByRole("menuitem", { name: /^Period:/ }).click();
+  await page.getByRole("menuitemradio", { name: "Quarterly", exact: true }).click();
   const quarterlyWidget = page.getByRole("region", { name: "Quarterly Trends", exact: true });
   await expectTooltip(quarterlyWidget.locator("[data-chart]"), 0, Q1);
   await expect(quarterlyWidget).not.toContainText("Invalid Date");

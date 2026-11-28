@@ -155,8 +155,8 @@ test.describe("Recurring create form", () => {
 
     const refused = await submitStep(page, CREATE_RULE, add);
     expect(refused.status()).toBe(400);
-    const { error } = await refused.json() as { error: { fields: Array<{ field: string; message: string }> } };
-    expect(error.fields).toContainEqual({ field: "amount.amount", message: "Invalid amount format" });
+    const { error } = await refused.json() as { error: { fields: Array<{ field: string; message: string; code?: string }> } };
+    expect(error.fields).toContainEqual(expect.objectContaining({ field: "amount.amount", message: "Invalid amount format" }));
     await expect(dialog.getByText("Invalid amount format", { exact: true })).toBeVisible();
     await expect(dialog.getByText("Check the highlighted fields.")).toBeVisible();
     expect(await accountRows()).toEqual([{ transactions: 0, rules: 0, balance: "500.00" }]);
