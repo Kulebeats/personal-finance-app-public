@@ -24,6 +24,7 @@ import { businessAuditService } from "../../services/BusinessAuditService";
 import { assertMayGrantRole } from "./ownership.service";
 import { sendEmail } from "../../services/emailService";
 import { acceptInvitation, normalizeInviteEmail } from "./invitations.accept";
+import { createInvitation, revokeInvitation } from "./invitations.create";
 import { INVITABLE_ROLES } from "@shared/household-members";
 import { buildInvitationEmailTemplate } from "./invitations.email-template";
 import {
@@ -128,15 +129,16 @@ export const invitationsController = {
       const inviteCode = generateInviteCode();
       const expiresAt = invitationExpiresAt();
 
-      // Create the invitation
-      const invitation = await householdRepository.createInvitation({
-        householdId: household.id,
-        email: normalizedEmail,
-        role: parseResult.data.role,
-        inviteCode,
-        invitedBy: currentUserId,
-        expiresAt,
-      });
+      // AH-05: the invitation, any expired one it replaces, and their audit
+      // rows commit together, household locked first (invitations.create.ts).
+      const invitation = await createInvitation(
+        {
+          userId: currentUserId,
+          householdId: household.id,
+          ipAddress: businessAuditService.getIpAddress(req),
+        },
+        { email: normalizedEmail, role: parseResult.data.role, inviteCode, expiresAt }
+      );
 
       const invitePath = `/invite/${inviteCode}`;
       const inviteUrl = `${APP_URL}${invitePath}`;
@@ -161,20 +163,6 @@ export const invitationsController = {
         role: parseResult.data.role,
         expiresAt,
         emailSent,
-      });
-
-      // Audit logging
-      await businessAuditService.logCreate({
-        householdId: household.id,
-        userId: currentUserId,
-        entityType: "household_invitation",
-        entityId: invitation.id,
-        newValue: {
-          email: normalizedEmail,
-          role: parseResult.data.role,
-          expiresAt: expiresAt.toISOString(),
-        },
-        ipAddress: businessAuditService.getIpAddress(req),
       });
 
       created(res, {
@@ -346,43 +334,21 @@ export const invitationsController = {
         throw new ForbiddenError("Only owners and admins can cancel invitations");
       }
 
-      // Find the invitation first to verify it exists
-      const invitation = await householdRepository.findInvitationById(
-        inviteId,
-        household.id
+      // AH-05: re-read under the household-first locks, deleted and audited
+      // in one transaction (invitations.create.ts).
+      const invitation = await revokeInvitation(
+        {
+          userId: currentUserId,
+          householdId: household.id,
+          ipAddress: businessAuditService.getIpAddress(req),
+        },
+        inviteId
       );
-      if (!invitation) {
-        throw new NotFoundError("Invitation not found");
-      }
-
-      // Check if already accepted
-      if (invitation.acceptedAt) {
-        throw new ConflictError(
-          "Cannot cancel an invitation that has already been accepted"
-        );
-      }
-
-      // Delete the invitation
-      await householdRepository.deleteInvitation(inviteId, household.id);
 
       logger.info("Invitation cancelled", {
         householdId: household.id,
-        invitationId: inviteId,
-        email: invitation.email,
-      });
-
-      // Audit logging
-      await businessAuditService.logDelete({
-        householdId: household.id,
-        userId: currentUserId,
-        entityType: "household_invitation",
-        entityId: inviteId,
-        oldValue: {
-          email: invitation.email,
-          role: invitation.role,
-          invitedBy: invitation.invitedBy,
-        },
-        ipAddress: businessAuditService.getIpAddress(req),
+        invitationId: invitation.id,
+        email: `${invitation.email.slice(0, 2)}***`,
       });
 
       noContent(res);
