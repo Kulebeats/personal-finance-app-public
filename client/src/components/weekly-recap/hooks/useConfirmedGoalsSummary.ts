@@ -12,6 +12,9 @@ import { fetchGoalsSummary, goalKeys } from "@/hooks/useGoals";
  * after it. (A shared key would let the new fetch join that in-flight request.)
  * `isFresh` is false until this confirmation's request has settled; a failed
  * request settles too, and the query's own `isError` carries it to the step.
+ * A background refetch that fails after this key's data arrived keeps that
+ * data, which still belongs to this confirmation, so the step shows the error
+ * only when it has no figures.
  */
 export function useConfirmedGoalsSummary(withheld: boolean, confirmedAt: number) {
   const query = useQuery({
