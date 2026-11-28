@@ -68,8 +68,8 @@ export interface SpendingData {
   topCategories: CategorySpending[];
   /** Whether there is any spending data available */
   hasData: boolean;
-  /** Percentage change from previous week */
-  changePercent?: number;
+  /** Percentage change from previous week; null when the previous week had no spending to compare with. */
+  changePercent?: number | null;
   /** Daily spending trend data */
   trend?: Array<{ date: string; amount: number }>;
 }

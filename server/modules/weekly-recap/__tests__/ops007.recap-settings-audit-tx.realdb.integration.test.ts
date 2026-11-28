@@ -6,7 +6,7 @@
  * audit_logs insert, aimed at this user's recap-settings row only. Real HTTP
  * against real Postgres.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import request from "supertest";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
@@ -44,17 +44,23 @@ async function refuseThisUsersRecapAudit(): Promise<void> {
   await pool.query(`CREATE TRIGGER ${TRIGGER} BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION ${TRIGGER}()`);
 }
 
+async function clearSettingsAndAudits(): Promise<void> {
+  await db.delete(auditLogs).where(eq(auditLogs.userId, userId));
+  await db.delete(userNotificationPreferences).where(eq(userNotificationPreferences.userId, userId));
+  await db.delete(userDisplaySettings).where(eq(userDisplaySettings.userId, userId));
+}
+
 async function dropTrigger(): Promise<void> {
   await pool.query(`DROP TRIGGER IF EXISTS ${TRIGGER} ON audit_logs`);
   await pool.query(`DROP FUNCTION IF EXISTS ${TRIGGER}()`);
 }
 
-/** Waits until a backend is blocked taking the household's KEY SHARE lock. */
-async function waitForHouseholdLockWait(): Promise<void> {
+/** Waits until a backend is blocked by `holderPid` while taking the household's KEY SHARE lock. */
+async function waitForHouseholdLockWait(holderPid: number): Promise<void> {
   const deadline = Date.now() + LOCK_WAIT_DEADLINE_MS;
   while (Date.now() < deadline) {
     const { rows } = await pool.query<{ waiting: string }>(`SELECT count(*)::text AS waiting FROM pg_stat_activity
-      WHERE wait_event_type = 'Lock' AND query ILIKE '%from "households"%for key share%'`);
+      WHERE $1 = ANY(pg_blocking_pids(pid)) AND query ILIKE '%from "households"%for key share%'`, [holderPid]);
     if (rows[0].waiting !== "0") return;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -75,11 +81,12 @@ describe("OPS-007 recap settings are audited in the settings write's transaction
     cookie = (login.headers["set-cookie"] as unknown as string[]).join("; ");
   }, 30000);
 
+  // Each case starts from no saved settings and no audit rows.
+  beforeEach(clearSettingsAndAudits);
+
   afterAll(async () => {
     await dropTrigger();
-    await db.delete(auditLogs).where(eq(auditLogs.userId, userId));
-    await db.delete(userNotificationPreferences).where(eq(userNotificationPreferences.userId, userId));
-    await db.delete(userDisplaySettings).where(eq(userDisplaySettings.userId, userId));
+    await clearSettingsAndAudits();
     await pool.query("DELETE FROM \"session\" WHERE sess->>'userId' = $1", [userId]);
     await db.delete(householdMembers).where(eq(householdMembers.householdId, householdId));
     await db.delete(users).where(eq(users.id, userId));
@@ -99,6 +106,7 @@ describe("OPS-007 recap settings are audited in the settings write's transaction
   });
 
   it("rolls the settings back and fails the request when the audit insert fails", async () => {
+    await patchSettings({ dayOfWeek: 3, includeGoals: false }).expect(200);
     await refuseThisUsersRecapAudit();
     try {
       await patchSettings({ dayOfWeek: 5, emailEnabled: true, includeGoals: true }).expect(500);
@@ -113,10 +121,11 @@ describe("OPS-007 recap settings are audited in the settings write's transaction
   it("takes the household lock before it locks or writes the user's settings", async () => {
     const holder = await pool.connect();
     try {
+      const { rows: [{ pid }] } = await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
       await holder.query("BEGIN");
       await holder.query("SELECT id FROM households WHERE id = $1 FOR UPDATE", [householdId]);
       const pending = patchSettings({ dayOfWeek: 6 }).then((response) => response);
-      await waitForHouseholdLockWait();
+      await waitForHouseholdLockWait(pid);
 
       // Blocked on the household, the save holds no user lock yet: NOWAIT gets it at once.
       const probe = await pool.connect();

@@ -11,6 +11,7 @@ import { recurringService } from "../../services/RecurringService";
 import { householdRepository } from "../../repositories/HouseholdRepository";
 import { can } from "../../core/authz/capabilities";
 import { ForbiddenError } from "../../core/errors";
+import { CalculationError } from "../../core/calculations/errors";
 import type { HouseholdContext } from "../../middleware/householdGuard";
 import { logger } from "../../utils/logger";
 import { Money } from "../../core/money";
@@ -40,13 +41,20 @@ const toMoney = (
   currency: string = "ZMW"
 ): Money => {
   if (value === null || value === undefined) return Money.zero(currency);
-  if (typeof value === "object") return new Money(value.amount || "0", value.currency || currency);
-  return new Money(String(value), currency);
+  const money = typeof value === "object"
+    ? new Money(value.amount || "0", value.currency || currency)
+    : new Money(String(value), currency);
+  // Decimal parses "NaN" and "Infinity"; neither is an amount.
+  if (!money.amount.isFinite()) throw new CalculationError("INVALID_MONEY", { value: money.amount.toString() });
+  return money;
 };
 
-/** Week-on-week change in percent, exact on Money, rounded half-up to 2 places at the contract edge. */
-function percentChange(current: Money, previous: Money): number {
-  if (!previous.gt(0)) return 0;
+/**
+ * Week-on-week change in percent, exact on Money, rounded half-up to 2 places at
+ * the contract edge; null when there is no previous spending to compare with.
+ */
+function percentChange(current: Money, previous: Money): number | null {
+  if (!previous.gt(0)) return null;
   return current.amount.minus(previous.amount).div(previous.amount).times(100).toDecimalPlaces(2).toNumber();
 }
 

@@ -54,11 +54,11 @@ describe("recap spending on Money (OPS-006)", () => {
     expect(spending.topCategories).toEqual([expect.objectContaining({ amount: 202.01 })]);
   });
 
-  it("reports no change against a week with no spending", async () => {
+  it("reports no comparison (null, not 0 %) against a week with no spending", async () => {
     state.weeks.set("2026-11-16", week("15.50"));
     state.weeks.set("2026-11-09", { total: zmw("0.00"), items: [] });
 
-    expect((await recap()).spending).toMatchObject({ total: 15.5, changePercent: 0 });
+    expect((await recap()).spending).toMatchObject({ total: 15.5, changePercent: null });
   });
 
   it("refuses an amount that is not a decimal instead of counting it as zero", async () => {
@@ -66,5 +66,12 @@ describe("recap spending on Money (OPS-006)", () => {
     state.weeks.set("2026-11-09", week("200.00"));
 
     await expect(recap()).rejects.toThrow();
+  });
+
+  it.each(["NaN", "Infinity"])("refuses a %s amount, which Decimal would otherwise accept", async (amount) => {
+    state.weeks.set("2026-11-16", { total: zmw(amount), items: [] });
+    state.weeks.set("2026-11-09", week("200.00"));
+
+    await expect(recap()).rejects.toThrow("INVALID_MONEY");
   });
 });
