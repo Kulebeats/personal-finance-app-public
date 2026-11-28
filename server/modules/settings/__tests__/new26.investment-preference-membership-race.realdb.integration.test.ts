@@ -183,10 +183,11 @@ describe("NEW-26 investment preference save re-reads membership under the member
 
     expect(joinedWhileSaving).toBe(false);
     expect(acceptWaitsOnSave).toBe(true);
-    // The save was ordered before the join: a household-free write, with no audit row, as before.
+    // The save was ordered before the join: a household-free write, audited with a null household
+    // (owner ruling, 28 Nov 2026), never against the household joined just after.
     expect(saved.status).toBe(200);
     expect(await preferenceRows(loneId)).toHaveLength(1);
-    expect(await preferenceAudits(loneId)).toEqual([]);
+    expect(await preferenceAudits(loneId)).toMatchObject([{ action: "CREATE", householdId: null }]);
     expect(accepted?.status).toBe(200);
     const [membership] = await db.select().from(householdMembers).where(eq(householdMembers.userId, loneId));
     expect(membership?.householdId).toBe(householdId);
