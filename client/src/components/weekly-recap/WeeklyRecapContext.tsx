@@ -15,6 +15,8 @@ interface WeeklyRecapContextType {
   data: WeeklyRecapData | undefined;
   isLoading: boolean;
   isChecking: boolean;
+  /** When the recap was last confirmed by the server (its fetch time); 0 before the first. */
+  confirmedAt: number;
   error: Error | null;
   retry: () => void;
   currentStep: RecapStep;
@@ -46,7 +48,7 @@ export function WeeklyRecapProvider({
   children: React.ReactNode;
   onClose: () => void;
 }) {
-  const { data, isLoading, isChecking, error, refetch } = useWeeklyRecapData();
+  const { data, dataUpdatedAt, isLoading, isChecking, error, refetch } = useWeeklyRecapData();
   const { mutate: submitFeedback } = useWeeklyRecapFeedback();
 
   const [selectedStep, setSelectedStep] = useState<RecapStep>("welcome");
@@ -126,6 +128,7 @@ export function WeeklyRecapProvider({
         data,
         isLoading,
         isChecking,
+        confirmedAt: dataUpdatedAt,
         error,
         retry: () => { void refetch(); },
         currentStep,
