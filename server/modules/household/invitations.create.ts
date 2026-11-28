@@ -15,20 +15,26 @@
  * Revoke: the invitation is re-read under its lock, so an acceptance that
  * commits while the revoke waits is refused with 409 instead of deleted.
  *
+ * Both re-read the actor's membership under the household lock, as resend
+ * does: the controller's role check runs before the lock, so an admin removed
+ * or demoted while their request waited would otherwise still write.
+ *
  * @module modules/household/invitations.create
  */
 
 import { and, eq, isNull, lte, sql } from "drizzle-orm";
 import {
   householdInvitations,
+  householdMembers,
   households,
   type HouseholdInvitation,
   type InsertHouseholdInvitation,
 } from "@shared/schema";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
 import { businessAuditService } from "../../services/BusinessAuditService";
-import { ConflictError, NotFoundError } from "../../core/errors";
+import { ConflictError, ForbiddenError, NotFoundError } from "../../core/errors";
 import { isPostgresError } from "../../utils/postgresError";
+import { assertMayGrantRole } from "./ownership.service";
 
 const PENDING_INVITATION_UNIQUE_INDEX = "household_invitations_pending_email_unique";
 const ENTITY_TYPE = "household_invitation";
@@ -39,7 +45,9 @@ export interface InvitationActor {
   ipAddress?: string;
 }
 
-export type NewInvitation = Pick<InsertHouseholdInvitation, "email" | "role" | "inviteCode" | "expiresAt">;
+type HouseholdRole = typeof householdMembers.$inferSelect["role"];
+
+export type NewInvitation = Pick<InsertHouseholdInvitation, "email" | "inviteCode" | "expiresAt"> & { role: HouseholdRole };
 
 async function lockHousehold(tx: TransactionType, householdId: string): Promise<void> {
   const [household] = await tx
@@ -49,6 +57,18 @@ async function lockHousehold(tx: TransactionType, householdId: string): Promise<
     .for("update")
     .limit(1);
   if (!household) throw new NotFoundError("Household not found");
+}
+
+/** The actor's current role, read under the household lock; owners and admins only. */
+async function lockManagerRole(tx: TransactionType, actor: InvitationActor, refusal: string): Promise<HouseholdRole> {
+  const [member] = await tx
+    .select({ role: householdMembers.role })
+    .from(householdMembers)
+    .where(and(eq(householdMembers.householdId, actor.householdId), eq(householdMembers.userId, actor.userId)))
+    .for("update")
+    .limit(1);
+  if (member?.role !== "owner" && member?.role !== "admin") throw new ForbiddenError(refusal);
+  return member.role;
 }
 
 async function replaceExpiredInvitations(tx: TransactionType, actor: InvitationActor, email: string): Promise<void> {
@@ -79,6 +99,8 @@ export async function createInvitation(actor: InvitationActor, input: NewInvitat
   try {
     return await withTransaction(async (tx) => {
       await lockHousehold(tx, actor.householdId);
+      const role = await lockManagerRole(tx, actor, "Only owners and admins can invite members");
+      assertMayGrantRole(role, input.role);
       await replaceExpiredInvitations(tx, actor, input.email);
       const [invitation] = await tx
         .insert(householdInvitations)
@@ -106,6 +128,7 @@ export async function createInvitation(actor: InvitationActor, input: NewInvitat
 export async function revokeInvitation(actor: InvitationActor, invitationId: string): Promise<HouseholdInvitation> {
   return await withTransaction(async (tx) => {
     await lockHousehold(tx, actor.householdId);
+    await lockManagerRole(tx, actor, "Only owners and admins can cancel invitations");
     const [invitation] = await tx
       .select()
       .from(householdInvitations)

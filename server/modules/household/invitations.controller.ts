@@ -348,7 +348,6 @@ export const invitationsController = {
       logger.info("Invitation cancelled", {
         householdId: household.id,
         invitationId: invitation.id,
-        email: `${invitation.email.slice(0, 2)}***`,
       });
 
       noContent(res);

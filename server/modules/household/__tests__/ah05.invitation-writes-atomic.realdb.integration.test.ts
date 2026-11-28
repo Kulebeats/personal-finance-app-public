@@ -9,10 +9,15 @@
  * then deleted it, so an acceptance committing in between was deleted as if
  * it had been revoked. And the revoke log line carried the invitee's full
  * address.
+ *
+ * The role check ran in the controller, before any lock. An admin removed or
+ * demoted while their create or revoke waited on the household lock still
+ * wrote; both now re-read the actor's membership under that lock.
  */
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
+import type { PoolClient as Holder } from "pg";
 import { and, eq, inArray } from "drizzle-orm";
 import { db, pool } from "../../../db";
 import { auditLogs, householdInvitations, householdMembers, households, users } from "@shared/schema";
@@ -27,12 +32,13 @@ const stamp = randomUUID().slice(0, 8);
 const password = "SyntheticInviteAtomic123!";
 const guest = `atomic-guest-${stamp}@example.test`;
 const owner = { id: randomUUID(), email: `atomic-owner-${stamp}@example.test`, cookie: "" };
+const admin = { id: randomUUID(), email: `atomic-admin-${stamp}@example.test`, cookie: "" };
 let app: Awaited<ReturnType<typeof getTestApp>>;
 
-const invite = (email: string) =>
-  request(app).post("/api/household/invite").set("Cookie", owner.cookie).send({ email, role: "member" });
-const revoke = (inviteId: string) =>
-  request(app).delete(`/api/household/invitations/${inviteId}`).set("Cookie", owner.cookie);
+const invite = (email: string, actor = owner) =>
+  request(app).post("/api/household/invite").set("Cookie", actor.cookie).send({ email, role: "member" });
+const revoke = (inviteId: string, actor = owner) =>
+  request(app).delete(`/api/household/invitations/${inviteId}`).set("Cookie", actor.cookie);
 const invitationRows = () =>
   db.select().from(householdInvitations).where(eq(householdInvitations.householdId, householdId));
 const invitationAudit = (action: "CREATE" | "DELETE") =>
@@ -57,28 +63,66 @@ async function waitUntilBlockedBy(holderPid: number, timeoutMs = 10_000): Promis
     const { rowCount } = await pool.query(
       "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [holderPid]);
     if (rowCount) return;
-    if (Date.now() > deadline) throw new Error("The revoke never queued behind the held locks");
+    if (Date.now() > deadline) throw new Error("The request never queued behind the held locks");
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
+}
+
+/**
+ * Holds the household row FOR UPDATE (plus whatever `lockMore` takes), starts
+ * the request, waits until it queues behind those locks, runs `whileWaiting`
+ * on the holder and commits. Resolves to the request's response.
+ */
+async function behindHouseholdLock<T>(
+  start: () => PromiseLike<T>,
+  whileWaiting: (holder: Holder) => Promise<unknown>,
+  lockMore: (holder: Holder) => Promise<unknown> = async () => undefined,
+): Promise<T> {
+  const holder = await pool.connect();
+  let pending: Promise<T> | undefined;
+  try {
+    await holder.query("BEGIN");
+    await holder.query("SET LOCAL lock_timeout = '5s'");
+    await holder.query("SELECT id FROM households WHERE id = $1 FOR UPDATE", [householdId]);
+    await lockMore(holder);
+    const { rows: [{ pid }] } = await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+    pending = Promise.resolve(start());
+    await waitUntilBlockedBy(pid);
+    await whileWaiting(holder);
+    await holder.query("COMMIT");
+  } catch (error) {
+    await holder.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    holder.release();
+    await pending?.catch(() => undefined);
+  }
+  return pending!;
 }
 
 describe("AH-05 invitation writes and their audit rows — real DB", () => {
   beforeAll(async () => {
     app = await getTestApp();
     await db.insert(households).values({ id: householdId, name: "Synthetic atomic invites" });
-    await db.insert(users).values({
-      id: owner.id, email: owner.email, username: `atomic-${stamp}`,
-      passwordHash: await hashPassword(password), emailVerified: true,
-    });
-    const login = await request(app).post("/api/auth/login").send({ email: owner.email, password }).expect(200);
-    owner.cookie = (login.headers["set-cookie"] as unknown as string[]).join("; ");
+    const passwordHash = await hashPassword(password);
+    await db.insert(users).values([
+      { id: owner.id, email: owner.email, username: `atomic-${stamp}`, passwordHash, emailVerified: true },
+      { id: admin.id, email: admin.email, username: `atomic-admin-${stamp}`, passwordHash, emailVerified: true },
+    ]);
+    for (const actor of [owner, admin]) {
+      const login = await request(app).post("/api/auth/login").send({ email: actor.email, password }).expect(200);
+      actor.cookie = (login.headers["set-cookie"] as unknown as string[]).join("; ");
+    }
   }, 30000);
 
   beforeEach(async () => {
     await db.delete(auditLogs).where(eq(auditLogs.householdId, householdId));
     await db.delete(householdInvitations).where(eq(householdInvitations.householdId, householdId));
     await db.delete(householdMembers).where(eq(householdMembers.householdId, householdId));
-    await db.insert(householdMembers).values({ householdId, userId: owner.id, role: "owner" });
+    await db.insert(householdMembers).values([
+      { householdId, userId: owner.id, role: "owner" },
+      { householdId, userId: admin.id, role: "admin" },
+    ]);
   });
 
   afterEach(() => vi.restoreAllMocks());
@@ -86,9 +130,9 @@ describe("AH-05 invitation writes and their audit rows — real DB", () => {
   afterAll(async () => {
     await db.delete(auditLogs).where(eq(auditLogs.householdId, householdId));
     await db.delete(households).where(eq(households.id, householdId));
-    await db.delete(auditLogs).where(eq(auditLogs.userId, owner.id));
-    await pool.query('DELETE FROM "session" WHERE sess->>\'userId\' = $1', [owner.id]);
-    await db.delete(users).where(inArray(users.id, [owner.id]));
+    await db.delete(auditLogs).where(inArray(auditLogs.userId, [owner.id, admin.id]));
+    await pool.query('DELETE FROM "session" WHERE sess->>\'userId\' = ANY($1)', [[owner.id, admin.id]]);
+    await db.delete(users).where(inArray(users.id, [owner.id, admin.id]));
   });
 
   it("writes the create audit in the invitation's transaction and stores nothing when it fails", async () => {
@@ -124,30 +168,43 @@ describe("AH-05 invitation writes and their audit rows — real DB", () => {
   it("refuses to revoke an invitation that an acceptance commits while the revoke waits", async () => {
     const pending = await seedInvitation(7 * DAY_MS);
     // Acceptance locks the household, then the invitation (invitations.accept.ts).
-    const holder = await pool.connect();
-    let revoking: Promise<Awaited<ReturnType<typeof revoke>>> | undefined;
-    try {
-      await holder.query("BEGIN");
-      await holder.query("SET LOCAL lock_timeout = '5s'");
-      await holder.query("SELECT id FROM households WHERE id = $1 FOR UPDATE", [householdId]);
-      await holder.query("SELECT id FROM household_invitations WHERE id = $1 FOR UPDATE", [pending.id]);
-      const { rows: [{ pid }] } = await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
-      revoking = Promise.resolve(revoke(pending.id));
-      await waitUntilBlockedBy(pid);
-      await holder.query("UPDATE household_invitations SET accepted_at = now(), accepted_by = $2 WHERE id = $1",
-        [pending.id, owner.id]);
-      await holder.query("COMMIT");
-    } catch (error) {
-      await holder.query("ROLLBACK").catch(() => undefined);
-      throw error;
-    } finally {
-      holder.release();
-      await revoking?.catch(() => undefined);
-    }
+    const response = await behindHouseholdLock(
+      () => revoke(pending.id),
+      (holder) => holder.query(
+        "UPDATE household_invitations SET accepted_at = now(), accepted_by = $2 WHERE id = $1", [pending.id, owner.id]),
+      (holder) => holder.query("SELECT id FROM household_invitations WHERE id = $1 FOR UPDATE", [pending.id]),
+    );
 
-    expect((await revoking!).status).toBe(409);
-    const [row] = await invitationRows();
-    expect(row?.acceptedAt).not.toBeNull();
+    expect(response.status).toBe(409);
+    const rows = await invitationRows();
+    expect(rows.map((row) => ({ id: row.id, acceptedBy: row.acceptedBy })))
+      .toEqual([{ id: pending.id, acceptedBy: owner.id }]);
+    expect(await invitationAudit("DELETE")).toHaveLength(0);
+  });
+
+  it("refuses an invite from an admin removed while the invite waits on the household lock", async () => {
+    const response = await behindHouseholdLock(
+      () => invite(guest, admin),
+      (holder) => holder.query(
+        "DELETE FROM household_members WHERE household_id = $1 AND user_id = $2", [householdId, admin.id]),
+    );
+
+    expect(response.status).toBe(403);
+    expect(await invitationRows()).toHaveLength(0);
+    expect(await invitationAudit("CREATE")).toHaveLength(0);
+  });
+
+  it("refuses a revoke from an admin demoted while the revoke waits on the household lock", async () => {
+    const pending = await seedInvitation(7 * DAY_MS);
+
+    const response = await behindHouseholdLock(
+      () => revoke(pending.id, admin),
+      (holder) => holder.query(
+        "UPDATE household_members SET role = 'member' WHERE household_id = $1 AND user_id = $2", [householdId, admin.id]),
+    );
+
+    expect(response.status).toBe(403);
+    expect((await invitationRows()).map((row) => row.id)).toEqual([pending.id]);
     expect(await invitationAudit("DELETE")).toHaveLength(0);
   });
 
