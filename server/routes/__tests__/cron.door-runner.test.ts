@@ -180,6 +180,21 @@ describe("the cron door runs catalogued jobs through the scheduler's runner", ()
         jobs: [{ name: "snapshots.daily", status: "failed", errorCode: "RUN_SUPERSEDED", periodCompleted: true }] });
     });
 
+    it("asks about the period of the `now` it gave the runner, even when the run ends past the next slot", async () => {
+      runner.run.mockImplementation(async () => {
+        // The run outlasts the next day's 03:00 slot; re-reading the clock now would name that period.
+        vi.setSystemTime(new Date("2026-11-24T04:00:00.000Z"));
+        return superseded;
+      });
+      journal.hasCompletedPeriod.mockResolvedValue(true);
+
+      await post("snapshots").expect(200);
+
+      expect(runner.run).toHaveBeenCalledTimes(1);
+      expect(runner.run.mock.calls[0][2]).toEqual(OPEN_WINDOWS);
+      expect(journal.hasCompletedPeriod).toHaveBeenCalledWith("snapshots.daily", SNAPSHOT_PERIOD);
+    });
+
     it("answers 500 when the period has no completed run", async () => {
       runner.run.mockResolvedValue(superseded);
 
