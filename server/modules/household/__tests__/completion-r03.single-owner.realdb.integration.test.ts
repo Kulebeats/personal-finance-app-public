@@ -242,6 +242,16 @@ describe("NEW-12 a household always has exactly one owner", () => {
       await expectUnchanged();
     });
 
+    it("asks an unauthenticated caller to sign in before it validates the member ID", async () => {
+      const roleChange = await request(app).put("/api/household/members/invalid-member-id/role").send({ role: "member" });
+      const removal = await request(app).delete("/api/household/members/invalid-member-id");
+      for (const response of [roleChange, removal]) {
+        expect(response.status).toBe(401);
+        expect(response.body.error?.code).not.toBe("VALIDATION_ERROR");
+      }
+      await expectUnchanged();
+    });
+
     it("refuses to promote a second owner", async () => {
       expectError(await changeRole("owner", "member", "owner"), 409, "CONFLICT");
       await expectUnchanged();
