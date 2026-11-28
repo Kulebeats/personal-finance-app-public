@@ -149,3 +149,120 @@ describe("NEW-34 Sankey and spending-breakdown footing — real DB", () => {
     expect(sum(items.map((item) => item.value.amount))).toBe("60.83");
   });
 });
+
+/**
+ * Codex A13: every eligible allocation counts, signed, past any cap.
+ *
+ * A second household (base ZMW) with three groups, one category each:
+ * - October: ZMW 1000.00 income; Rent 100.00, Food 90.00, and a Returns
+ *   refund of −25.00. Cash flow: expenses 165.00.
+ * - November: Rent 100.00 and Returns −25.00 only (a net refund past a limit).
+ * - December: one LSL 0.01 expense at 1.4000, ZMW 0.014, shown as 0.01.
+ */
+describe("NEW-34 report totals count every signed allocation (Codex A13) — real DB", () => {
+  const householdId = randomUUID();
+  const accountId = randomUUID();
+  const lotiAccountId = randomUUID();
+  const groupIds = { rent: randomUUID(), food: randomUUID(), returns: randomUUID() };
+  const categoryIds = { rent: randomUUID(), food: randomUUID(), returns: randomUUID() };
+  const rateId = randomUUID();
+  let userId: string;
+  const OCTOBER = { from: "2026-10-01", to: "2026-10-31" };
+
+  beforeAll(async () => {
+    const user = createTestUser({ email: `new34a-${randomUUID().slice(0, 8)}@example.test`, username: `n34a-${randomUUID().slice(0, 12)}` });
+    userId = user.id;
+    await db.insert(households).values({ id: householdId, name: "Signed totals HH", currency: "ZMW", timeZone: "Africa/Lusaka" });
+    await db.insert(users).values({
+      id: user.id, email: user.email, username: user.username, passwordHash: user.passwordHash, fullName: user.fullName, emailVerified: true,
+    });
+    await db.insert(householdMembers).values({ householdId, userId, role: "owner" });
+    await db.insert(accounts).values([
+      { id: accountId, householdId, name: "Current", type: "checking", currency: "ZMW",
+        initialBalance: "0.00", balance: "0.00", isPrivate: false, ownerUserId: null },
+      { id: lotiAccountId, householdId, name: "Maseru card", type: "checking", currency: "LSL",
+        initialBalance: "0.00", balance: "0.00", isPrivate: false, ownerUserId: null },
+    ]);
+    const keys = ["rent", "food", "returns"] as const;
+    await db.insert(categoryGroups).values(keys.map((key, index) =>
+      ({ id: groupIds[key], householdId, name: `Group ${key}`, type: "expenses", budgetMode: "by_category", displayOrder: index })));
+    await db.insert(categories).values(keys.map((key, index) =>
+      ({ id: categoryIds[key], householdId, groupId: groupIds[key], name: `Category ${key}`, displayOrder: index })));
+    await db.insert(fxRates).values({ id: rateId, fromCurrency: "LSL", toCurrency: "ZMW", rate: "1.4000", date: "2026-01-01", source: "manual" });
+    const row = (date: string, type: "income" | "expense", amount: string, categoryId: string | null, account = accountId, currency = "ZMW") =>
+      ({ householdId, accountId: account, type, currency, date, amount, name: `Synthetic ${type} ${date}`, categoryId, isPrivate: false, ownerUserId: null });
+    await db.insert(transactions).values([
+      row("2026-10-05", "income", "1000.00", null),
+      row("2026-10-06", "expense", "100.00", categoryIds.rent),
+      row("2026-10-07", "expense", "90.00", categoryIds.food),
+      row("2026-10-08", "expense", "-25.00", categoryIds.returns),
+      row("2026-11-06", "expense", "100.00", categoryIds.rent),
+      row("2026-11-08", "expense", "-25.00", categoryIds.returns),
+      row("2026-12-06", "expense", "0.01", categoryIds.rent, lotiAccountId, "LSL"),
+    ]);
+  });
+
+  afterAll(async () => {
+    await db.delete(transactions).where(eq(transactions.householdId, householdId));
+    await db.delete(fxRates).where(and(eq(fxRates.id, rateId), eq(fxRates.fromCurrency, "LSL")));
+    await db.delete(categories).where(inArray(categories.id, Object.values(categoryIds)));
+    await db.delete(categoryGroups).where(inArray(categoryGroups.id, Object.values(groupIds)));
+    await db.delete(accounts).where(eq(accounts.householdId, householdId));
+    await db.delete(householdMembers).where(eq(householdMembers.householdId, householdId));
+    await db.delete(households).where(eq(households.id, householdId));
+    await db.delete(users).where(inArray(users.id, [userId]));
+  });
+
+  it("cash flow counts the refund: October expenses are 165.00", async () => {
+    const report = await cashflowReportRepository.getCashflow(householdId, { ...OCTOBER, interval: "month", scope: "household", userId });
+    expect(report.totals.expenses.amount).toBe("165.00");
+  });
+
+  it("Sankey past its cap: groups beyond maxNodes fold into Other, the refund nets, and expenses are cash flow's 165.00", async () => {
+    const report = await compositeReportRepository.getSankey(householdId, {
+      ...OCTOBER, userId, mode: "income_to_expense_groups", maxNodes: 1, includeSavingsNode: true,
+    });
+    const value = (target: string) => report.sankey.links.find((link) => link.target === target)?.value.amount;
+    expect(value(`categoryGroup:${groupIds.rent}`)).toBe("100.00");
+    expect(value("synthetic:other")).toBe("90.00");
+    expect(report.totals.expenses.amount).toBe("165.00");
+    expect(report.totals.savings.amount).toBe("835.00");
+    const fromIncome = report.sankey.links.filter((link) => link.source === "synthetic:income");
+    expect(sum(fromIncome.map((link) => link.value.amount))).toBe("1000.00");
+    const intoSavings = report.sankey.links.filter((link) => link.target === "synthetic:savings");
+    expect(sum(intoSavings.map((link) => link.value.amount))).toBe(report.totals.savings.amount);
+  });
+
+  it.each([
+    ["account_to_expense_groups", "account:"],
+    ["expense_groups_to_categories", "categoryGroup:"],
+  ] as const)("Sankey %s past its cap: the signed links (Other included) foot to cash flow's 165.00", async (mode, sourcePrefix) => {
+    const report = await compositeReportRepository.getSankey(householdId, { ...OCTOBER, userId, mode, maxNodes: 1 });
+    const expenseLinks = report.sankey.links.filter((link) => link.source.startsWith(sourcePrefix));
+    expect(report.totals.expenses.amount).toBe("165.00");
+    expect(sum(expenseLinks.map((link) => link.value.amount))).toBe("165.00");
+    expect(expenseLinks.some((link) => link.target === "synthetic:other")).toBe(true);
+  });
+
+  it("spending breakdown by group: the refund is an item, and the total is cash flow's 165.00", async () => {
+    const report = await spendingReportRepository.getSpendingBreakdown(householdId, { ...OCTOBER, userId, groupBy: "categoryGroup" });
+    expect(sorted(report.items.map((item) => item.value.amount))).toEqual(["-25.00", "100.00", "90.00"]);
+    expect(report.total.amount).toBe("165.00");
+  });
+
+  it("spending breakdown with a limit: a net refund past the limit is shown as Other", async () => {
+    const report = await spendingReportRepository.getSpendingBreakdown(householdId, {
+      from: "2026-11-01", to: "2026-11-30", userId, groupBy: "category", limit: 1, includeOther: true,
+    });
+    expect(report.items.map((item) => [item.id, item.value.amount])).toEqual([[categoryIds.rent, "100.00"], ["other", "-25.00"]]);
+    expect(report.total.amount).toBe("75.00");
+  });
+
+  it("spending breakdown: a sole item shown as 0.01 of a 0.01 total is 100%", async () => {
+    const report = await spendingReportRepository.getSpendingBreakdown(householdId, {
+      from: "2026-12-01", to: "2026-12-31", userId, groupBy: "category",
+    });
+    expect(report.items.map((item) => [item.value.amount, item.percent])).toEqual([["0.01", 100]]);
+    expect(report.total.amount).toBe("0.01");
+  });
+});
