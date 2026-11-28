@@ -8,7 +8,8 @@
 
 import type { Transaction } from "@/lib/api";
 import { format, parseISO } from "date-fns";
-import { householdCalendarToday } from "@/lib/calendarZone";
+// Relative, not "@/": server suites import this file and alias only @shared.
+import { householdCalendarToday } from "../../../lib/calendarZone";
 
 /**
  * Escape a string for CSV (handle quotes)
