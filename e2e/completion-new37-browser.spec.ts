@@ -30,9 +30,15 @@ const MAIN_ACCOUNT = "Everyday";
 const SAVINGS_ACCOUNT = "Savings";
 const EXPENSE_NAME = "Synthetic NEW37 groceries";
 const TRANSFER_NAME = "Move to savings";
-/** The household's display time zone (user_display_settings default, shared/schema.ts). */
-const HOUSEHOLD_TIMEZONE = "Africa/Lusaka";
+const EXPENSE_AMOUNT = "64.25";
+const TRANSFER_AMOUNT = "50";
+const MAIN_BALANCE = "900";
+const SAVINGS_BALANCE = "100";
 const FIRST_NAME = "Synthia";
+/** 10:30 UTC is 12:30 in the household display zone (default Africa/Lusaka, UTC+2): afternoon there, morning in UTC. */
+const PINNED_UTC_TIME = "T10:30:00Z";
+/** Seeded balance snapshots (account_balance_snapshots), oldest first. */
+const SNAPSHOT_BALANCES = ["850.75", "875.25"];
 
 interface Household { fixture: CompletionFixture; mainId: string; savingsId: string }
 
@@ -43,16 +49,16 @@ async function household(): Promise<Household> {
     await client.query("BEGIN");
     try {
       await client.query(`INSERT INTO accounts (id, household_id, name, type, balance, currency, is_private) VALUES
-        ($1, $3, $4, 'checking', 900, 'ZMW', false), ($2, $3, $5, 'savings', 100, 'ZMW', false)`,
-      [mainId, savingsId, fixture.householdId, MAIN_ACCOUNT, SAVINGS_ACCOUNT]);
+        ($1, $3, $4, 'checking', $6, 'ZMW', false), ($2, $3, $5, 'savings', $7, 'ZMW', false)`,
+      [mainId, savingsId, fixture.householdId, MAIN_ACCOUNT, SAVINGS_ACCOUNT, MAIN_BALANCE, SAVINGS_BALANCE]);
       await client.query(`INSERT INTO transactions (household_id, account_id, category_id, owner_user_id, name, amount, currency, type, date)
-        VALUES ($1, $2, $3, $4, $5, 64.25, 'ZMW', 'expense', current_date)`,
-      [fixture.householdId, mainId, fixture.expenseCategoryId, fixture.userId, EXPENSE_NAME]);
+        VALUES ($1, $2, $3, $4, $5, $6, 'ZMW', 'expense', current_date)`,
+      [fixture.householdId, mainId, fixture.expenseCategoryId, fixture.userId, EXPENSE_NAME, EXPENSE_AMOUNT]);
       await client.query(`INSERT INTO transactions (id, household_id, account_id, owner_user_id, name, amount, currency, type, date,
           transfer_account_id, transfer_transaction_id, is_transfer_in) VALUES
-        ($1, $3, $4, $6, $7, 50, 'ZMW', 'transfer', current_date, $5, $2, false),
-        ($2, $3, $5, $6, $7, 50, 'ZMW', 'transfer', current_date, $4, $1, true)`,
-      [out, into, fixture.householdId, mainId, savingsId, fixture.userId, TRANSFER_NAME]);
+        ($1, $3, $4, $6, $7, $8, 'ZMW', 'transfer', current_date, $5, $2, false),
+        ($2, $3, $5, $6, $7, $8, 'ZMW', 'transfer', current_date, $4, $1, true)`,
+      [out, into, fixture.householdId, mainId, savingsId, fixture.userId, TRANSFER_NAME, TRANSFER_AMOUNT]);
       await client.query("COMMIT");
     } catch (error) { await client.query("ROLLBACK"); throw error; }
   });
@@ -70,13 +76,27 @@ async function downloadedText(download: Download): Promise<string> {
   return readFile(file, "utf8");
 }
 
-function greetingFor(at: Date): string {
-  const hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: HOUSEHOLD_TIMEZONE, hour: "numeric", hourCycle: "h23" }).format(at));
-  return hour >= 5 && hour < 12 ? "Good morning" : hour >= 12 && hour < 18 ? "Good afternoon" : "Good evening";
+/** A decimal string without its sign or trailing fractional zeros, so "900.00", "900" and "-900" compare equal. */
+function magnitude(value: string): string {
+  const [whole, fraction = ""] = value.trim().replace(/^"|"$/g, "").replace(/^-/, "").split(".");
+  const kept = fraction.replace(/0+$/, "");
+  return kept ? `${whole}.${kept}` : whole;
+}
+
+/** The `column` cell of the first CSV row holding `name` (the seeded values contain no commas). */
+function cellFor(csv: string, name: string, column: string): string {
+  const [header, ...rows] = csv.split(/\r?\n/).map((line) => line.split(",").map((cell) => cell.replace(/^"|"$/g, "")));
+  const index = header.indexOf(column);
+  expect(index, `the CSV has a ${column} column`).toBeGreaterThanOrEqual(0);
+  const row = rows.find((cells) => cells.includes(name));
+  if (!row) throw new Error(`the CSV has no row for ${name}`);
+  return row[index] ?? "";
 }
 
 test("Copy balance history puts the authorised CSV on the clipboard", async ({ page }) => {
   const { fixture, mainId } = await household();
+  await withFixtureClient((client) => client.query(`INSERT INTO account_balance_snapshots (account_id, date, balance)
+    VALUES ($1, current_date - 2, $2), ($1, current_date - 1, $3)`, [mainId, ...SNAPSHOT_BALANCES]));
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await signIn(page, fixture);
   await page.goto(`/accounts/${mainId}`);
@@ -91,20 +111,23 @@ test("Copy balance history puts the authorised CSV on the clipboard", async ({ p
   const served = await page.request.get(`/api/accounts/${mainId}/balance-history/export`);
   expect(served.status()).toBe(200);
   const csv = await served.text();
-  expect(csv.startsWith("Date,Amount")).toBe(true);
+  // The seeded history rows, not only the header (with no history the route exports one current-balance row).
+  const [header, ...rows] = csv.split(/\r?\n/);
+  expect(header).toBe("Date,Amount");
+  for (const row of rows) expect(row).toMatch(/^\d{4}-\d{2}-\d{2},/);
+  expect(rows.map((row) => magnitude(row.split(",")[1] ?? ""))).toEqual(SNAPSHOT_BALANCES.map(magnitude));
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(csv);
 });
 
 test("the dashboard greets the user by name for the household's time of day", async ({ page }) => {
   const { fixture } = await household();
   await withFixtureClient((client) => client.query("UPDATE users SET first_name = $2 WHERE id = $1", [fixture.userId, FIRST_NAME]));
+  // Pin the browser clock (timers keep running): the greeting follows the
+  // household's zone, where it is afternoon, not UTC, where it is morning.
+  await page.clock.setFixedTime(new Date(`${new Date().toISOString().slice(0, 10)}${PINNED_UTC_TIME}`));
   await signIn(page, fixture);
-  const before = greetingFor(new Date());
-  const greeting = page.getByText(/^(Good morning|Good afternoon|Good evening|Hello)(, .+)?$/);
-  await expect(greeting).toBeVisible({ timeout: READY_MS });
-  const shown = (await greeting.textContent())?.trim();
-  const after = greetingFor(new Date());
-  expect([`${before}, ${FIRST_NAME}`, `${after}, ${FIRST_NAME}`]).toContain(shown);
+  await expect(page.getByText(`Good afternoon, ${FIRST_NAME}`, { exact: true })).toBeVisible({ timeout: READY_MS });
+  await expect(page.getByText(/^Good (morning|evening)/)).toHaveCount(0);
   await expect(page.getByText(/, User$/)).toHaveCount(0);
 });
 
@@ -156,8 +179,8 @@ test("Transactions Export downloads a CSV holding the household's transactions",
   ]);
   expect(download.suggestedFilename()).toMatch(/\.csv$/);
   const csv = await downloadedText(download);
-  expect(csv).toContain(EXPENSE_NAME);
-  expect(csv).toContain(TRANSFER_NAME);
+  expect(magnitude(cellFor(csv, EXPENSE_NAME, "Amount"))).toBe(EXPENSE_AMOUNT);
+  expect(magnitude(cellFor(csv, TRANSFER_NAME, "Amount"))).toBe(TRANSFER_AMOUNT);
 });
 
 test("Accounts Download CSV export downloads a CSV holding the household's accounts", async ({ page }) => {
@@ -171,6 +194,6 @@ test("Accounts Download CSV export downloads a CSV holding the household's accou
   ]);
   expect(download.suggestedFilename()).toMatch(/\.csv$/);
   const csv = await downloadedText(download);
-  expect(csv).toContain(MAIN_ACCOUNT);
-  expect(csv).toContain(SAVINGS_ACCOUNT);
+  expect(magnitude(cellFor(csv, MAIN_ACCOUNT, "Balance"))).toBe(MAIN_BALANCE);
+  expect(magnitude(cellFor(csv, SAVINGS_ACCOUNT, "Balance"))).toBe(SAVINGS_BALANCE);
 });

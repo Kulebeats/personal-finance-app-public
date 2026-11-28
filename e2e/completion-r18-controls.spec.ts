@@ -335,7 +335,7 @@ const PRIMARY_PAGES: PrimaryPage[] = [
     control("button", "Logout", async (page, target) => {
       await target.click();
       await expect(page).toHaveURL(/\/login$/);
-    }),
+    }, { endsSession: true }),
   ] } },
 ];
 

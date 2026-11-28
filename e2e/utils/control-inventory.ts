@@ -21,6 +21,8 @@ export interface Control {
   optional?: boolean;
   /** The check navigates away and back, so the page's ready step runs again after it. */
   leavesPage?: boolean;
+  /** The check ends the session (Logout), so the page cannot be re-read after it; it must be the last control. */
+  endsSession?: boolean;
   /**
    * Finds the control inside the scope when its role and name are not enough
    * (Playwright gives a combobox no name from its content).
@@ -145,7 +147,11 @@ export async function checkInventory(
       });
     }
   }
-  // After every check the page is back at rest: nothing unknown has appeared.
-  const after = compareInventory(await enumerateControls(page, inventory.scope), { ...inventory, controls: inventory.controls.map((c) => ({ ...c, optional: true })) });
+  // After every check the page is back at rest: its controls are still there
+  // and nothing unknown has appeared. A session-ending check leaves nothing to read.
+  if (inventory.controls.some((entry) => entry.endsSession)) return;
+  const reread = await enumerateControls(page, inventory.scope);
+  expect(reread.length, `the controls in ${inventory.scope} are still shown after the checks`).toBeGreaterThan(0);
+  const after = compareInventory(reread, { ...inventory, controls: inventory.controls.map((entry) => ({ ...entry, optional: true })) });
   expect(after.unexpected, "no unknown control appeared after the checks").toEqual([]);
 }
