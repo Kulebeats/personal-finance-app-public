@@ -1,6 +1,5 @@
 import { test, expect } from "./protected-test";
 import { getTestUser } from "./utils/testUser";
-import { pickVisible } from "./utils/locators";
 
 const loadTestUser = () => getTestUser();
 
@@ -21,12 +20,7 @@ test.describe("Dashboard", () => {
   });
 
   test("should display dashboard widgets", async ({ page }) => {
-    const dashboardAnchor = await pickVisible(
-      page.getByRole("heading", { name: /dashboard/i }),
-      page.getByText(/^net worth$/i),
-      page.getByText(/^recent transactions$/i),
-    );
-    expect(dashboardAnchor).not.toBeNull();
+    await expect(page.getByRole("heading", { name: "Dashboard", level: 1 })).toBeVisible({ timeout: 30_000 });
 
     // Check for common widgets
     await expect(page.getByText(/^net worth$/i)).toBeVisible();

@@ -17,16 +17,23 @@
  * no mutants, or
  * when Playwright itself errors outside a test (a config or server failure is
  * not a red mutant).
+ *
+ * Profiles: with no argument it runs the test-mode specs (smoke and
+ * completion configs). `--profile production` runs the production-*.spec.ts
+ * mutants against playwright.production.config.ts, whose server serves the
+ * built client with CSRF and the limiters live, so CI runs it after
+ * `npx vite build`.
  */
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const COMPLETION = 'playwright.completion.config.ts';
 const SMOKE = 'playwright.config.ts';
+const PRODUCTION = 'playwright.production.config.ts';
 const SPECS = [
   { spec: 'e2e/completion-r12-holdings-currency.spec.ts', config: COMPLETION },
   { spec: 'e2e/completion-r13-bond-entry.spec.ts', config: COMPLETION },
@@ -55,7 +62,41 @@ const SPECS = [
   { spec: 'e2e/completion-imp01-import-wizard.spec.ts', config: COMPLETION },
   { spec: 'e2e/completion-ops012-thandi-local.spec.ts', config: COMPLETION },
   { spec: 'e2e/completion-ah05-invitations.spec.ts', config: COMPLETION },
+  { spec: 'e2e/completion-r13-trade-fees.spec.ts', config: COMPLETION },
+  { spec: 'e2e/completion-r13-opening-retry.spec.ts', config: COMPLETION },
+  { spec: 'e2e/production-csrf.spec.ts', config: PRODUCTION },
+  { spec: 'e2e/production-mail-links.spec.ts', config: PRODUCTION },
 ];
+
+/**
+ * Specs with no mutant, and why (QA-01 R20.2 re-list, 28 Nov 2026). A corrupt
+ * mutant needs a write the browser sends with a body field the server stores
+ * and accepts changed; these have none. Listed so the gap is explicit: a spec
+ * in neither list is reported below as unclassified.
+ */
+const NOT_MUTATED = {
+  'e2e/auth.spec.ts': 'sign-in and navigation only; a changed credential is refused, so no write is accepted',
+  'e2e/dashboard.spec.ts': 'read-only',
+  'e2e/investments.spec.ts': 'read-only (the add-holding dialog is opened, not saved)',
+  'e2e/reports.spec.ts': 'read-only',
+  'e2e/completion-ah11-mfa-grace.spec.ts': 'sign-in only; the grace is seeded in the database',
+  'e2e/completion-c2-credentials.spec.ts': 'every write is a refusal by design (wrong step-up, wrong current password, wrong login); the one success is a login, which a changed field turns into a refusal',
+  'e2e/completion-new25-investment-tabs.spec.ts': 'read-only',
+  'e2e/completion-r01.spec.ts': 'its writes go through APIRequestContext, which page routes never see, and the revoke is a DELETE with no body',
+  'e2e/completion-r04-recurring-lifecycle.spec.ts': 'pause sends no body; skip sends only occurrenceDate, which is never stored (a changed date is a no-op or a 409)',
+  'e2e/completion-r04-recurring-upcoming.spec.ts': 'read-only; the rules are seeded in the database',
+  'e2e/completion-r10-budget-preview.spec.ts': 'the apply is re-derived on the server, which answers 409 to any changed suggestion, so a corrupted write is never accepted',
+  'e2e/completion-r18-controls.spec.ts': 'control inventory; its checks open and close controls without saving',
+  'e2e/completion-r18-layout.spec.ts': 'layout only',
+  'e2e/completion-ux-auth-copy.spec.ts': 'error copy: every write it sends is refused or fulfilled locally',
+  'e2e/completion-ux-reports-layout.spec.ts': 'layout only',
+  'e2e/completion-ux01-public-pages.spec.ts': 'public pages, no writes',
+  'e2e/production-limits.spec.ts': 'limiter refusals (429); the writes it counts are not accepted',
+};
+
+const profile = process.argv.includes('--profile') ? process.argv[process.argv.indexOf('--profile') + 1] : 'test';
+if (profile !== 'test' && profile !== 'production') throw new Error(`unknown --profile ${profile}`);
+const selected = SPECS.filter((entry) => (entry.config === PRODUCTION) === (profile === 'production'));
 const INVALID = 'mutation-invalid';
 const KILLED_BY = 'mutation-killed-by';
 /** Each spec's mutants write to their own output dir, so a later run cannot clear an earlier one's screenshots. */
@@ -119,8 +160,14 @@ function assertExitMatchesReport(spec, status, report) {
   }
 }
 
+const classified = new Set([...SPECS.map((entry) => entry.spec), ...Object.keys(NOT_MUTATED)]);
+const unclassified = readdirSync(path.join(root, 'e2e')).filter((name) => name.endsWith('.spec.ts'))
+  .map((name) => `e2e/${name}`).filter((spec) => !classified.has(spec));
+// A warning, not a failure: a new spec from another branch must not turn main red.
+for (const spec of unclassified) console.warn(`UNCLASSIFIED ${spec}: neither mutation-checked nor listed in NOT_MUTATED with a reason`);
+
 let failed = false;
-for (const entry of SPECS) {
+for (const entry of selected) {
   const { spec } = entry;
   const report = runMutants(entry);
   if ((report.errors ?? []).length > 0) {

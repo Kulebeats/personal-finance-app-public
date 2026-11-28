@@ -6,10 +6,11 @@
  * outright when it did not, so the populated page was never checked in CI.
  * Each test now builds its own state: an empty synthetic household for the
  * empty state and the add-holding dialog, and one with a known holding for
- * the holdings table and the tab set. Creating a holding through the dialog
+ * the holdings table and every tab's panel. Creating a holding through the dialog
  * is covered end to end by completion-r13-holding-delete.spec.ts.
  */
 import { randomUUID } from "node:crypto";
+import type { Locator } from "@playwright/test";
 import { test, expect, type Page } from "./protected-test";
 import { createCompletionFixture, type CompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
@@ -83,11 +84,30 @@ test.describe("Investments with a holding", () => {
     await expect(page.getByRole("heading", { name: "No Holdings Yet" })).toHaveCount(0);
   });
 
-  test("switches between the investment tabs", async ({ page }) => {
-    await openInvestments(page, (await householdWithHolding()).fixture);
-    for (const name of ["Government (GRZ)", "Performance", "Holdings"]) {
-      await page.getByRole("tab", { name }).click();
-      await expect(page.getByRole("tab", { name, selected: true })).toBeVisible();
+  test("opens every investment tab and shows its panel for the held portfolio", async ({ page }) => {
+    const { fixture, securityName } = await householdWithHolding();
+    await openInvestments(page, fixture);
+    // Each tab's own panel content, read for a household that holds something
+    // (NEW-25 covers the same tabs with no holdings). The panel is the one the
+    // tab labels, so another tab's content cannot satisfy it.
+    const panels: { tab: string; content: (panel: Locator) => Locator }[] = [
+      { tab: "Performance", content: (panel) => panel.getByRole("heading", { name: "Portfolio Performance", exact: true }) },
+      { tab: "Allocation", content: (panel) => panel.getByRole("heading", { name: "Asset Class Breakdown", exact: true }) },
+      { tab: "Government (GRZ)", content: (panel) => panel.getByText("GRZ value held (ZMW)", { exact: true }) },
+      // FX attribution decides which card heads the panel; both are this panel's own.
+      { tab: "FX Impact", content: (panel) => panel.getByText(/^(FX Impact Analysis|Currency Exposure)$/).first() },
+      { tab: "Tax Report", content: (panel) => panel.getByRole("heading", { name: /Investment Tax\s+Report/ }) },
+      { tab: "Pension", content: (panel) => panel.getByText(/Total Pension\s+Assets/) },
+      { tab: "Recurring", content: (panel) => panel.getByRole("heading", { name: "Recurring Investments", exact: true }) },
+      { tab: "Holdings", content: (panel) => panel.getByRole("table", { name: "Holdings", exact: true }).getByText(securityName, { exact: true }) },
+    ];
+    for (const { tab, content } of panels) {
+      await page.getByRole("tab", { name: tab, exact: true }).click();
+      await expect(page.getByRole("tab", { name: tab, exact: true, selected: true })).toBeVisible();
+      const panel = page.getByRole("tabpanel", { name: tab, exact: true });
+      await expect(content(panel)).toBeVisible({ timeout: 30_000 });
+      await expect(panel.getByText("Portfolio valuation unavailable.", { exact: true })).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: "No Holdings Yet" })).toHaveCount(0);
     }
   });
 });
