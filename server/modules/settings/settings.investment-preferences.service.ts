@@ -3,8 +3,12 @@
  * with its audit row. The write and its audit run in one transaction, so a
  * failed audit rolls the write back (Rules 9 and 10).
  */
+import { and, eq } from "drizzle-orm";
+import { householdMembers } from "@shared/schema";
 import { businessAuditService } from "../../services/BusinessAuditService";
-import { withTransaction } from "../../utils/withTransaction";
+import { withTransaction, type TransactionType } from "../../utils/withTransaction";
+import { lockUserMembership } from "../../repositories/householdMembershipLock";
+import { SessionContextChangedError } from "../../core/authz/session-preconditions";
 import {
   writeNotificationPreferencesInTx,
   type NotificationCreationDefaults,
@@ -18,7 +22,31 @@ const INVESTMENT_PREFERENCE_DEFAULTS: NotificationCreationDefaults = {
 };
 
 /**
- * Lock order: households KEY SHARE (when audited) -> users FOR UPDATE -> the
+ * The household was picked before this transaction, so membership is re-read
+ * under the lock each membership change takes (#40 follow-up):
+ * - a picked household: its row KEY SHARE (removal and leave hold it FOR UPDATE),
+ *   then the user's membership in it must still exist;
+ * - no household: the per-user membership lock (a join takes it after its
+ *   household row), then the user must still have no membership.
+ * Either way a changed scope is the typed 409 SESSION_CONTEXT_CHANGED, never a
+ * parent lock taken out of order. Both locks are held to commit.
+ */
+async function lockCurrentMembershipScope(tx: TransactionType, userId: string, householdId: string | null): Promise<void> {
+  if (householdId) {
+    await lockAuditHousehold(tx, householdId);
+    const [membership] = await tx.select({ userId: householdMembers.userId }).from(householdMembers)
+      .where(and(eq(householdMembers.householdId, householdId), eq(householdMembers.userId, userId))).limit(1);
+    if (!membership) throw new SessionContextChangedError();
+    return;
+  }
+  await lockUserMembership(tx, userId);
+  const [membership] = await tx.select({ householdId: householdMembers.householdId }).from(householdMembers)
+    .where(eq(householdMembers.userId, userId)).limit(1);
+  if (membership) throw new SessionContextChangedError();
+}
+
+/**
+ * Lock order: the membership scope (above) -> users FOR UPDATE -> the
  * preference row FOR UPDATE, the household-first order the profile save and the
  * membership paths use. With no household there is nothing to audit against, so
  * the write commits with no audit row, as this route has always done.
@@ -29,7 +57,7 @@ export async function saveInvestmentNotificationPreference(
 ): Promise<NotificationPreferenceWrite> {
   const { userId, householdId, ipAddress } = context;
   return withTransaction(async (tx) => {
-    await lockAuditHousehold(tx, householdId);
+    await lockCurrentMembershipScope(tx, userId, householdId);
     const [write] = await writeNotificationPreferencesInTx(tx, userId, [patch], INVESTMENT_PREFERENCE_DEFAULTS);
     if (!householdId) return write;
     const { previous, updated } = write;
@@ -40,11 +68,13 @@ export async function saveInvestmentNotificationPreference(
           inAppEnabled: previous.inAppEnabled,
           emailEnabled: previous.emailEnabled,
           pushEnabled: previous.pushEnabled,
+          thresholdAmount: previous.thresholdAmount,
         },
         newValue: {
           inAppEnabled: patch.inAppEnabled,
           emailEnabled: patch.emailEnabled,
           pushEnabled: patch.pushEnabled,
+          thresholdAmount: updated.thresholdAmount,
         },
         metadata: { action: "investment_notification_preference_update" },
       });
@@ -56,6 +86,7 @@ export async function saveInvestmentNotificationPreference(
           inAppEnabled: patch.inAppEnabled ?? INVESTMENT_PREFERENCE_DEFAULTS.inAppEnabled,
           emailEnabled: patch.emailEnabled ?? INVESTMENT_PREFERENCE_DEFAULTS.emailEnabled,
           pushEnabled: patch.pushEnabled ?? INVESTMENT_PREFERENCE_DEFAULTS.pushEnabled,
+          thresholdAmount: updated.thresholdAmount,
         },
         metadata: { action: "investment_notification_preference_create" },
       });

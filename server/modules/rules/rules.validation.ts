@@ -4,6 +4,7 @@ import { moneyAmountStringSchema } from "../../core/validation/money";
 import { CONDITION_TYPES, ALL_OPERATORS, ACTION_TYPES, REMOVED_ACTION_LABELS } from "@shared/ruleConditions";
 import { checkRegexSafety } from "../../core/safeRegex";
 import { refineConditionValue } from "./rules.condition-values";
+import { UUID_PATTERN } from "../../middleware/uuidParams";
 
 // ============================================================================
 // Condition Schema
@@ -135,6 +136,12 @@ export const reorderRulesSchema = z
       seen.add(id);
     }
   });
+
+/** NEW-33 R04.3: the dry-run's transaction id is checked like every uuid path param, before Postgres sees it. */
+export const dryRunSchema = z.object({
+  transactionId: z.string({ required_error: "transactionId is required", invalid_type_error: "Must be a valid UUID" })
+    .regex(UUID_PATTERN, "Must be a valid UUID"),
+});
 
 // ============================================================================
 // Type Exports
