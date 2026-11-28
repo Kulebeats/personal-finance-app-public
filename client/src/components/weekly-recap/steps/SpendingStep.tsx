@@ -24,13 +24,14 @@ export default function SpendingStep() {
   // C3-30: keep the step (and its feedback draft and controls) mounted while
   // access is re-checked; only the figures are withheld.
   const spending = isChecking ? undefined : data?.spending;
-  const changePercent = spending?.changePercent ?? 0;
+  // OPS-006: null means last week had no spending to compare with; no arrow then.
+  const changePercent = spending?.changePercent ?? null;
   const trend = spending?.trend ?? [];
   const topCategories = spending?.topCategories ?? [];
   // For spending, negative change (less spending) is usually "good" in a vacuum,
   // but "Trend" arrow usually indicates direction.
   // Let's stick to direction: Up = more spending (maybe bad?), Down = less (good).
-  const isSpendingUp = changePercent > 0;
+  const isSpendingUp = changePercent !== null && changePercent > 0;
 
   const handleFeedback = (type: "positive" | "negative") => {
     setFeedbackGiven(type);
@@ -49,19 +50,23 @@ export default function SpendingStep() {
         <span className="text-4xl font-bold tracking-tighter">
           {formatCurrency(spending.total)}
         </span>
-        <div
-          className={cn(
-            "flex items-center gap-1 text-sm font-medium",
-            isSpendingUp ? "text-rose-500" : "text-emerald-500"
-          )}
-        >
-          {isSpendingUp ? (
-            <TrendingUp className="w-4 h-4" />
-          ) : (
-            <TrendingDown className="w-4 h-4" />
-          )}
-          <span>{Math.abs(changePercent).toFixed(1)}% vs last week</span>
-        </div>
+        {changePercent === null ? (
+          <p className="text-sm text-muted-foreground">No spending last week to compare with</p>
+        ) : (
+          <div
+            className={cn(
+              "flex items-center gap-1 text-sm font-medium",
+              isSpendingUp ? "text-rose-500" : "text-emerald-500"
+            )}
+          >
+            {isSpendingUp ? (
+              <TrendingUp className="w-4 h-4" />
+            ) : (
+              <TrendingDown className="w-4 h-4" />
+            )}
+            <span>{Math.abs(changePercent).toFixed(1)}% vs last week</span>
+          </div>
+        )}
       </div>
 
       <div className="h-[150px] w-full">
