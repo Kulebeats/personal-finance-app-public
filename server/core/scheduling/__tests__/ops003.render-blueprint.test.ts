@@ -114,6 +114,8 @@ describe("the blueprint parser fails closed outside its subset", () => {
     ["an ambiguous plain value", "a: yes"],
     ["a key with no value", "a:\nb: 1"],
     ["stray indentation", "a: 1\n  b: 2"],
+    // S2: an inline key keeps its own column, so the keys below it no longer line up with it.
+    ["a mapping misaligned after its item marker", "list:\n  -   type: web\n    name: app"],
   ])("rejects %s", (_name, source) => {
     expect(() => parseBlockYaml(source)).toThrow();
   });
