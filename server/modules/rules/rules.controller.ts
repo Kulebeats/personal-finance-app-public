@@ -29,7 +29,7 @@ import type { Rule, RuleCondition, MerchantCache } from "../../services/rule/typ
 import { CONDITION_TYPES, ALL_OPERATORS } from "@shared/ruleConditions";
 
 // Schemas
-import { createRuleSchema, updateRuleSchema, bulkEnableDisableSchema, reorderRulesSchema } from "./rules.validation";
+import { createRuleSchema, updateRuleSchema, bulkEnableDisableSchema, reorderRulesSchema, dryRunSchema } from "./rules.validation";
 
 // Preview condition schema that maps to RuleCondition type expected by service
 const previewConditionSchema = z.object({
@@ -423,11 +423,9 @@ export const rulesController = {
     try {
       const { householdId, userId } = req.householdContext!;
       const { id: ruleId } = req.params;
-      const { transactionId } = req.body;
-
-      if (!transactionId) {
-        throw new ValidationError("transactionId is required");
-      }
+      const parsed = dryRunSchema.safeParse(req.body ?? {});
+      if (!parsed.success) throw new ValidationError("Invalid dry-run request", parsed.error.errors);
+      const { transactionId } = parsed.data;
 
       const result = await ruleService.dryRunRule(
         ruleId,
