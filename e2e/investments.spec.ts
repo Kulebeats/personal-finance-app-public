@@ -94,8 +94,9 @@ test.describe("Investments with a holding", () => {
       { tab: "Performance", content: (panel) => panel.getByRole("heading", { name: "Portfolio Performance", exact: true }) },
       { tab: "Allocation", content: (panel) => panel.getByRole("heading", { name: "Asset Class Breakdown", exact: true }) },
       { tab: "Government (GRZ)", content: (panel) => panel.getByText("GRZ value held (ZMW)", { exact: true }) },
-      // FX attribution decides which card heads the panel; both are this panel's own.
-      { tab: "FX Impact", content: (panel) => panel.getByText(/^(FX Impact Analysis|Currency Exposure)$/).first() },
+      // The open ZMW holding is attributed (FXAttributionService: base currency, rate 1),
+      // so the panel shows its populated cards, not the "FX Impact Analysis" empty state.
+      { tab: "FX Impact", content: (panel) => panel.getByText("Currency Exposure", { exact: true }) },
       { tab: "Tax Report", content: (panel) => panel.getByRole("heading", { name: /Investment Tax\s+Report/ }) },
       { tab: "Pension", content: (panel) => panel.getByText(/Total Pension\s+Assets/) },
       { tab: "Recurring", content: (panel) => panel.getByRole("heading", { name: "Recurring Investments", exact: true }) },

@@ -89,7 +89,8 @@ test.describe("Session Management", () => {
 
     await page.goto("/budget");
     await expect(page).toHaveURL(/\/budget/);
+    // The Budget/Forecast toggle is in BudgetPageHeader, which Budget.tsx renders
+    // only when the household has categories (the empty state replaces the page).
     await expect(page.getByRole("button", { name: "Budget", exact: true })).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByText(/create categories to start budgeting/i)).toHaveCount(0);
   });
 });

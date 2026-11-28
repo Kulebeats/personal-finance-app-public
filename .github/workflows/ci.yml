@@ -368,8 +368,8 @@ jobs:
 
       # R20.2 under the production-mode profile: the production-*.spec.ts
       # mutants (CSRF account write, registrations), against the built client.
+      # Like the test-mode mutation step, it runs only when every earlier step passed.
       - name: Browser E2E mutation check (production-mode profile)
-        if: ${{ !cancelled() }}
         run: npm run test:e2e:mutation:production
 
       # PNG failure screenshots only (completion and mutant runs); synthetic data only.
