@@ -15,8 +15,12 @@ vi.mock("../../../services/emailService", () => ({
   isEmailServiceConfigured: mail.configured,
   sendMfaCodeEmail: mail.send,
 }));
+// The code mailed earlier, still live in the slot when a new challenge is issued.
+const PRIOR_SLOT = { mfaCode: "hashed-earlier-code", mfaCodeExpiry: new Date("2026-11-28T12:05:00Z") };
+const credential = vi.hoisted(() => ({ store: vi.fn(), restore: vi.fn() }));
 vi.mock("../auth.mfa-credential", () => ({
-  storeMfaChallenge: vi.fn().mockResolvedValue(undefined),
+  storeMfaChallenge: credential.store,
+  restoreMfaChallenge: credential.restore,
   consumeMfaCredential: vi.fn(),
 }));
 vi.mock("../../../services/session-identity", () => ({
@@ -39,7 +43,12 @@ function pendingRequest(): Request {
 }
 
 describe("AH-11 MFA sign-in code delivery", () => {
-  beforeEach(() => { vi.clearAllMocks(); mail.configured.mockReturnValue(true); });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mail.configured.mockReturnValue(true);
+    credential.store.mockResolvedValue(PRIOR_SLOT);
+    credential.restore.mockResolvedValue(undefined);
+  });
 
   it("reports the code as not sent when the mail provider refuses it, and keeps the pending challenge", async () => {
     mail.send.mockResolvedValue(false);
@@ -50,14 +59,22 @@ describe("AH-11 MFA sign-in code delivery", () => {
     expect(req.session.mfaPendingUserId).toBe(user.id);
   });
 
+  it("puts the earlier code back when the provider refuses the new one, so a code that arrived still works", async () => {
+    mail.send.mockResolvedValue(false);
+    await authMfaService.beginMfaLogin(user, pendingRequest(), false, "203.0.113.9", "ua");
+    expect(credential.store).toHaveBeenCalledWith(user, "hashed-code", expect.any(Date));
+    expect(credential.restore).toHaveBeenCalledWith(user, "hashed-code", PRIOR_SLOT);
+  });
+
   it("reports the code as not sent when no mail service is configured", async () => {
     mail.configured.mockReturnValue(false);
     await expect(authMfaService.beginMfaLogin(user, pendingRequest(), false, "203.0.113.9", "ua")).resolves.toBe(false);
     expect(mail.send).not.toHaveBeenCalled();
   });
 
-  it("reports the code as sent when the provider accepts it", async () => {
+  it("reports the code as sent when the provider accepts it, and leaves the new code in place", async () => {
     mail.send.mockResolvedValue(true);
     await expect(authMfaService.beginMfaLogin(user, pendingRequest(), false, "203.0.113.9", "ua")).resolves.toBe(true);
+    expect(credential.restore).not.toHaveBeenCalled();
   });
 });

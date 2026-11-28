@@ -19,7 +19,7 @@ import { UnauthorizedError } from "../../core/errors";
 import { User } from "@shared/schema";
 import { MfaLoginVerifyInput } from "./auth.validation";
 import { assertCurrentCredential } from "../../services/session-identity";
-import { consumeMfaCredential, storeMfaChallenge } from "./auth.mfa-credential";
+import { consumeMfaCredential, restoreMfaChallenge, storeMfaChallenge } from "./auth.mfa-credential";
 import { authSessionService } from "./auth.session.service";
 
 /**
@@ -38,6 +38,9 @@ export const authMfaService = {
    * AH-11: resolves to whether the code mail was accepted. On false the
    * pending challenge stands (a backup code still completes it, and a resend
    * replaces the code), and the caller must tell the member no code went out.
+   * A refused mail also puts back the code it replaced, so a code that reached
+   * the member earlier still works. With no mail service no code ever went
+   * out, so there is nothing to put back.
    */
   async beginMfaLogin(
     user: User,
@@ -56,7 +59,7 @@ export const authMfaService = {
       m.hashPassword(code),
     );
 
-    await storeMfaChallenge(user, hashedCode, expiry);
+    const previousSlot = await storeMfaChallenge(user, hashedCode, expiry);
 
     // An authenticated or different pending identity cannot keep its SID when
     // entering this challenge. Ordinary anonymous challenges/resends keep their
@@ -74,6 +77,8 @@ export const authMfaService = {
     // Send MFA code via email when configured
     const isConfigured = isEmailServiceConfigured();
     const codeSent = isConfigured && await sendMfaCodeEmail(user.email, code, user.fullName || user.username);
+    // A refused mail must not cost the member a code that already reached them.
+    if (isConfigured && !codeSent) await restoreMfaChallenge(user, hashedCode, previousSlot);
     if (!codeSent) {
       logger.warn("MFA code not sent", {
         userId: user.id.substring(0, 8) + "...",

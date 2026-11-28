@@ -88,7 +88,11 @@ test("the trends chart shows each seeded month, and the quarter, as the annual A
     expectMoney(row?.income, month.income);
     expectMoney(row?.expenses, month.expenses);
   }
-  expect(monthly.filter((row) => row.periodStart > MONTHS[1].periodStart).every((row) =>
+  // Every month of the year is a bucket, so the zero check below cannot pass on an empty list.
+  expect(monthly.map((row) => row.periodStart)).toHaveLength(12);
+  const laterMonths = monthly.filter((row) => row.periodStart > MONTHS[1].periodStart);
+  expect(laterMonths).toHaveLength(10);
+  expect(laterMonths.every((row) =>
     sameValue(valueText(row.income) ?? "", moneyValue("0", "ZMW")) && sameValue(valueText(row.expenses) ?? "", moneyValue("0", "ZMW")))).toBe(true);
 
   const monthlyWidget = page.getByRole("region", { name: "Monthly Trends", exact: true });

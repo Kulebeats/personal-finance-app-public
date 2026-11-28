@@ -38,6 +38,7 @@ const mockAuditService = vi.hoisted(() => ({
 const mockConsumeMfa = vi.hoisted(() => vi.fn());
 vi.mock("../auth.mfa-credential", () => ({
   storeMfaChallenge: (user: { id: string }, hash: string, expiry: Date) => mockUserRepository.update(user.id, { mfaCode: hash, mfaCodeExpiry: expiry }),
+  restoreMfaChallenge: vi.fn(),
   consumeMfaCredential: mockConsumeMfa,
 }));
 
