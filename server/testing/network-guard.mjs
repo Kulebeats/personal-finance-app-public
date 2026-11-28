@@ -1,21 +1,30 @@
 import net from 'node:net';
 import tls from 'node:tls';
 import { syncBuiltinESMExports } from 'node:module';
+import { isTlsTarget } from './test-target.mjs';
 
 const installed = Symbol.for('pfa.test.network.guard');
 const loopback = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
-/** Allow only the verified fixture DB and HTTP servers created by this process. */
+/**
+ * Allow only the verified fixture DB, the manifest's Redis (if it names one)
+ * and HTTP servers created by this process. TLS dispatch stays disabled unless
+ * the manifest origin is https (the production-runtime profile); even then its
+ * TCP connection goes through the same endpoint check below, because a TLS
+ * socket connects through net.Socket.prototype.connect.
+ */
 export function installNetworkGuard({ target, browserOrigin } = {}) {
   if (globalThis[installed]) return;
+  const numeric = (host) => (host === 'localhost' ? '127.0.0.1' : host.replace(/^\[|\]$/g, ''));
   let browserEndpoint;
   if (browserOrigin) {
     if (browserOrigin !== target?.server?.origin) throw new Error('TEST NETWORK DENIED: browser origin must match the manifest');
     const origin = new URL(browserOrigin);
     const host = origin.hostname.replace(/^\[|\]$/g, '');
-    if (origin.protocol !== 'http:' || !loopback.has(host) || !origin.port) throw new Error('TEST NETWORK DENIED: invalid browser origin');
-    browserEndpoint = { host: host === 'localhost' ? '127.0.0.1' : host, port: +origin.port };
+    if (!['http:', 'https:'].includes(origin.protocol) || !loopback.has(host) || !origin.port) throw new Error('TEST NETWORK DENIED: invalid browser origin');
+    browserEndpoint = { host: numeric(host), port: +origin.port };
   }
+  const redisEndpoint = target?.redis && { host: numeric(target.redis.host), port: target.redis.port };
   const ownedEndpoints = new Map();
   const automaticIPv6Ports = new Map();
   const automaticListeners = new WeakSet();
@@ -82,6 +91,7 @@ export function installNetworkGuard({ target, browserOrigin } = {}) {
     if (host === 'localhost') {
       host = targetHost === 'localhost' && port === target.port ? databaseHost :
         browserEndpoint?.port === port ? browserEndpoint.host :
+        redisEndpoint?.port === port ? redisEndpoint.host :
         ['127.0.0.1', '::1'].find((candidate) => ownedEndpoints.has(endpoint(candidate, port)));
     }
     // Supertest requests IPv4 after an automatic IPv6 wildcard bind. Pin that
@@ -90,7 +100,9 @@ export function installNetworkGuard({ target, browserOrigin } = {}) {
         !ownedEndpoints.has(endpoint(host, port)) && automaticIPv6Ports.has(port)) host = '::1';
     const database = target && host === databaseHost && port === target.port;
     const browser = browserEndpoint && host === browserEndpoint.host && port === browserEndpoint.port;
-    if (options.path || options.lookup || !loopback.has(host) || (!database && !browser && !ownedEndpoints.has(endpoint(host, port)))) {
+    const redis = redisEndpoint && host === redisEndpoint.host && port === redisEndpoint.port;
+    if (options.path || options.lookup || !loopback.has(host) ||
+        (!database && !browser && !redis && !ownedEndpoints.has(endpoint(host, port)))) {
       throw new Error('TEST NETWORK DENIED: only the manifest database and process-owned loopback servers are allowed');
     }
     // Dispatch numeric destinations only. No DNS or caller-supplied lookup can
@@ -99,7 +111,9 @@ export function installNetworkGuard({ target, browserOrigin } = {}) {
     const callback = Array.isArray(args[0]) ? args[0][1] : args.find((value) => typeof value === 'function');
     return connect.call(this, pinned, callback);
   };
-  tls.connect = () => { throw new Error('TEST NETWORK DENIED: TLS/provider/mail/push dispatch is disabled'); };
+  if (!isTlsTarget(target)) {
+    tls.connect = () => { throw new Error('TEST NETWORK DENIED: TLS/provider/mail/push dispatch is disabled'); };
+  }
   syncBuiltinESMExports();
   globalThis[installed] = true;
 }

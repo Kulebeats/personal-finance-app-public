@@ -3,7 +3,10 @@ import path from "node:path";
 import { prepareTestEnvironment, verifyDatabaseTarget } from "./test-target.mjs";
 import { installNetworkGuard } from "./network-guard.mjs";
 import { installPostgresGuard } from "./postgres-guard.mjs";
-import { applyProductionProfile, isProductionProfile, startProfileMailSink } from "./production-profile";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { applyProductionProfile, isProductionProfile, isProductionRuntime, startProfileMailSink, tlsFilesFrom } from "./production-profile";
+import { startTlsFront } from "./tls-front";
 
 const environment = prepareTestEnvironment();
 if (environment.mode !== "database" || !environment.target?.server) {
@@ -13,13 +16,27 @@ installNetworkGuard(environment);
 await installPostgresGuard(environment);
 const target = await verifyDatabaseTarget();
 const origin = new URL(target.server!.origin);
-process.env.PORT = origin.port;
-process.env.HOST = origin.hostname.replace(/^\[|\]$/g, "");
+const host = origin.hostname.replace(/^\[|\]$/g, "");
+// The production runtime's TLS front owns the manifest port; the app listens on a free loopback port behind it.
+const tlsFront = isProductionProfile() && isProductionRuntime() ? tlsFilesFrom() : undefined;
+process.env.PORT = tlsFront ? "0" : origin.port;
+process.env.HOST = host;
 process.env.CLIENT_URL = origin.origin;
 process.env.APP_URL = origin.origin;
 // R20.3: leave test mode (CSRF and limiters live) before the application import.
-const production = isProductionProfile() ? applyProductionProfile() : undefined;
+const production = isProductionProfile() ? applyProductionProfile(process.env, target) : undefined;
 const mailSink = production ? await startProfileMailSink() : undefined;
+
+function frontOnceListening(server: Server): void {
+  if (!tlsFront) return;
+  server.once("listening", () => {
+    const appPort = (server.address() as AddressInfo).port;
+    startTlsFront({ host, port: Number(origin.port), appPort, tls: tlsFront }).catch((error: Error) => {
+      console.error("TLS FRONT FAILED TO START", error.message);
+      process.exit(1);
+    });
+  });
+}
 
 // No application import occurs until both static intent and persisted identity pass.
 const { default: runApp, app } = await import("../app");
@@ -37,6 +54,7 @@ if (mailSink) {
   app.get("/__test/mail", (_req, res) => { res.json({ messages: mailSink.messages() }); });
 }
 await runApp(async (expressApp, server) => {
+  frontOnceListening(server);
   if (process.env.TEST_BROWSER_CLIENT === "built") {
     const { default: express } = await import("express");
     const root = path.resolve(import.meta.dirname, "../../dist/public");

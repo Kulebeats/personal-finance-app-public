@@ -6,13 +6,23 @@ import type { APIRequestContext, Browser, BrowserContext } from "@playwright/tes
 import { expect } from "../protected-test";
 
 /**
- * Fails unless the running app has left test mode, so a spec in this profile
- * can never pass against a server whose CSRF and limiters skip themselves.
+ * The production runtime (playwright.production-runtime.config.ts) runs the
+ * same specs with NODE_ENV=production; the ordinary profile runs development.
+ */
+export const IS_PRODUCTION_RUNTIME = process.env.PFA_BROWSER_RUNTIME === "production";
+
+/**
+ * Fails unless the running app has left test mode, and is in the runtime this
+ * run asked for, so a spec in this profile can never pass against a server
+ * whose CSRF and limiters skip themselves, nor a production run against a
+ * development server.
  */
 export async function expectProductionProfile(request: APIRequestContext): Promise<void> {
   const response = await request.get("/__test/profile");
   expect(response.status(), "the server is not running the production-mode profile").toBe(200);
-  expect(await response.json()).toEqual({ profile: "production", nodeEnv: "development", client: "built", trustProxy: "1" });
+  expect(await response.json()).toEqual({
+    profile: "production", nodeEnv: IS_PRODUCTION_RUNTIME ? "production" : "development", client: "built", trustProxy: "1",
+  });
 }
 
 /**
