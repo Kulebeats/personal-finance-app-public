@@ -14,7 +14,7 @@ import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { signInAs } from "./utils/fixture-session";
 import { confirmZmwDenomination } from "./utils/recurring-seed";
 import { selectRadixOption } from "./utils/locators";
-import { readBack, submitForData, type SubmitStep } from "./utils/submit";
+import { readBack, submitForData, submitStep, type SubmitStep } from "./utils/submit";
 import { testWithMutants } from "./utils/mutants";
 import { kwacha, responseValue, shownText, storedMoney } from "./utils/observe";
 import { moneyValue, renderedMoney } from "./utils/money-value";
@@ -28,7 +28,33 @@ const TYPED_NAME = "Raven water delivery";
 /** What the form's merchant cleaner saves: each word capitalised. */
 const CREATED_NAME = "Raven Water Delivery";
 
-interface CreatedRule { id: string; name: string; frequency: string; amount: unknown }
+interface CreatedRule { id: string; name: string; frequency: string; amount: unknown; nextDueDate: string }
+interface StoredSchedule { start_date: string; next_due_date: string; days_to_next: number; transaction_date: string }
+
+/** NEW-10: the rule's stored schedule and the date of the transaction it was created with. */
+async function storedSchedule(ruleId: string, householdId: string): Promise<StoredSchedule[]> {
+  const { rows } = await withFixtureClient((client) => client.query<StoredSchedule>(
+    `SELECT r.start_date::text AS start_date, r.next_due_date::text AS next_due_date,
+            (r.next_due_date - r.start_date)::int AS days_to_next, t.date::date::text AS transaction_date
+       FROM recurring_transactions r JOIN transactions t ON t.recurring_transaction_id = r.id
+      WHERE r.id = $1 AND r.household_id = $2`, [ruleId, householdId]));
+  return rows;
+}
+
+/** Opens Add Recurring and fills an expense on the synthetic account; the frequency is left to the caller. */
+async function fillRecurringExpense(page: Page, merchant: string, amount: string) {
+  await page.getByRole("button", { name: /add recurring/i }).click();
+  const dialog = page.getByRole("dialog", { name: "Add Transaction", exact: true });
+  await expect(dialog.getByRole("checkbox", { name: "Recurring Transaction" })).toBeChecked();
+  await dialog.getByRole("button", { name: "DEBIT (Expense)", exact: true }).click();
+  await dialog.getByPlaceholder("0.00", { exact: true }).fill(amount);
+  await dialog.getByRole("combobox").filter({ hasText: "Select merchant" }).click();
+  await page.getByPlaceholder("Search merchants...", { exact: true }).fill(merchant);
+  await page.getByPlaceholder("Search merchants...", { exact: true }).press("Escape");
+  await selectRadixOption(page, dialog.getByRole("combobox", { name: "Account", exact: true }), new RegExp(`^${ACCOUNT_NAME}$`));
+  await selectRadixOption(page, dialog.getByRole("combobox", { name: "Category", exact: true }), /^Golden Expense$/);
+  return dialog;
+}
 
 async function householdWithAccount(): Promise<{ fixture: CompletionFixture; accountId: string }> {
   const fixture = await createCompletionFixture();
@@ -70,16 +96,7 @@ test.describe("Recurring create form", () => {
   testWithMutants("Add Recurring submits a weekly rule that the list, the API and the database read back", { corrupt: [CREATE_RULE] }, async (page) => {
     const { fixture, accountId } = await householdWithAccount();
     await openRecurring(page, fixture);
-    await page.getByRole("button", { name: /add recurring/i }).click();
-    const dialog = page.getByRole("dialog", { name: "Add Transaction", exact: true });
-    await expect(dialog.getByRole("checkbox", { name: "Recurring Transaction" })).toBeChecked();
-    await dialog.getByRole("button", { name: "DEBIT (Expense)", exact: true }).click();
-    await dialog.getByPlaceholder("0.00", { exact: true }).fill("37.25");
-    await dialog.getByRole("combobox").filter({ hasText: "Select merchant" }).click();
-    await page.getByPlaceholder("Search merchants...", { exact: true }).fill(TYPED_NAME);
-    await page.getByPlaceholder("Search merchants...", { exact: true }).press("Escape");
-    await selectRadixOption(page, dialog.getByRole("combobox", { name: "Account", exact: true }), new RegExp(`^${ACCOUNT_NAME}$`));
-    await selectRadixOption(page, dialog.getByRole("combobox", { name: "Category", exact: true }), /^Golden Expense$/);
+    const dialog = await fillRecurringExpense(page, TYPED_NAME, "37.25");
     // Not the monthly default, so a dropped choice shows.
     await selectRadixOption(page, dialog.getByRole("combobox", { name: "Frequency", exact: true }), /^Weekly$/);
     const created = await submitForData<{ recurringRule: CreatedRule }>(page, CREATE_RULE,
@@ -115,6 +132,46 @@ test.describe("Recurring create form", () => {
       `SELECT name, account_id, category_id, frequency::text AS frequency, type FROM recurring_transactions
         WHERE id = $1 AND household_id = $2`, [rule.id, fixture.householdId]));
     expect(rows).toEqual([{ name: CREATED_NAME, account_id: accountId, category_id: fixture.expenseCategoryId, frequency: "weekly", type: "expense" }]);
+    // NEW-10: the schedule starts on the transaction's date and the next one is due a week later, as the API says.
+    const [schedule] = await storedSchedule(rule.id, fixture.householdId);
+    expect(schedule).toMatchObject({ days_to_next: 7, start_date: schedule.transaction_date });
+    expect(readBody.data.nextDueDate.slice(0, 10)).toBe(schedule.next_due_date);
+  });
+
+  // Not mutation-checked itself: a corrupt mutant rewrites the first create, which here is the refused one.
+  // The create write is mutation-checked by the test above.
+  test("a server field error shows on the amount field, saves nothing, and the corrected submit stores the schedule", async ({ page }) => {
+    const { fixture, accountId } = await householdWithAccount();
+    await openRecurring(page, fixture);
+    // Three decimals: the form accepts it, the server's money schema does not.
+    const dialog = await fillRecurringExpense(page, "Cedar garden delivery", "41.255");
+    await selectRadixOption(page, dialog.getByRole("combobox", { name: "Frequency", exact: true }), /^Every 2 weeks$/);
+    const add = () => dialog.getByRole("button", { name: "Add Transaction", exact: true }).click();
+    const accountRows = async () => (await withFixtureClient((client) => client.query(
+      `SELECT (SELECT count(*)::int FROM transactions WHERE account_id = $1) AS transactions,
+              (SELECT count(*)::int FROM recurring_transactions WHERE account_id = $1) AS rules,
+              balance::text AS balance FROM accounts WHERE id = $1`, [accountId]))).rows;
+    expect(await accountRows()).toEqual([{ transactions: 0, rules: 0, balance: "500.00" }]);
+
+    const refused = await submitStep(page, CREATE_RULE, add);
+    expect(refused.status()).toBe(400);
+    const { error } = await refused.json() as { error: { fields: Array<{ field: string; message: string }> } };
+    expect(error.fields).toContainEqual({ field: "amount.amount", message: "Invalid amount format" });
+    await expect(dialog.getByText("Invalid amount format", { exact: true })).toBeVisible();
+    await expect(dialog.getByText("Check the highlighted fields.")).toBeVisible();
+    expect(await accountRows()).toEqual([{ transactions: 0, rules: 0, balance: "500.00" }]);
+
+    await dialog.getByPlaceholder("0.00", { exact: true }).fill("41.25");
+    const created = await submitForData<{ recurringRule: CreatedRule }>(page, CREATE_RULE, add);
+    await expect(dialog).toBeHidden();
+    const readRule = await page.request.get(`/api/recurring/${created.recurringRule.id}`);
+    expect(readRule.status()).toBe(200);
+    const readBody = (await readRule.json()) as { data: CreatedRule };
+    expect(readBody.data).toMatchObject({ id: created.recurringRule.id, frequency: "biweekly" });
+    const [schedule] = await storedSchedule(created.recurringRule.id, fixture.householdId);
+    expect(schedule).toMatchObject({ days_to_next: 14, start_date: schedule.transaction_date });
+    expect(readBody.data.nextDueDate.slice(0, 10)).toBe(schedule.next_due_date);
+    expect(await accountRows()).toEqual([{ transactions: 1, rules: 1, balance: "458.75" }]);
   });
 });
 

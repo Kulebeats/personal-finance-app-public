@@ -34,6 +34,10 @@ export const authMfaService = {
    * The user is NOT authenticated yet. We store the pending user ID
    * and remember-me preference in the session, and store a hashed MFA
    * code with expiry on the user record.
+   *
+   * AH-11: resolves to whether the code mail was accepted. On false the
+   * pending challenge stands (a backup code still completes it, and a resend
+   * replaces the code), and the caller must tell the member no code went out.
    */
   async beginMfaLogin(
     user: User,
@@ -41,7 +45,7 @@ export const authMfaService = {
     rememberMe: boolean,
     ipAddress: string,
     userAgent: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     await assertCurrentCredential(user);
     const code = this.generateMfaCode();
     const expiry = new Date(Date.now() + MFA_CODE_TTL_MS);
@@ -68,11 +72,12 @@ export const authMfaService = {
     req.session.mfaPendingRememberMe = rememberMe;
 
     // Send MFA code via email when configured
-    if (isEmailServiceConfigured()) {
-      await sendMfaCodeEmail(user.email, code, user.fullName || user.username);
-    } else {
-      logger.warn("Email service not configured, MFA code not sent", {
+    const isConfigured = isEmailServiceConfigured();
+    const codeSent = isConfigured && await sendMfaCodeEmail(user.email, code, user.fullName || user.username);
+    if (!codeSent) {
+      logger.warn("MFA code not sent", {
         userId: user.id.substring(0, 8) + "...",
+        reason: isConfigured ? "delivery_failed" : "email_not_configured",
       });
     }
 
@@ -82,6 +87,7 @@ export const authMfaService = {
       ipAddress,
       userAgent,
     });
+    return codeSent;
   },
 
   /**
