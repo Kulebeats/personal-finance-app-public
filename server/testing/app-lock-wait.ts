@@ -8,7 +8,9 @@
  *   update`; the mode depends on the caller). The main table is the first
  *   quoted `from`; visibility predicates add other tables in subqueries after
  *   it. Plain selects never wait on a row lock. A holder's raw SQL does not
- *   quote table names, so only the request under test can match.
+ *   quote table names, so only the request under test can match. A statement
+ *   cut short in pg_stat_activity keeps its start and main table, and is
+ *   matched on those.
  * - A statement that does not match keeps the barrier waiting until its
  *   timeout, so a wrong name fails the test instead of passing it.
  * - It polls on the holder's own connection, which is idle while the request
@@ -23,8 +25,17 @@ import type { PoolClient } from "pg";
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 const POLL_INTERVAL_MS = 25;
+const SELECT_START = /^\s*select\b/i;
 const MAIN_TABLE = /\bfrom\s+"([a-z_][a-z0-9_]*)"/i;
 const LOCK_CLAUSE = /\bfor\s+(update|no key update|share|key share)(\s+of\s+[^;]+?)?(\s+(nowait|skip locked))?\s*;?\s*$/i;
+/**
+ * pg_stat_activity.query keeps only track_activity_query_size − 1 bytes of a
+ * statement (1023 by default, as in CI). A select of every column plus
+ * visibility subqueries runs past that and loses its trailing lock clause,
+ * while its start and main table survive. At or past this length the lock
+ * clause is not required; the Lock wait on the holder still is.
+ */
+const CUT_QUERY_BYTES = 1_000;
 
 export interface AppLockWaitOptions {
   /** The waiting locking select's main table: its first quoted `from`. */
@@ -36,9 +47,14 @@ export interface AppLockWaitOptions {
   isSettled?: () => boolean;
 }
 
-/** Whether `query` is a locking select whose main table is `from`. */
+/**
+ * Whether `query`, as pg_stat_activity shows it, is a locking select whose
+ * main table is `from`. A cut statement counts if its start and main table
+ * match; see CUT_QUERY_BYTES.
+ */
 export function isAppLockStatement(query: string, from: string): boolean {
-  return MAIN_TABLE.exec(query)?.[1] === from && LOCK_CLAUSE.test(query);
+  if (!SELECT_START.test(query) || MAIN_TABLE.exec(query)?.[1] !== from) return false;
+  return Buffer.byteLength(query) >= CUT_QUERY_BYTES || LOCK_CLAUSE.test(query);
 }
 
 /**
