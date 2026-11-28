@@ -148,53 +148,60 @@ export async function patchWeeklyRecapSettings(
   userId: string,
   data: Partial<WeeklyRecapSettings>,
 ): Promise<WeeklyRecapSettings> {
-  return db.transaction(async tx => {
-    await lockUser(tx, userId);
-    const display = await ensureDisplayRow(tx, { userId });
-    const rows = await tx.select().from(userNotificationPreferences)
-      .where(recapPreference(userId)).orderBy(userNotificationPreferences.id).for("update");
-    let preference = rows[0];
+  return db.transaction(tx => patchWeeklyRecapSettingsInTx(tx, userId, data));
+}
 
-    if (!preference) {
-      [preference] = await tx.insert(userNotificationPreferences).values({
-        userId,
-        notificationType: NOTIFICATION_TYPES.WEEKLY_RECAP,
-        inAppEnabled: data.enabled ?? true,
-        emailEnabled: data.emailEnabled ?? false,
-        pushEnabled: false,
-      }).returning();
-    } else if (data.enabled !== undefined || data.emailEnabled !== undefined) {
-      [preference] = await tx.update(userNotificationPreferences).set({
-        inAppEnabled: data.enabled,
-        emailEnabled: data.emailEnabled,
-        updatedAt: new Date(),
-      }).where(eq(userNotificationPreferences.id, preference.id)).returning();
-    }
+/** The recap settings write inside a caller's transaction (its audit row commits with it). */
+export async function patchWeeklyRecapSettingsInTx(
+  tx: PreferencesTransaction,
+  userId: string,
+  data: Partial<WeeklyRecapSettings>,
+): Promise<WeeklyRecapSettings> {
+  await lockUser(tx, userId);
+  const display = await ensureDisplayRow(tx, { userId });
+  const rows = await tx.select().from(userNotificationPreferences)
+    .where(recapPreference(userId)).orderBy(userNotificationPreferences.id).for("update");
+  let preference = rows[0];
 
-    if (rows.length > 1 && data.emailEnabled !== undefined) {
-      await tx.update(userNotificationPreferences).set({ emailEnabled: data.emailEnabled, updatedAt: new Date() })
-        .where(recapPreference(userId));
-    }
-    const current = recapSettings(display.dashboardWidgets, {
-      ...preference, emailEnabled: data.emailEnabled ?? (rows.length ? effectiveRecapEmail(rows) : preference.emailEnabled),
-    });
-    const next = { ...current, ...data };
-    if (data.dayOfWeek !== undefined || data.includeGoals !== undefined || data.includeRecurring !== undefined) {
-      const dashboard = record(display.dashboardWidgets);
-      await tx.update(userDisplaySettings).set({
-        dashboardWidgets: {
-          ...dashboard,
-          weeklyRecap: {
-            ...record(dashboard.weeklyRecap),
-            // OPS-007: a day is saved only when the user picks one, so "none saved" stays Monday.
-            ...(data.dayOfWeek !== undefined ? { dayOfWeek: data.dayOfWeek } : {}),
-            includeGoals: next.includeGoals,
-            includeRecurring: next.includeRecurring,
-          },
-        },
-        updatedAt: new Date(),
-      }).where(eq(userDisplaySettings.userId, userId));
-    }
-    return next;
+  if (!preference) {
+    [preference] = await tx.insert(userNotificationPreferences).values({
+      userId,
+      notificationType: NOTIFICATION_TYPES.WEEKLY_RECAP,
+      inAppEnabled: data.enabled ?? true,
+      emailEnabled: data.emailEnabled ?? false,
+      pushEnabled: false,
+    }).returning();
+  } else if (data.enabled !== undefined || data.emailEnabled !== undefined) {
+    [preference] = await tx.update(userNotificationPreferences).set({
+      inAppEnabled: data.enabled,
+      emailEnabled: data.emailEnabled,
+      updatedAt: new Date(),
+    }).where(eq(userNotificationPreferences.id, preference.id)).returning();
+  }
+
+  if (rows.length > 1 && data.emailEnabled !== undefined) {
+    await tx.update(userNotificationPreferences).set({ emailEnabled: data.emailEnabled, updatedAt: new Date() })
+      .where(recapPreference(userId));
+  }
+  const current = recapSettings(display.dashboardWidgets, {
+    ...preference, emailEnabled: data.emailEnabled ?? (rows.length ? effectiveRecapEmail(rows) : preference.emailEnabled),
   });
+  const next = { ...current, ...data };
+  if (data.dayOfWeek !== undefined || data.includeGoals !== undefined || data.includeRecurring !== undefined) {
+    const dashboard = record(display.dashboardWidgets);
+    await tx.update(userDisplaySettings).set({
+      dashboardWidgets: {
+        ...dashboard,
+        weeklyRecap: {
+          ...record(dashboard.weeklyRecap),
+          // OPS-007: a day is saved only when the user picks one, so "none saved" stays Monday.
+          ...(data.dayOfWeek !== undefined ? { dayOfWeek: data.dayOfWeek } : {}),
+          includeGoals: next.includeGoals,
+          includeRecurring: next.includeRecurring,
+        },
+      },
+      updatedAt: new Date(),
+    }).where(eq(userDisplaySettings.userId, userId));
+  }
+  return next;
 }
