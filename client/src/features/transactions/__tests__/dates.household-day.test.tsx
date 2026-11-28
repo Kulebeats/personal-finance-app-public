@@ -24,12 +24,15 @@ it("NEW-15: a duplicated transaction is dated the household's today, not the bro
   expect(duplicateTransaction(original).date).toBe("2026-12-01");
 });
 
-it("NEW-15: the account picker in a goal transfer labels the household's month, not the browser's", () => {
+// The selected transfer date is in January, so a label taken from it ("Jan")
+// fails too: the label is the household's current month, December.
+it("NEW-15: the account picker in a goal transfer labels the household's month, not the browser's or the selected date's", () => {
   const noop = vi.fn();
   render(<GoalTransferForm mode="account-to-goal" onModeChange={noop} goals={[]} accounts={[{ id: "cash", name: "Synthetic cash", type: "cash" }]}
     availableTargets={[]} fromId="cash" onFromChange={noop} toGoalId="" onToGoalChange={noop} amount="" onAmountChange={noop}
-    date={new Date(2026, 11, 1)} onDateChange={noop} reason="" onReasonChange={noop} isBudget={false} onBudgetChange={noop} />);
+    date={new Date(2027, 0, 15)} onDateChange={noop} reason="" onReasonChange={noop} isBudget={false} onBudgetChange={noop} />);
   const label = (text: string) => (_: string, element: Element | null) => element?.textContent === text;
   expect(screen.getAllByText(label("Synthetic cash (Dec)")).length).toBeGreaterThan(0);
   expect(screen.queryAllByText(label("Synthetic cash (Nov)"))).toHaveLength(0);
+  expect(screen.queryAllByText(label("Synthetic cash (Jan)"))).toHaveLength(0);
 });
