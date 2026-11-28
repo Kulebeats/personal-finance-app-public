@@ -77,7 +77,7 @@ function bodyWithExactThreshold(req: Request): unknown {
   const body: unknown = req.body;
   if (typeof body !== "object" || body === null || !("thresholdAmount" in body)
     || typeof body.thresholdAmount !== "number") return body;
-  const digits = topLevelJsonNumberSource(req.rawBody, "thresholdAmount");
+  const digits = topLevelJsonNumberSource(req.rawBody, "thresholdAmount", body.thresholdAmount);
   if (digits === undefined) {
     throw new ValidationError(INVALID_PREFERENCE, [{
       field: "thresholdAmount", message: "Send the threshold as a decimal string", code: "custom",
