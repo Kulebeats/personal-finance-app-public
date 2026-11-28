@@ -47,11 +47,13 @@ export class AccountAuditedWriteService extends AccountImportService {
   async updateAccountAudited(id: string, data: Partial<Account>, householdId: string, userId: string,
     expectedUpdatedAt?: Date, ipAddress?: string): Promise<Account> {
     return withTransaction(async (tx) => {
-      // Only the account row here: a custody change locks household -> members
-      // inside updateAccount, after the route's grant admission, so a grant
-      // revoked in between is still seen (A-59). Member writers never lock accounts.
-      const before = await accountRepository.lockForAudit(tx, id, householdId);
-      if (!before) throw new NotFoundError("Account not found");
+      // Household first, as settings and delete do: the audit insert key-shares
+      // it, and member removal locks the household FOR UPDATE before the
+      // account, so an account-first update deadlocked with it. A custody change
+      // still re-reads the members' grants under lock inside updateAccount
+      // (lockAccountCustody), after the route's admission, so a grant revoked in
+      // between is still seen (A-59).
+      const before = await this.lockBefore(tx, id, householdId);
       const account = await this.updateAccount(id, data, householdId, userId, expectedUpdatedAt, tx);
       await businessAuditService.logUpdate({
         tx, userId, householdId: auditHousehold(householdId, before, account), entityId: id, entityType: "account",
