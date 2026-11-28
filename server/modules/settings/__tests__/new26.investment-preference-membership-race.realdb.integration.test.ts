@@ -69,9 +69,10 @@ async function waitForWaiterOn(holderPid: number): Promise<void> {
   }
 }
 
-async function isBlocked(pid: number): Promise<boolean> {
-  const { rows } = await pool.query<{ n: number }>("SELECT cardinality(pg_blocking_pids($1))::int AS n", [pid]);
-  return rows[0].n > 0;
+/** The lock types `pid` is waiting for (empty when it is not waiting). */
+async function waitingLockTypes(pid: number): Promise<string[]> {
+  const { rows } = await pool.query<{ locktype: string }>("SELECT locktype FROM pg_locks WHERE pid = $1 AND NOT granted", [pid]);
+  return rows.map((row) => row.locktype);
 }
 
 async function signIn(id: string): Promise<void> {
@@ -126,11 +127,14 @@ describe("NEW-26 investment preference save re-reads membership under the member
   });
 
   it("keeps a join from committing between a household-free save's membership read and its commit", async () => {
-    // Hold the user row so the save is provably in flight inside its transaction.
+    // Hold the user row so the save is provably in flight inside its transaction. FOR NO KEY UPDATE
+    // blocks the save's users FOR UPDATE but not the joiner's foreign-key KEY SHARE on the same row,
+    // so the gate itself can never be what stops the join (interim review, false-coverage finding).
     const userGate = await begin();
-    await userGate.client.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [loneId]);
+    await userGate.client.query("SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE", [loneId]);
     const pending = put(loneId).then((res) => res);
     let joinedWhileSaving = false;
+    let joinWaitingOn: string[] = [];
     let join: Promise<void> | undefined;
     try {
       await waitForWaiterOn(userGate.pid);
@@ -154,7 +158,8 @@ describe("NEW-26 investment preference save re-reads membership under the member
           joinedWhileSaving = true;
           break;
         }
-        if (await isBlocked(joiner.pid)) break;
+        joinWaitingOn = await waitingLockTypes(joiner.pid);
+        if (joinWaitingOn.length > 0) break;
       }
     } finally {
       await end(userGate.client, "ROLLBACK");
@@ -163,6 +168,8 @@ describe("NEW-26 investment preference save re-reads membership under the member
     await join;
 
     expect(joinedWhileSaving).toBe(false);
+    // What held the join back is the save's per-user membership lock, not a row lock.
+    expect(joinWaitingOn).toEqual(["advisory"]);
     // The save was ordered before the join: a household-free write, with no audit row, as before.
     expect(response.status).toBe(200);
     expect(await preferenceRows(loneId)).toHaveLength(1);

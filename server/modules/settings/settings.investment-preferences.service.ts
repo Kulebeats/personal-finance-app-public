@@ -74,7 +74,7 @@ export async function saveInvestmentNotificationPreference(
           inAppEnabled: patch.inAppEnabled,
           emailEnabled: patch.emailEnabled,
           pushEnabled: patch.pushEnabled,
-          thresholdAmount: patch.thresholdAmount === undefined ? previous.thresholdAmount : updated.thresholdAmount,
+          thresholdAmount: updated.thresholdAmount,
         },
         metadata: { action: "investment_notification_preference_update" },
       });
