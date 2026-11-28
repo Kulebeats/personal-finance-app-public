@@ -62,9 +62,11 @@ function generateEmailTemplate(data: DigestData, currency: string): string {
   };
 
   const worthCurrency = data.netWorth.currency || currency;
+  // OPS-006: a decimal string is formatted as the exact decimal it is, never through a float.
   const formatWorth = (amount: number | string, denomination = worthCurrency) => new Intl.NumberFormat("en-US", {
     style: "currency", currency: denomination, currencyDisplay: "code",
-  }).format(typeof amount === "string" ? Number(amount) : amount);
+  }).format(typeof amount === "string" ? amount as Intl.StringNumericLiteral : amount);
+  const unsigned = (amount: string) => amount.replace(/^-/, "");
   const previousWorth = data.netWorth.previousMoney
     ? formatWorth(data.netWorth.previousMoney.amount, data.netWorth.previousMoney.currency)
     : data.netWorth.previous === null ? null : formatWorth(data.netWorth.previous);
@@ -207,7 +209,7 @@ function generateEmailTemplate(data: DigestData, currency: string): string {
         : `<div class="metric-value">${formatWorth(data.netWorth.currentMoney?.amount ?? data.netWorth.current, data.netWorth.currentMoney?.currency)}</div>
            ${data.netWorth.asOf ? `<p>Snapshot: ${data.netWorth.asOf} (${worthCurrency})</p>` : ''}
            ${data.netWorth.change === null ? '' :
-             `<div class="metric-change" style="color: ${netWorthColor}">${netWorthTrend} ${formatWorth(Math.abs(data.netWorth.change))}
+             `<div class="metric-change" style="color: ${netWorthColor}">${netWorthTrend} ${data.netWorth.changeMoney ? formatWorth(unsigned(data.netWorth.changeMoney.amount), data.netWorth.changeMoney.currency) : formatWorth(Math.abs(data.netWorth.change))}
               ${data.netWorth.changePercent === null ? '' : `(${formatPercent(data.netWorth.changePercent)})`}</div>`}`}
       ${data.netWorth.change === null ? `<p>${previousWorth === null ? 'Previous period unavailable' : 'Comparison unavailable'}</p>` : ''}
       ${data.netWorth.change === null && previousWorth !== null ? `<p>Previous snapshot ${data.netWorth.previousAsOf || ''}: ${previousWorth}</p>` : ''}

@@ -14,7 +14,8 @@ import { z } from "zod";
 import { businessAuditService } from "../../services/BusinessAuditService";
 import { resolveRequestHousehold } from "../../core/authz/session-preconditions";
 import { ValidationError } from "../../core/errors";
-import { getWeeklyRecapSettings, patchWeeklyRecapSettings } from "../../repositories/UserDisplayPreferences";
+import { getWeeklyRecapSettings } from "../../repositories/UserDisplayPreferences";
+import { saveWeeklyRecapSettings } from "./weekly-recap.settings";
 import {
   weeklyRecapQuerySchema,
   generateRecapSchema,
@@ -141,34 +142,17 @@ export const weeklyRecapController = {
       }
 
       const data = parseResult.data;
-      const nextSettings = await patchWeeklyRecapSettings(userId, data);
+      // OPS-007 / NEW-31: the audit row commits with the write, or neither does.
+      const household = await resolveRequestHousehold(req, userId);
+      const nextSettings = await saveWeeklyRecapSettings({
+        userId, householdId: household?.id ?? null, ipAddress: businessAuditService.getIpAddress(req),
+      }, data);
 
       // Log the settings update
       logger.info("Weekly recap settings updated", {
         userId: userId.substring(0, 8) + "...",
         settings: data,
       });
-
-      // Audit logging (non-blocking)
-      try {
-        const household = await resolveRequestHousehold(req, userId);
-        if (household) {
-          await businessAuditService.log({
-            householdId: household.id,
-            userId,
-            action: "UPDATE",
-            entityType: "user",
-            entityId: userId,
-            details: {
-              action: "weekly_recap_settings_update",
-              settings: data,
-            },
-            ipAddress: businessAuditService.getIpAddress(req),
-          });
-        }
-      } catch {
-        // Non-blocking - audit failure shouldn't affect user flow
-      }
 
       return success(res, nextSettings);
     } catch (error) {

@@ -52,7 +52,7 @@ export function formatDigestSpending(groups: DigestSpendGroup[], currency: strin
   const previous = rounded(groups.find(row => !row.current)?.total ?? "0");
   return {
     total: total.toNumber(), hasData: rows.length > 0, trend: [],
-    changePercent: previous.amount.gt(0) ? total.amount.minus(previous.amount).div(previous.amount).times(100).toDecimalPlaces(2).toNumber() : 0,
+    changePercent: previous.amount.gt(0) ? total.amount.minus(previous.amount).div(previous.amount).times(100).toDecimalPlaces(2).toNumber() : null,
     topCategories: rows.map(row => ({
       categoryId: row.id ?? "uncategorized", name: row.label, amount: rounded(row.amount).toNumber(),
       percent: total.isZero() ? 0 : rounded(row.amount).amount.div(total.amount).times(100).toDecimalPlaces(2).toNumber(),
