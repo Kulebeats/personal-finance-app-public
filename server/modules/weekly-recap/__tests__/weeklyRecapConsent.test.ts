@@ -157,4 +157,17 @@ describe("weekly-recap consent gate + audit (SCP-319)", () => {
     // Still exactly the one row from the successful send — no row on failure.
     expect(await auditRowsForHousehold()).toHaveLength(1);
   });
+
+  it("does NOT send when the recipient turned recap e-mail off, even with household consent", async () => {
+    // Rule 9: the household's consent is not enough; the user's own e-mail preference gates egress too.
+    await db.update(userNotificationPreferences).set({ emailEnabled: false })
+      .where(eq(userNotificationPreferences.userId, userId));
+    sendEmailMock.mockResolvedValue(true);
+
+    const outcome = await sendWeeklyRecapEmail(userId, householdId, email, "2026-01-05", "2026-01-11");
+
+    expect(outcome).toBe("skipped_preference");
+    expect(sendEmailMock).not.toHaveBeenCalled();
+    expect(await auditRowsForHousehold()).toHaveLength(1);
+  });
 });
