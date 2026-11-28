@@ -85,6 +85,8 @@ test.describe("Investments with a holding", () => {
   });
 
   test("opens every investment tab and shows its panel for the held portfolio", async ({ page }) => {
+    // Eight panels, each allowed 30 s to load: the test's own deadline covers them all.
+    test.setTimeout(300_000);
     const { fixture, securityName } = await householdWithHolding();
     await openInvestments(page, fixture);
     // Each tab's own panel content, read for a household that holds something
