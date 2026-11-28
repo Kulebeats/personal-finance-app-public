@@ -193,7 +193,7 @@ export default function Dashboard() {
 
   return (
     <Layout>
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+      <div data-primary-controls className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <div>
           <h1 className="text-2xl font-bold text-foreground tracking-tight">
             Dashboard
