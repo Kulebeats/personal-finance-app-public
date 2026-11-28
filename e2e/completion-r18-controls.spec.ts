@@ -5,16 +5,19 @@
  *
  * The inventory is enumerated, not trusted: on each of the eight primary pages
  * (Dashboard, Accounts, Transactions, Budget, Goals, Investments, Reports,
- * Settings) and in the app shell (top bar and sidebar), the spec reads every
- * visible button, link, tab, combobox, radio and textbox inside the page's
- * primary-control regions (`[data-primary-controls]`, the dashboard widgets,
- * the settings navigation). Each one must be either
+ * Settings) the spec reads every visible button, link, tab, combobox, radio
+ * and textbox in the page content (`main`), less the parts excluded below by
+ * selector with a reason (the top bar, which the app-shell inventory reads
+ * with the sidebar; the settings section form; the dashboard's drag wrappers).
+ * Each control must be either
  * - declared below with a check that clicks it and sees its result (a named
  *   dialog, menu, listbox or popover opens; the URL changes; a state attribute
  *   flips; its name or the page heading changes), or
  * - excluded with the reason it is not clicked here.
  * Anything else is a failure, and so is a required control the page no longer
- * shows (utils/control-inventory.ts).
+ * shows, before the checks or after them (utils/control-inventory.ts). Only
+ * the default view is enumerated: a tab's checks select it, but the content of
+ * a tab other than the default one is not inventoried here.
  *
  * Desktop width (chromium project). The household gets one account and one
  * expense through SQL; nothing here writes financial data. The two CSV export
@@ -33,7 +36,9 @@ import { checkInventory, type Control, type Inventory, type Role } from "./utils
 const DESKTOP = { width: 1280, height: 800 };
 const PAGE_READY_MS = 30_000;
 const EXPENSE_NAME = "Synthetic inventory expense";
-const PRIMARY = "[data-primary-controls]";
+/** The page content: everything a primary page renders, plus the top bar (excluded below). */
+const MAIN = "main#main-content";
+const TOP_BAR = { selector: "header:has([aria-label='Open profile menu'])", reason: "the top bar; the app-shell inventory checks it" };
 type Check = Control["check"];
 
 async function householdWithAnExpense(): Promise<CompletionFixture> {
@@ -130,6 +135,23 @@ const navigates = (path: string): Check => async (page, target) => {
 const link = (name: string | RegExp, path: string, extra: Partial<Control> = {}) =>
   control("link", name, navigates(path), { leavesPage: true, ...extra });
 
+/** The control fires a GET under `pathPrefix` (a refetch). */
+const refetches = (pathPrefix: string): Check => async (page, target) => {
+  const refetch = page.waitForRequest((request) =>
+    request.method() === "GET" && new URL(request.url()).pathname.startsWith(pathPrefix));
+  await target.click();
+  await refetch;
+};
+
+/** A toggle whose name starts `before`, becomes `after` on click, and is restored by a second click. */
+const flipsName = (role: Role, before: RegExp, after: RegExp): Check => async (_page, target, scope) => {
+  await target.click();
+  const flipped = scope.getByRole(role, { name: after });
+  await expect(flipped).toBeVisible();
+  await flipped.click();
+  await expect(scope.getByRole(role, { name: before })).toBeVisible();
+};
+
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const comboboxShowing = (text: RegExp) => (scope: Locator) => scope.getByRole("combobox").filter({ hasText: text });
 
@@ -195,8 +217,10 @@ const dashboardReady = async (page: Page) => {
 
 const PRIMARY_PAGES: PrimaryPage[] = [
   { path: "/", ready: dashboardReady, inventory: {
-    // The page header and every dashboard widget (each sits in a dnd-kit sortable wrapper).
-    scope: `${PRIMARY}, [aria-roledescription='sortable']`,
+    scope: MAIN,
+    excludedRegions: [TOP_BAR],
+    excludedElements: [{ selector: "[aria-roledescription='sortable']",
+      reason: "each widget's dnd-kit drag wrapper (role=button, named by its whole widget); the controls inside it are enumerated" }],
     controls: [
       control("button", "Add Account", opensDialog("Add Account")),
       control("button", "Customize", opensDialog("Customize dashboard")),
@@ -213,6 +237,7 @@ const PRIMARY_PAGES: PrimaryPage[] = [
       link("View all", "/goals", { optional: true }),
       link("Create your first goal", "/goals", { optional: true }),
       link("Start Investing", "/investments", { optional: true }),
+      control("button", "Refresh data", refetches("/api/"), { optional: true }),
     ],
     excluded: [
       { role: "button", name: new RegExp(EXPENSE_NAME), reason: "a transaction row; it opens that transaction (transaction specs)" },
@@ -222,7 +247,7 @@ const PRIMARY_PAGES: PrimaryPage[] = [
   } },
   { path: "/accounts", ready: async (page) => {
     await expect(button(page, "Add a new account")).toBeVisible({ timeout: PAGE_READY_MS });
-  }, inventory: { scope: PRIMARY, controls: [
+  }, inventory: { scope: MAIN, excludedRegions: [TOP_BAR], controls: [
     control("combobox", "Filter accounts by owner", opensListbox("Shared Only")),
     control("button", "Refresh all account balances", async (page, target) => {
       const refetch = page.waitForRequest((request) =>
@@ -244,10 +269,11 @@ const PRIMARY_PAGES: PrimaryPage[] = [
     control("radio", "Totals", sets("aria-checked")),
   ], excluded: [
     { role: "button", name: "Download CSV export", reason: "its result is a file; completion-new37-browser.spec.ts reads the download back" },
+    { role: "link", name: /^Synthetic inventory account/, reason: "an account row; it opens that account (accounts specs)" },
   ] } },
   { path: "/transactions", ready: async (page) => {
     await expect(page.getByRole("heading", { name: "Transactions", level: 1 })).toBeVisible({ timeout: PAGE_READY_MS });
-  }, inventory: { scope: PRIMARY, controls: [
+  }, inventory: { scope: MAIN, excludedRegions: [TOP_BAR], controls: [
     control("textbox", "Search transactions", async (_page, target, scope) => {
       await target.fill("no such transaction");
       const clear = scope.getByRole("button", { name: "Clear search", exact: true });
@@ -266,13 +292,31 @@ const PRIMARY_PAGES: PrimaryPage[] = [
     control("button", "Import", opensDialog("Import transactions")),
     control("button", "Add Transaction", opensDialog("Add Transaction")),
     control("button", "Group transactions by date", renames("Group transactions by date", "Switch to flat list view")),
+    // The summary panel cycles three views; the second one alone offers "Download CSV".
+    control("button", "Next summary view", async (_page, target, scope) => {
+      const download = scope.getByRole("button", { name: "Download CSV", exact: true });
+      await expect(download).toHaveCount(0);
+      await target.click();
+      await expect(download).toBeVisible();
+      await scope.getByRole("button", { name: "Previous summary view", exact: true }).click();
+      await expect(download).toHaveCount(0);
+    }),
+    control("button", "Previous summary view", async (_page, target, scope) => {
+      const download = scope.getByRole("button", { name: "Download CSV", exact: true });
+      await scope.getByRole("button", { name: "Next summary view", exact: true }).click();
+      await expect(download).toBeVisible();
+      await target.click();
+      await expect(download).toHaveCount(0);
+    }),
+    // Last: it hides the summary panel (and restores it).
     control("button", "Hide summary panel", renames("Hide summary panel", "Show summary panel")),
   ], excluded: [
     { role: "button", name: "Export", reason: "its result is a file; completion-new37-browser.spec.ts reads the download back" },
+    { role: "button", name: new RegExp(`^View ${EXPENSE_NAME}, `), reason: "a transaction row; it opens that transaction (transaction specs)" },
   ] } },
   { path: "/budget", ready: async (page) => {
     await expect(button(page, "Settings")).toBeVisible({ timeout: PAGE_READY_MS });
-  }, inventory: { scope: PRIMARY, controls: [
+  }, inventory: { scope: MAIN, excludedRegions: [TOP_BAR], controls: [
     control("button", "Forecast", sets("aria-pressed")),
     control("button", "Budget", sets("aria-pressed")),
     control("button", "Previous month", changesHeading()),
@@ -291,11 +335,25 @@ const PRIMARY_PAGES: PrimaryPage[] = [
     control("button", "View income tab", sets("aria-current", "page")),
     control("button", "View expenses tab", sets("aria-current", "page")),
     control("button", "View summary tab", sets("aria-current", "page")),
+    control("button", /^.+ budget group, expanded$/, async (_page, target, scope) => {
+      const label = (await target.getAttribute("aria-label")) ?? "";
+      const group = label.replace(/, expanded$/, "");
+      await target.click();
+      const collapsed = scope.getByRole("button", { name: `${group}, collapsed`, exact: true });
+      await expect(collapsed).toHaveAttribute("aria-expanded", "false");
+      await collapsed.click();
+      await expect(scope.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-expanded", "true");
+    }),
+    control("button", /^Show \d+ unbudgeted$/, flipsName("button", /^Show \d+ unbudgeted$/, /^Hide \d+ unbudgeted$/), { optional: true }),
+  ], excluded: [
+    { role: "textbox", name: /^Budget amount for /, reason: "editing it writes a budget; the budget specs cover that write" },
   ] } },
   { path: "/goals", ready: async (page) => {
     await expect(page.getByRole("tab", { name: "Save Up", exact: true })).toBeVisible({ timeout: PAGE_READY_MS });
-  }, inventory: { scope: PRIMARY, controls: [
+  }, inventory: { scope: MAIN, excludedRegions: [TOP_BAR], controls: [
     control("button", "New Goal", opensDialog("Create a goal")),
+    // The Save Up tab's empty state (this household has no goals).
+    control("button", "Create Goal", opensDialog("Create a goal"), { optional: true }),
     control("tab", "Pay Down", sets("aria-selected")),
     control("tab", "Save Up", sets("aria-selected")),
     control("button", "Create goal transfer", opensDialog("Transfer / Contribute")),
@@ -303,8 +361,12 @@ const PRIMARY_PAGES: PrimaryPage[] = [
   ] } },
   { path: "/investments", ready: async (page) => {
     await expect(page.getByRole("heading", { name: "Investments", level: 1 })).toBeVisible({ timeout: PAGE_READY_MS });
-  }, inventory: { scope: PRIMARY, controls: [
+  }, inventory: { scope: MAIN, excludedRegions: [TOP_BAR], absent: [
+    { role: "button", name: "Filter", reason: "the dead holdings Filter button was removed (NEW-37)" },
+  ], controls: [
     control("button", "Add Holding", opensDialog("Add Investment Holding")),
+    // The Holdings tab's empty state (this household has no holdings).
+    control("button", "Add Your First Holding", opensDialog("Add Investment Holding"), { optional: true }),
     control("button", "Record household price", opensDialog("Record household valuation price"), { optional: true }),
     ...INVESTMENT_TABS.map((tab) => control("tab", tab, sets("aria-selected"))),
     // Last: each refetches the portfolio in that currency.
@@ -318,20 +380,30 @@ const PRIMARY_PAGES: PrimaryPage[] = [
     await onboarding.getByRole("button", { name: /skip for now/i }).click();
     await expect(onboarding).toBeHidden();
     await expect(page.getByRole("heading", { name: "Reports", level: 1 })).toBeVisible();
-  }, inventory: { scope: PRIMARY, controls: [
+  }, inventory: { scope: MAIN, excludedRegions: [TOP_BAR], controls: [
     control("button", "Customize report settings", opensMenu("Edit Dashboard Widgets")),
     control("button", "Export report options", opensMenu("Export Current View")),
+    // The default Annual Dashboard tab's own controls, checked before the report tabs switch views.
+    control("button", "Customize Layout", opensDialog("Customize Dashboard")),
+    control("button", "Widget options", opensMenu("Hide Widget")),
+    ...["Line", "Area", "Bar"].map((type) => control("radio", `Switch to ${type} chart`, async (_page, target) => {
+      await target.click();
+      await expect(target).toHaveAttribute("data-state", "on");
+    })),
+    control("button", "Add Chart", opensDialog("Create Custom Chart")),
+    control("button", "Create Chart", opensDialog("Create Custom Chart"), { optional: true }),
     ...REPORT_TABS.map((tab) => control("button", `${tab} report tab`, sets("aria-current", "page"))),
   ] } },
   { path: "/settings", ready: async (page) => {
     await expect(button(page, "Navigate to Profile settings")).toBeVisible({ timeout: PAGE_READY_MS });
-  }, inventory: { scope: "nav[aria-label='Settings navigation']", controls: [
+  }, inventory: { scope: MAIN, excludedRegions: [TOP_BAR, { selector: "section[aria-label='Settings content']",
+    reason: "the active section's own form; each settings section has its own spec" }], controls: [
     ...SETTINGS_SECTIONS.map(([label, slug]) => control("button", `Navigate to ${label} settings`, async (page, target) => {
       await target.click();
       await expect(page).toHaveURL(new RegExp(`/settings/${slug}$`));
       await expect(target).toHaveAttribute("aria-current", "page");
     })),
-    // Last: it ends the session.
+    // Last: it ends the session, so the inventory is re-read just before it.
     control("button", "Logout", async (page, target) => {
       await target.click();
       await expect(page).toHaveURL(/\/login$/);

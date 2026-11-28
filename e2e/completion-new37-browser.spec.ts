@@ -4,15 +4,16 @@
  * GoalCreationWizard.validation tests); here the real app shows it.
  *
  * - "Copy balance history" puts the account's authorised CSV on the real
- *   clipboard, byte for byte what the export route returns, and says so.
- * - The dashboard greets the user by name for the household's time of day,
- *   never "User".
+ *   clipboard, byte for byte the response its click fetched, and says so.
+ * - The dashboard greets the user by name for the time of day in the user's
+ *   display zone (not the browser's), never "User".
  * - Each transfer leg in the Transactions list names its direction and
  *   counterpart account.
  * - The goal wizard does not fail silently: Continue on an empty form
  *   announces what is missing, marks the inputs, and sends nothing.
  * - The two CSV export buttons (Transactions "Export", Accounts "Download CSV
- *   export") start a real download whose file holds the household's rows.
+ *   export") start a real download whose file holds exactly the household's
+ *   visible rows: no other household's, no peer's private ones.
  *
  * Desktop (chromium project). Synthetic data only, seeded by SQL.
  */
@@ -31,20 +32,35 @@ const SAVINGS_ACCOUNT = "Savings";
 const EXPENSE_NAME = "Synthetic NEW37 groceries";
 const TRANSFER_NAME = "Move to savings";
 const EXPENSE_AMOUNT = "64.25";
-const TRANSFER_AMOUNT = "50";
-const MAIN_BALANCE = "900";
-const SAVINGS_BALANCE = "100";
+const TRANSFER_AMOUNT = "50.00";
+const MAIN_BALANCE = "900.00";
+const SAVINGS_BALANCE = "100.00";
+/** The fixture's expense category (createCompletionFixture). */
+const EXPENSE_CATEGORY = "Golden Expense";
 const FIRST_NAME = "Synthia";
-/** 10:30 UTC is 12:30 in the household display zone (default Africa/Lusaka, UTC+2): afternoon there, morning in UTC. */
+/** 10:30 UTC is 12:30 in Africa/Lusaka (UTC+2): afternoon there, morning in the browser's own zone (UTC). */
 const PINNED_UTC_TIME = "T10:30:00Z";
-/** Seeded balance snapshots (account_balance_snapshots), oldest first. */
-const SNAPSHOT_BALANCES = ["850.75", "875.25"];
+const DISPLAY_ZONE = "Africa/Lusaka";
+/** Seeded balance snapshots (account_balance_snapshots) on fixed past dates, oldest first. */
+const SNAPSHOTS = [["2026-11-10", "850.75"], ["2026-11-11", "875.25"]] as const;
+/**
+ * Names the signed-in user must never export: another household's account
+ * and transaction, and a household peer's private account and transaction
+ * (Rule 11).
+ */
+const FOREIGN_ACCOUNT = "Foreign NEW37 account";
+const FOREIGN_ROW = "Foreign NEW37 row";
+const PEER_ACCOUNT = "Peer private NEW37 account";
+const PEER_ROW = "Peer private NEW37 row";
+const HIDDEN_NAMES = [FOREIGN_ACCOUNT, FOREIGN_ROW, PEER_ACCOUNT, PEER_ROW];
 
 interface Household { fixture: CompletionFixture; mainId: string; savingsId: string }
 
 async function household(): Promise<Household> {
   const fixture = await createCompletionFixture();
+  const foreign = await createCompletionFixture();
   const mainId = randomUUID(), savingsId = randomUUID(), out = randomUUID(), into = randomUUID();
+  const foreignAccountId = randomUUID(), peerId = randomUUID(), peerAccountId = randomUUID();
   await withFixtureClient(async (client) => {
     await client.query("BEGIN");
     try {
@@ -59,6 +75,21 @@ async function household(): Promise<Household> {
         ($1, $3, $4, $6, $7, $8, 'ZMW', 'transfer', current_date, $5, $2, false),
         ($2, $3, $5, $6, $7, $8, 'ZMW', 'transfer', current_date, $4, $1, true)`,
       [out, into, fixture.householdId, mainId, savingsId, fixture.userId, TRANSFER_NAME, TRANSFER_AMOUNT]);
+      // Another household's account and transaction.
+      await client.query("INSERT INTO accounts (id, household_id, name, type, balance, currency) VALUES ($1, $2, $3, 'checking', 7, 'ZMW')",
+        [foreignAccountId, foreign.householdId, FOREIGN_ACCOUNT]);
+      await client.query(`INSERT INTO transactions (household_id, account_id, category_id, owner_user_id, name, amount, currency, type, date)
+        VALUES ($1, $2, $3, $4, $5, 7, 'ZMW', 'expense', current_date)`,
+      [foreign.householdId, foreignAccountId, foreign.expenseCategoryId, foreign.userId, FOREIGN_ROW]);
+      // A peer in the same household, with a private account and a private transaction in it.
+      await client.query(`INSERT INTO users (id, username, email, password_hash, email_verified)
+        SELECT $1, $2, $3, password_hash, true FROM users WHERE id = $4`, [peerId, peerId, `peer-${peerId}@example.invalid`, fixture.userId]);
+      await client.query("INSERT INTO household_members (household_id, user_id, role) VALUES ($1, $2, 'member')", [fixture.householdId, peerId]);
+      await client.query(`INSERT INTO accounts (id, household_id, name, type, balance, currency, is_private, owner_user_id)
+        VALUES ($1, $2, $3, 'checking', 9, 'ZMW', true, $4)`, [peerAccountId, fixture.householdId, PEER_ACCOUNT, peerId]);
+      await client.query(`INSERT INTO transactions (household_id, account_id, category_id, owner_user_id, name, amount, currency, type, date, is_private)
+        VALUES ($1, $2, $3, $4, $5, 9, 'ZMW', 'expense', current_date, true)`,
+      [fixture.householdId, peerAccountId, fixture.expenseCategoryId, peerId, PEER_ROW]);
       await client.query("COMMIT");
     } catch (error) { await client.query("ROLLBACK"); throw error; }
   });
@@ -76,27 +107,23 @@ async function downloadedText(download: Download): Promise<string> {
   return readFile(file, "utf8");
 }
 
-/** A decimal string without its sign or trailing fractional zeros, so "900.00", "900" and "-900" compare equal. */
-function magnitude(value: string): string {
-  const [whole, fraction = ""] = value.trim().replace(/^"|"$/g, "").replace(/^-/, "").split(".");
-  const kept = fraction.replace(/0+$/, "");
-  return kept ? `${whole}.${kept}` : whole;
+/** The database's current date (the seeded transactions' date), as YYYY-MM-DD. */
+async function seededDate(): Promise<string> {
+  const { rows: [row] } = await withFixtureClient((client) => client.query<{ today: string }>("SELECT current_date::text AS today"));
+  return row.today;
 }
 
-/** The `column` cell of the first CSV row holding `name` (the seeded values contain no commas). */
-function cellFor(csv: string, name: string, column: string): string {
-  const [header, ...rows] = csv.split(/\r?\n/).map((line) => line.split(",").map((cell) => cell.replace(/^"|"$/g, "")));
-  const index = header.indexOf(column);
-  expect(index, `the CSV has a ${column} column`).toBeGreaterThanOrEqual(0);
-  const row = rows.find((cells) => cells.includes(name));
-  if (!row) throw new Error(`the CSV has no row for ${name}`);
-  return row[index] ?? "";
+/** A CSV's lines, unsplit: each expected row is compared as the exact text the export wrote. */
+const csvLines = (csv: string): string[] => csv.split(/\r?\n/);
+
+function expectNoHiddenRows(csv: string) {
+  for (const name of HIDDEN_NAMES) expect(csv, `${name} is not exported`).not.toContain(name);
 }
 
 test("Copy balance history puts the authorised CSV on the clipboard", async ({ page }) => {
   const { fixture, mainId } = await household();
   await withFixtureClient((client) => client.query(`INSERT INTO account_balance_snapshots (account_id, date, balance)
-    VALUES ($1, current_date - 2, $2), ($1, current_date - 1, $3)`, [mainId, ...SNAPSHOT_BALANCES]));
+    VALUES ($1, $2, $3), ($1, $4, $5)`, [mainId, ...SNAPSHOTS.flat()]));
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await signIn(page, fixture);
   await page.goto(`/accounts/${mainId}`);
@@ -104,31 +131,35 @@ test("Copy balance history puts the authorised CSV on the clipboard", async ({ p
   const exported = page.waitForResponse((response) =>
     new URL(response.url()).pathname === `/api/accounts/${mainId}/balance-history/export`);
   await page.getByRole("menuitem", { name: "Copy balance history", exact: true }).click();
-  expect((await exported).status()).toBe(200);
+  const response = await exported;
+  expect(response.status()).toBe(200);
   await expect(page.getByText("Balance history copied", { exact: true })).toBeVisible();
 
-  // Read-back: the clipboard holds exactly what the export route serves for this account.
-  const served = await page.request.get(`/api/accounts/${mainId}/balance-history/export`);
-  expect(served.status()).toBe(200);
-  const csv = await served.text();
-  // The seeded history rows, not only the header (with no history the route exports one current-balance row).
-  const [header, ...rows] = csv.split(/\r?\n/);
-  expect(header).toBe("Date,Amount");
-  for (const row of rows) expect(row).toMatch(/^\d{4}-\d{2}-\d{2},/);
-  expect(rows.map((row) => magnitude(row.split(",")[1] ?? ""))).toEqual(SNAPSHOT_BALANCES.map(magnitude));
+  // Read-back: the response the click fetched holds exactly the seeded history
+  // (fixed dates, signed balances), and the clipboard holds that response.
+  const csv = await response.text();
+  expect(csvLines(csv)).toEqual(["Date,Amount", ...SNAPSHOTS.map(([date, balance]) => `${date},${balance}`)]);
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(csv);
 });
 
-test("the dashboard greets the user by name for the household's time of day", async ({ page }) => {
-  const { fixture } = await household();
-  await withFixtureClient((client) => client.query("UPDATE users SET first_name = $2 WHERE id = $1", [fixture.userId, FIRST_NAME]));
-  // Pin the browser clock (timers keep running): the greeting follows the
-  // household's zone, where it is afternoon, not UTC, where it is morning.
-  await page.clock.setFixedTime(new Date(`${new Date().toISOString().slice(0, 10)}${PINNED_UTC_TIME}`));
-  await signIn(page, fixture);
-  await expect(page.getByText(`Good afternoon, ${FIRST_NAME}`, { exact: true })).toBeVisible({ timeout: READY_MS });
-  await expect(page.getByText(/^Good (morning|evening)/)).toHaveCount(0);
-  await expect(page.getByText(/, User$/)).toHaveCount(0);
+test.describe("greeting zone", () => {
+  // The browser runs in UTC, where 10:30 is morning: only the display zone makes it afternoon.
+  test.use({ timezoneId: "UTC" });
+
+  test("the dashboard greets the user by name for the time of day in the display zone", async ({ page }) => {
+    const { fixture } = await household();
+    await withFixtureClient(async (client) => {
+      await client.query("UPDATE users SET first_name = $2 WHERE id = $1", [fixture.userId, FIRST_NAME]);
+      const { rowCount } = await client.query("UPDATE user_display_settings SET timezone = $2 WHERE user_id = $1", [fixture.userId, DISPLAY_ZONE]);
+      if (rowCount !== 1) throw new Error(`expected one display-settings row, updated ${rowCount}`);
+    });
+    // Pin the browser clock (timers keep running).
+    await page.clock.setFixedTime(new Date(`${new Date().toISOString().slice(0, 10)}${PINNED_UTC_TIME}`));
+    await signIn(page, fixture);
+    await expect(page.getByText(`Good afternoon, ${FIRST_NAME}`, { exact: true })).toBeVisible({ timeout: READY_MS });
+    await expect(page.getByText(/^Good (morning|evening)/)).toHaveCount(0);
+    await expect(page.getByText(/, User$/)).toHaveCount(0);
+  });
 });
 
 test("each transfer leg names its direction and counterpart", async ({ page }) => {
@@ -179,8 +210,17 @@ test("Transactions Export downloads a CSV holding the household's transactions",
   ]);
   expect(download.suggestedFilename()).toMatch(/\.csv$/);
   const csv = await downloadedText(download);
-  expect(magnitude(cellFor(csv, EXPENSE_NAME, "Amount"))).toBe(EXPENSE_AMOUNT);
-  expect(magnitude(cellFor(csv, TRANSFER_NAME, "Amount"))).toBe(TRANSFER_AMOUNT);
+  const date = await seededDate();
+  // Every row in full: the stored amount with its type, so a sign or type
+  // reversal changes the row, and nothing else is exported.
+  const [header, ...rows] = csvLines(csv);
+  expect(header).toBe("Date,Name,Amount,Type,Category,Account,Notes,Reviewed");
+  expect([...rows].sort()).toEqual([
+    `${date},"${EXPENSE_NAME}",${EXPENSE_AMOUNT},expense,"${EXPENSE_CATEGORY}","${MAIN_ACCOUNT}","",No`,
+    `${date},"${TRANSFER_NAME}",${TRANSFER_AMOUNT},transfer,"","${MAIN_ACCOUNT}","",No`,
+    `${date},"${TRANSFER_NAME}",${TRANSFER_AMOUNT},transfer,"","${SAVINGS_ACCOUNT}","",No`,
+  ].sort());
+  expectNoHiddenRows(csv);
 });
 
 test("Accounts Download CSV export downloads a CSV holding the household's accounts", async ({ page }) => {
@@ -194,6 +234,14 @@ test("Accounts Download CSV export downloads a CSV holding the household's accou
   ]);
   expect(download.suggestedFilename()).toMatch(/\.csv$/);
   const csv = await downloadedText(download);
-  expect(magnitude(cellFor(csv, MAIN_ACCOUNT, "Balance"))).toBe(MAIN_BALANCE);
-  expect(magnitude(cellFor(csv, SAVINGS_ACCOUNT, "Balance"))).toBe(SAVINGS_BALANCE);
+  // The account rows run from the header to the first blank line; the summary lines follow.
+  const [header, ...rest] = csvLines(csv);
+  expect(header).toBe("Account Name,Type,Institution,Balance,Currency,Is Asset");
+  const blank = rest.indexOf("");
+  expect(blank, "the account rows end at a blank line").toBeGreaterThanOrEqual(0);
+  expect(rest.slice(0, blank).sort()).toEqual([
+    `${MAIN_ACCOUNT},checking,,${MAIN_BALANCE},ZMW,true`,
+    `${SAVINGS_ACCOUNT},savings,,${SAVINGS_BALANCE},ZMW,true`,
+  ].sort());
+  expectNoHiddenRows(csv);
 });
