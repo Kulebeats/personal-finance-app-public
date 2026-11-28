@@ -12,7 +12,7 @@
 import type { Account } from "@shared/schema";
 import { accountRepository } from "../../repositories/AccountRepository";
 import { lockAccountHousehold } from "../../repositories/AccountCreationGrant";
-import { lockAccountCustodyMembers } from "../../repositories/AccountCustodyGuard";
+import { changesAccountCustody, lockAccountCustodyMembers } from "../../repositories/AccountCustodyGuard";
 import { NotFoundError } from "../../utils/errorHandler";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
 import { businessAuditService } from "../BusinessAuditService";
@@ -38,13 +38,17 @@ const visibility = (row: Account) => ({
 
 export class AccountAuditedWriteService extends AccountImportService {
   /**
-   * Household first (the audit FK key-shares it), then for a custody patch the
-   * actor's and owner's member rows, then the account row.
+   * Household first (the audit FK key-shares it), then the account row. A
+   * custody patch takes the household FOR NO KEY UPDATE and the actor's and
+   * owner's member rows in between (lockAccountCustodyMembers).
    */
   private async lockBefore(tx: TransactionType, id: string, householdId: string,
     custody?: { data: Partial<Account>; userId: string }): Promise<Account> {
-    await lockAccountHousehold(tx, householdId);
-    if (custody) await lockAccountCustodyMembers(tx, householdId, id, custody.data, custody.userId);
+    if (custody && changesAccountCustody(custody.data)) {
+      await lockAccountCustodyMembers(tx, householdId, id, custody.data, custody.userId);
+    } else {
+      await lockAccountHousehold(tx, householdId);
+    }
     const before = await accountRepository.lockForAudit(tx, id, householdId);
     if (!before) throw new NotFoundError("Account not found");
     return before;
@@ -57,9 +61,11 @@ export class AccountAuditedWriteService extends AccountImportService {
       // audit insert key-shares the household, and member removal locks it FOR
       // UPDATE before the account; a custody change share-locks the actor's and
       // owner's member rows, which a tag write locks FOR UPDATE before the
-      // account. Taking the account first deadlocked with both. The grants are
-      // still re-checked under those locks inside updateAccount
-      // (lockAccountCustody), after the route's admission (A-59).
+      // account. Taking the account first deadlocked with both. A custody
+      // change holds the household FOR NO KEY UPDATE, so no other custody
+      // change can move the owner between its owner read and its account lock
+      // (Codex A12). The grants are still re-checked under those locks inside
+      // updateAccount (lockAccountCustody), after the route's admission (A-59).
       const before = await this.lockBefore(tx, id, householdId, { data, userId });
       const account = await this.updateAccount(id, data, householdId, userId, expectedUpdatedAt, tx);
       await businessAuditService.logUpdate({
