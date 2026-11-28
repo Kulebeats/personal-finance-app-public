@@ -100,12 +100,18 @@ test("the eleventh sign-in attempt from one address is answered 429 and the page
   expect(await limited.json()).toMatchObject({ success: false, error: { code: "RATE_LIMITED" } });
   await expect(toast(page, RATE_LIMITED_COPY)).toBeVisible();
 
-  // The budget is per address: another client is still answered normally.
-  const other = await contextFrom(browser, 82);
-  const otherPage = await other.newPage();
-  await otherPage.goto("/login");
-  expect((await attemptSignIn(otherPage, unknownEmail)).status()).toBe(401);
-  await expect(toast(otherPage, INVALID_CREDENTIALS)).toBeVisible();
-  await other.close();
+  // The budget belongs to the address, not the browser: a fresh browser on the same address is refused too.
+  const fresh = await contextFrom(browser, 81);
+  const freshPage = await fresh.newPage();
+  await freshPage.goto("/login");
+  expect((await attemptSignIn(freshPage, unknownEmail)).status()).toBe(429);
+  await expect(toast(freshPage, RATE_LIMITED_COPY)).toBeVisible();
+  await fresh.close();
+
+  // And the same browser, cookies kept, is answered normally once it comes from another address.
+  await context.setExtraHTTPHeaders({ "X-Forwarded-For": "203.0.113.82" });
+  await page.goto("/login");
+  expect((await attemptSignIn(page, unknownEmail)).status()).toBe(401);
+  await expect(toast(page, INVALID_CREDENTIALS)).toBeVisible();
   await context.close();
 });
