@@ -4,14 +4,13 @@ import { useFormatters } from "@/contexts/SettingsContext";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useState } from "react";
-import { useGoalsSummary } from "@/hooks/useGoals";
-import { toMoneyNumber } from "@/lib/money";
+import { useConfirmedGoalsSummary } from "../hooks/useConfirmedGoalsSummary";
+import { calculateMoneyProgressPercent, toMoneyNumber } from "@/lib/money";
 import RecapWithheld from "../components/RecapWithheld";
 
 export default function GoalsStep() {
-  const { data, isChecking, nextStep, prevStep, submitStepFeedback } = useWeeklyRecap();
+  const { data, isChecking, confirmedAt, nextStep, prevStep, submitStepFeedback } = useWeeklyRecap();
   const { formatCurrency } = useFormatters();
-  const { data: summary, isLoading } = useGoalsSummary();
   const [feedbackGiven, setFeedbackGiven] = useState<
     "positive" | "negative" | null
   >(null);
@@ -24,13 +23,16 @@ export default function GoalsStep() {
   // C3-30: goal figures are shown only while the recap that includes this
   // section is confirmed; the step, its draft and its controls stay mounted.
   const withheld = isChecking || !data;
+  // ...and the goals summary shown is one fetched after the latest confirmation.
+  const { data: summary, isFresh, isError } = useConfirmedGoalsSummary(withheld, confirmedAt);
 
   const hasGoals = summary && (summary.saveUp.total > 0 || summary.payDown.total > 0);
   const totalGoals = (summary?.saveUp.total || 0) + (summary?.payDown.total || 0);
   const onTrackCount = (summary?.saveUp.onTrack || 0) + (summary?.payDown.onTrack || 0);
   const totalSaved = toMoneyNumber(summary?.saveUp.totalSaved ?? 0);
   const totalTarget = toMoneyNumber(summary?.saveUp.totalTarget ?? 0);
-  const overallProgress = totalTarget > 0 ? (totalSaved / totalTarget) * 100 : 0;
+  // OPS-006: the ratio of two amounts is taken on Decimal, not floats.
+  const overallProgress = calculateMoneyProgressPercent(summary?.saveUp.totalSaved, summary?.saveUp.totalTarget);
 
   return (
     <div className="flex flex-col space-y-6">
@@ -39,9 +41,13 @@ export default function GoalsStep() {
         <p className="text-foreground/70 text-sm">Your financial goals this week</p>
       </div>
 
-      {withheld ? <RecapWithheld /> : isLoading ? (
+      {withheld ? <RecapWithheld /> : !isFresh ? (
         <div className="flex items-center justify-center py-12">
           <div className="text-sm text-muted-foreground">Loading goals...</div>
+        </div>
+      ) : isError ? (
+        <div role="alert" className="flex items-center justify-center py-12">
+          <div className="text-sm text-muted-foreground">Goals could not be loaded. Close and reopen the recap to try again.</div>
         </div>
       ) : !hasGoals ? (
         <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
@@ -75,7 +81,7 @@ export default function GoalsStep() {
             <div className="space-y-2">
               <div className="flex justify-between text-xs text-muted-foreground">
                 <span>Overall Progress</span>
-                <span>{overallProgress.toFixed(0)}%</span>
+                <span>{overallProgress}%</span>
               </div>
               <div className="h-2 bg-blue-100 dark:bg-blue-900/30 rounded-full overflow-hidden">
                 <div

@@ -11,6 +11,7 @@ import { recurringService } from "../../services/RecurringService";
 import { householdRepository } from "../../repositories/HouseholdRepository";
 import { can } from "../../core/authz/capabilities";
 import { ForbiddenError } from "../../core/errors";
+import { CalculationError } from "../../core/calculations/errors";
 import type { HouseholdContext } from "../../middleware/householdGuard";
 import { logger } from "../../utils/logger";
 import { Money } from "../../core/money";
@@ -32,27 +33,30 @@ import type {
 type SpendingBreakdownItem = ReportsSpendingBreakdownResponse["items"][number];
 
 /**
- * Convert MoneyDto/string/number to Money for safe arithmetic.
- * Returns the Money object for calculations, or zero if invalid.
+ * Convert MoneyDto/string/number to Money for safe arithmetic. An absent value
+ * is zero; a value that is not a decimal throws (OPS-006: never a silent zero).
  */
 const toMoney = (
   value: MoneyDto | number | string | null | undefined,
   currency: string = "ZMW"
 ): Money => {
   if (value === null || value === undefined) return Money.zero(currency);
-  if (typeof value === "object") {
-    try {
-      return new Money(value.amount || "0", value.currency || currency);
-    } catch {
-      return Money.zero(currency);
-    }
-  }
-  try {
-    return new Money(String(value), currency);
-  } catch {
-    return Money.zero(currency);
-  }
+  const money = typeof value === "object"
+    ? new Money(value.amount || "0", value.currency || currency)
+    : new Money(String(value), currency);
+  // Decimal parses "NaN" and "Infinity"; neither is an amount.
+  if (!money.amount.isFinite()) throw new CalculationError("INVALID_MONEY", { value: money.amount.toString() });
+  return money;
 };
+
+/**
+ * Week-on-week change in percent, exact on Money, rounded half-up to 2 places at
+ * the contract edge; null when there is no previous spending to compare with.
+ */
+function percentChange(current: Money, previous: Money): number | null {
+  if (!previous.gt(0)) return null;
+  return current.amount.minus(previous.amount).div(previous.amount).times(100).toDecimalPlaces(2).toNumber();
+}
 
 /**
  * Safely sum an array of amount strings using Money class.
@@ -127,29 +131,21 @@ class WeeklyRecapService {
       sections.recurring ? this.getUpcomingRecurring(recipient, from, to) : formatRecurringBills([]),
     ]);
 
-    // Calculate spending change percentage
-    let spendingChangePercent = 0;
-    if (prevSpendingData.total > 0) {
-      spendingChangePercent =
-        ((spendingData.total - prevSpendingData.total) /
-          prevSpendingData.total) *
-        100;
-    }
-
     // Build spending response with aligned field names (CONTRACT-001, CONTRACT-002, CONTRACT-005)
     const spendingResponse: SpendingData = {
-      total: spendingData.total,
+      total: spendingData.total.toNumber(),
       // CONTRACT-001: Use "topCategories" instead of "categories"
       // CONTRACT-002: Use "name" instead of "categoryName"
       topCategories: spendingData.categories.map((cat) => ({
         categoryId: cat.categoryId,
         name: cat.categoryName, // Renamed from categoryName to name
-        amount: cat.amount,
+        amount: cat.amount.toNumber(),
         percent: cat.percent,
       })),
       // CONTRACT-005: Add hasData field
-      hasData: spendingData.categories.length > 0 || spendingData.total > 0,
-      changePercent: Number(spendingChangePercent.toFixed(2)),
+      hasData: spendingData.categories.length > 0 || spendingData.total.gt(0),
+      // OPS-006: computed on Money; the float version rounded 1.005 % down to 1.00 %.
+      changePercent: percentChange(spendingData.total, prevSpendingData.total),
       // CONTRACT-005: Add trend data (empty for now, could be populated from daily data)
       trend: [],
     };
@@ -167,17 +163,6 @@ class WeeklyRecapService {
     };
   }
 
-  // Internal type for spending data before transformation
-  private readonly emptySpendingInternal = {
-    total: 0,
-    categories: [] as Array<{
-      categoryId: string;
-      categoryName: string;
-      amount: number;
-      percent: number;
-    }>,
-  };
-
   /**
    * Get spending breakdown for a date range (internal version)
    * Returns raw data that will be transformed in getRecap
@@ -188,11 +173,11 @@ class WeeklyRecapService {
     from: string,
     to: string
   ): Promise<{
-    total: number;
+    total: Money;
     categories: Array<{
       categoryId: string;
       categoryName: string;
-      amount: number;
+      amount: Money;
       percent: number;
     }>;
   }> {
@@ -203,17 +188,17 @@ class WeeklyRecapService {
         { from, to, groupBy: "category" }
       );
 
-      // Convert to Money first, then to number for display
+      // Money through the arithmetic; numbers only at the response contract.
       const categories = (result.items || [])
         .slice(0, 5) // Top 5 categories
         .map((item: SpendingBreakdownItem) => ({
           categoryId: item.entityId || item.id,
           categoryName: item.label,
-          amount: toMoney(item.value).toNumber(),
+          amount: toMoney(item.value),
           percent: Number(item.percent || 0),
         }));
 
-      const total = toMoney(result.total).toNumber();
+      const total = toMoney(result.total);
 
       return { total, categories };
     } catch (error) {
