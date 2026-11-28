@@ -13,6 +13,12 @@
 -- row, and each invitation's creation stays in audit_logs. Accepted
 -- invitations are untouched. Deterministic and idempotent (a no-op once the
 -- table is already unique).
+--
+-- Step 0 (lock): SHARE ROW EXCLUSIVE blocks inserts and updates (but not
+-- reads) from here until the migration's transaction commits, so no duplicate
+-- can land between the DELETE and the index build.
+LOCK TABLE "household_invitations" IN SHARE ROW EXCLUSIVE MODE;
+--> statement-breakpoint
 DELETE FROM "household_invitations"
 WHERE "id" IN (
   SELECT "id" FROM (
@@ -29,4 +35,5 @@ WHERE "id" IN (
 );
 --> statement-breakpoint
 -- Step 2 (schema): one unaccepted invitation per household and address.
-CREATE UNIQUE INDEX "household_invitations_pending_email_unique" ON "household_invitations" USING btree ("household_id",lower("email")) WHERE accepted_at IS NULL;
+-- IF NOT EXISTS: a database built with db:push already has the index.
+CREATE UNIQUE INDEX IF NOT EXISTS "household_invitations_pending_email_unique" ON "household_invitations" USING btree ("household_id",lower("email")) WHERE accepted_at IS NULL;

@@ -68,6 +68,9 @@ vi.mock("../invitations.resend", async (importOriginal) => ({
   rotateInvitationForResend: mockRotateInvitationForResend,
 }));
 
+vi.mock("../invitations.create", async () =>
+  (await import("./invitationWritesMock")).delegateInvitationWrites(mockHouseholdRepository, mockAuditService));
+
 vi.mock("../../../repositories/HouseholdRepository", () => ({
   householdRepository: mockHouseholdRepository,
 }));
