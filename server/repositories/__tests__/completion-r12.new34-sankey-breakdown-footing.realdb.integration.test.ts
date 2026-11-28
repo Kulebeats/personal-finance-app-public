@@ -1,0 +1,151 @@
+/**
+ * NEW-34 (RC-11): Sankey and spending-breakdown totals reconcile with cash flow,
+ * and their parts foot to them — REAL DB, plus one HTTP read-back.
+ *
+ * Fixture (Lusaka household, base ZMW, October 2026): ZMW 1000.00 income, and
+ * SZL 1.25 of spending in each of two categories in two groups, with SZL→ZMW at
+ * 24.33. Each part converts to 30.4125; together they are 60.825.
+ *
+ * Residual policy (R12): every screen's total is the precise sum rounded once,
+ * 60.83, the figure cash flow shows for October. Before the fix the parts were
+ * each rounded on their own (30.41 + 30.41 = 60.82) and the leftover cent went
+ * nowhere: the links and items missed the total, and income minus expenses
+ * missed savings. Now the parts are floored and the leftover cent goes to the
+ * largest remainder (30.42 + 30.41), the same in every grouping and mode.
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { randomUUID } from "crypto";
+import { and, eq, inArray } from "drizzle-orm";
+import { accounts, categories, categoryGroups, fxRates, householdMembers, households, transactions, users } from "@shared/schema";
+import { db } from "../../db";
+import { Money } from "../../core/money";
+import express from "express";
+import request from "supertest";
+import { cashflowReportRepository } from "../reports/CashflowReportRepository";
+import { compositeReportRepository } from "../reports/CompositeReportRepository";
+import { reportsSpendingController } from "../../modules/reports/reports.spending.controller";
+import { spendingReportRepository } from "../reports/SpendingReportRepository";
+import { createTestUser } from "../../__tests__/fixtures";
+
+const FOREIGN = "SZL";
+const RANGE = { from: "2026-10-01", to: "2026-10-31" };
+const zmw = (value: string) => new Money(value, "ZMW");
+const sorted = (values: string[]) => [...values].sort();
+const sum = (values: string[]) => values.reduce((total, value) => total.add(zmw(value)), Money.zero("ZMW")).toString();
+
+describe("NEW-34 Sankey and spending-breakdown footing — real DB", () => {
+  const householdId = randomUUID();
+  const zmwAccountId = randomUUID();
+  const foreignAccountId = randomUUID();
+  const groupIds = [randomUUID(), randomUUID()];
+  const categoryIds = [randomUUID(), randomUUID()];
+  const rateId = randomUUID();
+  let userId: string;
+
+  beforeAll(async () => {
+    const user = createTestUser({ email: `new34s-${randomUUID().slice(0, 8)}@example.test`, username: `n34s-${randomUUID().slice(0, 12)}` });
+    userId = user.id;
+    await db.insert(households).values({ id: householdId, name: "Sankey footing HH", currency: "ZMW", timeZone: "Africa/Lusaka" });
+    await db.insert(users).values({
+      id: user.id, email: user.email, username: user.username, passwordHash: user.passwordHash, fullName: user.fullName, emailVerified: true,
+    });
+    await db.insert(householdMembers).values({ householdId, userId, role: "owner" });
+    await db.insert(accounts).values([
+      { id: zmwAccountId, householdId, name: "Salary", type: "checking", currency: "ZMW",
+        initialBalance: "0.00", balance: "0.00", isPrivate: false, ownerUserId: null },
+      { id: foreignAccountId, householdId, name: "Mbabane card", type: "checking", currency: FOREIGN,
+        initialBalance: "0.00", balance: "0.00", isPrivate: false, ownerUserId: null },
+    ]);
+    await db.insert(categoryGroups).values(groupIds.map((id, index) =>
+      ({ id, householdId, name: `Footing group ${index + 1}`, type: "expenses", budgetMode: "by_category", displayOrder: index })));
+    await db.insert(categories).values(categoryIds.map((id, index) =>
+      ({ id, householdId, groupId: groupIds[index], name: `Footing category ${index + 1}`, displayOrder: index })));
+    await db.insert(fxRates).values({ id: rateId, fromCurrency: FOREIGN, toCurrency: "ZMW", rate: "24.3300", date: "2026-01-01", source: "manual" });
+    const row = (accountId: string, type: "income" | "expense", currency: string, amount: string, name: string, categoryId: string | null) =>
+      ({ householdId, accountId, type, currency, date: "2026-10-12", amount, name, categoryId, isPrivate: false, ownerUserId: null });
+    await db.insert(transactions).values([
+      row(zmwAccountId, "income", "ZMW", "1000.00", "October salary", null),
+      row(foreignAccountId, "expense", FOREIGN, "1.25", "Coffee", categoryIds[0]),
+      row(foreignAccountId, "expense", FOREIGN, "1.25", "Bread", categoryIds[1]),
+    ]);
+  });
+
+  afterAll(async () => {
+    await db.delete(transactions).where(eq(transactions.householdId, householdId));
+    await db.delete(fxRates).where(and(eq(fxRates.id, rateId), eq(fxRates.fromCurrency, FOREIGN)));
+    await db.delete(categories).where(inArray(categories.id, categoryIds));
+    await db.delete(categoryGroups).where(inArray(categoryGroups.id, groupIds));
+    await db.delete(accounts).where(eq(accounts.householdId, householdId));
+    await db.delete(householdMembers).where(eq(householdMembers.householdId, householdId));
+    await db.delete(households).where(eq(households.id, householdId));
+    await db.delete(users).where(inArray(users.id, [userId]));
+  });
+
+  it("cash flow's October expenses are the precise sum rounded once: the figure every other screen must show", async () => {
+    const report = await cashflowReportRepository.getCashflow(householdId, { ...RANGE, interval: "month", scope: "household", userId });
+    expect(report.totals.expenses.amount).toBe("60.83");
+  });
+
+  it("Sankey: expenses match cash flow, the group links foot to them, and every link from income adds up to income", async () => {
+    const report = await compositeReportRepository.getSankey(householdId, {
+      ...RANGE, userId, mode: "income_to_expense_groups", includeSavingsNode: true,
+    });
+    const fromIncome = report.sankey.links.filter((link) => link.source === "synthetic:income");
+    const groupLinks = fromIncome.filter((link) => link.target !== "synthetic:savings");
+    expect(sorted(groupLinks.map((link) => link.value.amount))).toEqual(["30.41", "30.42"]);
+    expect(report.totals.expenses.amount).toBe("60.83");
+    expect(report.totals.income.amount).toBe("1000.00");
+    expect(report.totals.savings.amount).toBe("939.17");
+    expect(sum(groupLinks.map((link) => link.value.amount))).toBe(report.totals.expenses.amount);
+    expect(sum(fromIncome.map((link) => link.value.amount))).toBe(report.totals.income.amount);
+    expect(zmw(report.totals.income.amount).subtract(zmw(report.totals.expenses.amount)).toString())
+      .toBe(report.totals.savings.amount);
+  });
+
+  it.each([
+    ["account_to_expense_groups", "categoryGroup:"],
+    ["expense_groups_to_categories", "category:"],
+  ] as const)("Sankey %s: expenses match cash flow and the links shown foot to them", async (mode, targetPrefix) => {
+    const report = await compositeReportRepository.getSankey(householdId, { ...RANGE, userId, mode });
+    const expenseLinks = report.sankey.links.filter((link) => link.target.startsWith(targetPrefix));
+    expect(sorted(expenseLinks.map((link) => link.value.amount))).toEqual(["30.41", "30.42"]);
+    expect(report.totals.expenses.amount).toBe("60.83");
+    expect(sum(expenseLinks.map((link) => link.value.amount))).toBe(report.totals.expenses.amount);
+  });
+
+  it.each(["categoryGroup", "category"] as const)("spending breakdown by %s: the total matches cash flow and the items foot to it", async (groupBy) => {
+    const report = await spendingReportRepository.getSpendingBreakdown(householdId, { ...RANGE, userId, groupBy });
+    expect(sorted(report.items.map((item) => item.value.amount))).toEqual(["30.41", "30.42"]);
+    expect(report.total.amount).toBe("60.83");
+    expect(sum(report.items.map((item) => item.value.amount))).toBe(report.total.amount);
+  });
+
+  it("spending breakdown by merchant: the unassigned spend is one bucket equal to the total", async () => {
+    const report = await spendingReportRepository.getSpendingBreakdown(householdId, { ...RANGE, userId, groupBy: "merchant" });
+    expect(report.items.map((item) => [item.label, item.value.amount])).toEqual([["No merchant", "60.83"]]);
+    expect(report.total.amount).toBe("60.83");
+  });
+
+  it("spending breakdown with a limit: the top item plus Other add up to the total", async () => {
+    const report = await spendingReportRepository.getSpendingBreakdown(householdId, {
+      ...RANGE, userId, groupBy: "category", limit: 1, includeOther: true,
+    });
+    expect(report.items.map((item) => item.id)).toEqual([expect.any(String), "other"]);
+    expect(sorted(report.items.map((item) => item.value.amount))).toEqual(["30.41", "30.42"]);
+    expect(report.total.amount).toBe("60.83");
+    expect(sum(report.items.map((item) => item.value.amount))).toBe(report.total.amount);
+  });
+
+  it("over HTTP, the default breakdown (by category group) answers 200 with footed items", async () => {
+    const app = express();
+    app.use((req, _res, next) => {
+      req.householdContext = { householdId, userId, role: "owner" } as NonNullable<typeof req.householdContext>;
+      next();
+    });
+    app.get("/api/reports/spending/breakdown", reportsSpendingController.getSpendingBreakdown);
+    const response = await request(app).get("/api/reports/spending/breakdown").query(RANGE).expect(200);
+    const items: Array<{ value: { amount: string } }> = response.body.data.items;
+    expect(response.body.data.total.amount).toBe("60.83");
+    expect(sum(items.map((item) => item.value.amount))).toBe("60.83");
+  });
+});
