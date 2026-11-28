@@ -176,7 +176,7 @@ describe("AH-05 pending invitation uniqueness — real DB", () => {
     expect(getPostgresError(duplicate)).toMatchObject({ code: "23505", constraint: INDEX_NAME });
   });
 
-  it("runs migration 0064 over existing duplicates: keeps the latest expiry, leaves accepted rows, builds the index", async () => {
+  it("runs migration 0064 twice over existing duplicates: keeps the latest expiry, leaves accepted rows, builds the index", async () => {
     const statements = readFileSync(MIGRATION_PATH, "utf8").split("--> statement-breakpoint");
     const kept = inviteRow(guest.toUpperCase(), { expires: 7 * DAY_MS, created: -2 * DAY_MS });
     const older = inviteRow(guest, { expires: DAY_MS, created: -3 * DAY_MS });
@@ -198,8 +198,11 @@ describe("AH-05 pending invitation uniqueness — real DB", () => {
         );
       }
 
-      for (const statement of statements) await client.query(statement);
-      await client.query(statements[0]); // idempotent: a second run deletes nothing
+      // The whole file twice: a second run (or a run on a db:push-built
+      // database that already has the index) must delete nothing and not fail.
+      for (let run = 0; run < 2; run += 1) {
+        for (const statement of statements) await client.query(statement);
+      }
 
       const remaining = await client.query<{ invite_code: string }>(
         "SELECT invite_code FROM household_invitations WHERE household_id = $1", [householdId]);
