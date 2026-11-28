@@ -373,7 +373,6 @@ export class AIService {
     } catch (error) {
       const latencyMs = Date.now() - startTime;
       const errorCode = error instanceof HttpError ? error.code : 'UNKNOWN_ERROR';
-      const errorClass = error instanceof Error ? error.name : 'NonError'; // never the raw message (provider or SQL detail)
 
       logger.error('AI query failed', { householdId, userId, errorCode }, error instanceof Error ? error : undefined);
 
@@ -390,7 +389,7 @@ export class AIService {
       // before a conversation was persisted names no entity (N6: no invented id).
       const failureDetails = {
         query: hardenedMessage.value.substring(0, 200),
-        error: errorCode, error_class: errorClass,
+        error: errorCode, // a fixed code, never the raw message or a thrower-chosen name
         execution_time_ms: latencyMs,
         success: false,
         ...ledgerAudit

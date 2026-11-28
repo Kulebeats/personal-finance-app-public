@@ -99,8 +99,10 @@ describe("investment notification threshold is exact money and refusals keep the
   it.each([
     ["a session-context refusal", () => new SessionContextChangedError(), 409, "SESSION_CONTEXT_CHANGED"],
     ["a not-found refusal", () => new NotFoundError("User not found"), 404, "NOT_FOUND"],
-  ] as const)("keeps the status of %s instead of answering 500", async (_label, refusal, status, code) => {
-    // The household lookup inside the route is where the route's own HttpErrors come from.
+  ] as const)("forwarding: the route passes %s on with its status instead of answering 500", async (_label, refusal, status, code) => {
+    // A forwarding test, not a race test: the refusal is injected at the household lookup (a spy),
+    // and only the route's catch → apiErrorMiddleware mapping is under test. The real 409 race is
+    // new26.investment-preference-membership-race.realdb.integration.test.ts.
     const lookup = vi.spyOn(householdRepository, "findByUserId").mockRejectedValue(refusal());
     try {
       const response = await put({ notificationType: type, emailEnabled: false });

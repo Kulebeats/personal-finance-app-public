@@ -78,7 +78,7 @@ it("keeps the normal failure audit inside the locks for an active member", async
   mocks.run.mockRejectedValue(failure);
   await expect(processQuery()).rejects.toMatchObject({ statusCode: 500 });
   expect(mocks.logAudit).toHaveBeenCalledWith(expect.objectContaining({ tx,
-    details: expect.objectContaining({ query: question, error: "UNKNOWN_ERROR", error_class: "Error", success: false }) }));
+    details: expect.objectContaining({ query: question, error: "UNKNOWN_ERROR", success: false }) }));
 });
 
 it("hands the failure itself to the redacting logger (name, code and frames survive; R19 drops the message)", async () => {
@@ -87,11 +87,14 @@ it("hands the failure itself to the redacting logger (name, code and frames surv
   expect(mocks.logError).toHaveBeenCalledWith("AI query failed", expect.any(Object), failure);
 });
 
-it("records a failure's code and class, never its raw message, in the audit row", async () => {
-  mocks.run.mockRejectedValue(failure);
+it("records a failure's fixed code, never its raw message or a thrower-chosen name, in the audit row", async () => {
+  const named = Object.assign(new Error("Synthetic diagnostic contains SYNTHETIC_ERROR"), { name: "SYNTHETIC_NAME" });
+  mocks.run.mockRejectedValue(named);
   await expect(processQuery()).rejects.toMatchObject({ statusCode: 500 });
   const [audit] = mocks.logAudit.mock.calls[0];
-  expect(JSON.stringify(audit.details)).not.toContain("SYNTHETIC_ERROR");
+  expect(audit.details.error).toBe("UNKNOWN_ERROR");
+  expect(audit.details).not.toHaveProperty("error_class");
+  expect(JSON.stringify(audit.details)).not.toMatch(/SYNTHETIC_ERROR|SYNTHETIC_NAME/);
 });
 
 it("retains the original consent refusal and audits the outcome without content", async () => {
