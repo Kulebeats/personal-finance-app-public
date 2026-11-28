@@ -375,7 +375,7 @@ export class AIService {
       const errorCode = error instanceof HttpError ? error.code : 'UNKNOWN_ERROR';
       const errorClass = error instanceof Error ? error.name : 'NonError'; // never the raw message (provider or SQL detail)
 
-      logger.error('AI query failed', { householdId, userId, errorCode });
+      logger.error('AI query failed', { householdId, userId, errorCode }, error instanceof Error ? error : undefined);
 
       // Track query failure
       aiTracking.trackQueryFailed({
