@@ -40,6 +40,7 @@ test("inside the grace the banner shows the days left and links to security sett
  * disposes the response before the harness can fulfil it ("Fetch response
  * has been disposed"), and the teardown fails a test whose assertions passed.
  */
+const SETTLE_TIMEOUT_MS = 15_000;
 async function settlesAfter(page: Page, act: () => Promise<void>): Promise<void> {
   const inFlight = new Set<Request>();
   const start = (request: Request) => { inFlight.add(request); };
@@ -49,7 +50,9 @@ async function settlesAfter(page: Page, act: () => Promise<void>): Promise<void>
   page.on("requestfailed", end);
   try {
     await act();
-    await expect.poll(() => inFlight.size, { message: "requests still in flight after the security page loaded" }).toBe(0);
+    // No security-page query polls; the app shell's 30 s notification poll is
+    // a short request, so the count returns to 0. 15 s covers a cold dev-server compile.
+    await expect.poll(() => inFlight.size, { message: "requests still in flight after the security page loaded", timeout: SETTLE_TIMEOUT_MS }).toBe(0);
   } finally {
     page.off("request", start);
     page.off("requestfinished", end);
