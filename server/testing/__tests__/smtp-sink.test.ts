@@ -52,6 +52,22 @@ describe("AH-03 SMTP sink", () => {
     expect(() => extractAuthLink(two.raw, ORIGIN, "/reset-password")).toThrow(/exactly one/);
     expect(() => extractAuthLink(reset.raw, ORIGIN, "/verify-email")).toThrow(/found 0/);
   });
+
+  it("refuses a mailed link with anything after the token, in the text or in the HTML href", async () => {
+    sink = await startSmtpSink();
+    const link = `${ORIGIN}/verify-email?token=${TOKEN}`;
+    const send = (html: string, text: string) => transportTo(sink!.port).sendMail({
+      from: "no-reply@example.test", to: "sink-user@example.invalid", subject: "Verify", html, text,
+    });
+    // Both alternatives broken the same way: the recipient's link is not the token's link.
+    await send(`<a href="${link}.broken">Verify</a>`, `Please verify your email: ${link}.broken`);
+    // Only the HTML button broken; its visible text and the plain part are fine.
+    await send(`<a href="${link}&amp;x=1">${link}</a>`, `Please verify your email: ${link}`);
+
+    const [both, href] = sink.messages();
+    expect(() => extractAuthLink(both.raw, ORIGIN, "/verify-email")).toThrow(/malformed/);
+    expect(() => extractAuthLink(href.raw, ORIGIN, "/verify-email")).toThrow(/malformed/);
+  });
 });
 
 describe("AH-03 the app's own auth mails through the sink", () => {
