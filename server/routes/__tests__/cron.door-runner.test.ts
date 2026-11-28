@@ -17,6 +17,7 @@ import { JobOutcomeUnknownError, type JobRunOutcome, type ScheduledJobDefinition
 import { SCHEDULED_JOB_SPECS } from "../../core/scheduling/jobCatalog";
 
 const runner = vi.hoisted(() => ({ run: vi.fn() }));
+const journal = vi.hoisted(() => ({ hasCompletedPeriod: vi.fn() }));
 const work = vi.hoisted(() => ({
   processRecurringForAllHouseholds: vi.fn(), processBudgetRolloverForAllHouseholds: vi.fn(),
   processBudgetAlerts: vi.fn(), processRecurringReminders: vi.fn(), runDailySnapshots: vi.fn(),
@@ -28,6 +29,10 @@ const work = vi.hoisted(() => ({
 vi.mock("../../core/scheduling/scheduledJob", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../core/scheduling/scheduledJob")>()),
   runScheduledJob: runner.run,
+}));
+vi.mock("../../core/scheduling/jobJournal", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../core/scheduling/jobJournal")>()),
+  hasCompletedPeriod: journal.hasCompletedPeriod,
 }));
 vi.mock("../../core/scheduling/jobRunners", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../core/scheduling/jobRunners")>();
@@ -96,11 +101,13 @@ beforeEach(() => {
   vi.setSystemTime(OPEN_WINDOWS);
   vi.stubEnv("CRON_SECRET", SECRET);
   runner.run.mockResolvedValue(completed);
+  journal.hasCompletedPeriod.mockResolvedValue(false);
 });
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
   runner.run.mockReset();
+  journal.hasCompletedPeriod.mockReset();
   for (const spy of Object.values(work)) spy.mockReset();
 });
 
@@ -156,6 +163,54 @@ describe("the cron door runs catalogued jobs through the scheduler's runner", ()
       expectNoDirectWork();
     },
   );
+
+  describe("a run fenced off by a newer run of its period (OPS-013)", () => {
+    const superseded: JobRunOutcome = { status: "failed", errorCode: "RUN_SUPERSEDED", summary: { processed: 2 } };
+    /** OPEN_WINDOWS is 12:00 on 23 Nov, so the snapshot period is that day's 03:00 slot. */
+    const SNAPSHOT_PERIOD = "snapshots.daily@2026-11-23T03:00:00.000Z";
+
+    it("answers 200 when the newer run completed the period, and still reports this run as superseded", async () => {
+      runner.run.mockResolvedValue(superseded);
+      journal.hasCompletedPeriod.mockResolvedValue(true);
+
+      const response = await post("snapshots").expect(200);
+
+      expect(journal.hasCompletedPeriod).toHaveBeenCalledWith("snapshots.daily", SNAPSHOT_PERIOD);
+      expect(response.body).toMatchObject({ success: true,
+        jobs: [{ name: "snapshots.daily", status: "failed", errorCode: "RUN_SUPERSEDED", periodCompleted: true }] });
+    });
+
+    it("answers 500 when the period has no completed run", async () => {
+      runner.run.mockResolvedValue(superseded);
+
+      const response = await post("snapshots").expect(500);
+
+      expect(journal.hasCompletedPeriod).toHaveBeenCalledWith("snapshots.daily", SNAPSHOT_PERIOD);
+      expect(response.body).toMatchObject({ success: false,
+        jobs: [{ name: "snapshots.daily", status: "failed", errorCode: "RUN_SUPERSEDED", periodCompleted: false }] });
+    });
+
+    it("answers 500 when the journal cannot say whether the period completed", async () => {
+      runner.run.mockResolvedValue(superseded);
+      journal.hasCompletedPeriod.mockRejectedValue(Object.assign(new Error("synthetic journal outage"), { code: "57P01" }));
+
+      const response = await post("snapshots").expect(500);
+
+      expect(response.body).toMatchObject({ success: false,
+        jobs: [{ name: "snapshots.daily", status: "failed", errorCode: "RUN_SUPERSEDED" }] });
+      expect(response.body.jobs[0].periodCompleted).toBeUndefined();
+      expect(JSON.stringify(response.body)).not.toContain("synthetic journal outage");
+    });
+
+    it("does not consult the journal for any other failure", async () => {
+      runner.run.mockResolvedValue({ status: "failed", errorCode: "PARTIAL_FAILURE", summary: { failed: 1 } } satisfies JobRunOutcome);
+      journal.hasCompletedPeriod.mockResolvedValue(true);
+
+      await post("snapshots").expect(500);
+
+      expect(journal.hasCompletedPeriod).not.toHaveBeenCalled();
+    });
+  });
 
   it("a runner error (lock or journal unavailable) is a 500, not a crash", async () => {
     runner.run.mockRejectedValue(Object.assign(new Error("synthetic journal outage"), { code: "57P01" }));
