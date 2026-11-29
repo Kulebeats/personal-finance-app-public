@@ -57,19 +57,34 @@ function decodedTexts(part: Part): string[] {
   return decodedLeaves(part).map((leaf) => leaf.text);
 }
 
-/** An anchor's `href` attribute, double-, single- or un-quoted; whitespace before it rules out `data-href`. */
-const ANCHOR = /<a\s[^>]*>/gi;
-const HREF = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+/** An `<a …>` start tag; a quoted attribute value may hold '>' without ending it. */
+const ANCHOR = /<a\s(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+/**
+ * One attribute of a start tag, name by name: a name with an optional value,
+ * double-, single- or un-quoted (an unquoted value runs to whitespace or '>'
+ * and may hold '='). A stray quoted string is consumed whole, so text inside
+ * any quoted value is never read as an attribute.
+ */
+const ATTRIBUTE = /"[^"]*"|'[^']*'|([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+
+/** The value of the attribute named exactly `href` (the first, as a browser takes it), if any. */
+function anchorHref(tag: string): string | undefined {
+  for (const [, name, double, single, bare] of tag.slice(2, -1).matchAll(ATTRIBUTE)) {
+    if (name?.toLowerCase() === "href") return double ?? single ?? bare ?? "";
+  }
+  return undefined;
+}
 
 /** Where a recipient's client would go: anchor hrefs of an HTML part, whole URLs (up to a space) of any other. */
 function destinations(leaf: Leaf): string[] {
   if (leaf.type === "text/html") {
     return [...leaf.text.matchAll(ANCHOR)].flatMap(([tag]) => {
-      const href = HREF.exec(tag);
-      return href ? [unescapeHtml(href[1] ?? href[2] ?? href[3])] : [];
+      const href = anchorHref(tag);
+      return href === undefined ? [] : [unescapeHtml(href)];
     });
   }
-  return leaf.text.match(/https?:\/\/[^\s<>"]+/g) ?? [];
+  // A client links a URL whatever the case of its scheme.
+  return leaf.text.match(/https?:\/\/[^\s<>"]+/gi) ?? [];
 }
 
 const unescapeHtml = (text: string) => text.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
