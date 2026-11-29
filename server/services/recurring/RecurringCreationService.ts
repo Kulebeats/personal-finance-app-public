@@ -223,6 +223,11 @@ export class RecurringCreationService extends RecurringBaseService {
       : merchantMatch.cleanedName || data.name;
 
     const create = () => withTransaction(async (tx) => {
+      // R08: the household first, before the membership, account and merchant rows the
+      // posting locks, in the order household-first writers (tag writes, member removal,
+      // ownership transfer) take them; otherwise the two can deadlock.
+      const [household] = await tx.select({ currency: households.currency }).from(households)
+        .where(eq(households.id, householdId)).for("share");
       if (merchantMatch.merchant && merchantMatch.aliasCandidate) {
         await ensureMerchantAlias(merchantMatch.merchant.id, merchantMatch.aliasCandidate, tx);
       }
@@ -242,8 +247,6 @@ export class RecurringCreationService extends RecurringBaseService {
           publishCreatedEvent: true,
         });
 
-      const [household] = await tx.select({ currency: households.currency }).from(households)
-        .where(eq(households.id, householdId)).for("share");
       if (data.currency !== "ZMW" || account.currency !== data.currency || household?.currency !== data.currency) {
         throw new ValidationError(
           "Recurring denomination must be ZMW and match the destination and household; multi-currency recurring is not yet supported.",
