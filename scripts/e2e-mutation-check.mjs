@@ -100,6 +100,8 @@ const NOT_MUTATED = {
   'e2e/completion-ux-reports-layout.spec.ts': 'layout only',
   'e2e/completion-ux01-public-pages.spec.ts': 'public pages, no writes',
   'e2e/production-limits.spec.ts': 'limiter refusals (429); the writes it counts are not accepted',
+  'e2e/production-mfa.spec.ts': 'its writes carry only a mailed code, a backup code or the password, and a changed one is refused (the refusals are asserted)',
+  'e2e/completion-fin18-monthly-trends.spec.ts': 'the months it reads are seeded in the database; its one browser write is the reports onboarding choice, setup it never reads back',
 };
 
 const profile = process.argv.includes('--profile') ? process.argv[process.argv.indexOf('--profile') + 1] : 'test';
