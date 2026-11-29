@@ -1,5 +1,5 @@
 import type { Request } from "express";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { users, securityAuditLogs, type User } from "@shared/schema";
 import { userRepository } from "../../repositories/UserRepository";
 import { verifyPassword } from "../../auth";
@@ -10,12 +10,34 @@ import { lockCredentialSnapshot, lockCurrentSessionCredential } from "../../serv
 const invalid = () => new UnauthorizedError("Invalid or expired MFA code");
 const backupsCurrent = (date: Date | null) => date !== null && Date.now() < date.getTime() + 90 * 86400000;
 
-/** A reset/erasure crossing challenge creation cannot write a fresh challenge. */
-export async function storeMfaChallenge(snapshot: User, hash: string, expiresAt: Date): Promise<void> {
-  await withTransaction(async (tx) => {
+/** The one-time-code slot on the user row (`users.mfaCode` holds the hash). */
+export interface MfaChallengeSlot { mfaCode: string | null; mfaCodeExpiry: Date | null }
+
+/**
+ * A reset/erasure crossing challenge creation cannot write a fresh challenge.
+ * Resolves to the slot it replaced, so a challenge whose mail is refused can
+ * be undone with `restoreMfaChallenge`.
+ */
+export async function storeMfaChallenge(snapshot: User, hash: string, expiresAt: Date): Promise<MfaChallengeSlot> {
+  return withTransaction(async (tx) => {
     const current = await lockCredentialSnapshot(tx, snapshot);
     if (!current.mfaEnabled) throw invalid();
     await tx.update(users).set({ mfaCode: hash, mfaCodeExpiry: expiresAt }).where(eq(users.id, current.id));
+    return { mfaCode: current.mfaCode, mfaCodeExpiry: current.mfaCodeExpiry };
+  });
+}
+
+/**
+ * AH-11: the mail for `unsentHash` was refused, so put back the code it
+ * replaced. A code that reached the member earlier then keeps working after a
+ * failed resend. It changes the row only while the slot still holds the unsent
+ * code and the credential generation is unchanged, so a newer challenge, a
+ * consumed code, a reset or a disable in between always wins.
+ */
+export async function restoreMfaChallenge(snapshot: User, unsentHash: string, previous: MfaChallengeSlot): Promise<void> {
+  await withTransaction(async (tx) => {
+    await tx.update(users).set(previous).where(and(eq(users.id, snapshot.id), eq(users.mfaCode, unsentHash),
+      eq(users.securityGeneration, snapshot.securityGeneration ?? 0)));
   });
 }
 

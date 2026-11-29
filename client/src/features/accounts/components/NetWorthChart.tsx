@@ -30,7 +30,7 @@ export function NetWorthChart({ data, currentNetWorth, isLoading, unavailable, c
   const state = historyState ?? (isLoading ? "checking" : "ready");
   return (
     <div className="bg-card rounded-xl border border-border shadow-sm p-6">
-      <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
+      <div data-primary-controls className="flex flex-wrap items-start justify-between gap-2 mb-2">
         <div>
           <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1">
             Net Worth <span aria-label="Visible account-linked wealth; legacy instruments without proven account access are not included">

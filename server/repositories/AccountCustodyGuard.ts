@@ -1,6 +1,6 @@
 import { and, eq, type SQL } from "drizzle-orm";
 import { accounts, type Account } from "@shared/schema";
-import { ConflictError, ValidationError } from "../core/errors";
+import { ConflictError, NotFoundError, ValidationError } from "../core/errors";
 import type { TransactionType } from "../utils/withTransaction";
 import { lockAccountHousehold, lockAccountMembers, requireAccountWriter } from "./AccountCreationGrant";
 
@@ -22,6 +22,21 @@ async function lockCustodyMembers(
     : [];
   const ownerUserId = data.ownerUserId !== undefined ? data.ownerUserId : candidate?.ownerUserId;
   return { ownerUserId, members: await lockAccountMembers(tx, householdId, actorUserId, ownerUserId) };
+}
+
+/**
+ * The locked row as the patcher may see it, by the rule of
+ * findByIdWithVisibility: not deleted, and not another member's private
+ * account. Checked before requireLockedCustodyOwner, so a row that the
+ * owner-moving update also hid answers 404, like every hidden account, rather
+ * than a 409 that confirms it exists (Codex Astra P2).
+ */
+export function requireVisibleLockedAccount(
+  locked: Pick<Account, "deletedAt" | "isPrivate" | "ownerUserId">, actorUserId: string,
+): void {
+  if (locked.deletedAt || (locked.isPrivate && locked.ownerUserId !== actorUserId)) {
+    throw new NotFoundError("Account not found");
+  }
 }
 
 /**

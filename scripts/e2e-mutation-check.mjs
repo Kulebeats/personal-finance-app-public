@@ -90,6 +90,7 @@ const NOT_MUTATED = {
   'e2e/completion-ah11-mfa-grace.spec.ts': 'sign-in only; the grace is seeded in the database',
   'e2e/completion-c2-credentials.spec.ts': 'every write is a refusal by design (wrong step-up, wrong current password, wrong login); the one success is a login, which a changed field turns into a refusal',
   'e2e/completion-new25-investment-tabs.spec.ts': 'read-only',
+  'e2e/completion-new37-browser.spec.ts': 'read-only: data is seeded in the database; it reads the clipboard, the greeting, transfer labels and two CSV downloads, and its goal-wizard check asserts that nothing is sent',
   'e2e/completion-r01.spec.ts': 'its writes go through APIRequestContext, which page routes never see, and the revoke is a DELETE with no body',
   'e2e/completion-r04-recurring-lifecycle.spec.ts': 'pause sends no body; skip sends only occurrenceDate, which is never stored (a changed date is a no-op or a 409)',
   'e2e/completion-r04-recurring-upcoming.spec.ts': 'read-only; the rules are seeded in the database',
@@ -100,6 +101,8 @@ const NOT_MUTATED = {
   'e2e/completion-ux-reports-layout.spec.ts': 'layout only',
   'e2e/completion-ux01-public-pages.spec.ts': 'public pages, no writes',
   'e2e/production-limits.spec.ts': 'limiter refusals (429); the writes it counts are not accepted',
+  'e2e/production-mfa.spec.ts': 'its writes carry only a mailed code, a backup code or the password, and a changed one is refused (the refusals are asserted)',
+  'e2e/completion-fin18-monthly-trends.spec.ts': 'the months it reads are seeded in the database; its one browser write is the reports onboarding choice, setup it never reads back',
 };
 
 const profile = process.argv.includes('--profile') ? process.argv[process.argv.indexOf('--profile') + 1] : 'test';

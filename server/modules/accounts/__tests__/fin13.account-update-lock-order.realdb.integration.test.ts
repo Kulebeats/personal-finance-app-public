@@ -35,9 +35,9 @@
  */
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import type { PoolClient } from "pg";
+import { Client, type PoolClient } from "pg";
 import request from "supertest";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { accounts, recurringTransactions } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { recurringService } from "../../../services/RecurringService";
@@ -63,10 +63,10 @@ const accountAudits = (id: string) => pool.query(
   "SELECT action FROM audit_logs WHERE entity_type = 'account' AND entity_id = $1", [id]);
 
 /** A private account of the member, as removal and custody changes act on. */
-async function seedMemberPrivateAccount(): Promise<string> {
+async function seedMemberPrivateAccount(balance = "0.00"): Promise<string> {
   const id = randomUUID();
   await db.insert(accounts).values({ id, householdId: a, name: "FIN13 member private", type: "checking",
-    currency: "ZMW", initialBalance: "0.00", balance: "0.00", isPrivate: true, ownerUserId: memberId() });
+    currency: "ZMW", initialBalance: balance, balance, isPrivate: true, ownerUserId: memberId() });
   return id;
 }
 
@@ -184,18 +184,53 @@ async function blockedAppQuery(observer: PoolClient, holderPid: number): Promise
   return rows[0].pid;
 }
 
+/** pg's Client keeps its backend pid as processID once connected; @types/pg does not declare it. */
+type ClientWithPid = { processID: number | null };
+function statementText(command: unknown): string {
+  if (typeof command === "string") return command;
+  return command && typeof command === "object" && "text" in command ? String(command.text) : "";
+}
+
 /**
- * Resolves once an app query on the households row waits on `blockerPid`, or
- * once `isSettled` turns true, or after READER_WAIT_MS. It never throws: a
- * reader that does not wait is the outcome the fix wants.
+ * While installed, records the backend pid of the first connection that runs
+ * a locking select on `table` (the recurring run's rule lock), so a barrier
+ * can require that exact waiter. `restore` removes the spy.
+ */
+function recordLockingBackend(table: string): { pid: () => number | undefined; restore: () => void } {
+  let pid: number | undefined;
+  const original = Client.prototype.query;
+  const spy = vi.spyOn(Client.prototype, "query").mockImplementation(function (this: Client, ...args: unknown[]) {
+    const text = statementText(args[0]);
+    if (pid === undefined && text.includes(`from "${table}"`) && /\bfor update\b/i.test(text)) {
+      pid = (this as unknown as ClientWithPid).processID ?? undefined;
+    }
+    return Reflect.apply(original, this, args);
+  } as typeof Client.prototype.query);
+  return { pid: () => pid, restore: () => spy.mockRestore() };
+}
+
+/**
+ * Resolves once the backend `waiterPid()` (the recurring run) waits on
+ * `blockerPid` with a query on the households row, or once `isSettled` turns
+ * true. A reader that settles without waiting is the outcome the fix wants.
+ * Neither within `timeoutMs` means the interleaving never happened, so it
+ * throws rather than let the case pass without it (Codex Astra P2). Matching
+ * the run's own pid keeps an unrelated household query blocked by the same
+ * patch from releasing the barrier.
  */
 const READER_WAIT_MS = 5_000;
-async function untilHouseholdWaitOrSettled(observer: PoolClient, blockerPid: number, isSettled: () => boolean) {
-  const deadline = Date.now() + READER_WAIT_MS;
-  while (!isSettled() && Date.now() < deadline) {
-    const { rowCount } = await observer.query(
-      "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query ~ '\"households\"'", [blockerPid]);
-    if (rowCount) return;
+async function untilHouseholdWaitOrSettled(observer: PoolClient, blockerPid: number, waiterPid: () => number | undefined,
+  isSettled: () => boolean, timeoutMs = READER_WAIT_MS): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!isSettled()) {
+    const pid = waiterPid();
+    if (pid !== undefined) {
+      const { rowCount } = await observer.query(
+        "SELECT 1 FROM pg_stat_activity WHERE pid = $2 AND $1 = ANY(pg_blocking_pids(pid)) AND query ~ '\"households\"'",
+        [blockerPid, pid]);
+      if (rowCount) return;
+    }
+    if (Date.now() > deadline) throw new Error("The reader neither queued on the household nor settled");
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
 }
@@ -211,20 +246,23 @@ async function processingRace(id: string, asOfDate: string) {
   const [observer, holder] = await checkoutClients(2);
   let pending: Promise<request.Response> | undefined;
   let run: Promise<ProcessingResult> | undefined;
+  let runBackend: ReturnType<typeof recordLockingBackend> | undefined;
   try {
     await begin(holder);
     await holder.query(...lockMemberRow());
     pending = Promise.resolve(putAccount(id, { isPrivate: false }));
     const patchPid = await blockedAppQuery(observer, await backendPid(holder));
     let settled = false;
+    runBackend = recordLockingBackend("recurring_transactions");
     run = recurringService.processRecurring(a, asOfDate);
     void run.finally(() => { settled = true; }).catch(() => undefined);
-    await untilHouseholdWaitOrSettled(observer, patchPid, () => settled);
+    await untilHouseholdWaitOrSettled(observer, patchPid, runBackend.pid, () => settled);
     await holder.query("COMMIT");
   } catch (error) {
     await holder.query("ROLLBACK").catch(() => undefined);
     throw error;
   } finally {
+    runBackend?.restore();
     holder.release();
     observer.release();
     await Promise.allSettled([pending, run]);
@@ -237,8 +275,9 @@ async function processingRace(id: string, asOfDate: string) {
  * the owner and queues on the account. A tag write by `newOwner` then takes
  * what locks it can and queues too. The changer moves the owner to `newOwner`
  * and commits, and the custody patch, first in the queue, locks the account.
+ * `alsoSet` adds columns to the changer's update (", is_private = true").
  */
-async function ownerChangeRace(id: string, newOwner: string) {
+async function ownerChangeRace(id: string, newOwner: string, alsoSet = "") {
   const [observer, changer, tagWriter] = await checkoutClients(3);
   let pending: Promise<request.Response> | undefined;
   let tagWrite: Promise<void> | undefined;
@@ -258,7 +297,7 @@ async function ownerChangeRace(id: string, newOwner: string) {
     })().catch((error: unknown) => { tagWriterError = error; });
     await waitUntilWaiting(observer, tagWriterPid);
 
-    await changer.query("UPDATE accounts SET owner_user_id = $2 WHERE id = $1", [id, newOwner]);
+    await changer.query(`UPDATE accounts SET owner_user_id = $2${alsoSet} WHERE id = $1`, [id, newOwner]);
     await changer.query("COMMIT");
     await tagWrite;
     await tagWriter.query(tagWriterError ? "ROLLBACK" : "COMMIT");
@@ -336,6 +375,30 @@ describe("FIN-13 audited account update lock order — real DB", () => {
     expect((await accountAudits(id)).rows).toEqual([]);
   });
 
+  // Codex Astra P2: once the locked row is hidden from the patcher, the patch
+  // answers 404, like every other request for a hidden account. A 409 would
+  // confirm that the account exists and that its owner changed.
+  it.each([
+    ["private to the new owner", ", is_private = true", { isPrivate: true, deleted: false }],
+    ["deleted", ", deleted_at = now()", { isPrivate: false, deleted: true }],
+  ] as const)("answers 404, not 409, when the owner moves and the account becomes %s before the patch's account lock",
+    async (_kind, alsoSet, expected) => {
+      const id = randomUUID();
+      const [previousOwner, newOwner] = [actors.get("admin")!.id, actors.get("owner")!.id];
+      await db.insert(accounts).values({ id, householdId: a, name: "FIN13 hidden owner change", type: "checking",
+        currency: "ZMW", initialBalance: "0.00", balance: "0.00", isPrivate: false, ownerUserId: previousOwner });
+
+      const { response, tagWriterError } = await ownerChangeRace(id, newOwner, alsoSet);
+
+      expect(tagWriterError).toBeUndefined();
+      expect(response.status).toBe(404);
+      const [stored] = await db.select({ isPrivate: accounts.isPrivate, ownerUserId: accounts.ownerUserId, deletedAt: accounts.deletedAt })
+        .from(accounts).where(eq(accounts.id, id));
+      expect({ isPrivate: stored.isPrivate, ownerUserId: stored.ownerUserId, deleted: stored.deletedAt !== null })
+        .toEqual({ ...expected, ownerUserId: newOwner });
+      expect((await accountAudits(id)).rows).toEqual([]);
+    });
+
   // Late readers: recurring pattern confirmation locks the account FOR SHARE;
   // scheduled processing and a budget alert lock it FOR UPDATE. Each then
   // share-locks the household.
@@ -354,7 +417,12 @@ describe("FIN-13 audited account update lock order — real DB", () => {
     });
 
   it("does not deadlock a custody change with scheduled recurring processing of the same account", async () => {
-    const id = await seedMemberPrivateAccount();
+    // A recurring expense may not overdraw an asset account
+    // (assertAssetAccountCanApplyDelta), so the account covers the rule's 10.00.
+    const id = await seedMemberPrivateAccount("100.00");
+    const [funded] = await db.select({ balance: accounts.balance, isAsset: accounts.isAsset })
+      .from(accounts).where(eq(accounts.id, id));
+    expect(funded).toEqual({ balance: "100.00", isAsset: true });
     const asOfDate = utcDay(0);
     const ruleId = randomUUID();
     // Processing posts only a rule whose ZMW denomination is proven. Without
@@ -378,5 +446,34 @@ describe("FIN-13 audited account update lock order — real DB", () => {
     const audits = await pool.query("SELECT action FROM audit_logs WHERE entity_type = 'account' AND entity_id = $1 AND user_id = $2",
       [id, memberId()]);
     expect(audits.rows.map((row) => row.action)).toEqual(["UPDATE"]);
+
+    // Durable readback (Codex Astra P2): the run posted its one occurrence and
+    // committed before the patch locked the account, so the patch's audit
+    // before-state, read under its lock, already carries the posted balance.
+    const posted = await pool.query<{ account_id: string; date: string; amount: string }>(
+      "SELECT account_id, to_char(date, 'YYYY-MM-DD') AS date, amount FROM transactions WHERE recurring_transaction_id = $1", [ruleId]);
+    expect(posted.rows).toEqual([{ account_id: id, date: utcDay(-3), amount: "10.00" }]);
+    const [rule] = await db.select({ nextDueDate: recurringTransactions.nextDueDate })
+      .from(recurringTransactions).where(eq(recurringTransactions.id, ruleId));
+    expect(rule.nextDueDate > utcDay(-3)).toBe(true);
+    const states = await pool.query<{ before: { isPrivate: boolean; balance: string }; after: { isPrivate: boolean; balance: string } }>(
+      "SELECT details->'oldValue' AS before, details->'newValue' AS after FROM audit_logs WHERE entity_type = 'account' AND entity_id = $1 AND user_id = $2",
+      [id, memberId()]);
+    expect(states.rows).toEqual([{
+      before: expect.objectContaining({ isPrivate: true, balance: "90.00" }),
+      after: expect.objectContaining({ isPrivate: false, balance: "90.00" }),
+    }]);
   }, 30_000);
+
+  it("fails the processing barrier when the run neither queues on the household nor settles (Codex Astra P2)", async () => {
+    const observer = await pool.connect();
+    try {
+      // The named waiter (the observer itself) waits on nothing, and nothing settles.
+      const pid = await backendPid(observer);
+      await expect(untilHouseholdWaitOrSettled(observer, pid, () => pid, () => false, 200))
+        .rejects.toThrow("The reader neither queued on the household nor settled");
+    } finally {
+      observer.release();
+    }
+  });
 });
