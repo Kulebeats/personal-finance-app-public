@@ -6,8 +6,11 @@
  * Content-Transfer-Encoding (7bit/8bit as sent, quoted-printable or base64),
  * and HTML entities are undone. Only decoded text is searched, so an encoded
  * artefact such as quoted-printable `token=3D…` can never be read as a link.
- * Every link found must be the same one, so a message offering two different
- * links fails instead of picking one.
+ * A link is read whole, where the recipient's client would follow it: the
+ * href attributes of an HTML part and complete URLs of any other part. Every
+ * link to the path must be exactly `?token=<token>` and the same one, so a
+ * damaged link, or a message offering two different links, fails instead of
+ * yielding the part of it that happens to work.
  */
 export type AuthLinkPath = "/verify-email" | "/reset-password";
 
@@ -38,13 +41,51 @@ function decodeBody(part: Part): string {
   return part.body;
 }
 
-/** The decoded text of every leaf part of a MIME message. */
-function decodedTexts(part: Part): string[] {
-  const boundary = /boundary="?([^";]+)"?/i.exec(header(part.headers, "Content-Type"))?.[1];
-  if (!boundary) return [decodeBody(part)];
+interface Leaf { type: string; text: string }
+
+/** Every leaf part of a MIME message: its media type (text/plain when unstated) and decoded text. */
+function decodedLeaves(part: Part): Leaf[] {
+  const contentType = header(part.headers, "Content-Type");
+  const boundary = /boundary="?([^";]+)"?/i.exec(contentType)?.[1];
+  if (!boundary) return [{ type: contentType.split(";")[0].trim().toLowerCase() || "text/plain", text: decodeBody(part) }];
   return part.body.split(`--${boundary}`).slice(1)
     .filter((section) => !section.startsWith("--"))
-    .flatMap((section) => decodedTexts(splitPart(section.replace(/^\r?\n/, ""))));
+    .flatMap((section) => decodedLeaves(splitPart(section.replace(/^\r?\n/, ""))));
+}
+
+/** The decoded text of every leaf part of a MIME message. */
+function decodedTexts(part: Part): string[] {
+  return decodedLeaves(part).map((leaf) => leaf.text);
+}
+
+/** An `<a …>` start tag; a quoted attribute value may hold '>' without ending it. */
+const ANCHOR = /<a\s(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+/**
+ * One attribute of a start tag, name by name: a name with an optional value,
+ * double-, single- or un-quoted (an unquoted value runs to whitespace or '>'
+ * and may hold '='). A stray quoted string is consumed whole, so text inside
+ * any quoted value is never read as an attribute.
+ */
+const ATTRIBUTE = /"[^"]*"|'[^']*'|([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+
+/** The value of the attribute named exactly `href` (the first, as a browser takes it), if any. */
+function anchorHref(tag: string): string | undefined {
+  for (const [, name, double, single, bare] of tag.slice(2, -1).matchAll(ATTRIBUTE)) {
+    if (name?.toLowerCase() === "href") return double ?? single ?? bare ?? "";
+  }
+  return undefined;
+}
+
+/** Where a recipient's client would go: anchor hrefs of an HTML part, whole URLs (up to a space) of any other. */
+function destinations(leaf: Leaf): string[] {
+  if (leaf.type === "text/html") {
+    return [...leaf.text.matchAll(ANCHOR)].flatMap(([tag]) => {
+      const href = anchorHref(tag);
+      return href === undefined ? [] : [unescapeHtml(href)];
+    });
+  }
+  // A client links a URL whatever the case of its scheme.
+  return leaf.text.match(/https?:\/\/[^\s<>"]+/gi) ?? [];
 }
 
 const unescapeHtml = (text: string) => text.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
@@ -69,11 +110,21 @@ export function extractMfaCode(raw: string): MailedMfaCode {
   return { purpose, code };
 }
 
+/** A destination as a URL, or undefined when it is not an absolute one (a relative link is not this origin's). */
+function parsed(href: string): URL | undefined {
+  try { return new URL(href); } catch { return undefined; }
+}
+
 /** The one `${origin}${path}?token=…` link in the message, as a URL. */
 export function extractAuthLink(raw: string, origin: string, path: AuthLinkPath): URL {
-  const prefix = `${origin}${path}?token=`.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-  const pattern = new RegExp(`${prefix}[A-Za-z0-9_-]+`, "g");
-  const links = new Set(decodedTexts(splitPart(raw)).map(unescapeHtml).flatMap((text) => text.match(pattern) ?? []));
+  // A link to exactly this origin and path; a path that only shares the prefix (/verify-email-help) is another link.
+  const candidates = decodedLeaves(splitPart(raw)).flatMap(destinations)
+    .map((href) => ({ href, url: parsed(href) }))
+    .filter(({ url }) => url?.origin === origin && url.pathname === path);
+  const malformed = candidates.filter(({ href, url }) =>
+    !/^\?token=[A-Za-z0-9_-]+$/.test(url!.search) || url!.hash !== "" || href !== `${origin}${path}${url!.search}`);
+  if (malformed.length > 0) throw new Error(`Found ${malformed.length} malformed ${path} link(s) in the message`);
+  const links = new Set(candidates.map(({ href }) => href));
   if (links.size !== 1) throw new Error(`Expected exactly one ${path} link in the message, found ${links.size}`);
   return new URL([...links][0]);
 }

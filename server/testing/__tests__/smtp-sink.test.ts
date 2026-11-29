@@ -52,6 +52,58 @@ describe("AH-03 SMTP sink", () => {
     expect(() => extractAuthLink(two.raw, ORIGIN, "/reset-password")).toThrow(/exactly one/);
     expect(() => extractAuthLink(reset.raw, ORIGIN, "/verify-email")).toThrow(/found 0/);
   });
+
+  it("refuses a mailed link with anything after the token, in the text or in the HTML href", async () => {
+    sink = await startSmtpSink();
+    const link = `${ORIGIN}/verify-email?token=${TOKEN}`;
+    const send = (html: string, text: string) => transportTo(sink!.port).sendMail({
+      from: "no-reply@example.test", to: "sink-user@example.invalid", subject: "Verify", html, text,
+    });
+    // Both alternatives broken the same way: the recipient's link is not the token's link.
+    await send(`<a href="${link}.broken">Verify</a>`, `Please verify your email: ${link}.broken`);
+    // Only the HTML button broken; its visible text and the plain part are fine.
+    await send(`<a href="${link}&amp;x=1">${link}</a>`, `Please verify your email: ${link}`);
+
+    // Only the plain part broken; the HTML button is valid, so reading the HTML alone would pass.
+    await send(`<a href="${link}">Verify</a>`, `Please verify your email: ${link}.broken`);
+    // An unquoted, tokenless button beside a valid plain part.
+    await send(`<a href=${ORIGIN}/verify-email>Verify</a>`, `Please verify your email: ${link}`);
+    // A '>' inside an earlier quoted attribute must not end the tag before the tokenless href.
+    await send(`<a title="1 > 0" href=${ORIGIN}/verify-email>Verify</a>`, `Please verify your email: ${link}`);
+    // An upper-case scheme in the plain part is still a link a client follows.
+    await send(`<a href="${link}">Verify</a>`, `Please verify your email: ${ORIGIN.replace("http:", "HTTP:")}/verify-email`);
+
+    const cases = ["both broken", "button broken", "plain broken", "unquoted tokenless button", "'>' in a quoted attribute", "upper-case plain scheme"];
+    expect(sink.messages()).toHaveLength(cases.length);
+    // Every case is read, so one pass does not hide another.
+    const refused = sink.messages().map((mail, index) => {
+      try { return `${cases[index]}: read ${extractAuthLink(mail.raw, ORIGIN, "/verify-email").href}`; }
+      catch (error) { return `${cases[index]}: ${/malformed/.test((error as Error).message) ? "malformed" : (error as Error).message}`; }
+    });
+    expect(refused).toEqual(cases.map((label) => `${label}: malformed`));
+  });
+
+  it("reads only real anchor hrefs: not data-href, not href text inside another attribute, not a prefix-sharing path", async () => {
+    sink = await startSmtpSink();
+    const link = `${ORIGIN}/verify-email?token=${TOKEN}`;
+    // HTML only, so the plain part cannot supply the link the HTML reading must find.
+    const html = (body: string) => transportTo(sink!.port).sendMail({
+      from: "no-reply@example.test", to: "sink-user@example.invalid", subject: "Verify", html: body,
+    });
+    await html(`<a data-href="${ORIGIN}/verify-email" href="${link}">Verify</a> <a href="${ORIGIN}/verify-email-help">Help</a>`);
+    await html(`<a title="see href='${ORIGIN}/verify-email'" href="${link}">Verify</a>`);
+    // Unquoted, with the '=' of the query inside the value.
+    await html(`<a href=${link}>Verify</a>`);
+
+    const cases = ["data-href and a -help link", "href text inside a title", "unquoted href"];
+    expect(sink.messages()).toHaveLength(cases.length);
+    // Every case is read, so one refusal does not hide another.
+    const read = sink.messages().map((mail, index) => {
+      try { return `${cases[index]}: ${extractAuthLink(mail.raw, ORIGIN, "/verify-email").href}`; }
+      catch (error) { return `${cases[index]}: ${(error as Error).message}`; }
+    });
+    expect(read).toEqual(cases.map((label) => `${label}: ${link}`));
+  });
 });
 
 describe("AH-03 the app's own auth mails through the sink", () => {
