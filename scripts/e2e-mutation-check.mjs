@@ -138,28 +138,29 @@ const REMEMBER_ME = { spec: 'e2e/auth.spec.ts', step: 'remember-me' };
  * (a new write could otherwise ship with no mutant), and so does an entry
  * whose file no longer exists or whose reason is blank.
  *
- * `incidental` names a write the spec sends only to reach its subject (the
- * Reports onboarding's "Skip for Now", a login's rememberMe flag), and the
- * spec and step whose mutant covers that write; the check fails unless that
- * mutant is in SPECS.
+ * `incidental` lists the writes the spec sends only to reach its subject (a
+ * sign-in through the login form, whose rememberMe flag sets the stored
+ * session's lifetime; the Reports onboarding's "Skip for Now"), each as the
+ * spec and step whose mutant covers it; the check fails unless every one of
+ * those mutants is in SPECS.
  */
 const NOT_MUTATED = {
-  'e2e/dashboard.spec.ts': { reason: 'read-only' },
-  'e2e/investments.spec.ts': { reason: 'read-only (the add-holding dialog is opened, not saved)' },
-  'e2e/reports.spec.ts': { reason: 'read-only apart from dismissing the Reports onboarding', incidental: ONBOARDING_SKIP },
-  'e2e/completion-ah08-account-erasure.spec.ts': { reason: 'the erasure sends only the password and the typed word DELETE; any change to either is refused' },
-  'e2e/completion-ah11-mfa-grace.spec.ts': { reason: 'sign-in only; the grace is seeded in the database' },
-  'e2e/completion-c2-credentials.spec.ts': { reason: 'every write is a refusal by design (wrong step-up, wrong current password, wrong login); a changed credential on its one successful login turns it into a refusal, but its rememberMe flag does not', incidental: REMEMBER_ME },
-  'e2e/completion-new25-investment-tabs.spec.ts': { reason: 'read-only apart from dismissing the Reports onboarding', incidental: ONBOARDING_SKIP },
-  'e2e/completion-r01.spec.ts': { reason: 'its writes go through APIRequestContext, which page routes never see, and the revoke is a DELETE with no body' },
-  'e2e/completion-r04-recurring-lifecycle.spec.ts': { reason: 'pause sends no body; skip sends only occurrenceDate, which is never stored (a changed date is a no-op or a 409)' },
-  'e2e/completion-r04-recurring-upcoming.spec.ts': { reason: 'read-only; the rules are seeded in the database' },
-  'e2e/completion-r18-controls.spec.ts': { reason: 'control inventory; its checks open and close controls without saving, apart from dismissing the Reports onboarding', incidental: ONBOARDING_SKIP },
-  'e2e/completion-r18-layout.spec.ts': { reason: 'layout only, apart from dismissing the Reports onboarding', incidental: ONBOARDING_SKIP },
-  'e2e/completion-ux-auth-copy.spec.ts': { reason: 'error copy: every write it sends is refused or fulfilled locally' },
-  'e2e/completion-ux-reports-layout.spec.ts': { reason: 'layout only, apart from dismissing the Reports onboarding', incidental: ONBOARDING_SKIP },
+  'e2e/dashboard.spec.ts': { reason: 'read-only apart from its sign-in through the login form', incidental: [REMEMBER_ME] },
+  'e2e/investments.spec.ts': { reason: 'read-only (the add-holding dialog is opened, not saved) apart from its sign-in through the login form', incidental: [REMEMBER_ME] },
+  'e2e/reports.spec.ts': { reason: 'read-only apart from its sign-in through the login form and dismissing the Reports onboarding', incidental: [REMEMBER_ME, ONBOARDING_SKIP] },
+  'e2e/completion-ah08-account-erasure.spec.ts': { reason: 'the erasure sends only the password and the typed word DELETE; any change to either is refused. Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME] },
+  'e2e/completion-ah11-mfa-grace.spec.ts': { reason: 'sign-in only, through the login form; the grace is seeded in the database', incidental: [REMEMBER_ME] },
+  'e2e/completion-c2-credentials.spec.ts': { reason: 'every write is a refusal by design (wrong step-up, wrong current password, wrong login); a changed credential on its one successful login turns it into a refusal, but its rememberMe flag does not', incidental: [REMEMBER_ME] },
+  'e2e/completion-new25-investment-tabs.spec.ts': { reason: 'read-only apart from its sign-in through the login form and dismissing the Reports onboarding', incidental: [REMEMBER_ME, ONBOARDING_SKIP] },
+  'e2e/completion-r01.spec.ts': { reason: 'its writes go through APIRequestContext, which page routes never see, and the revoke is a DELETE with no body. Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME] },
+  'e2e/completion-r04-recurring-lifecycle.spec.ts': { reason: 'pause sends no body; skip sends only occurrenceDate, which is never stored (a changed date is a no-op or a 409). Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME] },
+  'e2e/completion-r04-recurring-upcoming.spec.ts': { reason: 'read-only (the rules are seeded in the database) apart from its sign-in through the login form', incidental: [REMEMBER_ME] },
+  'e2e/completion-r18-controls.spec.ts': { reason: 'control inventory; its checks open and close controls without saving, apart from its sign-in through the login form and dismissing the Reports onboarding', incidental: [REMEMBER_ME, ONBOARDING_SKIP] },
+  'e2e/completion-r18-layout.spec.ts': { reason: 'layout only, apart from its sign-in through the login form and dismissing the Reports onboarding', incidental: [REMEMBER_ME, ONBOARDING_SKIP] },
+  'e2e/completion-ux-auth-copy.spec.ts': { reason: 'error copy: every write it sends, its logins included, is refused or fulfilled locally' },
+  'e2e/completion-ux-reports-layout.spec.ts': { reason: 'layout only, apart from its sign-in through the login form and dismissing the Reports onboarding', incidental: [REMEMBER_ME, ONBOARDING_SKIP] },
   'e2e/completion-ux01-public-pages.spec.ts': { reason: 'public pages, no writes' },
-  'e2e/production-limits.spec.ts': { reason: 'limiter refusals (429); the writes it counts are not accepted' },
+  'e2e/production-limits.spec.ts': { reason: 'limiter refusals (429); the writes it counts are not accepted. Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME] },
 };
 
 const profile = process.argv.includes('--profile') ? process.argv[process.argv.indexOf('--profile') + 1] : 'test';
@@ -250,10 +251,16 @@ for (const [spec, entry] of Object.entries(NOT_MUTATED)) {
     console.error(`NO REASON ${spec}: a NOT_MUTATED entry must say why the spec has no mutant`);
     failed = true;
   }
-  const covering = entry?.incidental && SPECS.find((candidate) => candidate.spec === entry.incidental.spec);
-  if (entry?.incidental && !covering?.mutants.some((mutant) => mutant.step === entry.incidental.step)) {
-    console.error(`UNCOVERED ${spec}: its incidental write's mutant ${entry.incidental.spec} > ${entry.incidental.step} is not in SPECS`);
+  if (entry?.incidental !== undefined && !Array.isArray(entry.incidental)) {
+    console.error(`MALFORMED ${spec}: incidental must be a list of { spec, step }`);
     failed = true;
+  }
+  for (const write of Array.isArray(entry?.incidental) ? entry.incidental : []) {
+    const covering = SPECS.find((candidate) => candidate.spec === write?.spec);
+    if (!covering?.mutants.some((mutant) => mutant.step === write.step)) {
+      console.error(`UNCOVERED ${spec}: its incidental write's mutant ${write?.spec} > ${write?.step} is not in SPECS`);
+      failed = true;
+    }
   }
 }
 for (const spec of onDisk.filter((name) => !classified.includes(name))) {
