@@ -15,6 +15,7 @@
  * wrote; both now re-read the actor's membership under that lock.
  */
 import { randomUUID } from "node:crypto";
+import { format } from "node:util";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import type { PoolClient as Holder } from "pg";
@@ -216,5 +217,28 @@ describe("AH-05 invitation writes and their audit rows — real DB", () => {
 
     expect(JSON.stringify(info.mock.calls)).not.toContain(guest);
     expect(await invitationAudit("DELETE")).toHaveLength(1);
+  });
+
+  it("never writes the invitee's address to the log on re-invite, resend or revoke", async () => {
+    // What reaches the console sink, every argument formatted as it would print, at every level.
+    const sinks = (["log", "info", "warn", "error", "debug"] as const)
+      .map((level) => vi.spyOn(console, level).mockImplementation(() => undefined));
+    const emitted = () => sinks.flatMap((sink) => sink.mock.calls.map((args) => format(...args))).join("\n");
+    await seedInvitation(-DAY_MS);
+
+    const created = await invite(guest).expect(201);
+    const invitationId: string = created.body.data.invitation.id;
+    await request(app).post(`/api/household/invitations/${invitationId}/resend`).set("Cookie", owner.cookie).expect(200);
+    await revoke(invitationId).expect(204);
+
+    const output = emitted();
+    expect(output).toContain("Invitation created");
+    expect(output).toContain("Invitation resent");
+    expect(output).toContain("Invitation cancelled");
+    expect(output.toLowerCase()).not.toContain(guest.toLowerCase());
+    expect(output).not.toContain(`atomic-guest-${stamp}`);
+    // The replaced expired invitation is still audited exactly once, alongside the new one's create and revoke.
+    expect(await invitationAudit("DELETE")).toHaveLength(2);
+    expect(await invitationAudit("CREATE")).toHaveLength(1);
   });
 });
