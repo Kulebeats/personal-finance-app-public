@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { fetchGoalsSummary, goalKeys } from "@/hooks/useGoals";
 import type { HttpError } from "@/lib/queryClient";
@@ -22,7 +23,14 @@ const HTTP_FORBIDDEN = 403;
  * member's access changed (implicit membership selection refuses this way
  * while the session refresh it triggers is pending), so `isRefused` withdraws
  * the figures even though this key still holds data.
+ *
+ * D1: the refusal is latched for this confirmation until a goals request
+ * succeeds. A later failure (a network error, say) replaces the 403 as the
+ * query's error, but it proves nothing about access, so the figures cached
+ * from before the refusal stay withdrawn. The latch records the data's
+ * `dataUpdatedAt` at the refusal; only a success moves it.
  */
+interface Refusal { readonly confirmedAt: number; readonly dataUpdatedAt: number }
 export function useConfirmedGoalsSummary(withheld: boolean, confirmedAt: number) {
   const query = useQuery({
     queryKey: [...goalKeys.summary(), "recap-confirmation", confirmedAt],
@@ -31,6 +39,12 @@ export function useConfirmedGoalsSummary(withheld: boolean, confirmedAt: number)
     // A key outlives its confirmation only while it is shown.
     gcTime: 0,
   });
-  const isRefused = (query.error as HttpError | null)?.status === HTTP_FORBIDDEN;
+  const isForbidden = (query.error as HttpError | null)?.status === HTTP_FORBIDDEN;
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  useEffect(() => {
+    if (isForbidden) setRefusal({ confirmedAt, dataUpdatedAt: query.dataUpdatedAt });
+  }, [isForbidden, confirmedAt, query.dataUpdatedAt]);
+  const isLatched = refusal !== null && refusal.confirmedAt === confirmedAt && refusal.dataUpdatedAt === query.dataUpdatedAt;
+  const isRefused = isForbidden || isLatched;
   return { ...query, isRefused, isFresh: !withheld && (query.isSuccess || query.isError) };
 }
