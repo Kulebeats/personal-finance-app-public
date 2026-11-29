@@ -234,6 +234,24 @@ describe("NEW-12 a household always has exactly one owner", () => {
   });
 
   describe("role changes never add or remove an owner", () => {
+    it("rejects a malformed member ID for a role change", async () => {
+      const response = await request(app).put("/api/household/members/invalid-member-id/role")
+        .set("Cookie", cookieOf("owner")).send({ role: "member" });
+      expectError(response, 400, "VALIDATION_ERROR");
+      expect(response.body.error.fields).toEqual([{ field: "userId", message: "Must be a valid UUID" }]);
+      await expectUnchanged();
+    });
+
+    it("asks an unauthenticated caller to sign in before it validates the member ID", async () => {
+      const roleChange = await request(app).put("/api/household/members/invalid-member-id/role").send({ role: "member" });
+      const removal = await request(app).delete("/api/household/members/invalid-member-id");
+      for (const response of [roleChange, removal]) {
+        expect(response.status).toBe(401);
+        expect(response.body.error?.code).not.toBe("VALIDATION_ERROR");
+      }
+      await expectUnchanged();
+    });
+
     it("refuses to promote a second owner", async () => {
       expectError(await changeRole("owner", "member", "owner"), 409, "CONFLICT");
       await expectUnchanged();
@@ -379,6 +397,14 @@ describe("NEW-12 a household always has exactly one owner", () => {
   });
 
   describe("removal and leaving never leave the household without its owner", () => {
+    it("rejects a malformed member ID for removal", async () => {
+      const response = await request(app).delete("/api/household/members/invalid-member-id")
+        .set("Cookie", cookieOf("owner"));
+      expectError(response, 400, "VALIDATION_ERROR");
+      expect(response.body.error.fields).toEqual([{ field: "userId", message: "Must be a valid UUID" }]);
+      await expectUnchanged();
+    });
+
     it("refuses to remove the owner", async () => {
       expectError(await remove("admin", "owner"), 403, "FORBIDDEN");
       await expectUnchanged();

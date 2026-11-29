@@ -85,11 +85,13 @@ describe("C3-16 opening-balance edits are kept in the account audit", () => {
 
     await editOpening(id, "0.00").expect(200);
     const [row] = await auditsFor(id);
+    // The owner-only row carries no household id. No route lets a household
+    // peer read account audit rows, so the peer's real views are checked: the
+    // account detail and the account list.
     expect(row).toMatchObject({ household_id: null, user_id: actors.get("owner")!.id });
-    // Household-scoped audit reads never reach the owner-only row.
-    const household = await pool.query("select id from audit_logs where household_id=$1 and entity_id=$2", [a, id]);
-    expect(household.rows).toHaveLength(0);
     await signed(request(app).get(`/api/accounts/${id}`), "member").expect(404);
+    const peerList = await signed(request(app).get("/api/accounts"), "member").expect(200);
+    expect(JSON.stringify(peerList.body)).not.toContain(id);
   });
 
   it("an account with transaction history still refuses the opening edit, with no audit row", async () => {
