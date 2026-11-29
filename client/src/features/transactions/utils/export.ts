@@ -8,6 +8,8 @@
 
 import type { Transaction } from "@/lib/api";
 import { format, parseISO } from "date-fns";
+// Relative, not "@/": server suites import this file and alias only @shared.
+import { householdCalendarToday } from "../../../lib/calendarZone";
 
 /**
  * Escape a string for CSV (handle quotes)
@@ -76,7 +78,7 @@ export function duplicateTransaction(
   return {
     accountId: transaction.accountId,
     ownerUserId: transaction.ownerUserId,
-    date: format(new Date(), "yyyy-MM-dd"), // Use today's date
+    date: householdCalendarToday(), // NEW-15: today's household date, as the server defaults it
     name: `${transaction.name || "Transaction"} (copy)`,
     amount: transaction.amount,
     type: transaction.type,
