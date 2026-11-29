@@ -5,6 +5,30 @@ import { createCompletionFixture } from "../server/testing/fixtures/completion-f
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { storedMoney } from "./utils/observe";
 import { moneyValue } from "./utils/money-value";
+import { readBack, submitStep, type SubmitStep } from "./utils/submit";
+import { testWithMutants } from "./utils/mutants";
+
+const APPLY_PATH = "/api/budgets/recalculate/apply";
+/**
+ * The confirmed apply (QA-01, scripts/e2e-mutation-check.mjs). The server keeps
+ * the request's operationId as the batch receipt's key (the audit row's id), so
+ * a replay of the same operation is recognised. Its corrupt mutant sends a
+ * different, valid UUID; the read-back compares the stored receipt key with the
+ * key the client generated.
+ */
+const BUDGET_APPLY: SubmitStep = { name: "budget-apply", method: "POST", path: APPLY_PATH, corruptField: "operationId",
+  corruptWith: (value) => (typeof value === "string" ? randomUUID() : undefined) };
+
+/** The receipt key the apply stored: the id of the one budget audit row that carries an intent hash. */
+async function storedReceiptKey(householdId: string): Promise<string> {
+  return withFixtureClient(async client => {
+    const rows = (await client.query<{ id: string }>(
+      "select id::text as id from audit_logs where household_id=$1 and entity_type='budget' and details ? 'intentHash'",
+      [householdId])).rows;
+    if (rows.length !== 1) throw new Error(`expected one confirmed-apply receipt, found ${rows.length}`);
+    return rows[0].id;
+  });
+}
 
 function budgetState(householdId: string) {
   return withFixtureClient(async client => (await client.query(`
@@ -84,7 +108,7 @@ test("signed budget preview preserves the manual limit after dismissal and reloa
   expect(await budgetState(householdId)).toEqual(before);
 });
 
-test("confirmed suggestion creates a limit only for the selected month", async ({ page }) => {
+testWithMutants("confirmed suggestion creates a limit only for the selected month", { corrupt: [BUDGET_APPLY] }, async (page) => {
   const { fixture } = await seedPreview(false);
   await openBudgetSettings(page, fixture);
   await page.getByRole("button", { name: "Preview averages" }).click();
@@ -96,12 +120,20 @@ test("confirmed suggestion creates a limit only for the selected month", async (
   const before = await budgetState(fixture.householdId);
   expect(before.budgets).toBeNull();
   expect(before.periods).toBeNull();
-  const [response] = await Promise.all([
-    page.waitForResponse(r => new URL(r.url()).pathname === "/api/budgets/recalculate/apply" && r.request().method() === "POST"),
-    dialog.getByRole("button", { name: /^Confirm changes for / }).click(),
-  ]);
+  // Anchor the key the client generated: the request event carries the body
+  // as the page sent it, before any route sees the request.
+  const sent: { operationId?: string; targetPeriod?: string }[] = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === APPLY_PATH && request.method() === "POST") sent.push(request.postDataJSON());
+  });
+  const response = await submitStep(page, BUDGET_APPLY,
+    () => dialog.getByRole("button", { name: /^Confirm changes for / }).click());
   expect(response.status()).toBe(200);
-  const { targetPeriod, operationId } = response.request().postDataJSON();
+  expect(sent).toHaveLength(1);
+  const { targetPeriod, operationId } = sent[0];
+  expect(operationId).toEqual(expect.any(String));
+  // Read-back: the receipt is stored under the client's own key, so a replay finds it.
+  await readBack(BUDGET_APPLY, operationId!, { db: () => storedReceiptKey(fixture.householdId) });
   expect((await response.json()).data).toMatchObject({ operationId, targetPeriod, appliedCount: 1 });
   await page.reload();
   await page.getByRole("button", { name: "Settings", exact: true }).click();

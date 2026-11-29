@@ -1,5 +1,5 @@
 import type { Browser, Route } from "@playwright/test";
-import { test, expect, type Page } from "./protected-test";
+import { expect, type Page } from "./protected-test";
 import { loadTestTarget } from "../server/testing/test-target.mjs";
 import { createCompletionFixture, type CompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
@@ -18,6 +18,14 @@ const resetPath = `${preferencesPath}/reset`;
  */
 const HIDE_CATEGORY: SubmitStep = { name: "hide-category", method: "PATCH", path: preferencesPath,
   corruptField: "optionalWidgets.categoryBreakdown.enabled" };
+/**
+ * The onboarding's "Skip for Now" (QA-01): it persists hasCompletedWidgetSetup,
+ * so the dialog stays closed on the next visit. Its corrupt mutant saves the
+ * flag as false. Every spec that only dismisses the onboarding to reach its
+ * subject is mapped to this mutant in scripts/e2e-mutation-check.mjs.
+ */
+const ONBOARDING_SKIP: SubmitStep = { name: "onboarding-skip", method: "PATCH", path: preferencesPath,
+  corruptField: "hasCompletedWidgetSetup" };
 
 async function signIn(page: Page, fixture: CompletionFixture) {
   await page.goto("/login");
@@ -183,16 +191,22 @@ testWithMutants("report setup, customization and reset survive fresh login and s
   }
 });
 
-test("browser-injected report save HTTP 503 retains the layout draft and retries against the real server", async ({ page }) => {
+testWithMutants("browser-injected report save HTTP 503 retains the layout draft and retries against the real server", { corrupt: [ONBOARDING_SKIP] }, async (page) => {
   const fixture = await createCompletionFixture();
   await signIn(page, fixture);
   await openReports(page);
   const onboarding = page.getByRole("dialog", { name: "Welcome to Your Reports Dashboard", exact: true });
   await expect(onboarding).toBeVisible();
-  const setupPatch = await acceptedWrite(page, preferencesPath, "PATCH", async () => {
-    await onboarding.getByRole("button", { name: "Skip for Now", exact: true }).click();
+  const skipped = await submitStep(page, ONBOARDING_SKIP,
+    () => onboarding.getByRole("button", { name: "Skip for Now", exact: true }).click());
+  expect(skipped.status()).toBe(200);
+  // Read-back: the stored row and a fresh server read both hold the acknowledgment.
+  await readBack(ONBOARDING_SKIP, "true", {
+    db: async () => String((await storedPreferences(fixture))?.hasCompletedWidgetSetup),
+    api: async () => String((await freshPreferences(page)).hasCompletedWidgetSetup),
   });
-  expect(setupPatch).toEqual({ hasCompletedWidgetSetup: true });
+  expect(Boolean(skipped.request().headers()["x-csrf-token"])).toBe(true);
+  expect(skipped.request().postDataJSON()).toEqual({ hasCompletedWidgetSetup: true });
   await expect(onboarding).toBeHidden();
 
   const editor = await openLayoutEditor(page);

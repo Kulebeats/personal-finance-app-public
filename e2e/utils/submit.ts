@@ -123,7 +123,8 @@ async function corruptNextRequest(page: Page, step: SubmitStep, mutantId: string
     try { body = request.postDataJSON(); } catch { return route.fallback(); }
     const changed = corruptBody(body, field, step.corruptWith ?? corruptValue);
     if (!changed) return route.fallback();
-    recordRewrite(step, changed.original, changed.corrupted);
+    recordRewrite(step, changed.original, changed.corrupted,
+      { method: request.method(), pathname: new URL(request.url()).pathname, field });
     return route.fallback({
       postData: JSON.stringify(changed.body),
       headers: { ...request.headers(), [MUTANT_HEADER]: mutantId },

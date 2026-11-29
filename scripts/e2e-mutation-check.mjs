@@ -35,71 +35,131 @@ const COMPLETION = 'playwright.completion.config.ts';
 const SMOKE = 'playwright.config.ts';
 const PRODUCTION = 'playwright.production.config.ts';
 /**
- * Each mutation-checked spec, and the exact mutant IDs (submit step names) it
- * must yield: a mutant that disappears (its test reverted to plain `test`, or
- * its step dropped from `corrupt`) fails the check, as does an unexpected one.
+ * Each mutation-checked spec, and the exact mutants it must yield. A mutant is
+ * its journey (the testWithMutants title), its submit step's name, and the
+ * request it corrupts: method, path (a string, or a RegExp tested against the
+ * rewritten request's pathname) and body field. The test's mutation-target
+ * annotation must equal one entry, and its kill evidence must come from a
+ * request with that method, path and field (e2e/utils/mutants.ts). So a mutant
+ * that disappears, is renamed, or is swapped for another write under the same
+ * step name fails the check, as does an unexpected one.
  */
+const m = (journey, step, method, path, field) => ({ journey, step, method, path, field });
+const TRANSACTIONS = '/api/transactions';
+const ACCOUNTS = '/api/accounts';
+const REPORT_WIDGETS = '/api/settings/report-widgets';
 const SPECS = [
-  { spec: 'e2e/completion-r12-holdings-currency.spec.ts', config: COMPLETION, mutants: ['zmw-opening'] },
-  { spec: 'e2e/completion-r13-bond-entry.spec.ts', config: COMPLETION, mutants: ['grz-bond'] },
-  { spec: 'e2e/completion-r13-grz-evidence.spec.ts', config: COMPLETION, mutants: ['grz-bond', 'acquisition-evidence'] },
-  { spec: 'e2e/completion-r13-holding-delete.spec.ts', config: COMPLETION, mutants: ['holding-opening'] },
-  { spec: 'e2e/completion-r13-sip-plan.spec.ts', config: COMPLETION, mutants: ['sip-plan'] },
-  { spec: 'e2e/journey-first-household.spec.ts', config: COMPLETION, mutants: ['transaction', 'budget'] },
-  { spec: 'e2e/accounts.spec.ts', config: SMOKE, mutants: ['account'] },
-  { spec: 'e2e/transactions.spec.ts', config: SMOKE, mutants: ['transaction'] },
-  { spec: 'e2e/budget.spec.ts', config: SMOKE, mutants: ['budget-limit'] },
-  { spec: 'e2e/organization.spec.ts', config: SMOKE, mutants: ['tag-edit'] },
-  { spec: 'e2e/goals.spec.ts', config: SMOKE, mutants: ['goal'] },
-  { spec: 'e2e/recurring.spec.ts', config: SMOKE, mutants: ['recurring-create'] },
-  { spec: 'e2e/completion-ah13-shared-views.spec.ts', config: COMPLETION, mutants: ['shared-view'] },
-  { spec: 'e2e/completion-fin17-summary-refresh.spec.ts', config: COMPLETION, mutants: ['transaction'] },
-  { spec: 'e2e/completion-r02.spec.ts', config: COMPLETION, mutants: ['household'] },
-  { spec: 'e2e/completion-r02-defaults.spec.ts', config: COMPLETION, mutants: ['transaction'] },
-  { spec: 'e2e/completion-r04-shared-owner.spec.ts', config: COMPLETION, mutants: ['shared-account'] },
-  { spec: 'e2e/completion-r04-transaction-rule.spec.ts', config: COMPLETION, mutants: ['rule', 'privacy-edit'] },
-  { spec: 'e2e/completion-r05-notification-recap.spec.ts', config: COMPLETION, mutants: ['recap-day'] },
-  { spec: 'e2e/completion-r05-personal-preferences.spec.ts', config: COMPLETION, mutants: ['preferences'] },
-  { spec: 'e2e/completion-r08-reconcile-balance.spec.ts', config: COMPLETION, mutants: ['card'] },
-  { spec: 'e2e/completion-r08-split-save.spec.ts', config: COMPLETION, mutants: ['cash expense', 'credit expense'] },
-  { spec: 'e2e/completion-r20.spec.ts', config: COMPLETION, mutants: ['expense'] },
-  { spec: 'e2e/completion-r05-report-preferences.spec.ts', config: COMPLETION, mutants: ['hide-category'] },
-  { spec: 'e2e/completion-imp01-import-wizard.spec.ts', config: COMPLETION, mutants: ['import-execute'] },
-  { spec: 'e2e/completion-ops012-thandi-local.spec.ts', config: COMPLETION, mutants: ['thandi-chat'] },
-  { spec: 'e2e/completion-ah05-invitations.spec.ts', config: COMPLETION, mutants: ['invite'] },
-  { spec: 'e2e/completion-ah05-membership.spec.ts', config: COMPLETION, mutants: ['invite'] },
-  { spec: 'e2e/completion-r13-trade-fees.spec.ts', config: COMPLETION, mutants: ['buy'] },
-  { spec: 'e2e/completion-r13-opening-retry.spec.ts', config: COMPLETION, mutants: ['custody-account'] },
-  { spec: 'e2e/production-csrf.spec.ts', config: PRODUCTION, mutants: ['account', 'register'] },
-  { spec: 'e2e/production-mail-links.spec.ts', config: PRODUCTION, mutants: ['register'] },
+  { spec: 'e2e/completion-r12-holdings-currency.spec.ts', config: COMPLETION, mutants: [
+    m('switches actual holding and portfolio values between ZMW and USD without changing financial records', 'zmw-opening', 'POST', '/api/investments/holdings', 'quantity')] },
+  { spec: 'e2e/completion-r13-bond-entry.spec.ts', config: COMPLETION, mutants: [
+    m('an empty-equity user records an accountless reopened950/face1000 bond through Investments and reloads its real issue schedule', 'grz-bond', 'POST', '/api/grz/bonds', 'purchasePrice')] },
+  { spec: 'e2e/completion-r13-grz-evidence.spec.ts', config: COMPLETION, mutants: [
+    m('an acquired bond records explicit basis and two same-day market forms, survives reload, and changes wealth without posting cash', 'grz-bond', 'POST', '/api/grz/bonds', 'purchasePrice'),
+    m('an acquired bond records explicit basis and two same-day market forms, survives reload, and changes wealth without posting cash', 'acquisition-evidence', 'POST', /^\/api\/grz\/bonds\/[^/]+\/principal-basis$/, 'sourceReference')] },
+  { spec: 'e2e/completion-r13-holding-delete.spec.ts', config: COMPLETION, mutants: [
+    m('refuses removal of a genuinely fully sold holding and retains its booked financial history', 'holding-opening', 'POST', '/api/investments/holdings', 'quantity')] },
+  { spec: 'e2e/completion-r13-sip-plan.spec.ts', config: COMPLETION, mutants: [
+    m('records a native USD SIP under ZMW display, confirms its signed terms and reloads it inactive', 'sip-plan', 'POST', '/api/investments/recurring', 'amount')] },
+  { spec: 'e2e/journey-first-household.spec.ts', config: COMPLETION, mutants: [
+    m('first household: sign-up to report through the real UI @phone', 'transaction', 'POST', TRANSACTIONS, 'amount'),
+    m('first household: sign-up to report through the real UI @phone', 'budget', 'POST', '/api/budgets', 'amount')] },
+  { spec: 'e2e/accounts.spec.ts', config: SMOKE, mutants: [
+    m('creates a cash account and reads it back', 'account', 'POST', ACCOUNTS, 'name')] },
+  { spec: 'e2e/transactions.spec.ts', config: SMOKE, mutants: [
+    m('creates an expense and reads it back', 'transaction', 'POST', TRANSACTIONS, 'amount')] },
+  { spec: 'e2e/budget.spec.ts', config: SMOKE, mutants: [
+    m('a new limit is saved and read back', 'budget-limit', 'PUT', /^\/api\/budgets\/forecast\/[0-9a-f-]+$/, 'amount')] },
+  { spec: 'e2e/organization.spec.ts', config: SMOKE, mutants: [
+    m('renames a tag and reads it back', 'tag-edit', 'PUT', /^\/api\/tags\/[0-9a-f-]+$/, 'name')] },
+  { spec: 'e2e/goals.spec.ts', config: SMOKE, mutants: [
+    m('creates a save-up goal through the wizard and shows it in the list', 'goal', 'POST', '/api/goals', 'targetAmount')] },
+  { spec: 'e2e/recurring.spec.ts', config: SMOKE, mutants: [
+    m('Add Recurring submits a weekly rule that the list, the API and the database read back', 'recurring-create', 'POST', '/api/recurring/transaction', 'amount')] },
+  { spec: 'e2e/auth.spec.ts', config: SMOKE, mutants: [
+    m('Remember Me signs in with the 30-day session lifetime', 'remember-me', 'POST', '/api/auth/login', 'rememberMe')] },
+  { spec: 'e2e/completion-ah13-shared-views.spec.ts', config: COMPLETION, mutants: [
+    m('an owner saves a shared view that persists and applies to Transactions', 'shared-view', 'POST', '/api/settings/saved-views', 'name')] },
+  { spec: 'e2e/completion-fin17-summary-refresh.spec.ts', config: COMPLETION, mutants: [
+    m('the transaction summary refreshes after a transaction is added', 'transaction', 'POST', TRANSACTIONS, 'amount')] },
+  { spec: 'e2e/completion-r02.spec.ts', config: COMPLETION, mutants: [
+    m('verified household-free entry creates a household before financial mounting', 'household', 'POST', '/api/household', 'name')] },
+  { spec: 'e2e/completion-r02-defaults.spec.ts', config: COMPLETION, mutants: [
+    m('new household defaults support a real category-picker transaction', 'transaction', 'POST', TRANSACTIONS, 'amount')] },
+  { spec: 'e2e/completion-r04-shared-owner.spec.ts', config: COMPLETION, mutants: [
+    m('Shared account creation retains null ownership through SQL, filters, reload and fresh login', 'shared-account', 'POST', ACCOUNTS, 'name')] },
+  { spec: 'e2e/completion-r04-transaction-rule.spec.ts', config: COMPLETION, mutants: [
+    m('saved transaction creates a household rule with category and tag IDs', 'rule', 'POST', '/api/rules', 'name'),
+    m('a privacy-only edit from the transaction list preserves the original expense and hides it from a household peer', 'privacy-edit', 'PUT', /^\/api\/transactions\/[0-9a-f-]+$/, 'isPrivate')] },
+  { spec: 'e2e/completion-r05-notification-recap.spec.ts', config: COMPLETION, mutants: [
+    m('notification threshold, independent recap day and display saves persist through fresh reads and reloads', 'recap-day', 'PATCH', '/api/weekly-recap/settings', 'dayOfWeek')] },
+  { spec: 'e2e/completion-r05-personal-preferences.spec.ts', config: COMPLETION, mutants: [
+    m('personal settings save all nine offered fields and survive a fresh server read', 'preferences', 'PUT', '/api/settings/user-preferences', 'ocrConfidenceThreshold')] },
+  { spec: 'e2e/completion-r08-reconcile-balance.spec.ts', config: COMPLETION, mutants: [
+    m('account detail previews a card statement and posts one reviewed correction', 'card', 'POST', ACCOUNTS, 'initialBalance')] },
+  { spec: 'e2e/completion-r08-split-save.spec.ts', config: COMPLETION, mutants: [
+    m('split save retains the recorded cash balance impact after reopen and reload', 'cash expense', 'POST', TRANSACTIONS, 'amount'),
+    m('split save retains the recorded credit balance impact after reopen and reload', 'credit expense', 'POST', TRANSACTIONS, 'amount')] },
+  { spec: 'e2e/completion-r10-budget-preview.spec.ts', config: COMPLETION, mutants: [
+    m('confirmed suggestion creates a limit only for the selected month', 'budget-apply', 'POST', '/api/budgets/recalculate/apply', 'operationId')] },
+  { spec: 'e2e/completion-r20.spec.ts', config: COMPLETION, mutants: [
+    m('Golden A UI submissions persist through reload', 'expense', 'POST', TRANSACTIONS, 'amount')] },
+  { spec: 'e2e/completion-r05-report-preferences.spec.ts', config: COMPLETION, mutants: [
+    m('report setup, customization and reset survive fresh login and stay within the user', 'hide-category', 'PATCH', REPORT_WIDGETS, 'optionalWidgets.categoryBreakdown.enabled'),
+    m('browser-injected report save HTTP 503 retains the layout draft and retries against the real server', 'onboarding-skip', 'PATCH', REPORT_WIDGETS, 'hasCompletedWidgetSetup')] },
+  { spec: 'e2e/completion-imp01-import-wizard.spec.ts', config: COMPLETION, mutants: [
+    m('IMP-01: templates download with their headers, and a synthetic .xlsx imports through the wizard', 'import-execute', 'POST', '/api/import/execute', 'rows.1.Amount')] },
+  { spec: 'e2e/completion-ops012-thandi-local.spec.ts', config: COMPLETION, mutants: [
+    m('with no provider configured Thandi labels its answer as a local summary', 'thandi-chat', 'POST', '/api/ai/chat', 'message')] },
+  { spec: 'e2e/completion-ah05-invitations.spec.ts', config: COMPLETION, mutants: [
+    m('an owner invites a member, sees it pending, resends it and revokes it', 'invite', 'POST', '/api/household/invite', 'email')] },
+  { spec: 'e2e/completion-ah05-membership.spec.ts', config: COMPLETION, mutants: [
+    m('an invitee accepts at /invite/:code, then leaves the household', 'invite', 'POST', '/api/household/invite', 'email')] },
+  { spec: 'e2e/completion-r13-trade-fees.spec.ts', config: COMPLETION, mutants: [
+    m('books fee-inclusive fractional trades from the holding dialog and reads back the FIFO gain', 'buy', 'POST', '/api/investments/transactions', 'transactionDate')] },
+  { spec: 'e2e/completion-r13-opening-retry.spec.ts', config: COMPLETION, mutants: [
+    m('recovers a committed opening through the other page control after losing its acknowledgement', 'custody-account', 'POST', ACCOUNTS, 'initialBalance')] },
+  { spec: 'e2e/production-csrf.spec.ts', config: PRODUCTION, mutants: [
+    m('a write from a second browser context without the session\'s CSRF token is refused', 'account', 'POST', ACCOUNTS, 'initialBalance'),
+    m('e-mail verification works from a fresh browser that never held the registering session', 'register', 'POST', '/api/auth/register', 'fullName')] },
+  { spec: 'e2e/production-mail-links.spec.ts', config: PRODUCTION, mutants: [
+    m('the mailed verification link verifies the account from a fresh browser, once', 'register', 'POST', '/api/auth/register', 'fullName')] },
 ];
 
+/** "Skip for Now" on the Reports onboarding persists hasCompletedWidgetSetup; its mutant lives here. */
+const ONBOARDING_SKIP = { spec: 'e2e/completion-r05-report-preferences.spec.ts', step: 'onboarding-skip' };
+/** A successful login's rememberMe flag sets the stored session lifetime; its mutant lives here. */
+const REMEMBER_ME = { spec: 'e2e/auth.spec.ts', step: 'remember-me' };
+
 /**
- * Specs with no mutant, and why (QA-01 R20.2 re-list, 28 Nov 2026). A corrupt
+ * Specs with no mutant of their own, and why (QA-01 R20.2 re-list). A corrupt
  * mutant needs a write the browser sends with a body field the server stores
- * and accepts changed; these have none. Every e2e/*.spec.ts must be in SPECS
- * or here: a spec in neither list fails the check (a new write could otherwise
- * ship with no mutant), and so does an entry whose file no longer exists.
+ * and accepts changed; these have none of their own. Every e2e spec (in any
+ * subfolder) must be in SPECS or here: a spec in neither list fails the check
+ * (a new write could otherwise ship with no mutant), and so does an entry
+ * whose file no longer exists or whose reason is blank.
+ *
+ * `incidental` names a write the spec sends only to reach its subject (the
+ * Reports onboarding's "Skip for Now", a login's rememberMe flag), and the
+ * spec and step whose mutant covers that write; the check fails unless that
+ * mutant is in SPECS.
  */
 const NOT_MUTATED = {
-  'e2e/auth.spec.ts': 'sign-in and navigation only; a changed credential is refused, so no write is accepted',
-  'e2e/dashboard.spec.ts': 'read-only',
-  'e2e/investments.spec.ts': 'read-only (the add-holding dialog is opened, not saved)',
-  'e2e/reports.spec.ts': 'read-only',
-  'e2e/completion-ah08-account-erasure.spec.ts': 'the erasure sends only the password and the typed word DELETE; any change to either is refused',
-  'e2e/completion-ah11-mfa-grace.spec.ts': 'sign-in only; the grace is seeded in the database',
-  'e2e/completion-c2-credentials.spec.ts': 'every write is a refusal by design (wrong step-up, wrong current password, wrong login); the one success is a login, which a changed field turns into a refusal',
-  'e2e/completion-new25-investment-tabs.spec.ts': 'read-only',
-  'e2e/completion-r01.spec.ts': 'its writes go through APIRequestContext, which page routes never see, and the revoke is a DELETE with no body',
-  'e2e/completion-r04-recurring-lifecycle.spec.ts': 'pause sends no body; skip sends only occurrenceDate, which is never stored (a changed date is a no-op or a 409)',
-  'e2e/completion-r04-recurring-upcoming.spec.ts': 'read-only; the rules are seeded in the database',
-  'e2e/completion-r10-budget-preview.spec.ts': 'the apply is re-derived on the server, which answers 409 to any changed suggestion, so a corrupted write is never accepted',
-  'e2e/completion-r18-controls.spec.ts': 'control inventory; its checks open and close controls without saving',
-  'e2e/completion-r18-layout.spec.ts': 'layout only',
-  'e2e/completion-ux-auth-copy.spec.ts': 'error copy: every write it sends is refused or fulfilled locally',
-  'e2e/completion-ux-reports-layout.spec.ts': 'layout only',
-  'e2e/completion-ux01-public-pages.spec.ts': 'public pages, no writes',
-  'e2e/production-limits.spec.ts': 'limiter refusals (429); the writes it counts are not accepted',
+  'e2e/dashboard.spec.ts': { reason: 'read-only' },
+  'e2e/investments.spec.ts': { reason: 'read-only (the add-holding dialog is opened, not saved)' },
+  'e2e/reports.spec.ts': { reason: 'read-only apart from dismissing the Reports onboarding', incidental: ONBOARDING_SKIP },
+  'e2e/completion-ah08-account-erasure.spec.ts': { reason: 'the erasure sends only the password and the typed word DELETE; any change to either is refused' },
+  'e2e/completion-ah11-mfa-grace.spec.ts': { reason: 'sign-in only; the grace is seeded in the database' },
+  'e2e/completion-c2-credentials.spec.ts': { reason: 'every write is a refusal by design (wrong step-up, wrong current password, wrong login); a changed credential on its one successful login turns it into a refusal, but its rememberMe flag does not', incidental: REMEMBER_ME },
+  'e2e/completion-new25-investment-tabs.spec.ts': { reason: 'read-only apart from dismissing the Reports onboarding', incidental: ONBOARDING_SKIP },
+  'e2e/completion-r01.spec.ts': { reason: 'its writes go through APIRequestContext, which page routes never see, and the revoke is a DELETE with no body' },
+  'e2e/completion-r04-recurring-lifecycle.spec.ts': { reason: 'pause sends no body; skip sends only occurrenceDate, which is never stored (a changed date is a no-op or a 409)' },
+  'e2e/completion-r04-recurring-upcoming.spec.ts': { reason: 'read-only; the rules are seeded in the database' },
+  'e2e/completion-r18-controls.spec.ts': { reason: 'control inventory; its checks open and close controls without saving, apart from dismissing the Reports onboarding', incidental: ONBOARDING_SKIP },
+  'e2e/completion-r18-layout.spec.ts': { reason: 'layout only, apart from dismissing the Reports onboarding', incidental: ONBOARDING_SKIP },
+  'e2e/completion-ux-auth-copy.spec.ts': { reason: 'error copy: every write it sends is refused or fulfilled locally' },
+  'e2e/completion-ux-reports-layout.spec.ts': { reason: 'layout only, apart from dismissing the Reports onboarding', incidental: ONBOARDING_SKIP },
+  'e2e/completion-ux01-public-pages.spec.ts': { reason: 'public pages, no writes' },
+  'e2e/production-limits.spec.ts': { reason: 'limiter refusals (429); the writes it counts are not accepted' },
 };
 
 const profile = process.argv.includes('--profile') ? process.argv[process.argv.indexOf('--profile') + 1] : 'test';
@@ -107,15 +167,24 @@ if (profile !== 'test' && profile !== 'production') throw new Error(`unknown --p
 const selected = SPECS.filter((entry) => (entry.config === PRODUCTION) === (profile === 'production'));
 const INVALID = 'mutation-invalid';
 const KILLED_BY = 'mutation-killed-by';
+const TARGET = 'mutation-target';
+const REWRITE = 'mutation-rewrite';
 /** Each spec's mutants write to their own output dir, so a later run cannot clear an earlier one's screenshots. */
 const OUTPUT_ROOT = 'test-results/mutants';
+
+/** An annotation's JSON description, or null when it is absent or not JSON. */
+function parseNote(note) {
+  if (!note?.description) return null;
+  try { return JSON.parse(note.description); } catch { return null; }
+}
 
 function collectTests(suite, out = []) {
   for (const spec of suite.specs ?? []) {
     for (const test of spec.tests ?? []) {
       const annotations = [...(test.annotations ?? []), ...(test.results ?? []).flatMap((result) => result.annotations ?? [])];
-      out.push({ title: spec.title, status: test.status,
-        invalid: annotations.find((note) => note.type === INVALID), killedBy: annotations.find((note) => note.type === KILLED_BY) });
+      const find = (type) => annotations.find((note) => note.type === type);
+      out.push({ title: spec.title, status: test.status, invalid: find(INVALID), killedBy: find(KILLED_BY),
+        target: parseNote(find(TARGET)), rewrite: parseNote(find(REWRITE)) });
     }
   }
   for (const child of suite.suites ?? []) collectTests(child, out);
@@ -170,8 +239,23 @@ function assertExitMatchesReport(spec, status, report) {
 
 let failed = false;
 
-const onDisk = readdirSync(path.join(root, 'e2e')).filter((name) => name.endsWith('.spec.ts')).map((name) => `e2e/${name}`);
+// Every spec under e2e/, in any subfolder, by its full path from the repository root.
+const onDisk = readdirSync(path.join(root, 'e2e'), { recursive: true })
+  .map((name) => String(name).split(path.sep).join('/'))
+  .filter((name) => name.endsWith('.spec.ts') && !name.split('/').includes('node_modules'))
+  .map((name) => `e2e/${name}`);
 const classified = [...SPECS.map((entry) => entry.spec), ...Object.keys(NOT_MUTATED)];
+for (const [spec, entry] of Object.entries(NOT_MUTATED)) {
+  if (typeof entry?.reason !== 'string' || entry.reason.trim() === '') {
+    console.error(`NO REASON ${spec}: a NOT_MUTATED entry must say why the spec has no mutant`);
+    failed = true;
+  }
+  const covering = entry?.incidental && SPECS.find((candidate) => candidate.spec === entry.incidental.spec);
+  if (entry?.incidental && !covering?.mutants.some((mutant) => mutant.step === entry.incidental.step)) {
+    console.error(`UNCOVERED ${spec}: its incidental write's mutant ${entry.incidental.spec} > ${entry.incidental.step} is not in SPECS`);
+    failed = true;
+  }
+}
 for (const spec of onDisk.filter((name) => !classified.includes(name))) {
   console.error(`UNCLASSIFIED ${spec}: add it to SPECS with its mutant IDs, or to NOT_MUTATED with the reason it has none`);
   failed = true;
@@ -185,9 +269,14 @@ for (const spec of classified.filter((name, index) => classified.indexOf(name) !
   failed = true;
 }
 
-/** The step name in a mutant title ("mutant: corrupt <step> submit", e2e/utils/mutants.ts). */
-const MUTANT_TITLE = /^mutant: corrupt (.+) submit$/;
-const sameIds = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+/** A manifest path as mutants.ts writes it: the string, or the RegExp's literal. */
+const pathText = (pattern) => (typeof pattern === 'string' ? pattern : String(pattern));
+/** One mutant's identity, as the manifest and the mutation-target annotation both spell it. */
+const identity = ({ journey, step, method, path: pattern, field }) => JSON.stringify([journey, step, method, pathText(pattern), field]);
+const pathMatches = (pattern, pathname) => (typeof pattern === 'string' ? pattern === pathname : pattern.test(pathname));
+/** The kill came from the expected request: same method and field, and a pathname the expected path matches. */
+const rewroteExpected = (expected, rewrite) => !!rewrite && rewrite.method === expected.method &&
+  rewrite.field === expected.field && typeof rewrite.pathname === 'string' && pathMatches(expected.path, rewrite.pathname);
 for (const entry of selected) {
   const { spec } = entry;
   const report = runMutants(entry);
@@ -203,12 +292,18 @@ for (const entry of selected) {
     failed = true;
     continue;
   }
-  const ids = mutants.map((test) => MUTANT_TITLE.exec(test.title)?.[1] ?? test.title);
-  if (!sameIds(ids, entry.mutants)) {
-    console.error(`${spec}: mutants ${JSON.stringify([...ids].sort())}, expected exactly ${JSON.stringify([...entry.mutants].sort())}`);
+  const expectedBy = new Map(entry.mutants.map((expected) => [identity(expected), expected]));
+  const found = mutants.map((test) => (test.target ? identity(test.target) : `(no ${TARGET} annotation: ${test.title})`));
+  const missing = [...expectedBy.keys()].filter((key) => !found.includes(key));
+  const unexpected = found.filter((key, index) => !expectedBy.has(key) || found.indexOf(key) !== index);
+  if (missing.length > 0 || unexpected.length > 0) {
+    console.error(`${spec}: mutants do not match the manifest (journey, step, method, path, field)`);
+    for (const key of missing) console.error(`  missing    ${key}`);
+    for (const key of unexpected) console.error(`  unexpected ${key}`);
     failed = true;
   }
   for (const mutant of mutants) {
+    const expected = mutant.target ? expectedBy.get(identity(mutant.target)) : undefined;
     if (mutant.invalid) {
       console.error(`INVALID  ${spec} > ${mutant.title}: ${mutant.invalid.description ?? 'mutation not applied'}`);
       failed = true;
@@ -218,6 +313,11 @@ for (const entry of selected) {
     // a failure the test attributed to the step's read-back counts.
     if (mutant.status === 'unexpected' && !mutant.killedBy) {
       console.error(`INVALID  ${spec} > ${mutant.title}: failed without read-back evidence (e.g. a timeout)`);
+      failed = true;
+      continue;
+    }
+    if (mutant.status === 'unexpected' && (!expected || !rewroteExpected(expected, mutant.rewrite))) {
+      console.error(`INVALID  ${spec} > ${mutant.title}: killed, but not by the manifest's write (rewrote ${JSON.stringify(mutant.rewrite)})`);
       failed = true;
       continue;
     }
