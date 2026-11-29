@@ -158,10 +158,11 @@ const READER_WAIT_MS = 5_000;
 async function untilHouseholdWaitOrSettled(observer: PoolClient, blockerPid: number, isSettled: () => boolean,
   timeoutMs = READER_WAIT_MS): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  while (!isSettled() && Date.now() < deadline) {
+  while (!isSettled()) {
     const { rowCount } = await observer.query(
       "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query ~ '\"households\"'", [blockerPid]);
     if (rowCount) return;
+    if (Date.now() > deadline) throw new Error("The reader neither queued on the household nor settled");
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
 }
@@ -388,7 +389,8 @@ describe("FIN-13 audited account update lock order — real DB", () => {
       .from(recurringTransactions).where(eq(recurringTransactions.id, ruleId));
     expect(rule.nextDueDate > utcDay(-3)).toBe(true);
     const states = await pool.query<{ before: { isPrivate: boolean; balance: string }; after: { isPrivate: boolean; balance: string } }>(
-      "SELECT details->'oldValue' AS before, details->'newValue' AS after FROM audit_logs WHERE entity_type = 'account' AND entity_id = $1", [id]);
+      "SELECT details->'oldValue' AS before, details->'newValue' AS after FROM audit_logs WHERE entity_type = 'account' AND entity_id = $1 AND user_id = $2",
+      [id, memberId()]);
     expect(states.rows).toEqual([{
       before: expect.objectContaining({ isPrivate: true, balance: "90.00" }),
       after: expect.objectContaining({ isPrivate: false, balance: "90.00" }),

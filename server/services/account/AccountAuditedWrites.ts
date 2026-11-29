@@ -12,7 +12,7 @@
 import type { Account } from "@shared/schema";
 import { accountRepository } from "../../repositories/AccountRepository";
 import { lockAccountHousehold } from "../../repositories/AccountCreationGrant";
-import { changesAccountCustody, lockAccountCustodyMembers, requireLockedCustodyOwner } from "../../repositories/AccountCustodyGuard";
+import { changesAccountCustody, lockAccountCustodyMembers, requireLockedCustodyOwner, requireVisibleLockedAccount } from "../../repositories/AccountCustodyGuard";
 import { NotFoundError } from "../../utils/errorHandler";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
 import { businessAuditService } from "../BusinessAuditService";
@@ -40,8 +40,9 @@ export class AccountAuditedWriteService extends AccountImportService {
   /**
    * Household key share first (the audit FK takes the same), then the account
    * row. A custody patch locks the actor's and owner's member rows in between
-   * (lockAccountCustodyMembers) and refuses if the owner moved before the
-   * account lock (requireLockedCustodyOwner).
+   * (lockAccountCustodyMembers). Under the account lock it answers 404 if the
+   * row is now hidden from the actor (requireVisibleLockedAccount), and 409 if
+   * the owner moved before the lock (requireLockedCustodyOwner).
    */
   private async lockBefore(tx: TransactionType, id: string, householdId: string,
     custody?: { data: Partial<Account>; userId: string }): Promise<Account> {
@@ -51,6 +52,7 @@ export class AccountAuditedWriteService extends AccountImportService {
     }
     const ownerUserId = await lockAccountCustodyMembers(tx, householdId, id, custody.data, custody.userId);
     const before = await this.lockAccountForAudit(tx, id, householdId);
+    requireVisibleLockedAccount(before, custody.userId);
     requireLockedCustodyOwner(before, custody.data, ownerUserId);
     return before;
   }
