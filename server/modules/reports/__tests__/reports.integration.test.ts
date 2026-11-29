@@ -9,7 +9,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import express from "express";
 import request from "supertest";
-import { ForbiddenError } from "../../../core/errors";
+import { NotFoundError } from "../../../core/errors";
 
 // ============================================================================
 // MOCKS (Hoisted)
@@ -56,7 +56,6 @@ const {
   mockReportExportCreation: vi.fn(),
   mockReportsExportService: {
     listExports: vi.fn(),
-    getExportById: vi.fn(),
     generateExportFile: vi.fn(),
   },
 }));
@@ -1242,7 +1241,6 @@ describe("Reports Integration Tests", () => {
         fileUrl: "https://example.com/export.csv",
       };
 
-      mockReportsExportService.getExportById.mockResolvedValue(mockExport);
       mockExportMetadata.read.mockResolvedValue(mockExport);
 
       const res = await request(app)
@@ -1255,7 +1253,7 @@ describe("Reports Integration Tests", () => {
     });
 
     it("should return 404 for non-existent export", async () => {
-      mockReportsExportService.getExportById.mockResolvedValue(null);
+      mockExportMetadata.read.mockRejectedValueOnce(new NotFoundError("Export not found"));
 
       const res = await request(app)
         .get(`/api/reports/exports/${EXPORT_ID}`)
@@ -1265,29 +1263,19 @@ describe("Reports Integration Tests", () => {
       expect(res.body.error.code).toBe("NOT_FOUND");
     });
 
-    it("should reject access to other user's export (non-admin)", async () => {
-      // A non-admin may only see their own export; force a viewer context.
+    it("should return the generic 404 for another user's export requested by a member", async () => {
       guardContext.value = {
         householdId: "house-123",
-        userId: "user-viewer",
-        role: "viewer",
+        userId: "user-member",
+        role: "member",
       };
-      const mockExport = {
-        id: EXPORT_ID,
-        userId: "other-user",
-        reportType: "spending",
-        status: "completed",
-      };
-
-      mockReportsExportService.getExportById.mockResolvedValue(mockExport);
-      mockExportMetadata.read.mockRejectedValueOnce(new ForbiddenError("Report access unavailable"));
+      mockExportMetadata.read.mockRejectedValueOnce(new NotFoundError("Export not found"));
 
       const res = await request(app)
         .get(`/api/reports/exports/${EXPORT_ID}`)
-        .expect(403);
+        .expect(404);
 
-      expect(res.body.success).toBe(false);
-      expect(res.body.error.code).toBe("FORBIDDEN");
+      expect(res.body).toEqual({ success: false, error: { code: "NOT_FOUND", message: "Export not found" } });
     });
   });
 
