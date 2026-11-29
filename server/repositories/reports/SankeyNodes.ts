@@ -2,6 +2,7 @@ import { sql, and, eq, gte, lte, isNull, or } from "drizzle-orm";
 import { transactions, accounts } from "@shared/schema";
 import { Money } from "../../core/money";
 import { moneyFromValue } from "./moneyUtils";
+import { toCents } from "./footing";
 import { flowExpense, flowIncome } from "./flowClassification";
 
 export interface SankeyFilters {
@@ -107,8 +108,8 @@ export function calculateTotalIncome(
   rows: TransactionRow[],
   baseCurrency: string
 ): Money {
-  return rows.reduce(
+  return toCents(rows.reduce(
     (sum, row) => sum.add(moneyFromValue(row.amountBase, baseCurrency)),
     Money.zero(baseCurrency)
-  );
+  ), baseCurrency);
 }
