@@ -8,6 +8,7 @@ import { householdGuard } from "../middleware/householdGuard";
 import { requireRole } from "../middleware/validateEntity";
 import { requireAuth } from "../auth";
 import { businessAuditService } from "../services/BusinessAuditService";
+import { controlledValidationError } from "../core/validation/controlledFieldErrors";
 
 const router = Router();
 
@@ -88,7 +89,7 @@ router.get("/auctions/results", async (req, res, next) => {
     res.json({ success: true, data: results });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return res.status(400).json({ success: false, error: error.errors });
+      return next(controlledValidationError("Invalid request", error));
     }
     next(error);
   }
@@ -137,7 +138,7 @@ router.post("/auctions/results", requireRole("admin"), async (req, res, next) =>
     res.status(201).json({ success: true, data: result });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return res.status(400).json({ success: false, error: error.errors });
+      return next(controlledValidationError("Invalid request", error));
     }
     next(error);
   }
@@ -163,7 +164,7 @@ router.get("/auctions/calendar", async (req, res, next) => {
     res.json({ success: true, data: entries });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return res.status(400).json({ success: false, error: error.errors });
+      return next(controlledValidationError("Invalid request", error));
     }
     next(error);
   }
