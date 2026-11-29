@@ -253,7 +253,7 @@ export function TransactionDetailModal({
                 aria-label={copy.pending ? "Retry pending copy" : "Duplicate Transaction"}
                 className="p-2 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground disabled:opacity-50"
                 onClick={() => void copy.submit()}
-                disabled={copy.busy || (copy.needsDate && !copy.date)}
+                disabled={!copy.ready || copy.busy || (copy.needsDate && !copy.date)}
               >
                 <Copy className="w-4 h-4" />
               </button>
@@ -283,12 +283,12 @@ export function TransactionDetailModal({
             <div className="mb-4 space-y-2 text-sm">
               {copy.needsDate && (
                 <>
-                  <p>A copy is still unresolved. Retry from the original transaction using the date of the first copy attempt.</p>
+                  <p>A copy is still unresolved. Enter the date of the first copy attempt to retry it.</p>
                   <Label htmlFor={copyDateId}>Original copy date</Label>
                   <Input id={copyDateId} type="date" value={copy.date} onChange={event => copy.setDate(event.target.value)} disabled={copy.busy} />
                 </>
               )}
-              {copy.pending && !copy.needsDate && <p>Retry the pending copy from its original transaction.</p>}
+              {copy.pending && !copy.needsDate && <p>Retry the pending copy using its original details.</p>}
               {copy.error && <p role="alert">{copy.error}</p>}
             </div>
           )}

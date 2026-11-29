@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useCallback, useState, useEffect, useMemo, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
@@ -33,7 +33,8 @@ import { useTransactionAttachments } from "@/hooks/useTransactionAttachments";
 import { useSettings } from "@/contexts/SettingsContext";
 import { assertOperationLifetime, captureOperationLifetime, StaleOperationError, type OperationLifetime } from "@/lib/operation-lifetime";
 import { claimOrdinaryDraft, releaseOrdinaryDraft, OrdinaryDraftBusyError, completeOrdinaryDraft, ordinaryDraftForm, ordinaryDraftRequest, ordinaryDraftState,
-  prepareOrdinaryDraft, runOrdinaryDraftFollowups, sendOrdinaryDraft, startAnotherOrdinaryDraft, type OrdinaryDraftFollowup, type PreparedOrdinaryDraft } from "@/lib/ordinary-transaction-draft";
+  prepareOrdinaryDraft, runOrdinaryDraftFollowups, sendOrdinaryDraft, startAnotherOrdinaryDraft, subscribeOrdinaryDraftChanges,
+  type OrdinaryDraftFollowup, type PreparedOrdinaryDraft } from "@/lib/ordinary-transaction-draft";
 import { assertNoUnresolvedKeyedCreate, completeKeyedCreate, confirmKeyedCreate, currentKeyedCreate, keyedCreateState,
   prepareKeyedCreate, runKeyedCreateFollowups, settleKeyedCreateFailure, startAnotherKeyedCreate,
   UNRESOLVED_SUBMISSION_MESSAGE, type KeyedCreateOperation } from "@/lib/keyed-create-operation";
@@ -82,10 +83,11 @@ export function useTransactionForm({
   const createLifetime = useRef<OperationLifetime | null>(null);
   const [recovery, setRecovery] = useState({ pending: false, canRetryOriginal: false, followupsUnavailable: false });
   const [createError, setCreateError] = useState<string | null>(null);
-  const refreshRecovery = () => {
+  const refreshRecovery = useCallback(() => {
     const keyed = keyedCreateState(createLifetime.current);
     setRecovery(keyed.pending ? keyed : ordinaryDraftState(createLifetime.current));
-  };
+  }, []);
+  useEffect(() => isOpen ? subscribeOrdinaryDraftChanges(refreshRecovery) : undefined, [isOpen, refreshRecovery]);
   const generation = useRef(0), mounted = useRef(true), submission = useRef<object | null>(null);
   const [submissionBusy, setSubmissionBusy] = useState(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; ++generation.current; }; }, []);

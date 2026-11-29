@@ -82,6 +82,40 @@ describe("R04 ordinary explicit privacy and the real Duplicate payload", () => {
     expect((await signed(request(app).get(`/api/transactions/${original.id}`)).expect(200)).body.data.isPrivate).toBe(true);
   });
 
+  it("replays a copy with a discarded acknowledgement and posts a deliberate identical keyed copy once", async () => {
+    const ownerUserId = actors.get("owner")!.id;
+    const source = await post({ ...input(), ownerUserId, isPrivate: true }).expect(201);
+    const visible = await signed(request(app).get(`/api/transactions/${source.body.data.id}`)).expect(200);
+    const payload = duplicateTransaction(visible.body.data, "2026-02-13");
+    const firstKey = randomUUID(), deliberateKey = randomUUID();
+    const first = { ...payload, idempotencyKey: firstKey };
+    await post(first).expect(201);
+    const firstRows = await pool.query("select id from transactions where household_id=$1 and idempotency_key=$2", [a, firstKey]);
+    expect(firstRows.rows).toHaveLength(1);
+    const firstId: string = firstRows.rows[0].id;
+    const stored = await posting(firstId);
+    expect(stored.row[0]).toMatchObject({ is_private: true, owner_user_id: ownerUserId, amount: "12.35" });
+    expect(stored.account).toEqual([{ id: ids.sharedAccount, balance: "964.19" }]);
+    expect(stored.audits).toEqual([expect.objectContaining({ action: "CREATE", user_id: ownerUserId })]);
+    expect(stored.events).toHaveLength(1);
+
+    const replay = await post(first).expect(200);
+    expect(replay.body).toMatchObject({ isDuplicate: true, data: { id: firstId, isPrivate: true } });
+    expect(await posting(firstId)).toEqual(stored);
+
+    const deliberate = { ...payload, idempotencyKey: deliberateKey };
+    const second = await post(deliberate).expect(201);
+    const secondId: string = second.body.data.id;
+    expect(secondId).not.toBe(firstId);
+    const secondStored = await posting(secondId);
+    expect(secondStored.account).toEqual([{ id: ids.sharedAccount, balance: "951.84" }]);
+    expect(secondStored.audits).toEqual([expect.objectContaining({ action: "CREATE", user_id: ownerUserId })]);
+    expect(secondStored.events).toHaveLength(1);
+    const copies = await pool.query("select id,idempotency_key from transactions where household_id=$1 and idempotency_key in ($2,$3)", [a, firstKey, deliberateKey]);
+    expect(copies.rows).toHaveLength(2);
+    expect(copies.rows).toEqual(expect.arrayContaining([{ id: firstId, idempotency_key: firstKey }, { id: secondId, idempotency_key: deliberateKey }]));
+  });
+
   it.each([false, true])("rejects a keyed privacy change from %s with no second posting, audit or outbox event", async firstPrivacy => {
     const body = { ...input(), ownerUserId: actors.get("owner")!.id, isPrivate: firstPrivacy };
     const created = await post(body).expect(201), id: string = created.body.data.id;
