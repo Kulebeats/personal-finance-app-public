@@ -149,12 +149,15 @@ async function blockedAppQuery(observer: PoolClient, holderPid: number): Promise
 
 /**
  * Resolves once an app query on the households row waits on `blockerPid`, or
- * once `isSettled` turns true, or after READER_WAIT_MS. It never throws: a
- * reader that does not wait is the outcome the fix wants.
+ * once `isSettled` turns true. A reader that settles without waiting is the
+ * outcome the fix wants. Neither within `timeoutMs` means the interleaving
+ * never happened, so it throws rather than let the case pass without it
+ * (Codex Astra P2).
  */
 const READER_WAIT_MS = 5_000;
-async function untilHouseholdWaitOrSettled(observer: PoolClient, blockerPid: number, isSettled: () => boolean) {
-  const deadline = Date.now() + READER_WAIT_MS;
+async function untilHouseholdWaitOrSettled(observer: PoolClient, blockerPid: number, isSettled: () => boolean,
+  timeoutMs = READER_WAIT_MS): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
   while (!isSettled() && Date.now() < deadline) {
     const { rowCount } = await observer.query(
       "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query ~ '\"households\"'", [blockerPid]);
@@ -201,8 +204,9 @@ async function processingRace(id: string, asOfDate: string) {
  * the owner and queues on the account. A tag write by `newOwner` then takes
  * what locks it can and queues too. The changer moves the owner to `newOwner`
  * and commits, and the custody patch, first in the queue, locks the account.
+ * `alsoSet` adds columns to the changer's update (", is_private = true").
  */
-async function ownerChangeRace(id: string, newOwner: string) {
+async function ownerChangeRace(id: string, newOwner: string, alsoSet = "") {
   const observer = await pool.connect();
   const changer = await pool.connect();
   const tagWriter = await pool.connect();
@@ -224,7 +228,7 @@ async function ownerChangeRace(id: string, newOwner: string) {
     })().catch((error: unknown) => { tagWriterError = error; });
     await waitUntilWaiting(observer, tagWriterPid);
 
-    await changer.query("UPDATE accounts SET owner_user_id = $2 WHERE id = $1", [id, newOwner]);
+    await changer.query(`UPDATE accounts SET owner_user_id = $2${alsoSet} WHERE id = $1`, [id, newOwner]);
     await changer.query("COMMIT");
     await tagWrite;
     await tagWriter.query(tagWriterError ? "ROLLBACK" : "COMMIT");
@@ -302,6 +306,30 @@ describe("FIN-13 audited account update lock order — real DB", () => {
     expect((await accountAudits(id)).rows).toEqual([]);
   });
 
+  // Codex Astra P2: once the locked row is hidden from the patcher, the patch
+  // answers 404, like every other request for a hidden account. A 409 would
+  // confirm that the account exists and that its owner changed.
+  it.each([
+    ["private to the new owner", ", is_private = true", { isPrivate: true, deleted: false }],
+    ["deleted", ", deleted_at = now()", { isPrivate: false, deleted: true }],
+  ] as const)("answers 404, not 409, when the owner moves and the account becomes %s before the patch's account lock",
+    async (_kind, alsoSet, expected) => {
+      const id = randomUUID();
+      const [previousOwner, newOwner] = [actors.get("admin")!.id, actors.get("owner")!.id];
+      await db.insert(accounts).values({ id, householdId: a, name: "FIN13 hidden owner change", type: "checking",
+        currency: "ZMW", initialBalance: "0.00", balance: "0.00", isPrivate: false, ownerUserId: previousOwner });
+
+      const { response, tagWriterError } = await ownerChangeRace(id, newOwner, alsoSet);
+
+      expect(tagWriterError).toBeUndefined();
+      expect(response.status).toBe(404);
+      const [stored] = await db.select({ isPrivate: accounts.isPrivate, ownerUserId: accounts.ownerUserId, deletedAt: accounts.deletedAt })
+        .from(accounts).where(eq(accounts.id, id));
+      expect({ isPrivate: stored.isPrivate, ownerUserId: stored.ownerUserId, deleted: stored.deletedAt !== null })
+        .toEqual({ ...expected, ownerUserId: newOwner });
+      expect((await accountAudits(id)).rows).toEqual([]);
+    });
+
   // Late readers: recurring pattern confirmation locks the account FOR SHARE;
   // scheduled processing and a budget alert lock it FOR UPDATE. Each then
   // share-locks the household.
@@ -349,5 +377,32 @@ describe("FIN-13 audited account update lock order — real DB", () => {
     const audits = await pool.query("SELECT action FROM audit_logs WHERE entity_type = 'account' AND entity_id = $1 AND user_id = $2",
       [id, memberId()]);
     expect(audits.rows.map((row) => row.action)).toEqual(["UPDATE"]);
+
+    // Durable readback (Codex Astra P2): the run posted its one occurrence and
+    // committed before the patch locked the account, so the patch's audit
+    // before-state, read under its lock, already carries the posted balance.
+    const posted = await pool.query<{ account_id: string; date: string; amount: string }>(
+      "SELECT account_id, to_char(date, 'YYYY-MM-DD') AS date, amount FROM transactions WHERE recurring_transaction_id = $1", [ruleId]);
+    expect(posted.rows).toEqual([{ account_id: id, date: utcDay(-3), amount: "10.00" }]);
+    const [rule] = await db.select({ nextDueDate: recurringTransactions.nextDueDate })
+      .from(recurringTransactions).where(eq(recurringTransactions.id, ruleId));
+    expect(rule.nextDueDate > utcDay(-3)).toBe(true);
+    const states = await pool.query<{ before: { isPrivate: boolean; balance: string }; after: { isPrivate: boolean; balance: string } }>(
+      "SELECT details->'oldValue' AS before, details->'newValue' AS after FROM audit_logs WHERE entity_type = 'account' AND entity_id = $1", [id]);
+    expect(states.rows).toEqual([{
+      before: expect.objectContaining({ isPrivate: true, balance: "90.00" }),
+      after: expect.objectContaining({ isPrivate: false, balance: "90.00" }),
+    }]);
   }, 30_000);
+
+  it("fails the processing barrier when the run neither queues on the household nor settles (Codex Astra P2)", async () => {
+    const observer = await pool.connect();
+    try {
+      // Nothing waits on the observer's own backend, and nothing settles.
+      await expect(untilHouseholdWaitOrSettled(observer, await backendPid(observer), () => false, 200))
+        .rejects.toThrow("The reader neither queued on the household nor settled");
+    } finally {
+      observer.release();
+    }
+  });
 });
