@@ -21,15 +21,27 @@
  * (B) before it locks the account. If another update changes the owner to C
  * and commits in between, and a tag write by C holds C's member row while it
  * waits on the account, the patch re-reads owner C under the account lock and
- * waits on C's member row: 40P01. The last case plays that order.
+ * waits on C's member row: 40P01. That case plays this order. The patch now
+ * refuses with 409 when the owner it locked is no longer the account's owner,
+ * as lockAccountCustody already did, rather than lock C's row after the account.
+ *
+ * Codex A12 follow-up: the first A12 fix held the household FOR NO KEY UPDATE
+ * across the custody patch. That conflicts with the FOR SHARE that late readers
+ * take on the household after they lock an account: recurring pattern
+ * confirmation (account FOR SHARE), scheduled recurring processing and budget
+ * alert publication (account FOR UPDATE). A patch holding the household and
+ * waiting on the account then deadlocks with such a reader. The last cases play
+ * both reader orders on a holder, and the real scheduled-processing run.
  */
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import type { PoolClient } from "pg";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { accounts } from "@shared/schema";
+import { accounts, recurringTransactions } from "@shared/schema";
 import { db, pool } from "../../../db";
+import { recurringService } from "../../../services/RecurringService";
+import { getVerifiedRecurringRuleCurrency, recordRecurringDenomination } from "../../../services/recurring/RecurringDenomination";
 import { a, actors, app, ids, reset, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
 
 type Step = readonly [sql: string, params: unknown[]];
@@ -117,11 +129,72 @@ async function begin(client: PoolClient): Promise<void> {
   await client.query("SET LOCAL lock_timeout = '5s'");
 }
 
-const lockHousehold = (mode: "UPDATE" | "NO KEY UPDATE"): Step =>
+const lockHousehold = (mode: "UPDATE" | "NO KEY UPDATE" | "SHARE"): Step =>
   [`SELECT id FROM households WHERE id = $1 FOR ${mode}`, [a]];
 const lockMemberRow = (userId = memberId()): Step =>
   ["SELECT user_id FROM household_members WHERE household_id = $1 AND user_id = $2 FOR UPDATE", [a, userId]];
-const lockAccount = (id: string): Step => ["SELECT id FROM accounts WHERE id = $1 FOR UPDATE", [id]];
+const lockAccount = (id: string, mode: "UPDATE" | "SHARE" = "UPDATE"): Step =>
+  [`SELECT id FROM accounts WHERE id = $1 FOR ${mode}`, [id]];
+
+type ProcessingResult = Awaited<ReturnType<typeof recurringService.processRecurring>>;
+const utcDay = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+
+/** The pid of the app query that waits on a lock held by `holderPid`. */
+async function blockedAppQuery(observer: PoolClient, holderPid: number): Promise<number> {
+  await waitUntilUpdateBlockedBy(observer, holderPid);
+  const { rows } = await observer.query<{ pid: number }>(
+    "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query ~ $2", [holderPid, APP_LOCK_QUERY]);
+  return rows[0].pid;
+}
+
+/**
+ * Resolves once an app query on the households row waits on `blockerPid`, or
+ * once `isSettled` turns true, or after READER_WAIT_MS. It never throws: a
+ * reader that does not wait is the outcome the fix wants.
+ */
+const READER_WAIT_MS = 5_000;
+async function untilHouseholdWaitOrSettled(observer: PoolClient, blockerPid: number, isSettled: () => boolean) {
+  const deadline = Date.now() + READER_WAIT_MS;
+  while (!isSettled() && Date.now() < deadline) {
+    const { rowCount } = await observer.query(
+      "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query ~ '\"households\"'", [blockerPid]);
+    if (rowCount) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+/**
+ * Scheduled processing (no actor) locks the rule, its account FOR UPDATE, then
+ * the household FOR SHARE. The holder plays a tag write's member lock, so the
+ * custody patch takes its household lock and queues on the member row. The run
+ * then locks the account and reaches the household. The holder commits, and
+ * the patch goes on to the account the run holds.
+ */
+async function processingRace(id: string, asOfDate: string) {
+  const observer = await pool.connect();
+  const holder = await pool.connect();
+  let pending: Promise<request.Response> | undefined;
+  let run: Promise<ProcessingResult> | undefined;
+  try {
+    await begin(holder);
+    await holder.query(...lockMemberRow());
+    pending = Promise.resolve(putAccount(id, { isPrivate: false }));
+    const patchPid = await blockedAppQuery(observer, await backendPid(holder));
+    let settled = false;
+    run = recurringService.processRecurring(a, asOfDate);
+    void run.finally(() => { settled = true; }).catch(() => undefined);
+    await untilHouseholdWaitOrSettled(observer, patchPid, () => settled);
+    await holder.query("COMMIT");
+  } catch (error) {
+    await holder.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    holder.release();
+    observer.release();
+    await Promise.allSettled([pending, run]);
+  }
+  return { response: await pending!, result: await run! };
+}
 
 /**
  * Codex A12 order. The changer locks the account, so the custody patch reads
@@ -212,7 +285,7 @@ describe("FIN-13 audited account update lock order — real DB", () => {
     expect((await accountAudits(id)).rows.map((row) => row.action)).toEqual(["UPDATE"]);
   });
 
-  it("does not deadlock when the owner changes between the custody patch's owner read and its account lock", async () => {
+  it("refuses, without a deadlock, when the owner changes between the custody patch's owner read and its account lock", async () => {
     const id = randomUUID();
     const [previousOwner, newOwner] = [actors.get("admin")!.id, actors.get("owner")!.id];
     await db.insert(accounts).values({ id, householdId: a, name: "FIN13 owner change", type: "checking",
@@ -221,10 +294,55 @@ describe("FIN-13 audited account update lock order — real DB", () => {
     const { response, tagWriterError } = await ownerChangeRace(id, newOwner);
 
     expect(tagWriterError).toBeUndefined();
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe("CONFLICT");
     const [stored] = await db.select({ isPrivate: accounts.isPrivate, ownerUserId: accounts.ownerUserId })
       .from(accounts).where(eq(accounts.id, id));
     expect(stored).toEqual({ isPrivate: false, ownerUserId: newOwner });
-    expect((await accountAudits(id)).rows.map((row) => row.action)).toEqual(["UPDATE"]);
+    expect((await accountAudits(id)).rows).toEqual([]);
   });
+
+  // Late readers: recurring pattern confirmation locks the account FOR SHARE;
+  // scheduled processing and a budget alert lock it FOR UPDATE. Each then
+  // share-locks the household.
+  it.each(["SHARE", "UPDATE"] as const)(
+    "does not deadlock a custody change with a reader that locks the account FOR %s, then the household FOR SHARE",
+    async (mode) => {
+      const id = await seedMemberPrivateAccount();
+      const { response, holderError } = await race(
+        [lockAccount(id, mode)], () => putAccount(id, { isPrivate: false }), lockHousehold("SHARE"));
+
+      expect(holderError).toBeUndefined();
+      expect(response.status).toBe(200);
+      const [stored] = await db.select({ isPrivate: accounts.isPrivate }).from(accounts).where(eq(accounts.id, id));
+      expect(stored.isPrivate).toBe(false);
+      expect((await accountAudits(id)).rows.map((row) => row.action)).toEqual(["UPDATE"]);
+    });
+
+  it("does not deadlock a custody change with scheduled recurring processing of the same account", async () => {
+    const id = await seedMemberPrivateAccount();
+    const asOfDate = utcDay(0);
+    const ruleId = randomUUID();
+    // Processing posts only a rule whose ZMW denomination is proven. Without
+    // the receipt a manual creation writes, it takes its locks and then refuses
+    // (recurringPostingMetadata), so the run would never post under the race.
+    await db.transaction(async (tx) => {
+      const [rule] = await tx.insert(recurringTransactions).values({ id: ruleId, householdId: a, accountId: id,
+        name: "FIN13 processing", amount: "10.00", type: "expense", frequency: "monthly",
+        startDate: utcDay(-3), nextDueDate: utcDay(-3) }).returning();
+      await recordRecurringDenomination(tx, rule, "ZMW", memberId(), "manual_creation");
+    });
+    expect(await getVerifiedRecurringRuleCurrency(ruleId, a)).toBe("ZMW");
+
+    const { response, result } = await processingRace(id, asOfDate);
+
+    expect(result.errors).toEqual([]);
+    expect(result.created).toBe(1);
+    expect(response.status).toBe(200);
+    const [stored] = await db.select({ isPrivate: accounts.isPrivate }).from(accounts).where(eq(accounts.id, id));
+    expect(stored.isPrivate).toBe(false);
+    const audits = await pool.query("SELECT action FROM audit_logs WHERE entity_type = 'account' AND entity_id = $1 AND user_id = $2",
+      [id, memberId()]);
+    expect(audits.rows.map((row) => row.action)).toEqual(["UPDATE"]);
+  }, 30_000);
 });
