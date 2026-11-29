@@ -156,7 +156,7 @@ describe("M1: every goal a write returns is the redacted read model", () => {
     ]) {
       const goal = response.body.data as Json;
       expect([goal.currentAmount, goal.progressAvailability]).toEqual([null, "unavailable"]);
-      expectNoHiddenNumber(goal);
+      expectNoHiddenNumber(response.body); // Codex B5: the whole body, not only data
       // The check still fails when the hidden total leaks into a real value.
       expect(() => expectNoHiddenNumber({ ...goal, currentAmount: { amount: "7350.00", currency: "ZMW" } })).toThrow();
     }

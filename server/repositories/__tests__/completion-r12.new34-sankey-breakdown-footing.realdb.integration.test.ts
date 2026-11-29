@@ -247,14 +247,17 @@ describe("NEW-34 report totals count every signed allocation (Codex A13) — rea
     expect(expenseLinks.some((link) => link.target === "synthetic:other")).toBe(true);
   });
 
-  it("Sankey with savings hidden: a net refund past the cap offsets Rent, so Income sends out the net 75.00 (Codex B2)", async () => {
+  // November has no income, so the net 75.00 is a deficit: Income sends out
+  // nothing and the Deficit source funds it (NEW-34, Codex 09:10Z).
+  it("Sankey with savings hidden: a net refund past the cap offsets Rent, and the net 75.00 with no income comes from Deficit", async () => {
     const report = await compositeReportRepository.getSankey(householdId, {
       from: "2026-11-01", to: "2026-11-30", userId, mode: "income_to_expense_groups", maxNodes: 1, includeSavingsNode: false,
     });
-    const fromIncome = report.sankey.links.filter((link) => link.source === "synthetic:income");
+    const linksFrom = (source: string) => sum(report.sankey.links.filter((link) => link.source === source).map((link) => link.value.amount));
     const intoRent = report.sankey.links.filter((link) => link.target === `categoryGroup:${groupIds.rent}`);
+    expect(report.totals.income.amount).toBe("0.00");
     expect(report.totals.expenses.amount).toBe("75.00");
-    expect(sum(fromIncome.map((link) => link.value.amount))).toBe("75.00");
+    expect([linksFrom("synthetic:income"), linksFrom("synthetic:deficit"), linksFrom("synthetic:other")]).toEqual(["0.00", "75.00", "25.00"]);
     expect(sum(intoRent.map((link) => link.value.amount))).toBe("100.00");
     expect(report.sankey.nodes.find((node) => node.id === "synthetic:other")?.label).toBe("Other");
   });
