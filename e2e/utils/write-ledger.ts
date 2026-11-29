@@ -41,9 +41,15 @@ function append(dir: string, entry: Record<string, unknown>): void {
   appendFileSync(path.join(dir, `${process.pid}.jsonl`), `${JSON.stringify(entry)}\n`);
 }
 
-/** The spec file as the gate lists it: its path from the repository root, with forward slashes. */
+/**
+ * The spec file as the gate lists it: its path from the repository root, with forward slashes.
+ * `testInfo.file` is where `test()` was called, which for a mutation journey is
+ * e2e/utils/mutants.ts; the file suite (`titlePath[0]`, relative to rootDir) is the
+ * spec Playwright loaded.
+ */
 function specOf(testInfo: TestInfo): string {
-  return path.relative(process.cwd(), testInfo.file).split(path.sep).join("/");
+  const specFile = path.resolve(testInfo.config.rootDir, testInfo.titlePath[0] ?? testInfo.file);
+  return path.relative(process.cwd(), specFile).split(path.sep).join("/");
 }
 
 function runningTest(): TestInfo | null {
