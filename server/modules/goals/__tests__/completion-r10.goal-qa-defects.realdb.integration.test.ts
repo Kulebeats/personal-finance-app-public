@@ -24,6 +24,7 @@ import {
 import { db, pool } from "../../../db";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
+import { textWithoutIds } from "../../../__tests__/hidden-number-fixture";
 import { runGoalDeadlineReminders, runWeeklyGoalReport } from "../../../jobs/goalReminderWorker";
 import { linkGoalsToTransaction } from "../../../services/rule/actions";
 import { businessAuditService } from "../../../services/BusinessAuditService";
@@ -163,7 +164,9 @@ describe("F1: the goals progress report withholds progress the viewer cannot see
     }
     expect(byId.get(debt)?.targetAmount).toBeNull();
     expect(byId.get(shared)).toMatchObject({ progressAvailability: "available", currentAmount: zmw("300.00"), progress: 30 });
-    expect(JSON.stringify(forCarol)).not.toMatch(/1056|105\.6|4200/);
+    expect(textWithoutIds(forCarol)).not.toMatch(/1056|105\.6|4200/);
+    // The check still fails when a hidden amount leaks into a real value.
+    expect(textWithoutIds({ ...forCarol, goals: [{ ...forCarol.goals[0], progress: 105.6 }] })).toMatch(/1056|105\.6|4200/);
     // The two hidden goals are listed but counted in no status bucket.
     const { totalGoals, onTrackCount, behindCount, completedCount } = forCarol.summary as Record<string, number>;
     expect([totalGoals, onTrackCount + behindCount, completedCount]).toEqual([3, 1, 0]);

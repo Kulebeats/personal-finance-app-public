@@ -19,7 +19,7 @@ import type { MoneyDto } from "@shared/money";
 import type { RecurringTransaction } from "@shared/schema";
 import type { ReportsSpendingBreakdownResponse } from "@shared/reports";
 import { readRecipientWorth } from "./recap-worth.reader";
-import { addDays } from "./recap-week";
+import { addDays, daysBetween, readHouseholdToday, RECAP_WEEK_DAYS } from "./recap-week";
 import { getWeeklyRecapSettings } from "../../repositories/UserDisplayPreferences";
 import type {
   WeeklyRecapData,
@@ -41,8 +41,10 @@ const toMoney = (
   currency: string = "ZMW"
 ): Money => {
   if (value === null || value === undefined) return Money.zero(currency);
+  // A10: a DTO with an empty amount is malformed, not zero.
+  if (typeof value === "object" && value.amount === "") throw new CalculationError("INVALID_MONEY", { value: "" });
   const money = typeof value === "object"
-    ? new Money(value.amount || "0", value.currency || currency)
+    ? new Money(value.amount, value.currency || currency)
     : new Money(String(value), currency);
   // Decimal parses "NaN" and "Infinity"; neither is an amount.
   if (!money.amount.isFinite()) throw new CalculationError("INVALID_MONEY", { value: money.amount.toString() });
@@ -219,16 +221,13 @@ class WeeklyRecapService {
     to: string
   ): Promise<RecurringData> {
     try {
-      // Calculate days from now to end of week
-      const endDate = new Date(to);
-      const now = new Date();
-      const daysAhead = Math.ceil(
-        (endDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)
-      );
-
+      // NEW-34: the read reaches `to` in household dates. A horizon measured
+      // from the host clock to UTC midnight fell a day short of `to` for a
+      // household behind UTC, dropping the bills due on the week's last date.
+      const today = await readHouseholdToday(recipient.householdId);
       const upcoming = await recurringService.getUpcomingBills(
         recipient,
-        Math.max(7, daysAhead)
+        Math.max(RECAP_WEEK_DAYS, daysBetween(today, to))
       );
 
       // Filter to only those within the week

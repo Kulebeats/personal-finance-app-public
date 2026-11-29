@@ -79,3 +79,35 @@ it("fetches the goals summary again after each confirmed access check, and never
   await waitFor(() => expect(savedFigure().getByText("ZMW 95.00")).toBeInTheDocument());
   expect(screen.queryByText("ZMW 40.00")).not.toBeInTheDocument();
 });
+
+it("never shows a goals total requested before the latest confirmation, even when it arrives after it", async () => {
+  // Every goals request is held until released, in the order it was made.
+  const held: Array<(value: ReturnType<typeof summary>) => void> = [];
+  transport.goals.mockReset().mockImplementation(() => new Promise(resolve => { held.push(resolve); }));
+  const user = userEvent.setup();
+  render(<QueryClientProvider client={client}><WeeklyRecapWizard open onOpenChange={vi.fn()} /></QueryClientProvider>);
+  await user.click(await screen.findByRole("button", { name: "Let's Dive In" }));
+  for (const heading of STEPS) {
+    await screen.findByText(heading);
+    if (heading !== "Goals Progress") await user.click(screen.getByRole("button", { name: "Continue" }));
+  }
+  await waitFor(() => expect(held).toHaveLength(1));
+  await screen.findByText("Loading goals...");
+
+  // While the first request is in flight, a goal is made private and the recap re-checks access.
+  const recapCalls = transport.recap.mock.calls.length;
+  act(() => { focusManager.setFocused(false); focusManager.setFocused(true); });
+  await waitFor(() => expect(transport.recap.mock.calls.length).toBeGreaterThan(recapCalls));
+  await waitFor(() => expect(screen.queryByText(/Checking current access/i)).not.toBeInTheDocument());
+
+  // The answer to the request made before the confirmation arrives late: it is not shown as current.
+  await act(async () => { held[0](summary(1, "40.00")); });
+  await waitFor(() => expect(held).toHaveLength(2));
+  expect(screen.queryByText("ZMW 40.00")).not.toBeInTheDocument();
+  expect(screen.getByText("Loading goals...")).toBeInTheDocument();
+
+  // Only the request made after the confirmation supplies the figure.
+  await act(async () => { held[1](summary(1, "95.00")); });
+  await waitFor(() => expect(savedFigure().getByText("ZMW 95.00")).toBeInTheDocument());
+  expect(screen.queryByText("ZMW 40.00")).not.toBeInTheDocument();
+});

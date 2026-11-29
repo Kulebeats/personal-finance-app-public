@@ -251,8 +251,37 @@ describe("SankeyHelpers", () => {
 
       const result = await buildIncomeToExpenseGroups(filters, 5, false);
 
-      // Should have at most 6 nodes: Income + 5 top categories
-      expect(result.nodes.length).toBeLessThanOrEqual(6);
+      // NEW-34: Income + the 5 top groups + one Other node for the 15 past
+      // the cap; every group still counts toward expenses.
+      expect(result.nodes.length).toBe(7);
+      expect(result.links.find((link) => link.target === "synthetic:other")?.value.toString()).toBe("1500.00");
+      expect(result.totalExpenses.toString()).toBe("2000.00");
+    });
+
+    it("NEW-34 (Codex A13): a refund in its own group nets the expenses, past the cap too", async () => {
+      const filters: SankeyFilters = {
+        householdId: "household-1", from: "2026-10-01", to: "2026-10-31", baseCurrency: "ZMW",
+        scope: "household", includePending: false, includeTransfers: false,
+      };
+      const rows = (data: object[]) => createMockQuery(data) as unknown as ReturnType<typeof db.select>;
+      vi.mocked(db.select)
+        .mockReturnValueOnce(rows([{ amountBase: "1000" }]))
+        .mockReturnValueOnce(rows([
+          { groupId: "rent", groupName: "Rent", groupColor: null, amountBase: "100" },
+          { groupId: "food", groupName: "Food", groupColor: null, amountBase: "90" },
+          { groupId: "returns", groupName: "Returns", groupColor: null, amountBase: "-25" },
+        ]));
+
+      const result = await buildIncomeToExpenseGroups(filters, 1, true);
+      const fromIncome = (target: string) =>
+        result.links.find((link) => link.source === "synthetic:income" && link.target === target)?.value.toString();
+
+      expect(result.totalExpenses.toString()).toBe("165.00");
+      expect(fromIncome("categoryGroup:rent")).toBe("100.00");
+      // Codex B2: Other is the whole signed remainder (90 − 25), and savings are income less net expenses.
+      expect(fromIncome("synthetic:other")).toBe("65.00");
+      expect(fromIncome("synthetic:savings")).toBe("835.00");
+      expect(result.links.some((link) => link.source === "synthetic:refunds")).toBe(false);
     });
   });
 

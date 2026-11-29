@@ -2,7 +2,7 @@ import type { NextFunction, Request, Response, Router } from "express";
 import { ValidationError } from "../core/errors";
 
 /** Canonical 8-4-4-4-12 form, which is the only form any id column here is ever written in. */
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * `router.param` handler: a malformed id is a client error (400 VALIDATION_ERROR), caught before
