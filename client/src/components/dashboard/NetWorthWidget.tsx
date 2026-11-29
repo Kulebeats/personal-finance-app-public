@@ -66,6 +66,9 @@ export default function NetWorthWidget() {
       : "0.0";
 
   const isPositive = Number(percentChange) >= 0;
+  // NEW-34 (RC-14): one point valued from today's balances is not a history,
+  // so it shows no change from itself.
+  const isTodayOnly = netWorthData?.historyCoverage === "current_only";
 
   return (
     <Card className="col-span-3 shadow-sm border-border/50 bg-card hover:shadow-md transition-shadow duration-300">
@@ -80,7 +83,7 @@ export default function NetWorthWidget() {
             isRefreshing={isFetching}
           />
         </div>
-        <span
+        {!isTodayOnly && <span
           className={`text-xs font-bold px-2 py-1 rounded-full border ${
             isPositive
               ? "text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 border-emerald-100 dark:border-emerald-800"
@@ -89,12 +92,17 @@ export default function NetWorthWidget() {
         >
           {isPositive ? "+" : ""}
           {percentChange}%
-        </span>
+        </span>}
       </CardHeader>
       <CardContent>
         <div className="text-3xl font-bold mb-4 text-foreground tracking-tight">
           {formatCurrency(currentNetWorth)}
         </div>
+        {isTodayOnly && (
+          <p className="text-xs text-muted-foreground mb-2">
+            No snapshot history is recorded yet: this is today's value.
+          </p>
+        )}
         <NetWorthIncompleteNotice
           incomplete={netWorthData?.incomplete}
           omittedValuations={netWorthData?.omittedValuations}
