@@ -45,7 +45,7 @@ export default function GoalsStep() {
         <div className="flex items-center justify-center py-12">
           <div className="text-sm text-muted-foreground">Loading goals...</div>
         </div>
-      ) : isError ? (
+      ) : isError && !summary ? (
         <div role="alert" className="flex items-center justify-center py-12">
           <div className="text-sm text-muted-foreground">Goals could not be loaded. Close and reopen the recap to try again.</div>
         </div>

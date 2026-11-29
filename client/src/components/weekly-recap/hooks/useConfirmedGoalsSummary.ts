@@ -1,27 +1,28 @@
-import { useEffect, useState } from "react";
-import { useGoalsSummary } from "@/hooks/useGoals";
+import { useQuery } from "@tanstack/react-query";
+import { fetchGoalsSummary, goalKeys } from "@/hooks/useGoals";
 
 /**
- * C3-30: the Goals step stays mounted while the recap re-checks access, so its
- * mount-time fetch of /goals/summary runs only once. This fetches the summary
- * again each time the server confirms the recap (`confirmedAt`, the recap
- * query's fetch time, moves on) and reports `isFresh` only once that fetch has
- * settled, so the step never shows a summary cached from before the latest
- * confirmation. A failed fetch settles too; the query's own `isError` then
- * carries it to the step.
+ * C3-30: the Goals step stays mounted while the recap re-checks access, so the
+ * goals summary it shows must be one requested after the latest confirmation
+ * (`confirmedAt`, the recap query's fetch time).
+ *
+ * A10: the query is keyed to that confirmation and runs only while the recap
+ * is confirmed. A request started before a confirmation belongs to the earlier
+ * key, so its answer can never be shown for the new one, even when it arrives
+ * after it. (A shared key would let the new fetch join that in-flight request.)
+ * `isFresh` is false until this confirmation's request has settled; a failed
+ * request settles too, and the query's own `isError` carries it to the step.
+ * A background refetch that fails after this key's data arrived keeps that
+ * data, which still belongs to this confirmation, so the step shows the error
+ * only when it has no figures.
  */
 export function useConfirmedGoalsSummary(withheld: boolean, confirmedAt: number) {
-  const query = useGoalsSummary();
-  const { refetch } = query;
-  const [freshFor, setFreshFor] = useState<number | null>(null);
-
-  useEffect(() => {
-    if (withheld) return undefined;
-    let isCurrent = true;
-    const settle = () => { if (isCurrent) setFreshFor(confirmedAt); };
-    void refetch().then(settle, settle);
-    return () => { isCurrent = false; };
-  }, [withheld, confirmedAt, refetch]);
-
-  return { ...query, isFresh: !withheld && freshFor === confirmedAt };
+  const query = useQuery({
+    queryKey: [...goalKeys.summary(), "recap-confirmation", confirmedAt],
+    queryFn: fetchGoalsSummary,
+    enabled: !withheld,
+    // A key outlives its confirmation only while it is shown.
+    gcTime: 0,
+  });
+  return { ...query, isFresh: !withheld && (query.isSuccess || query.isError) };
 }
