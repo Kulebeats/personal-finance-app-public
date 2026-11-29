@@ -41,6 +41,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { accounts, recurringTransactions } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { recurringService } from "../../../services/RecurringService";
+import { getVerifiedRecurringRuleCurrency, recordRecurringDenomination } from "../../../services/recurring/RecurringDenomination";
 import { a, actors, app, ids, reset, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
 
 type Step = readonly [sql: string, params: unknown[]];
@@ -322,8 +323,16 @@ describe("FIN-13 audited account update lock order — real DB", () => {
     const id = await seedMemberPrivateAccount();
     const asOfDate = utcDay(0);
     const ruleId = randomUUID();
-    await db.insert(recurringTransactions).values({ id: ruleId, householdId: a, accountId: id, name: "FIN13 processing",
-      amount: "10.00", type: "expense", frequency: "monthly", startDate: utcDay(-3), nextDueDate: utcDay(-3) });
+    // Processing posts only a rule whose ZMW denomination is proven. Without
+    // the receipt a manual creation writes, it takes its locks and then refuses
+    // (recurringPostingMetadata), so the run would never post under the race.
+    await db.transaction(async (tx) => {
+      const [rule] = await tx.insert(recurringTransactions).values({ id: ruleId, householdId: a, accountId: id,
+        name: "FIN13 processing", amount: "10.00", type: "expense", frequency: "monthly",
+        startDate: utcDay(-3), nextDueDate: utcDay(-3) }).returning();
+      await recordRecurringDenomination(tx, rule, "ZMW", memberId(), "manual_creation");
+    });
+    expect(await getVerifiedRecurringRuleCurrency(ruleId, a)).toBe("ZMW");
 
     const { response, result } = await processingRace(id, asOfDate);
 
