@@ -249,3 +249,52 @@ it("keeps the figures withdrawn when the refused key's cache is written without 
   expect(screen.queryByText("ZMW 40.00")).not.toBeInTheDocument();
   expect(screen.getByText(HIDDEN)).toBeInTheDocument();
 });
+
+/** Settles one held goals request. */
+interface Held { readonly resolve: (value: ReturnType<typeof summary>) => void; readonly reject: (error: unknown) => void }
+/**
+ * Mounts the hook for one confirmation with ZMW 40.00 cached, then starts refetch A and refetch B on the
+ * same key, so B supersedes A. Both are held until the test settles them.
+ */
+async function supersededRefetch() {
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+  const hook = renderHook(() => useConfirmedGoalsSummary(false, 1), { wrapper });
+  await waitFor(() => expect(hook.result.current.data?.saveUp.totalSaved).toBe("40.00"));
+  const held: Held[] = [];
+  transport.goals.mockImplementation(() => new Promise((resolve, reject) => { held.push({ resolve, reject }); }));
+  act(() => { void client.refetchQueries({ queryKey: ["goals", "summary"] }); });
+  act(() => { void client.refetchQueries({ queryKey: ["goals", "summary"] }); });
+  await waitFor(() => expect(held).toHaveLength(2));
+  const settle = async (step: () => void) => {
+    await act(async () => { step(); });
+    await act(() => new Promise<void>(resolve => { setTimeout(resolve, 0); }));
+  };
+  return { hook, a: held[0], b: held[1], settle };
+}
+
+it("keeps the figures withdrawn when a superseded refetch succeeds after the newer one is refused (E3)", async () => {
+  const { hook, a, b, settle } = await supersededRefetch();
+  await settle(() => b.reject(forbidden()));
+  expect(hook.result.current.isRefused).toBe(true);
+
+  // A started before B; its late success is discarded by React Query and proves nothing about access now.
+  await settle(() => a.resolve(summary(1, "40.00")));
+  hook.rerender();
+
+  expect((hook.result.current.error as { status?: number } | null)?.status).toBe(403);
+  expect(hook.result.current.isRefused).toBe(true);
+});
+
+it("shows the figures when a superseded refetch is refused after the newer one succeeds (E3)", async () => {
+  const { hook, a, b, settle } = await supersededRefetch();
+  await settle(() => b.resolve(summary(1, "95.00")));
+  expect(hook.result.current.data?.saveUp.totalSaved).toBe("95.00");
+
+  // A's late 403 answers a request React Query has already superseded.
+  await settle(() => a.reject(forbidden()));
+  hook.rerender();
+
+  expect(hook.result.current.data?.saveUp.totalSaved).toBe("95.00");
+  expect(hook.result.current.isRefused).toBe(false);
+});
