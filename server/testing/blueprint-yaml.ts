@@ -30,7 +30,11 @@ function stripComment(text: string): string {
   return text.trimEnd();
 }
 
-/** Each "- rest" line becomes an item marker followed by "rest" two columns in. */
+/**
+ * Each "- rest" line becomes an item marker followed by "rest" at the column it
+ * actually starts in, so "-   key: a" over "    other: b" is a misaligned mapping
+ * and fails, as it does in YAML.
+ */
 function tokenize(source: string): Line[] {
   const lines: Line[] = [];
   source.split(/\r?\n/).forEach((raw, index) => {
@@ -42,8 +46,10 @@ function tokenize(source: string): Line[] {
     if (text === "---" || text === "...") throw new Error(`line ${lineNo}: multi-document streams are not supported`);
     if (text === "-" || text.startsWith("- ")) {
       lines.push({ indent, text: "-", isItem: true, lineNo });
-      const rest = text.slice(1).trimStart();
-      if (rest !== "") lines.push({ indent: indent + 2, text: rest, isItem: false, lineNo });
+      const afterMarker = text.slice(1);
+      const rest = afterMarker.trimStart();
+      const restColumn = indent + 1 + afterMarker.length - rest.length;
+      if (rest !== "") lines.push({ indent: restColumn, text: rest, isItem: false, lineNo });
       return;
     }
     lines.push({ indent, text, isItem: false, lineNo });
