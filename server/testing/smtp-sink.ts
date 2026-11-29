@@ -8,6 +8,10 @@
  * server's network guard admits a socket only to an endpoint this process
  * listens on. No dependency and no TLS: STARTTLS is not offered, any AUTH
  * PLAIN or LOGIN is accepted, and messages are never relayed.
+ *
+ * AH-11: `setOutage(true)` stands in for a mail provider that is down. Every
+ * RCPT is then refused with a transient 451, as a provider refuses mail it
+ * cannot take, so the app's own send path fails and nothing is captured.
  */
 import net from "node:net";
 
@@ -21,6 +25,8 @@ export interface CapturedMail {
 export interface SmtpSink {
   port: number;
   messages(): readonly CapturedMail[];
+  /** While on, every recipient is refused (451), so no message is accepted. */
+  setOutage(isDown: boolean): void;
   close(): Promise<void>;
 }
 
@@ -35,7 +41,9 @@ interface Envelope { from: string; to: string[] }
 
 const addressOf = (argument: string): string => /<([^>]*)>/.exec(argument)?.[1] ?? argument.trim();
 
-function handleConnection(socket: net.Socket, store: (mail: CapturedMail) => void): void {
+const OUTAGE_REPLY = "451 4.3.0 Mail service unavailable (test sink outage)";
+
+function handleConnection(socket: net.Socket, store: (mail: CapturedMail) => void, isDown: () => boolean): void {
   let phase: Phase = "command";
   let buffer = "";
   let envelope: Envelope = { from: "", to: [] };
@@ -60,7 +68,9 @@ function handleConnection(socket: net.Socket, store: (mail: CapturedMail) => voi
         return reply("504 5.5.4 Unrecognised authentication type");
       }
       case "MAIL": envelope = { from: addressOf(argument), to: [] }; return reply("250 2.1.0 OK");
-      case "RCPT": envelope = { ...envelope, to: [...envelope.to, addressOf(argument)] }; return reply("250 2.1.5 OK");
+      case "RCPT":
+        if (isDown()) return reply(OUTAGE_REPLY);
+        envelope = { ...envelope, to: [...envelope.to, addressOf(argument)] }; return reply("250 2.1.5 OK");
       case "DATA":
         if (envelope.to.length === 0) return reply("503 5.5.1 No recipients");
         phase = "data"; data = []; dataBytes = 0;
@@ -108,7 +118,9 @@ function handleConnection(socket: net.Socket, store: (mail: CapturedMail) => voi
 /** Starts the sink on an ephemeral loopback port. */
 export async function startSmtpSink(): Promise<SmtpSink> {
   let captured: readonly CapturedMail[] = [];
-  const server = net.createServer((socket) => handleConnection(socket, (mail) => { captured = [...captured, mail]; }));
+  let isDown = false;
+  const server = net.createServer((socket) =>
+    handleConnection(socket, (mail) => { captured = [...captured, mail]; }, () => isDown));
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, HOST, () => resolve());
@@ -118,6 +130,7 @@ export async function startSmtpSink(): Promise<SmtpSink> {
   return {
     port: address.port,
     messages: () => captured,
+    setOutage: (down: boolean) => { isDown = down; },
     close: () => new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve()))),
   };
 }

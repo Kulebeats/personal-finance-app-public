@@ -27,7 +27,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { test, expect, type Page } from "./protected-test";
-import type { Locator } from "@playwright/test";
+import type { Locator, Request } from "@playwright/test";
 import { createCompletionFixture, type CompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { signInAs } from "./utils/fixture-session";
@@ -61,21 +61,36 @@ async function householdWithAnExpense(): Promise<CompletionFixture> {
 const control = (role: Role, name: string | RegExp, check: Check, extra: Partial<Control> = {}): Control =>
   ({ role, name, check, ...extra });
 
+/**
+ * Presses Escape once the open `layer` (a Radix dialog, menu or select) holds
+ * focus. Radix adds a layer's Escape listener in the same effect pass that
+ * moves focus into it, and a layer that renders after a lazy load is painted
+ * before those effects run: an Escape pressed as soon as it is visible can
+ * reach no listener and leave it open.
+ */
+async function escapeFrom(page: Page, layer: Locator): Promise<void> {
+  await expect.poll(() => layer.evaluate((element) => element.contains(document.activeElement)), {
+    message: "the opened layer has taken focus",
+  }).toBe(true);
+  await page.keyboard.press("Escape");
+}
+
 /** The control opens the dialog `dialogName`; Escape closes it. */
 const opensDialog = (dialogName: string | RegExp): Check => async (page, target) => {
   await target.click();
   const dialog = page.getByRole("dialog", { name: dialogName, exact: typeof dialogName === "string" });
   await expect(dialog).toBeVisible();
-  await page.keyboard.press("Escape");
+  await escapeFrom(page, dialog);
   await expect(dialog).toBeHidden();
 };
 
 /** The control opens a menu holding `item`; Escape closes it. */
 const opensMenu = (item: string): Check => async (page, target) => {
   await target.click();
-  await expect(page.getByRole("menu").getByRole("menuitem", { name: item, exact: true })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("menu")).toHaveCount(0);
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem", { name: item, exact: true })).toBeVisible();
+  await escapeFrom(page, menu);
+  await expect(menu).toHaveCount(0);
 };
 
 /** The control opens a listbox (a select); Escape closes it. */
@@ -83,7 +98,7 @@ const opensListbox = (option?: string): Check => async (page, target) => {
   await target.click();
   const listbox = page.getByRole("listbox");
   await expect(option ? listbox.getByRole("option", { name: option, exact: true }) : listbox).toBeVisible();
-  await page.keyboard.press("Escape");
+  await escapeFrom(page, listbox);
   await expect(listbox).toHaveCount(0);
 };
 
@@ -269,7 +284,8 @@ const PRIMARY_PAGES: PrimaryPage[] = [
     control("radio", "Totals", sets("aria-checked")),
   ], excluded: [
     { role: "button", name: "Download CSV export", reason: "its result is a file; completion-new37-browser.spec.ts reads the download back" },
-    { role: "link", name: /^Synthetic inventory account/, reason: "an account row; it opens that account (accounts specs)" },
+    // The row's name starts with its avatar initial ("SSynthetic inventory accountManual • …").
+    { role: "link", name: /Synthetic inventory account/, reason: "an account row; it opens that account (accounts specs)" },
   ] } },
   { path: "/transactions", ready: async (page) => {
     await expect(page.getByRole("heading", { name: "Transactions", level: 1 })).toBeVisible({ timeout: PAGE_READY_MS });
@@ -407,11 +423,25 @@ const PRIMARY_PAGES: PrimaryPage[] = [
     control("button", "Logout", async (page, target) => {
       await target.click();
       await expect(page).toHaveURL(/\/login$/);
+      // Let the sign-in page finish loading, so the test does not end while
+      // its requests are still being answered.
+      await expect(page.getByRole("button", { name: /sign in/i })).toBeVisible();
+      await page.waitForLoadState("networkidle");
     }, { endsSession: true }),
   ] } },
 ];
 
+/** Counts the page's requests that have neither finished nor failed. */
+function trackInFlight(page: Page): () => number {
+  const pending = new Set<Request>();
+  page.on("request", (request) => pending.add(request));
+  page.on("requestfinished", (request) => pending.delete(request));
+  page.on("requestfailed", (request) => pending.delete(request));
+  return () => pending.size;
+}
+
 async function runInventory(page: Page, path: string, ready: (page: Page) => Promise<void>, inventory: Inventory) {
+  const inFlight = trackInFlight(page);
   await page.setViewportSize(DESKTOP);
   await signInAs(page, await householdWithAnExpense());
   await page.goto(path);
@@ -421,6 +451,10 @@ async function runInventory(page: Page, path: string, ready: (page: Page) => Pro
     ready: () => ready(page),
     step: (title, body) => test.step(`${path}: ${title}`, body),
   });
+  // A check that navigates and comes back (the sidebar's Reports link last)
+  // can leave module and API requests in flight; the test must not end, and
+  // close the context, while the harness is still answering them.
+  await expect.poll(inFlight, { message: "no request is still in flight when the test ends", timeout: PAGE_READY_MS }).toBe(0);
 }
 
 test.describe("R18 control inventory", () => {

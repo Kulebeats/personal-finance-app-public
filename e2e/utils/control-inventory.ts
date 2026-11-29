@@ -142,6 +142,21 @@ export async function expectInventory(page: Page, inventory: Inventory, timeout:
   return found;
 }
 
+const PIN_ATTRIBUTE = "data-inventory-target";
+let pinCount = 0;
+
+/**
+ * The element `found` resolves to now, by an attribute set on it. A check's
+ * target must stay addressable while its own menu or dialog is open: a modal
+ * Radix menu marks the rest of the page aria-hidden, which a role query skips.
+ */
+async function pin(page: Page, found: Locator): Promise<Locator> {
+  pinCount += 1;
+  const key = `t${pinCount}`;
+  await found.evaluate((element, [attribute, value]) => element.setAttribute(attribute, value), [PIN_ATTRIBUTE, key] as const);
+  return page.locator(`[${PIN_ATTRIBUTE}="${key}"]`);
+}
+
 /**
  * Runs each present control's check, once per matching element, then re-reads
  * the inventory: in the state the checks leave, the page must again show every
@@ -165,11 +180,15 @@ export async function checkInventory(
     if (!isPresent(control, found)) continue;
     const locator = control.locate?.(scope)
       ?? scope.getByRole(control.role, { name: control.name, exact: typeof control.name === "string" });
+    // A closing dialog's aria-hidden on its siblings can outlive the dialog for
+    // a moment, and a role query skips aria-hidden elements: wait it out.
+    await expect.poll(() => locator.count(), {
+      message: `${describe(control.role, control.name)} was enumerated, so its locator finds it`, timeout: options.timeout,
+    }).toBeGreaterThan(0);
     const count = await locator.count();
-    expect(count, `${describe(control.role, control.name)} was enumerated, so its locator finds it`).toBeGreaterThan(0);
     for (let index = 0; index < count; index++) {
       await options.step(`${describe(control.role, control.name)}${count > 1 ? ` #${index + 1}` : ""}`, async () => {
-        await control.check(page, locator.nth(index), scope);
+        await control.check(page, await pin(page, locator.nth(index)), scope);
         if (control.leavesPage) await options.ready();
       });
     }

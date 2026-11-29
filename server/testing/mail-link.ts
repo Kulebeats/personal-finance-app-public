@@ -1,5 +1,6 @@
 /**
- * AH-03: reads an authentication link out of a message the SMTP sink captured.
+ * AH-03: reads an authentication link (and, for AH-11, an MFA code) out of a
+ * message the SMTP sink captured.
  *
  * The message is walked as MIME: each leaf part is decoded by its own
  * Content-Transfer-Encoding (7bit/8bit as sent, quoted-printable or base64),
@@ -47,6 +48,26 @@ function decodedTexts(part: Part): string[] {
 }
 
 const unescapeHtml = (text: string) => text.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+
+export type MfaCodePurpose = "settings" | "login";
+export interface MailedMfaCode { purpose: MfaCodePurpose; code: string }
+
+/** The sentence services/emailService.ts sendMfaCodeEmail writes, once the tags are gone. */
+const MFA_SENTENCE = /Your verification code (to change your two-step verification settings|for logging in) is: (\d{6})\b/g;
+
+/**
+ * AH-11: the one MFA code in the message and what it was sent for. As with
+ * links, only decoded text is read, and two different codes fail.
+ */
+export function extractMfaCode(raw: string): MailedMfaCode {
+  const found = new Set(decodedTexts(splitPart(raw))
+    .map((text) => unescapeHtml(text.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " "))
+    .flatMap((text) => [...text.matchAll(MFA_SENTENCE)])
+    .map(([, reason, code]) => `${reason.startsWith("for") ? "login" : "settings"}:${code}`));
+  if (found.size !== 1) throw new Error(`Expected exactly one MFA code in the message, found ${found.size}`);
+  const [purpose, code] = [...found][0].split(":") as [MfaCodePurpose, string];
+  return { purpose, code };
+}
 
 /** The one `${origin}${path}?token=…` link in the message, as a URL. */
 export function extractAuthLink(raw: string, origin: string, path: AuthLinkPath): URL {

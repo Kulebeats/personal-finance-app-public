@@ -66,20 +66,26 @@ async function end(client: PoolClient, verb: "COMMIT" | "ROLLBACK"): Promise<voi
   try { await client.query(verb); } finally { client.release(); }
 }
 
-/** Backends waiting on `holderPid`, optionally only those waiting for a lock of `locktype`. */
-async function waitersOn(poller: PoolClient, holderPid: number, locktype?: string): Promise<number[]> {
+/**
+ * Backends waiting on `holderPid`; with `membershipOf`, only those queued for that user's
+ * membership lock, matched by its exact advisory key (classid = namespace, objid =
+ * hashtext(userId), objsubid 2 for the two-int4 form), not just by lock type.
+ */
+async function waitersOn(poller: PoolClient, holderPid: number, membershipOf?: string): Promise<number[]> {
   const { rows } = await poller.query<{ pid: number }>(
     `SELECT DISTINCT l.pid FROM pg_locks l
-      WHERE NOT l.granted AND $1 = ANY(pg_blocking_pids(l.pid)) AND ($2::text IS NULL OR l.locktype = $2)`,
-    [holderPid, locktype ?? null]);
+      WHERE NOT l.granted AND $1 = ANY(pg_blocking_pids(l.pid))
+        AND ($2::text IS NULL OR (l.locktype = 'advisory' AND l.classid = $3::int4::oid
+          AND l.objid = hashtext($2)::oid AND l.objsubid = 2))`,
+    [holderPid, membershipOf ?? null, MEMBERSHIP_LOCK_NAMESPACE]);
   return rows.map((row) => row.pid);
 }
 
 /** Polls until `count` backends wait on `holderPid`; returns their pids. */
-async function waitForWaiters(poller: PoolClient, holderPid: number, count: number, locktype?: string): Promise<number[]> {
+async function waitForWaiters(poller: PoolClient, holderPid: number, count: number, membershipOf?: string): Promise<number[]> {
   const deadline = Date.now() + WAIT_MS;
   for (;;) {
-    const pids = await waitersOn(poller, holderPid, locktype);
+    const pids = await waitersOn(poller, holderPid, membershipOf);
     if (pids.length >= count) return pids;
     if (Date.now() > deadline) throw new Error(`${pids.length} of ${count} backends queued behind ${holderPid}`);
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
@@ -171,8 +177,8 @@ describe("NEW-26 investment preference save re-reads membership under the member
       const deadline = Date.now() + WAIT_MS;
       while (Date.now() < deadline) {
         if (await hasMembership(userGate.client, loneId)) { joinedWhileSaving = true; break; }
-        // The production acceptance's own backend, queued on the advisory lock the save holds.
-        if ((await waitersOn(userGate.client, savePid, "advisory")).length > 0) { acceptWaitsOnSave = true; break; }
+        // The production acceptance's own backend, queued on the user's membership lock the save holds.
+        if ((await waitersOn(userGate.client, savePid, loneId)).length > 0) { acceptWaitsOnSave = true; break; }
         await new Promise((resolve) => setTimeout(resolve, POLL_MS));
       }
     } finally {
@@ -204,10 +210,10 @@ describe("NEW-26 investment preference save re-reads membership under the member
     let pendingSave: Promise<request.Response> | undefined;
     try {
       pendingAccept = accept(inviteCode).then((res) => res);
-      await waitForWaiters(gate.client, gate.pid, 1, "advisory");
+      await waitForWaiters(gate.client, gate.pid, 1, loneId);
       // The save picks "no household" now, before its transaction, then queues behind the join.
       pendingSave = put(loneId).then((res) => res);
-      await waitForWaiters(gate.client, gate.pid, 2, "advisory");
+      await waitForWaiters(gate.client, gate.pid, 2, loneId);
       expect(await hasMembership(gate.client, loneId)).toBe(false);
     } finally {
       await end(gate.client, "COMMIT");

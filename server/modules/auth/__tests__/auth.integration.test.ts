@@ -38,6 +38,7 @@ vi.mock("../../../repositories/UserRepository", () => ({
 }));
 vi.mock("../auth.mfa-credential", () => ({
   storeMfaChallenge: (user: { id: string }, hash: string, expiry: Date) => mockUserRepository.update(user.id, { mfaCode: hash, mfaCodeExpiry: expiry }),
+  restoreMfaChallenge: vi.fn(),
   consumeMfaCredential: vi.fn(),
 }));
 // Durable identity storage is covered by completion-r01's real PG store tests.

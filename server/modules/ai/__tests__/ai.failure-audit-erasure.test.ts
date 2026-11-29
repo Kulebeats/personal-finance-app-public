@@ -1,3 +1,4 @@
+import { format } from "node:util";
 import { householdMembers, households, users } from "@shared/schema";
 import { beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { ConsentRevokedError } from "../ai.consent-policy";
@@ -27,9 +28,10 @@ const actor = { householdId: "household", userId: "member", role: "member" } as 
 const question = "How much was SYNTHETIC_QUERY spending?";
 const failure = new Error("Synthetic diagnostic contains SYNTHETIC_ERROR");
 // The real redacting logger runs (utils/logger.ts → log-redaction.ts); its emitted records are
-// captured at the console sink, so what is checked is exactly what would be written.
+// captured at the console sink with every argument formatted as the console would print it, so
+// what is checked is exactly what would be written (Codex B6: never only the first argument).
 let consoleError: MockInstance<typeof console.error>;
-const emitted = () => consoleError.mock.calls.map(([record]) => String(record)).join("\n");
+const emitted = () => consoleError.mock.calls.map((args) => format(...args)).join("\n");
 
 let householdPresent: boolean;
 let memberPresent: boolean;
@@ -56,6 +58,8 @@ function processQuery() {
 }
 
 it("writes a content-free failure if a request fails after its actor was erased", async () => {
+  // The audit writer is mocked here; the row as stored is proved against real Postgres in
+  // ai.failure-audit-erasure.realdb.integration.test.ts (Codex B6).
   // Distinct sentinels in the message and in a name the thrower chose.
   const thrown = Object.assign(new Error("Synthetic diagnostic contains SYNTHETIC_ERROR_MESSAGE"), { name: "SYNTHETIC_THROWER_NAME" });
   const entered = Promise.withResolvers<void>();
@@ -79,7 +83,7 @@ it("writes a content-free failure if a request fails after its actor was erased"
   const record = emitted();
   expect(record).toContain("AI query failed");
   expect(record).not.toMatch(/SYNTHETIC_ERROR_MESSAGE|SYNTHETIC_THROWER_NAME|SYNTHETIC_QUERY/);
-  expect(JSON.stringify(mocks.queryFailed.mock.calls)).not.toMatch(/SYNTHETIC_QUERY|SYNTHETIC_ERROR/);
+  expect(JSON.stringify(mocks.queryFailed.mock.calls)).not.toMatch(/SYNTHETIC_QUERY|SYNTHETIC_ERROR_MESSAGE|SYNTHETIC_THROWER_NAME/);
 });
 
 it("keeps the normal failure audit inside the locks for an active member", async () => {
@@ -96,7 +100,7 @@ it("logs the failure's identity through the redacting logger, never its message 
     .filter((record) => record.message === "AI query failed");
   // The error was handed over (its safe identity is in the record), and its message was dropped.
   expect(line).toMatchObject({ level: "error", error: { name: "Error" } });
-  expect(JSON.stringify(line)).not.toContain("SYNTHETIC_ERROR");
+  expect(emitted()).not.toContain("SYNTHETIC_ERROR");
 });
 
 it("records a failure's fixed code, never its raw message or a thrower-chosen name, in the audit row", async () => {
