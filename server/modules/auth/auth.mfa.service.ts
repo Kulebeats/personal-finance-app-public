@@ -15,7 +15,7 @@ import {
 } from "../../services/emailService";
 import { auditService, AuditEventType } from "../../services/AuditService";
 import { logger } from "../../utils/logger";
-import { UnauthorizedError } from "../../core/errors";
+import { InvalidCredentialsError, UnauthorizedError } from "../../core/errors";
 import { User } from "@shared/schema";
 import { MfaLoginVerifyInput } from "./auth.validation";
 import { assertCurrentCredential } from "../../services/session-identity";
@@ -128,6 +128,9 @@ export const authMfaService = {
         userAgent,
         details: { reason: error instanceof UnauthorizedError ? "invalid_or_expired_code" : "verification_unavailable" },
       });
+      // The pending challenge was found above, so a refused code is a wrong
+      // credential, not an expired sign-in: the member can retry or resend.
+      if (error instanceof UnauthorizedError) throw new InvalidCredentialsError("Invalid or expired MFA code");
       throw error;
     }
 
