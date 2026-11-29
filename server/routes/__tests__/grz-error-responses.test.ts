@@ -70,18 +70,38 @@ describe("GRZ route error responses", () => {
     });
   });
 
-  it("preserves the auction query and calculator body validation responses", async () => {
+  it("answers a bad auction query and calculator body with the V7 validation envelope", async () => {
     const auctionsResponse = await request(app).get(resultsPath).query({ limit: 0 }).expect(400);
     expect(auctionsResponse.body).toEqual({
       success: false,
-      error: [expect.objectContaining({ path: ["limit"] })],
+      error: expect.objectContaining({
+        code: "VALIDATION_ERROR",
+        fields: [expect.objectContaining({ field: "limit", code: "too_small" })],
+      }),
     });
 
     const calculatorResponse = await request(app).post(yieldPath)
       .send({ ...validTBill, faceValue: 0 }).expect(400);
     expect(calculatorResponse.body).toEqual({
       success: false,
-      error: [expect.objectContaining({ path: ["faceValue"] })],
+      error: expect.objectContaining({
+        code: "VALIDATION_ERROR",
+        fields: [expect.objectContaining({ field: "faceValue", code: "too_small" })],
+      }),
     });
+  });
+
+  it("keeps the caller's text out of enum and unknown-field messages", async () => {
+    const enumResponse = await request(app).get(resultsPath).query({ securityType: "SYNTHETIC_SECURITY" }).expect(400);
+    expect(enumResponse.body.error.fields).toEqual([
+      { field: "securityType", code: "invalid_enum_value", message: "Expected one of: BOND, TBILL" },
+    ]);
+    expect(JSON.stringify(enumResponse.body)).not.toContain("SYNTHETIC_SECURITY");
+
+    const strictResponse = await request(app).post("/api/investments/grz/calculate/bond-price")
+      .send({ faceValue: 1000, couponRate: 0.1, yearsToMaturity: 2, requiredYield: 0.12, SYNTHETIC_KEY: 1 }).expect(400);
+    expect(strictResponse.body.error).toMatchObject({ code: "VALIDATION_ERROR",
+      fields: [expect.objectContaining({ code: "unrecognized_keys" })] });
+    expect(JSON.stringify(strictResponse.body)).not.toContain("SYNTHETIC_KEY");
   });
 });

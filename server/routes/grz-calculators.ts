@@ -10,6 +10,7 @@ import {
 import { householdGuard } from "../middleware/householdGuard";
 import { requireCapability } from "../core/authz/requireCapability";
 import { requireAuth } from "../auth";
+import { controlledValidationError } from "../core/validation/controlledFieldErrors";
 
 const router = Router();
 
@@ -68,7 +69,7 @@ router.post("/bond-price", requireCapability("financial.read"), (req, res, next)
     res.json({ success: true, data: result });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return res.status(400).json({ success: false, error: error.errors });
+      return next(controlledValidationError("Invalid request", error));
     }
     next(error);
   }
@@ -87,7 +88,7 @@ router.post("/ytm", requireCapability("financial.read"), (req, res, next) => {
     res.json({ success: true, data: result });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return res.status(400).json({ success: false, error: error.errors });
+      return next(controlledValidationError("Invalid request", error));
     }
     next(error);
   }
@@ -106,7 +107,7 @@ router.post("/accrued", requireCapability("financial.read"), (req, res, next) =>
     res.json({ success: true, data: result });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return res.status(400).json({ success: false, error: error.errors });
+      return next(controlledValidationError("Invalid request", error));
     }
     next(error);
   }
@@ -123,7 +124,7 @@ router.post("/tbill-yield", requireCapability("financial.read"), (req, res, next
     res.json({ success: true, data: result });
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return res.status(400).json({ success: false, error: error.errors });
+      return next(controlledValidationError("Invalid request", error));
     }
     next(error);
   }
