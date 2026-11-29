@@ -50,7 +50,7 @@ export function TransactionsHeader({
   onAddTransaction,
 }: TransactionsHeaderProps) {
   return (
-    <div className="flex flex-wrap items-center justify-between mb-6 gap-3 md:gap-4">
+    <div data-primary-controls className="flex flex-wrap items-center justify-between mb-6 gap-3 md:gap-4">
       <h1 className="text-2xl font-bold shrink-0">Transactions</h1>
 
       <div className="flex w-full flex-wrap items-center gap-2 min-w-0 md:w-auto md:flex-1 md:justify-end">

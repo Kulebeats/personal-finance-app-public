@@ -1,4 +1,4 @@
-import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { useImportWizard } from "./ImportWizardContext";
 import { UploadStep } from "./steps/UploadStep";
 import { ColumnAssignmentStep } from "./steps/ColumnAssignmentStep";
@@ -42,7 +42,9 @@ export function ImportWizard() {
       }}
     >
       <DialogContent className="max-w-4xl h-[calc(100dvh-2rem)] sm:h-auto sm:min-h-[600px] flex flex-col p-0 gap-0 overflow-hidden bg-background sm:rounded-xl">
-        {/* We can add a global wizard header here if needed, but steps have their own headers currently */}
+        {/* NEW-37: the dialog's accessible name; each step keeps its own visible heading. */}
+        <DialogTitle className="sr-only">Import transactions</DialogTitle>
+        <DialogDescription className="sr-only">Upload a file, match its columns and categories, then review before importing.</DialogDescription>
         <div className="flex-1 overflow-y-auto w-full">
             {renderStep()}
         </div>

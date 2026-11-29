@@ -40,7 +40,7 @@ export function NetWorthSummary({
   </Card>;
   return (
     <Card className="p-6 shadow-sm border-border bg-card">
-      <div className="flex items-center justify-between mb-6">
+      <div data-primary-controls className="flex items-center justify-between mb-6">
         <div><h2 className="font-bold text-lg">Summary</h2>
           <p className="text-sm text-muted-foreground">Visible account-linked wealth</p>
           <p className="text-xs text-muted-foreground">Legacy instruments without proven account access are not included.</p>
@@ -169,7 +169,7 @@ export function NetWorthSummary({
         </div>
       </div>
 
-      <div className="mt-8 pt-4 border-t border-border/50 text-center">
+      <div data-primary-controls className="mt-8 pt-4 border-t border-border/50 text-center">
         <button
           onClick={onExport}
           disabled={isExporting}
