@@ -15,6 +15,7 @@ import { isCanonicalImportDate } from "@shared/import-date";
 import { db } from "../../db";
 
 export const RECAP_WEEK_DAYS = 7;
+const MS_PER_DAY = 86_400_000;
 // Legacy households never chose a zone (no default or backfill); they keep the
 // UTC calendar the scheduler has always used.
 const UNSET_HOUSEHOLD_TIME_ZONE = "UTC";
@@ -38,6 +39,11 @@ export function addDays(date: string, days: number): string {
   const value = new Date(`${date}T00:00:00Z`);
   value.setUTCDate(value.getUTCDate() + days);
   return value.toISOString().slice(0, 10);
+}
+
+/** Whole calendar days from `from` to `to` (YYYY-MM-DD), negative when `to` is earlier. */
+export function daysBetween(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / MS_PER_DAY);
 }
 
 /** 0 (Sunday) to 6 for a YYYY-MM-DD date. */

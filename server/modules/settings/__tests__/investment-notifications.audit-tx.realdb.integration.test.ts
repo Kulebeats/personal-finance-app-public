@@ -4,7 +4,7 @@
  * one transaction, so a failed audit rolls the write back and the route answers
  * 500 (Rules 9 and 10). Real HTTP against real Postgres.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import request from "supertest";
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
@@ -12,7 +12,6 @@ import { db, pool } from "../../../db";
 import { auditLogs, householdMembers, households, userNotificationPreferences, users } from "@shared/schema";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
-import { businessAuditService } from "../../../services/BusinessAuditService";
 
 const password = "SyntheticInvestPrefAuditTx123!";
 const householdId = randomUUID();
@@ -35,12 +34,25 @@ const auditRows = () => db.select().from(auditLogs)
 const put = (body: object) =>
   request(app).put("/api/investments/notifications/preferences").set("Cookie", cookie).send(body);
 
+/**
+ * The real audit writer runs; Postgres refuses its audit_logs insert for this user only, through
+ * a targeted trigger. A writer that swallowed the failure would let the save commit and fail here.
+ */
 async function withFailingAudit(action: () => Promise<unknown>) {
-  const auditWrite = vi.spyOn(businessAuditService, "log").mockRejectedValueOnce(new Error("synthetic audit failure"));
+  const name = `new26_audit_fail_${userId.replace(/-/g, "").slice(0, 12)}`;
+  await pool.query(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $failure$
+    BEGIN
+      IF NEW.user_id = '${userId}'::uuid AND NEW.entity_type = 'user' THEN
+        RAISE EXCEPTION 'NEW-26 synthetic audit insert failure';
+      END IF;
+      RETURN NEW;
+    END $failure$`);
+  await pool.query(`CREATE TRIGGER ${name} BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION ${name}()`);
   try {
     await action();
   } finally {
-    auditWrite.mockRestore();
+    await pool.query(`DROP TRIGGER IF EXISTS ${name} ON audit_logs`);
+    await pool.query(`DROP FUNCTION IF EXISTS ${name}()`);
   }
 }
 
@@ -74,12 +86,14 @@ describe("NEW-26 investment notification preference saves are audited in the sam
     await withFailingAudit(() => put({ notificationType: existingType, emailEnabled: false }).expect(500));
 
     expect(await preference(existingType)).toMatchObject({ emailEnabled: true, inAppEnabled: true });
+    expect(await auditRows()).toEqual([]);
   });
 
   it("rolls a new preference back when its audit row cannot be written", async () => {
     await withFailingAudit(() => put({ notificationType: freshType, emailEnabled: true }).expect(500));
 
     expect(await preference(freshType)).toBeUndefined();
+    expect(await auditRows()).toEqual([]);
   });
 
   it("writes the audit row with the real household id for a create and for an update", async () => {
@@ -94,13 +108,13 @@ describe("NEW-26 investment notification preference saves are audited in the sam
     expect(auditFor("CREATE", "investment_notification_preference_create")).toMatchObject({
       householdId, entityId: created.body.id,
       details: expect.objectContaining({ newValue: {
-        notificationType: createdType, inAppEnabled: true, emailEnabled: false, pushEnabled: false,
+        notificationType: createdType, inAppEnabled: true, emailEnabled: false, pushEnabled: false, thresholdAmount: null,
       } }),
     });
     expect(auditFor("UPDATE", "investment_notification_preference_update")).toMatchObject({
       householdId, entityId: existing.id,
       details: expect.objectContaining({
-        oldValue: { inAppEnabled: true, emailEnabled: true, pushEnabled: false },
+        oldValue: { inAppEnabled: true, emailEnabled: true, pushEnabled: false, thresholdAmount: null },
       }),
     });
     expect(await preference(existingType)).toMatchObject({ emailEnabled: false });

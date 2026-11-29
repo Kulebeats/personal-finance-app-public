@@ -26,6 +26,10 @@ const NEW_YORK_TZ_SPECS = [
   "client/src/hooks/__tests__/calendar-zone.late-arrival.test.tsx",
   "client/src/components/session/__tests__/HouseholdCalendarZone.test.tsx",
   "client/src/components/transactions/__tests__/DateRangePopover.calendar-zone.test.tsx",
+  // NEW-15: browser-day defaults and a DST-crossing T-bill maturity show only west of UTC.
+  "client/src/features/investments/__tests__/grz-dates.household-day.test.tsx",
+  "client/src/features/transactions/__tests__/dates.household-day.test.tsx",
+  "client/src/components/transactions/hooks/useTransactionForm.household-day.test.tsx",
 ];
 
 export default defineConfig({

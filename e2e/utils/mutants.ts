@@ -1,4 +1,4 @@
-import type { APIRequestContext, Page } from "@playwright/test";
+import type { APIRequestContext, Browser, Page } from "@playwright/test";
 import { test } from "../protected-test";
 import type { SubmitStep } from "./submit";
 import { isMutationRun, mutationEvidence, setCorruptStep } from "./read-back";
@@ -31,24 +31,28 @@ export interface MutantPlan {
 export const MUTATION_INVALID = "mutation-invalid";
 export const MUTATION_KILLED_BY = "mutation-killed-by";
 
-/** The test's page, and its own `request` fixture (an API context apart from the page's cookies). */
-export type MutantBody = (page: Page, request: APIRequestContext) => Promise<void>;
+/**
+ * The test's page, its own `request` fixture (an API context apart from the
+ * page's cookies), and the browser, for a spec that opens contexts of its own
+ * (the production profile gives each one its own client address).
+ */
+export type MutantBody = (page: Page, request: APIRequestContext, browser: Browser) => Promise<void>;
 
 export function testWithMutants(title: string, plan: MutantPlan, body: MutantBody): void {
   if (!isMutationRun()) {
-    test(title, async ({ page, request }, testInfo) => {
+    test(title, async ({ page, request, browser }, testInfo) => {
       if (plan.timeoutMs) testInfo.setTimeout(plan.timeoutMs);
-      await body(page, request);
+      await body(page, request, browser);
     });
     return;
   }
   for (const step of plan.corrupt ?? []) {
-    test(`mutant: corrupt ${step.name} submit`, async ({ page, request }, testInfo) => {
+    test(`mutant: corrupt ${step.name} submit`, async ({ page, request, browser }, testInfo) => {
       if (plan.timeoutMs) testInfo.setTimeout(plan.timeoutMs);
       setCorruptStep(step.name);
       let failure: { error: unknown } | undefined;
       try {
-        await body(page, request);
+        await body(page, request, browser);
       } catch (error) {
         failure = { error };
         throw error;

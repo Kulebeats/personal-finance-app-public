@@ -74,4 +74,12 @@ describe("recap spending on Money (OPS-006)", () => {
 
     await expect(recap()).rejects.toThrow("INVALID_MONEY");
   });
+
+  // A10: `amount || "0"` once read an empty amount as zero, so K200 last week became a 100 % decrease.
+  it("refuses an empty amount instead of counting it as zero", async () => {
+    state.weeks.set("2026-11-16", { total: zmw(""), items: [] });
+    state.weeks.set("2026-11-09", week("200.00"));
+
+    await expect(recap()).rejects.toThrow("INVALID_MONEY");
+  });
 });
