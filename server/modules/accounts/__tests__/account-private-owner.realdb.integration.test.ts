@@ -4,7 +4,8 @@
  * A private account is visible only to its owner, so after any update a private
  * account must have an owner who is a current member of the household. Real
  * HTTP (PUT /api/accounts/:id) against real Postgres. A-59 cases pause the
- * admitted handler before forwarding to the real service.
+ * admitted handler before it calls the real audited service, so before the
+ * service takes any lock.
  */
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -71,8 +72,11 @@ async function updateWithConcurrentRevocation(
 ) {
   const admission = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
-  const update = accountService.updateAccount.bind(accountService);
-  const pause = vi.spyOn(accountService, "updateAccount").mockImplementation(async (...args) => {
+  // Pause before the audited write's transaction. Inside it the update holds
+  // the household and member locks that a removal or role change waits on, so a
+  // pause there would leave the revocation waiting on this test.
+  const update = accountService.updateAccountAudited.bind(accountService);
+  const pause = vi.spyOn(accountService, "updateAccountAudited").mockImplementation(async (...args) => {
     if (args[0] === accountId) {
       admission.resolve();
       await resume.promise;
@@ -81,7 +85,7 @@ async function updateWithConcurrentRevocation(
   });
   const pending = put("member", accountId, body).timeout({ deadline: 12_000 }).then(response => response);
   try {
-    // The real route has admitted the member and read the account for its audit.
+    // The real route has admitted the member; the service holds no lock yet.
     await Promise.race([admission.promise, pending.then(() => { throw new Error("Account update skipped admission gate"); })]);
     await revoke();
   } finally {
