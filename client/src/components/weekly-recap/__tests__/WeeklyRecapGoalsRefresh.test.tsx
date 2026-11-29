@@ -123,8 +123,23 @@ async function openGoalsStep() {
   }
   await waitFor(() => expect(savedFigure().getByText("ZMW 40.00")).toBeInTheDocument());
 }
-/** A refetch of the mounted goals summary that does not re-check the recap, e.g. after a goal write. */
-const refetchGoals = () => act(async () => { await client.refetchQueries({ queryKey: ["goals", "summary"] }); });
+/**
+ * A refetch of the mounted goals summary that does not re-check the recap, e.g. after a goal write.
+ * React Query notifies observers on a later macrotask, so the step's render after the settled refetch
+ * is flushed before anything is asserted about it.
+ */
+const refetchGoals = async () => {
+  await act(async () => { await client.refetchQueries({ queryKey: ["goals", "summary"] }); });
+  await act(() => new Promise<void>(resolve => { setTimeout(resolve, 0); }));
+};
+/** The one mounted goals-summary query's settled error. */
+const goalsError = () => {
+  const queries = client.getQueryCache().findAll({ queryKey: ["goals", "summary"] });
+  expect(queries).toHaveLength(1);
+  return queries[0].state.error;
+};
+const HIDDEN = "Figures are hidden until your current access is confirmed.";
+const forbidden = () => Object.assign(new Error("Forbidden"), { status: 403, code: "FORBIDDEN" });
 
 it("withdraws the goal figures when a refetch is refused (403) while the session is re-checked", async () => {
   await openGoalsStep();
@@ -139,10 +154,44 @@ it("withdraws the goal figures when a refetch is refused (403) while the session
 
 it("keeps this confirmation's goal figures when a refetch fails on the network", async () => {
   await openGoalsStep();
-  transport.goals.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  const networkFailure = new TypeError("Failed to fetch");
+  transport.goals.mockRejectedValueOnce(networkFailure);
+  const goalCalls = transport.goals.mock.calls.length;
 
   await refetchGoals();
 
+  // The refetch reached the goals transport and the query settled with this failure.
+  expect(transport.goals.mock.calls.length).toBe(goalCalls + 1);
+  expect(goalsError()).toBe(networkFailure);
   expect(savedFigure().getByText("ZMW 40.00")).toBeInTheDocument();
-  expect(screen.queryByText("Figures are hidden until your current access is confirmed.")).not.toBeInTheDocument();
+  expect(screen.queryByText(HIDDEN)).not.toBeInTheDocument();
+});
+
+it("keeps the figures withdrawn after a refusal when the next refetch fails on the network (D1)", async () => {
+  await openGoalsStep();
+  transport.goals.mockRejectedValueOnce(forbidden());
+  await refetchGoals();
+  await waitFor(() => expect(screen.getByText(HIDDEN)).toBeInTheDocument());
+
+  // A network failure replaces the 403 as the query's error; no goals request has succeeded since the refusal.
+  const networkFailure = new TypeError("Failed to fetch");
+  transport.goals.mockRejectedValueOnce(networkFailure);
+  await refetchGoals();
+
+  expect(goalsError()).toBe(networkFailure);
+  expect(screen.queryByText("ZMW 40.00")).not.toBeInTheDocument();
+  expect(screen.getByText(HIDDEN)).toBeInTheDocument();
+});
+
+it("shows the figures again once a goals request succeeds after the refusal", async () => {
+  await openGoalsStep();
+  transport.goals.mockRejectedValueOnce(forbidden());
+  await refetchGoals();
+  await waitFor(() => expect(screen.getByText(HIDDEN)).toBeInTheDocument());
+
+  transport.goals.mockResolvedValueOnce(summary(1, "95.00"));
+  await refetchGoals();
+
+  await waitFor(() => expect(savedFigure().getByText("ZMW 95.00")).toBeInTheDocument());
+  expect(screen.queryByText(HIDDEN)).not.toBeInTheDocument();
 });
