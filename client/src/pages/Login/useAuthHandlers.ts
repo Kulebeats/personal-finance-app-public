@@ -27,6 +27,8 @@ interface LoginResult {
   success: boolean;
   requiresMfa?: boolean;
   maskedEmail?: string;
+  /** AH-11: the server could not send the sign-in code (mail provider down). */
+  isMfaCodeUndelivered?: boolean;
   isEmailNotVerified?: boolean;
   message?: string;
   fieldErrors?: AuthFieldError[];
@@ -57,7 +59,7 @@ export async function handleLoginApi(data: LoginData): Promise<LoginResult> {
   let broadcast = true;
   try {
     const result = await apiCall<
-      AuthEnvelope<{ requiresMfa?: boolean; maskedEmail?: string }>
+      AuthEnvelope<{ requiresMfa?: boolean; maskedEmail?: string; codeSent?: boolean }>
     >("/auth/login", {
       method: "POST",
       body: JSON.stringify(data),
@@ -78,6 +80,7 @@ export async function handleLoginApi(data: LoginData): Promise<LoginResult> {
         success: true,
         requiresMfa: true,
         maskedEmail: result.data.maskedEmail || "your email",
+        isMfaCodeUndelivered: result.data.codeSent === false,
       };
     }
     return { success: true };
