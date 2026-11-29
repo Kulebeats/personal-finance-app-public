@@ -64,9 +64,28 @@ describe("AH-03 SMTP sink", () => {
     // Only the HTML button broken; its visible text and the plain part are fine.
     await send(`<a href="${link}&amp;x=1">${link}</a>`, `Please verify your email: ${link}`);
 
-    const [both, href] = sink.messages();
+    // Only the plain part broken; the HTML button is valid, so reading the HTML alone would pass.
+    await send(`<a href="${link}">Verify</a>`, `Please verify your email: ${link}.broken`);
+    // An unquoted, tokenless button beside a valid plain part.
+    await send(`<a href=${ORIGIN}/verify-email>Verify</a>`, `Please verify your email: ${link}`);
+
+    const [both, href, plain, unquoted] = sink.messages();
     expect(() => extractAuthLink(both.raw, ORIGIN, "/verify-email")).toThrow(/malformed/);
     expect(() => extractAuthLink(href.raw, ORIGIN, "/verify-email")).toThrow(/malformed/);
+    expect(() => extractAuthLink(plain.raw, ORIGIN, "/verify-email")).toThrow(/malformed/);
+    expect(() => extractAuthLink(unquoted.raw, ORIGIN, "/verify-email")).toThrow(/malformed/);
+  });
+
+  it("reads only real link destinations: not data-href, and not a different path that shares the prefix", async () => {
+    sink = await startSmtpSink();
+    const link = `${ORIGIN}/verify-email?token=${TOKEN}`;
+    await transportTo(sink.port).sendMail({
+      from: "no-reply@example.test", to: "sink-user@example.invalid", subject: "Verify",
+      html: `<a data-href="${ORIGIN}/verify-email" href="${link}">Verify</a> <a href="${ORIGIN}/verify-email-help">Help</a>`,
+      text: `Please verify your email: ${link} Help: ${ORIGIN}/verify-email-help`,
+    });
+
+    expect(extractAuthLink(sink.messages()[0].raw, ORIGIN, "/verify-email").href).toBe(link);
   });
 });
 
