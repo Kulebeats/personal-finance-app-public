@@ -81,6 +81,27 @@ describe("income to groups: the signed remainder and refunds", () => {
     expect(into(links, "synthetic:savings")).toBe(10);
     expect(into(links, "categoryGroup:living")).toBe(120);
   });
+
+  it("a deficit is its own source: Income sends out only income, and Deficit funds the rest", async () => {
+    selectReturns([{ amountBase: "100" }], [group("living", "150"), group("refund", "-30")]);
+
+    const { links, nodes, totalExpenses } = await buildIncomeToExpenseGroups(filters, 5, true);
+
+    expect(totalExpenses.toString()).toBe("120.00");
+    expect(from(links, "synthetic:income")).toBe(100);
+    expect(from(links, "synthetic:deficit")).toBe(20);
+    expect(into(links, "categoryGroup:living")).toBe(150);
+    expect(into(links, "synthetic:savings")).toBe(0);
+    expect(nodes.find((node) => node.id === "synthetic:deficit")?.label).toBe("Deficit");
+  });
+
+  it("with no income, Deficit funds all the net spending", async () => {
+    selectReturns([], [group("living", "40")]);
+
+    const { links } = await buildIncomeToExpenseGroups(filters, 5, true);
+
+    expect([from(links, "synthetic:income"), from(links, "synthetic:deficit")]).toEqual([0, 40]);
+  });
 });
 
 describe("account and category modes: refunds are positive links from a Refunds source", () => {
@@ -116,6 +137,35 @@ describe("account and category modes: refunds are positive links from a Refunds 
 });
 
 type ReportInternals = { getHouseholdCurrency: () => Promise<string>; assertFxRatesAvailable: () => Promise<void> };
+
+describe("Codex #57 notes: no link is drawn with a negative or zero width, and Income never shows more than income", () => {
+  beforeEach(() => vi.clearAllMocks());
+  const positive = (links: readonly SankeyLink[]) => links.every((link) => link.value.isPositive());
+
+  it("a refund-only period draws only positive links, in every mode", async () => {
+    selectReturns([{ amountBase: "1000" }], [group("returns", "-25")]);
+    const income = await buildIncomeToExpenseGroups(filters, 5, true);
+    selectReturns([{ amountBase: "1000" }], [{ accountId: "card", accountName: "Card", accountColor: null, ...group("returns", "-25") }]);
+    const account = await buildAccountToExpenseGroups(filters, 10);
+    selectReturns([{ amountBase: "1000" }], [
+      { groupId: "home", groupName: "Home", categoryId: "returns", categoryName: "Returns", categoryColor: null, amountBase: "-25" },
+    ]);
+    const category = await buildIncomeToCategories(filters, 10);
+
+    expect([income, account, category].map((result) => result.totalExpenses.toString())).toEqual(["-25.00", "-25.00", "-25.00"]);
+    expect([income, account, category].map((result) => positive(result.links))).toEqual([true, true, true]);
+    expect(account.links.map((link) => [link.source, link.target, link.value.toString()])).toEqual([["synthetic:refunds", "account:card", "25.00"]]);
+  });
+
+  it("without a savings node, a deficit still leaves Income's outflow at income", async () => {
+    selectReturns([{ amountBase: "100" }], [group("living", "150"), group("refund", "-30")]);
+
+    const { links } = await buildIncomeToExpenseGroups(filters, 5, false);
+
+    expect([from(links, "synthetic:income"), from(links, "synthetic:deficit"), into(links, "categoryGroup:living")]).toEqual([100, 20, 150]);
+    expect(positive(links)).toBe(true);
+  });
+});
 
 describe("report reads", () => {
   beforeEach(() => vi.clearAllMocks());
