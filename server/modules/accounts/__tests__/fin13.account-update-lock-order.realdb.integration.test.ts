@@ -35,9 +35,9 @@
  */
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import type { PoolClient } from "pg";
+import { Client, type PoolClient } from "pg";
 import request from "supertest";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { accounts, recurringTransactions } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { recurringService } from "../../../services/RecurringService";
@@ -147,21 +147,52 @@ async function blockedAppQuery(observer: PoolClient, holderPid: number): Promise
   return rows[0].pid;
 }
 
+/** pg's Client keeps its backend pid as processID once connected; @types/pg does not declare it. */
+type ClientWithPid = { processID: number | null };
+function statementText(command: unknown): string {
+  if (typeof command === "string") return command;
+  return command && typeof command === "object" && "text" in command ? String(command.text) : "";
+}
+
 /**
- * Resolves once an app query on the households row waits on `blockerPid`, or
- * once `isSettled` turns true. A reader that settles without waiting is the
- * outcome the fix wants. Neither within `timeoutMs` means the interleaving
- * never happened, so it throws rather than let the case pass without it
- * (Codex Astra P2).
+ * While installed, records the backend pid of the first connection that runs
+ * a locking select on `table` (the recurring run's rule lock), so a barrier
+ * can require that exact waiter. `restore` removes the spy.
+ */
+function recordLockingBackend(table: string): { pid: () => number | undefined; restore: () => void } {
+  let pid: number | undefined;
+  const original = Client.prototype.query;
+  const spy = vi.spyOn(Client.prototype, "query").mockImplementation(function (this: Client, ...args: unknown[]) {
+    const text = statementText(args[0]);
+    if (pid === undefined && text.includes(`from "${table}"`) && /\bfor update\b/i.test(text)) {
+      pid = (this as unknown as ClientWithPid).processID ?? undefined;
+    }
+    return Reflect.apply(original, this, args);
+  } as typeof Client.prototype.query);
+  return { pid: () => pid, restore: () => spy.mockRestore() };
+}
+
+/**
+ * Resolves once the backend `waiterPid()` (the recurring run) waits on
+ * `blockerPid` with a query on the households row, or once `isSettled` turns
+ * true. A reader that settles without waiting is the outcome the fix wants.
+ * Neither within `timeoutMs` means the interleaving never happened, so it
+ * throws rather than let the case pass without it (Codex Astra P2). Matching
+ * the run's own pid keeps an unrelated household query blocked by the same
+ * patch from releasing the barrier.
  */
 const READER_WAIT_MS = 5_000;
-async function untilHouseholdWaitOrSettled(observer: PoolClient, blockerPid: number, isSettled: () => boolean,
-  timeoutMs = READER_WAIT_MS): Promise<void> {
+async function untilHouseholdWaitOrSettled(observer: PoolClient, blockerPid: number, waiterPid: () => number | undefined,
+  isSettled: () => boolean, timeoutMs = READER_WAIT_MS): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!isSettled()) {
-    const { rowCount } = await observer.query(
-      "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)) AND query ~ '\"households\"'", [blockerPid]);
-    if (rowCount) return;
+    const pid = waiterPid();
+    if (pid !== undefined) {
+      const { rowCount } = await observer.query(
+        "SELECT 1 FROM pg_stat_activity WHERE pid = $2 AND $1 = ANY(pg_blocking_pids(pid)) AND query ~ '\"households\"'",
+        [blockerPid, pid]);
+      if (rowCount) return;
+    }
     if (Date.now() > deadline) throw new Error("The reader neither queued on the household nor settled");
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
@@ -179,20 +210,23 @@ async function processingRace(id: string, asOfDate: string) {
   const holder = await pool.connect();
   let pending: Promise<request.Response> | undefined;
   let run: Promise<ProcessingResult> | undefined;
+  let runBackend: ReturnType<typeof recordLockingBackend> | undefined;
   try {
     await begin(holder);
     await holder.query(...lockMemberRow());
     pending = Promise.resolve(putAccount(id, { isPrivate: false }));
     const patchPid = await blockedAppQuery(observer, await backendPid(holder));
     let settled = false;
+    runBackend = recordLockingBackend("recurring_transactions");
     run = recurringService.processRecurring(a, asOfDate);
     void run.finally(() => { settled = true; }).catch(() => undefined);
-    await untilHouseholdWaitOrSettled(observer, patchPid, () => settled);
+    await untilHouseholdWaitOrSettled(observer, patchPid, runBackend.pid, () => settled);
     await holder.query("COMMIT");
   } catch (error) {
     await holder.query("ROLLBACK").catch(() => undefined);
     throw error;
   } finally {
+    runBackend?.restore();
     holder.release();
     observer.release();
     await Promise.allSettled([pending, run]);
@@ -400,8 +434,9 @@ describe("FIN-13 audited account update lock order — real DB", () => {
   it("fails the processing barrier when the run neither queues on the household nor settles (Codex Astra P2)", async () => {
     const observer = await pool.connect();
     try {
-      // Nothing waits on the observer's own backend, and nothing settles.
-      await expect(untilHouseholdWaitOrSettled(observer, await backendPid(observer), () => false, 200))
+      // The named waiter (the observer itself) waits on nothing, and nothing settles.
+      const pid = await backendPid(observer);
+      await expect(untilHouseholdWaitOrSettled(observer, pid, () => pid, () => false, 200))
         .rejects.toThrow("The reader neither queued on the household nor settled");
     } finally {
       observer.release();
