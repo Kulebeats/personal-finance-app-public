@@ -6,7 +6,7 @@
 // QueryClient; only transport, formatters and the chart are stubbed.
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider, focusManager, useQuery } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WeeklyRecapData } from "@shared/weekly-recap";
 import WeeklyRecapWizard from "../WeeklyRecapWizard";
@@ -15,7 +15,8 @@ const transport = vi.hoisted(() => ({ recap: vi.fn(), goals: vi.fn(), feedback: 
 vi.mock("@/lib/protected-fetch", () => ({ protectedFetch: transport.recap }));
 vi.mock("@/lib/api", async original => ({ ...await original<typeof import("@/lib/api")>(), apiCall: transport.feedback }));
 vi.mock("@/hooks/useGoals", () => ({
-  useGoalsSummary: () => useQuery({ queryKey: ["goals", "summary"], queryFn: transport.goals }),
+  goalKeys: { summary: () => ["goals", "summary"] },
+  fetchGoalsSummary: transport.goals,
 }));
 vi.mock("@/hooks/use-toast", () => ({ toast: vi.fn() }));
 vi.mock("@/contexts/SettingsContext", () => ({

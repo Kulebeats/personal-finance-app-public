@@ -476,7 +476,7 @@ export class CompositeReportRepository extends BaseReportRepository {
       },
       sankey: {
         nodes: result.nodes.map((n) => ({
-          id: n.id,
+          id: n.id, label: n.label, // Codex B2: the chart shows the name, not the id
           nodeColor: n.nodeColor,
           entityType: n.entityType as
             | "categoryGroup"
