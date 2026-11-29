@@ -1,6 +1,6 @@
 import { test, expect } from "./protected-test";
 import { getTestUser } from "./utils/testUser";
-import { pickVisible } from "./utils/locators";
+import { createCompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 
 const loadTestUser = () => getTestUser();
 
@@ -73,32 +73,24 @@ test.describe("Session Management", () => {
   });
 
   test("should maintain session across page navigation", async ({ page }) => {
-    const testUser = loadTestUser();
-    // Login first
+    // A synthetic household with categories, so each page renders its own
+    // header rather than an empty state (QA-01: one definite anchor per page).
+    const fixture = await createCompletionFixture();
     await page.goto("/login");
-    await page.getByLabel(/email/i).fill(testUser.email);
-    await page.getByPlaceholder(/enter your password/i).fill(testUser.password);
+    await page.getByLabel(/email/i).fill(fixture.email);
+    await page.getByPlaceholder(/enter your password/i).fill(fixture.password);
     await page.getByRole("button", { name: /sign in/i }).click();
     await expect(page).toHaveURL("/");
 
     // Navigate to different pages
     await page.goto("/transactions");
     await expect(page).toHaveURL(/\/transactions/);
-    const transactionsAnchor = await pickVisible(
-      page.getByRole("heading", { name: /transactions/i }),
-      page.getByRole("button", { name: /add transaction/i }),
-      page.getByPlaceholder(/search transactions/i),
-      page.getByText(/no transactions/i),
-    );
-    expect(transactionsAnchor).not.toBeNull();
+    await expect(page.getByRole("heading", { name: "Transactions", level: 1 })).toBeVisible({ timeout: 30_000 });
 
     await page.goto("/budget");
     await expect(page).toHaveURL(/\/budget/);
-    const budgetAnchor = await pickVisible(
-      page.getByText(/^budget$/i),
-      page.getByText(/create categories to start budgeting/i),
-      page.getByRole("button", { name: /go to categories/i }),
-    );
-    expect(budgetAnchor).not.toBeNull();
+    // The Budget/Forecast toggle is in BudgetPageHeader, which Budget.tsx renders
+    // only when the household has categories (the empty state replaces the page).
+    await expect(page.getByRole("button", { name: "Budget", exact: true })).toBeVisible({ timeout: 30_000 });
   });
 });

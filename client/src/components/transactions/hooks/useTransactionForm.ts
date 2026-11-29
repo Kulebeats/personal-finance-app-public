@@ -48,6 +48,8 @@ import {
   buildEditModeDefaults,
   cleanMerchantName,
 } from "@/lib/transactionFormUtils";
+import { calendarDateAsLocalDate, useHouseholdCalendarTimeZone } from "@/lib/calendarZone";
+import { householdCalendarDate } from "@shared/household-calendar";
 import {
   transactionFormSchema,
   type TransactionFormValues,
@@ -72,6 +74,9 @@ export function useTransactionForm({
   const isTransferTransaction = transaction?.type === "transfer";
   const [internalOpen, setInternalOpen] = useState(false);
   const isOpen = open !== undefined ? open : internalOpen;
+  // NEW-15: a new transaction defaults to the household's today, the day the server uses.
+  const householdZone = useHouseholdCalendarTimeZone();
+  const householdToday = () => calendarDateAsLocalDate(householdCalendarDate(new Date(), householdZone));
 
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const createLifetime = useRef<OperationLifetime | null>(null);
@@ -138,7 +143,7 @@ export function useTransactionForm({
       amount: "",
       merchantName: "",
       merchantId: "",
-      date: new Date(),
+      date: householdToday(),
       accountId: "",
       toAccountId: "",
       isRecurring: false,
@@ -211,13 +216,13 @@ export function useTransactionForm({
     }
     const identity = transaction?.id ?? "new";
     if (draft.current?.identity !== identity) { ++generation.current; createLifetime.current = captureOperationLifetime(); refreshRecovery(); }
-    const fingerprint = JSON.stringify({ transaction, tags: existingTransactionTags?.map(t => t.id), userPrefs, initialValues });
+    const fingerprint = JSON.stringify({ transaction, tags: existingTransactionTags?.map(t => t.id), userPrefs, initialValues, householdZone });
     if (draft.current?.identity === identity && draft.current.fingerprint === fingerprint) return;
     const preserveDraft = draft.current?.identity === identity && isDirty;
     const keyedForm = currentKeyedCreate(createLifetime.current)?.form;
     const defaults = transaction
       ? buildEditModeDefaults(transaction, existingTransactionTags?.map(t => t.id) ?? [])
-      : (keyedForm ? structuredClone(keyedForm) : ordinaryDraftForm<TransactionFormValues>(createLifetime.current)) ?? { ...buildCreateModeDefaults({ userPrefs, lastAccountId: localStorage.getItem("lastAccountId"), now: new Date() }), ...initialValues };
+      : (keyedForm ? structuredClone(keyedForm) : ordinaryDraftForm<TransactionFormValues>(createLifetime.current)) ?? { ...buildCreateModeDefaults({ userPrefs, lastAccountId: localStorage.getItem("lastAccountId"), now: householdToday() }), ...initialValues };
     form.reset(defaults, preserveDraft ? { keepDirtyValues: true } : undefined);
     draft.current = { identity, fingerprint, version: preserveDraft ? draft.current?.version : transaction?.updatedAt };
   }, [
@@ -231,6 +236,7 @@ export function useTransactionForm({
     existingTransactionTags,
     initialValues,
     isDirty,
+    householdZone,
   ]);
 
   const handleOpenChange = (newOpen: boolean) => {
