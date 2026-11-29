@@ -4,7 +4,7 @@ import { createCompletionFixture, type CompletionFixture } from "../server/testi
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { readBack, submitStep, type SubmitStep } from "./utils/submit";
 import { testWithMutants } from "./utils/mutants";
-import { escapeRegExp, responseValue, storedValue } from "./utils/observe";
+import { responseValue, storedValue } from "./utils/observe";
 import { moneyValue, sameValue } from "./utils/money-value";
 
 const name = "Synthetic acquired evidence issue", custody = "Synthetic evidence custody", isin = "ZM0000000001";
@@ -55,16 +55,30 @@ async function saveEvidence(page: Page, fixture: CompletionFixture, bondId: stri
   await expect(form).toBeHidden();
   return { submitted, data: envelope.data };
 }
+/** A JSON number as the server wrote it: the reviver keeps each number's source text. */
+interface RawNumber { readonly rawNumber: string }
+const isRawNumber = (value: unknown): value is RawNumber =>
+  typeof value === "object" && value !== null && typeof (value as Partial<RawNumber>).rawNumber === "string";
+type SourceReviver = (key: string, value: unknown, context?: { readonly source?: string }) => unknown;
+const keepNumberSource: SourceReviver = (_key, value, context) => {
+  if (typeof value !== "number") return value;
+  if (typeof context?.source !== "string") throw new Error("this runtime's JSON.parse does not expose number source text");
+  return { rawNumber: context.source };
+};
 /**
- * A number field of a JSON body exactly as the server wrote it. The accounts
- * summary sends money as JSON numbers, so its amounts are read as these raw
- * tokens and compared as decimal text, never parsed into floats (a float sum
- * such as 1120.1000000000001 then shows as a mismatch). Exactly one occurrence.
+ * A number field of the envelope's `data`, exactly as the server wrote it. The
+ * accounts summary sends money as JSON numbers, so its amounts are read as these
+ * raw tokens and compared as decimal text, never parsed into floats (a float sum
+ * such as 1120.1000000000001 then shows as a mismatch). Only a direct property of
+ * `data` counts (S2): the same field under `meta`, or nested deeper, is not read.
  */
-function rawNumber(json: string, field: string): string {
-  const tokens = [...json.matchAll(new RegExp(`"${escapeRegExp(field)}"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)(?=\\s*[,}])`, "g"))];
-  if (tokens.length !== 1) throw new Error(`expected one plain number for ${field}, found ${tokens.length} in ${json}`);
-  return tokens[0][1];
+function rawDataNumber(json: string, field: string): string {
+  const envelope: unknown = JSON.parse(json, keepNumberSource as (key: string, value: unknown) => unknown);
+  const data = typeof envelope === "object" && envelope !== null ? (envelope as { data?: unknown }).data : undefined;
+  const value = typeof data === "object" && data !== null && Object.hasOwn(data, field)
+    ? (data as Record<string, unknown>)[field] : undefined;
+  if (!isRawNumber(value)) throw new Error(`expected data.${field} to be a plain number in ${json}`);
+  return value.rawNumber;
 }
 async function wealth(page: Page, fixture: CompletionFixture, date: string, amount: string, displayed: RegExp) {
   if (new URL(page.url()).pathname === "/accounts") await page.reload();
@@ -76,7 +90,7 @@ async function wealth(page: Page, fixture: CompletionFixture, date: string, amou
   expect(JSON.parse(json).data).toMatchObject({ currency: "ZMW", valuationDate: date });
   const expected = { totalAssets: amount, totalLiabilities: "0.00", netWorth: amount };
   for (const [field, want] of Object.entries(expected)) {
-    const sent = moneyValue(rawNumber(json, field), "ZMW");
+    const sent = moneyValue(rawDataNumber(json, field), "ZMW");
     expect(sameValue(sent, moneyValue(want, "ZMW")), `${field}: sent ${sent}, expected ${want} ZMW`).toBe(true);
   }
 }
