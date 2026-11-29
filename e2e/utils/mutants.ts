@@ -30,9 +30,9 @@ export interface MutantPlan {
 
 export const MUTATION_INVALID = "mutation-invalid";
 export const MUTATION_KILLED_BY = "mutation-killed-by";
-/** The mutant's identity (journey, step, method, path, field), matched by the gate against its manifest. */
+/** The mutant's identity (journey, step, method, path, field, bind), matched by the gate against its manifest. */
 export const MUTATION_TARGET = "mutation-target";
-/** The request the mutant actually rewrote (method, pathname, field), matched against that identity. */
+/** The request the mutant actually rewrote (method, pathname, field, and a bound step's record id), matched against that identity. */
 export const MUTATION_REWRITE = "mutation-rewrite";
 
 /** A path as the manifest spells it: the string itself, or the RegExp's literal (`/^\/api\/x$/`). */
@@ -58,6 +58,7 @@ export function testWithMutants(title: string, plan: MutantPlan, body: MutantBod
       if (plan.timeoutMs) testInfo.setTimeout(plan.timeoutMs);
       testInfo.annotations.push({ type: MUTATION_TARGET, description: JSON.stringify({
         journey: title, step: step.name, method: step.method, path: pathText(step.path), field: step.corruptField ?? null,
+        bind: step.bindField ?? null,
       }) });
       setCorruptStep(step.name);
       let failure: { error: unknown } | undefined;

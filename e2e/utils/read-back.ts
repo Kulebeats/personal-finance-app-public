@@ -21,7 +21,13 @@ import { sameValue, withCurrencyOf } from "./money-value";
 export type Observers = Readonly<Record<string, () => Promise<string>>>;
 
 /** The request a mutant actually rewrote: what the gate matches against the manifest. */
-export interface RewrittenRequest { method: string; pathname: string; field: string }
+export interface RewrittenRequest {
+  method: string;
+  pathname: string;
+  field: string;
+  /** For a bound step: the record id the rewritten request carried, and the journey's own (they are equal). */
+  bound?: { field: string; value: string; expected: string };
+}
 interface Rewrite { step: string; original: string; corrupted: string; status: number | null; request: RewrittenRequest }
 type VerdictKind = "kill" | "unobserved" | "unexplained";
 interface Verdict { step: string; kind: VerdictKind; detail: string; error: unknown }
@@ -123,7 +129,10 @@ export type MutationEvidence = { invalid: string } | { killedBy: string } | null
  */
 export function mutationEvidence(step: SubmitStep, failure: { error: unknown } | undefined): MutationEvidence {
   const current = rewrite?.step === step.name ? rewrite : null;
-  if (!current) return { invalid: `${step.name}: no ${step.method} request body had field "${step.corruptField ?? "(none)"}"` };
+  if (!current) {
+    const owner = step.bindField ? ` and this journey's own ${step.bindField}` : "";
+    return { invalid: `${step.name}: no ${step.method} request body had field "${step.corruptField ?? "(none)"}"${owner}` };
+  }
   if (current.status === null) return { invalid: `${step.name}: the corrupted request got no response` };
   if (current.status < 200 || current.status > 299) {
     return { invalid: `${step.name}: the server rejected the corrupted write (HTTP ${current.status}), so the read-back was never tested` };

@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { declaredWriteErrors, ledgerErrors, readLedger } from './e2e-exempt-writes.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const COMPLETION = 'playwright.completion.config.ts';
@@ -43,8 +44,13 @@ const PRODUCTION = 'playwright.production.config.ts';
  * request with that method, path and field (e2e/utils/mutants.ts). So a mutant
  * that disappears, is renamed, or is swapped for another write under the same
  * step name fails the check, as does an unexpected one.
+ *
+ * `bind` names the body field that ties a write to the journey's own record
+ * (the split-save expenses' accountId): the rewritten request must have carried
+ * the journey's own id in it (e2e/utils/submit.ts), so two journeys that send
+ * the same write cannot both earn their kills on one record.
  */
-const m = (journey, step, method, path, field) => ({ journey, step, method, path, field });
+const m = (journey, step, method, path, field, bind = null) => ({ journey, step, method, path, field, bind });
 const TRANSACTIONS = '/api/transactions';
 const ACCOUNTS = '/api/accounts';
 const REPORT_WIDGETS = '/api/settings/report-widgets';
@@ -93,17 +99,21 @@ const SPECS = [
   { spec: 'e2e/completion-r05-notification-recap.spec.ts', config: COMPLETION, mutants: [
     m('notification threshold, independent recap day and display saves persist through fresh reads and reloads', 'recap-day', 'PATCH', '/api/weekly-recap/settings', 'dayOfWeek')] },
   { spec: 'e2e/completion-r05-personal-preferences.spec.ts', config: COMPLETION, mutants: [
-    m('personal settings save all nine offered fields and survive a fresh server read', 'preferences', 'PUT', '/api/settings/user-preferences', 'ocrConfidenceThreshold')] },
+    m('personal settings save all nine offered fields and survive a fresh server read', 'preferences', 'PUT', '/api/settings/user-preferences', 'ocrConfidenceThreshold'),
+    m('first personal account appears under default All, while saved Shared shows a filtered empty state', 'account-filter', 'PUT', '/api/settings/user-preferences', 'defaultAccountFilter')] },
   { spec: 'e2e/completion-r08-reconcile-balance.spec.ts', config: COMPLETION, mutants: [
     m('account detail previews a card statement and posts one reviewed correction', 'card', 'POST', ACCOUNTS, 'initialBalance')] },
   { spec: 'e2e/completion-r08-split-save.spec.ts', config: COMPLETION, mutants: [
-    m('split save retains the recorded cash balance impact after reopen and reload', 'cash expense', 'POST', TRANSACTIONS, 'amount'),
-    m('split save retains the recorded credit balance impact after reopen and reload', 'credit expense', 'POST', TRANSACTIONS, 'amount')] },
+    m('split save retains the recorded cash balance impact after reopen and reload', 'cash expense', 'POST', TRANSACTIONS, 'amount', 'accountId'),
+    m('split save retains the recorded credit balance impact after reopen and reload', 'credit expense', 'POST', TRANSACTIONS, 'amount', 'accountId')] },
   { spec: 'e2e/completion-r10-budget-preview.spec.ts', config: COMPLETION, mutants: [
     m('confirmed suggestion creates a limit only for the selected month', 'budget-apply', 'POST', '/api/budgets/recalculate/apply', 'operationId')] },
   { spec: 'e2e/completion-r20.spec.ts', config: COMPLETION, mutants: [
     m('Golden A UI submissions persist through reload', 'expense', 'POST', TRANSACTIONS, 'amount')] },
   { spec: 'e2e/completion-r05-report-preferences.spec.ts', config: COMPLETION, mutants: [
+    m('report setup, customization and reset survive fresh login and stay within the user', 'onboarding-setup', 'PATCH', REPORT_WIDGETS, 'hasCompletedWidgetSetup'),
+    m('report setup, customization and reset survive fresh login and stay within the user', 'onboarding-choice', 'PATCH', REPORT_WIDGETS, 'optionalWidgets.categoryBreakdown.enabled'),
+    m('report setup, customization and reset survive fresh login and stay within the user', 'onboarding-core', 'PATCH', REPORT_WIDGETS, 'coreWidgets.summaryCards.enabled'),
     m('report setup, customization and reset survive fresh login and stay within the user', 'hide-category', 'PATCH', REPORT_WIDGETS, 'optionalWidgets.categoryBreakdown.enabled'),
     m('browser-injected report save HTTP 503 retains the layout draft and retries against the real server', 'onboarding-skip', 'PATCH', REPORT_WIDGETS, 'hasCompletedWidgetSetup')] },
   { spec: 'e2e/completion-imp01-import-wizard.spec.ts', config: COMPLETION, mutants: [
@@ -125,12 +135,34 @@ const SPECS = [
     m('the mailed verification link verifies the account from a fresh browser, once', 'register', 'POST', '/api/auth/register', 'fullName')] },
 ];
 
+const R05_REPORTS = 'e2e/completion-r05-report-preferences.spec.ts';
 /** "Skip for Now" on the Reports onboarding persists hasCompletedWidgetSetup; its mutant lives here. */
-const ONBOARDING_SKIP = { spec: 'e2e/completion-r05-report-preferences.spec.ts', step: 'onboarding-skip' };
+const ONBOARDING_SKIP = { spec: R05_REPORTS, step: 'onboarding-skip' };
+/** "Save & Continue" on the Reports onboarding persists the setup flag, the optional widgets chosen and the core set; their mutants live here. */
+const ONBOARDING_SETUP = { spec: R05_REPORTS, step: 'onboarding-setup' };
+const ONBOARDING_CHOICE = { spec: R05_REPORTS, step: 'onboarding-choice' };
+const ONBOARDING_CORE = { spec: R05_REPORTS, step: 'onboarding-core' };
 /** A successful login's rememberMe flag sets the stored session lifetime; its mutant lives here. */
 const REMEMBER_ME = { spec: 'e2e/auth.spec.ts', step: 'remember-me' };
-/** The Reports onboarding's widget choice ("Save & Continue") persists the enabled widgets; its mutant lives here. */
-const WIDGET_CHOICE = { spec: 'e2e/completion-r05-report-preferences.spec.ts', step: 'hide-category' };
+/** The Accounts owner filter's save persists defaultAccountFilter; its mutant lives here. */
+const ACCOUNT_FILTER = { spec: 'e2e/completion-r05-personal-preferences.spec.ts', step: 'account-filter' };
+
+/**
+ * A write an exempt spec has the server accept: its method, its path, and each
+ * top-level key of its JSON body, with the mutant that covers that key or the
+ * reason none can (scripts/e2e-exempt-writes.mjs). A covering mutant must
+ * corrupt the same method and path in a field under that key.
+ */
+const w = (method, path, keys) => ({ method, path, keys });
+const REFUSED_IF_CHANGED = 'a changed value is refused (4xx), so a corrupted write is never accepted, and it is not stored';
+const LOGIN_FORM = w('POST', '/api/auth/login', { email: REFUSED_IF_CHANGED, password: REFUSED_IF_CHANGED, rememberMe: REMEMBER_ME });
+const LOGOUT = w('POST', '/api/auth/logout', {});
+const STEP_UP = w('POST', '/api/settings/security/step-up', { password: REFUSED_IF_CHANGED });
+const REPORTS_SKIP = w('PATCH', REPORT_WIDGETS, { hasCompletedWidgetSetup: ONBOARDING_SKIP });
+const REPORTS_SAVE = w('PATCH', REPORT_WIDGETS, {
+  hasCompletedWidgetSetup: ONBOARDING_SETUP, coreWidgets: ONBOARDING_CORE, optionalWidgets: ONBOARDING_CHOICE,
+});
+const OWNER_FILTER = w('PUT', '/api/settings/user-preferences', { defaultAccountFilter: ACCOUNT_FILTER });
 
 /**
  * Specs with no mutant of their own, and why (QA-01 R20.2 re-list). A corrupt
@@ -140,37 +172,58 @@ const WIDGET_CHOICE = { spec: 'e2e/completion-r05-report-preferences.spec.ts', s
  * (a new write could otherwise ship with no mutant), and so does an entry
  * whose file no longer exists or whose reason is blank.
  *
- * `incidental` lists the writes the spec sends only to reach its subject (a
- * sign-in through the login form, whose rememberMe flag sets the stored
- * session's lifetime; the Reports onboarding's "Skip for Now"), each as the
- * spec and step whose mutant covers it; the check fails unless every one of
- * those mutants is in SPECS.
+ * `writes` lists every write the spec has the server accept (a sign-in, the
+ * Reports onboarding, a step-up), each key covered by a mutant elsewhere or
+ * given the reason it cannot be. The declarations are checked on their own
+ * here, and against the accepted writes CI recorded in its e2e runs by
+ * `--writes <ledger>` (e2e/utils/write-ledger.ts): an accepted write or key
+ * that is not declared fails, and so does a declared write never seen.
  */
 const NOT_MUTATED = {
-  'e2e/dashboard.spec.ts': { reason: 'read-only apart from its sign-in through the login form', incidental: [REMEMBER_ME] },
-  'e2e/investments.spec.ts': { reason: 'read-only (the add-holding dialog is opened, not saved) apart from its sign-in through the login form', incidental: [REMEMBER_ME] },
-  'e2e/reports.spec.ts': { reason: 'read-only apart from its sign-in through the login form and dismissing the Reports onboarding', incidental: [REMEMBER_ME, ONBOARDING_SKIP] },
-  'e2e/completion-ah08-account-erasure.spec.ts': { reason: 'the erasure sends only the password and the typed word DELETE; any change to either is refused. Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME] },
-  'e2e/completion-ah11-mfa-grace.spec.ts': { reason: 'sign-in only, through the login form; the grace is seeded in the database', incidental: [REMEMBER_ME] },
-  'e2e/completion-c2-credentials.spec.ts': { reason: 'every write is a refusal by design (wrong step-up, wrong current password, wrong login); a changed credential on its one successful login turns it into a refusal, but its rememberMe flag does not', incidental: [REMEMBER_ME] },
-  'e2e/completion-new25-investment-tabs.spec.ts': { reason: 'read-only apart from its sign-in through the login form and dismissing the Reports onboarding', incidental: [REMEMBER_ME, ONBOARDING_SKIP] },
-  'e2e/completion-new37-browser.spec.ts': { reason: 'read-only: data is seeded in the database; it reads the clipboard, the greeting, transfer labels and two CSV downloads, and its goal-wizard check asserts that nothing is sent. Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME] },
-  'e2e/completion-r01.spec.ts': { reason: 'its writes go through APIRequestContext, which page routes never see, and the revoke is a DELETE with no body. Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME] },
-  'e2e/completion-r04-recurring-lifecycle.spec.ts': { reason: 'pause sends no body; skip sends only occurrenceDate, which is never stored (a changed date is a no-op or a 409). Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME] },
-  'e2e/completion-r04-recurring-upcoming.spec.ts': { reason: 'read-only (the rules are seeded in the database) apart from its sign-in through the login form', incidental: [REMEMBER_ME] },
-  'e2e/completion-r18-controls.spec.ts': { reason: 'control inventory; its checks open and close controls without saving, apart from its sign-in through the login form and dismissing the Reports onboarding', incidental: [REMEMBER_ME, ONBOARDING_SKIP] },
-  'e2e/completion-r18-layout.spec.ts': { reason: 'layout only, apart from its sign-in through the login form and dismissing the Reports onboarding', incidental: [REMEMBER_ME, ONBOARDING_SKIP] },
-  'e2e/completion-ux-auth-copy.spec.ts': { reason: 'error copy: every write it sends, its logins included, is refused or fulfilled locally' },
-  'e2e/completion-ux-reports-layout.spec.ts': { reason: 'layout only, apart from its sign-in through the login form and dismissing the Reports onboarding', incidental: [REMEMBER_ME, ONBOARDING_SKIP] },
-  'e2e/completion-ux01-public-pages.spec.ts': { reason: 'public pages, no writes' },
-  'e2e/production-limits.spec.ts': { reason: 'limiter refusals (429); the writes it counts are not accepted. Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME] },
-  'e2e/production-mfa.spec.ts': { reason: 'its writes carry only a mailed code, a backup code or the password, and a changed one is refused (the refusals are asserted). Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME] },
-  'e2e/completion-fin18-monthly-trends.spec.ts': { reason: 'the months it reads are seeded in the database; its one browser write is the reports onboarding choice (Quick overview, then Save & Continue), setup it never reads back. Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME, ONBOARDING_SKIP, WIDGET_CHOICE] },
+  'e2e/dashboard.spec.ts': { reason: 'read-only', writes: [LOGIN_FORM] },
+  'e2e/investments.spec.ts': { reason: 'read-only (the add-holding dialog is opened, not saved)', writes: [LOGIN_FORM] },
+  'e2e/reports.spec.ts': { reason: 'read-only once the Reports onboarding is dismissed', writes: [LOGIN_FORM, REPORTS_SKIP] },
+  'e2e/completion-ah08-account-erasure.spec.ts': { reason: 'the erasure sends only the password, which is checked again and refused if changed; nothing it sends is stored',
+    writes: [LOGIN_FORM, STEP_UP, w('POST', '/api/settings/account/delete', { password: REFUSED_IF_CHANGED })] },
+  'e2e/completion-ah11-mfa-grace.spec.ts': { reason: 'sign-in and sign-out only; the grace is seeded in the database', writes: [LOGIN_FORM, LOGOUT] },
+  'e2e/completion-c2-credentials.spec.ts': { reason: 'every write is a refusal by design (wrong step-up, wrong current password, wrong login), apart from its successful logins and step-up',
+    writes: [LOGIN_FORM, STEP_UP] },
+  'e2e/completion-new25-investment-tabs.spec.ts': { reason: 'read-only once the Reports onboarding is dismissed', writes: [LOGIN_FORM, REPORTS_SKIP] },
+  'e2e/completion-new37-browser.spec.ts': { reason: 'read-only: data is seeded in the database; it reads the clipboard, the greeting, transfer labels and two CSV downloads, and its goal-wizard check asserts that nothing is sent',
+    writes: [LOGIN_FORM] },
+  'e2e/completion-r01.spec.ts': { reason: 'its device writes go through APIRequestContext, which page routes never see, and the revoke is a DELETE with no body', writes: [LOGIN_FORM] },
+  'e2e/completion-r04-recurring-lifecycle.spec.ts': { reason: 'pause sends no body; skip sends only occurrenceDate, which is never stored (a changed date is a no-op or a 409)', writes: [
+    LOGIN_FORM,
+    w('POST', /^\/api\/recurring\/[^/]+\/skip$/, { occurrenceDate: 'names the occurrence skipped and is never stored; a changed date is a no-op or a 409' }),
+    w('POST', /^\/api\/recurring\/[^/]+\/pause$/, {}),
+  ] },
+  'e2e/completion-r04-recurring-upcoming.spec.ts': { reason: 'read-only; the rules are seeded in the database', writes: [LOGIN_FORM] },
+  'e2e/completion-r18-controls.spec.ts': { reason: 'control inventory: its checks open and close controls; the only saves are the Reports onboarding, the Accounts owner filter it switches and resets, and Logout',
+    writes: [LOGIN_FORM, REPORTS_SKIP, OWNER_FILTER, LOGOUT] },
+  'e2e/completion-r18-layout.spec.ts': { reason: 'layout only, once the Reports onboarding is dismissed', writes: [LOGIN_FORM, REPORTS_SKIP] },
+  'e2e/completion-ux-auth-copy.spec.ts': { reason: 'error copy: every write it sends, its logins included, is refused or fulfilled locally', writes: [] },
+  'e2e/completion-ux-reports-layout.spec.ts': { reason: 'layout only, once the Reports onboarding is dismissed', writes: [LOGIN_FORM, REPORTS_SKIP] },
+  'e2e/completion-ux01-public-pages.spec.ts': { reason: 'public pages, no writes', writes: [] },
+  'e2e/production-limits.spec.ts': { reason: 'limiter refusals (429); the writes it counts are not accepted', writes: [LOGIN_FORM] },
+  'e2e/production-mfa.spec.ts': { reason: 'its writes carry only a mailed code, a backup code or the password, and a changed one is refused (the refusals are asserted)', writes: [
+    LOGIN_FORM, STEP_UP,
+    w('POST', '/api/settings/security/mfa/enable', {}),
+    w('POST', '/api/settings/security/mfa/enable/confirm', { code: REFUSED_IF_CHANGED }),
+    w('POST', '/api/settings/security/mfa/code', { purpose: 'selects which action the mailed code is for; a code for another purpose is refused by the disable that follows' }),
+    w('POST', '/api/settings/security/mfa/disable', { password: REFUSED_IF_CHANGED, code: REFUSED_IF_CHANGED }),
+    w('POST', '/api/auth/mfa/verify', { code: REFUSED_IF_CHANGED }),
+    w('POST', '/api/auth/mfa/resend', {}),
+  ] },
+  'e2e/completion-fin18-monthly-trends.spec.ts': { reason: 'the months it reads are seeded in the database; its one save is the Reports onboarding choice (Quick overview, then Save & Continue)',
+    writes: [LOGIN_FORM, REPORTS_SAVE] },
 };
 
 const profile = process.argv.includes('--profile') ? process.argv[process.argv.indexOf('--profile') + 1] : 'test';
 if (profile !== 'test' && profile !== 'production') throw new Error(`unknown --profile ${profile}`);
-const selected = SPECS.filter((entry) => (entry.config === PRODUCTION) === (profile === 'production'));
+/** `--writes <ledger>`: check the exempt specs' recorded writes instead of running mutants. */
+const ledger = process.argv.includes('--writes') ? process.argv[process.argv.indexOf('--writes') + 1] : null;
+if (process.argv.includes('--writes') && !ledger) throw new Error('--writes needs the ledger directory');
+const selected = ledger ? [] : SPECS.filter((entry) => (entry.config === PRODUCTION) === (profile === 'production'));
 const INVALID = 'mutation-invalid';
 const KILLED_BY = 'mutation-killed-by';
 const TARGET = 'mutation-target';
@@ -256,17 +309,10 @@ for (const [spec, entry] of Object.entries(NOT_MUTATED)) {
     console.error(`NO REASON ${spec}: a NOT_MUTATED entry must say why the spec has no mutant`);
     failed = true;
   }
-  if (entry?.incidental !== undefined && !Array.isArray(entry.incidental)) {
-    console.error(`MALFORMED ${spec}: incidental must be a list of { spec, step }`);
-    failed = true;
-  }
-  for (const write of Array.isArray(entry?.incidental) ? entry.incidental : []) {
-    const covering = SPECS.find((candidate) => candidate.spec === write?.spec);
-    if (!covering?.mutants.some((mutant) => mutant.step === write.step)) {
-      console.error(`UNCOVERED ${spec}: its incidental write's mutant ${write?.spec} > ${write?.step} is not in SPECS`);
-      failed = true;
-    }
-  }
+}
+for (const error of declaredWriteErrors(NOT_MUTATED, SPECS)) {
+  console.error(error);
+  failed = true;
 }
 for (const spec of onDisk.filter((name) => !classified.includes(name))) {
   console.error(`UNCLASSIFIED ${spec}: add it to SPECS with its mutant IDs, or to NOT_MUTATED with the reason it has none`);
@@ -280,15 +326,32 @@ for (const spec of classified.filter((name, index) => classified.indexOf(name) !
   console.error(`DUPLICATE ${spec}: listed more than once`);
   failed = true;
 }
+if (ledger) {
+  const entries = readLedger(ledger);
+  const errors = ledgerErrors(entries, NOT_MUTATED, classified, SPECS);
+  for (const error of errors) console.error(error);
+  if (errors.length > 0) failed = true;
+  const writes = entries.filter((entry) => entry.kind === 'write' && Object.hasOwn(NOT_MUTATED, entry.spec)).length;
+  console.log(`write ledger: ${entries.filter((entry) => entry.kind === 'ran').length} tests ran, ${writes} accepted writes in exempt specs checked`);
+}
 
 /** A manifest path as mutants.ts writes it: the string, or the RegExp's literal. */
 const pathText = (pattern) => (typeof pattern === 'string' ? pattern : String(pattern));
 /** One mutant's identity, as the manifest and the mutation-target annotation both spell it. */
-const identity = ({ journey, step, method, path: pattern, field }) => JSON.stringify([journey, step, method, pathText(pattern), field]);
+const identity = ({ journey, step, method, path: pattern, field, bind }) =>
+  JSON.stringify([journey, step, method, pathText(pattern), field, bind ?? null]);
 const pathMatches = (pattern, pathname) => (typeof pattern === 'string' ? pattern === pathname : pattern.test(pathname));
 /** The kill came from the expected request: same method and field, and a pathname the expected path matches. */
 const rewroteExpected = (expected, rewrite) => !!rewrite && rewrite.method === expected.method &&
-  rewrite.field === expected.field && typeof rewrite.pathname === 'string' && pathMatches(expected.path, rewrite.pathname);
+  rewrite.field === expected.field && typeof rewrite.pathname === 'string' && pathMatches(expected.path, rewrite.pathname) &&
+  boundAsExpected(expected, rewrite);
+/** A bound mutant's rewritten request carried the journey's own record id; an unbound one claims no binding. */
+function boundAsExpected(expected, rewrite) {
+  if (!expected.bind) return rewrite.bound === undefined;
+  const bound = rewrite.bound;
+  return !!bound && bound.field === expected.bind && typeof bound.value === 'string' && bound.value !== '' &&
+    bound.value === bound.expected;
+}
 for (const entry of selected) {
   const { spec } = entry;
   const report = runMutants(entry);
@@ -339,8 +402,12 @@ for (const entry of selected) {
   }
 }
 if (failed) {
-  console.error('E2E mutation check FAILED: a mutant left its spec green, or the run was not valid.');
+  console.error(ledger
+    ? 'E2E exempt-write check FAILED: an exempt spec had a write accepted that its entry does not cover, or the ledger is incomplete.'
+    : 'E2E mutation check FAILED: a mutant left its spec green, or the run was not valid.');
   process.exitCode = 1;
 } else {
-  console.log('E2E mutation check passed: every skipped or corrupted write turned its spec red.');
+  console.log(ledger
+    ? 'E2E exempt-write check passed: every write the exempt specs had accepted is declared and covered.'
+    : 'E2E mutation check passed: every skipped or corrupted write turned its spec red.');
 }

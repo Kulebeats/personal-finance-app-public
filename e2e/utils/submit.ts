@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Page, Response, Route } from "@playwright/test";
 import { hasRewrite, isCorruptStep, recordRewrite, recordRewriteStatus } from "./read-back";
 import { valueText } from "./money-value";
+import { recordStepWrite } from "./write-ledger";
 
 export { readBack, setCorruptStep } from "./read-back";
 
@@ -38,6 +39,19 @@ export interface SubmitStep {
    * leave the request alone (the mutant then counts as invalid).
    */
   corruptWith?: (value: unknown) => unknown;
+  /**
+   * Request-body field naming the record the write belongs to ("accountId").
+   * The spec passes that record's id to submitStep. The request must carry it,
+   * a corrupt mutant rewrites only a request that does, and the rewrite records
+   * both. So a kill earned by the same write on another record (a second
+   * journey's account, say) cannot count for this one.
+   */
+  bindField?: string;
+}
+
+export interface SubmitOptions {
+  /** The value the request's `bindField` must hold (the id of this journey's own record). */
+  bound?: string;
 }
 
 export const MUTANT_HEADER = "x-e2e-mutant";
@@ -113,7 +127,7 @@ function corruptBody(body: unknown, field: string, corrupt: (value: unknown) => 
  * adding or removing this one never strands a request. Newer routes run first,
  * so this handler still falls back to the protector.
  */
-async function corruptNextRequest(page: Page, step: SubmitStep, mutantId: string): Promise<() => Promise<void>> {
+async function corruptNextRequest(page: Page, step: SubmitStep, mutantId: string, bound: string | undefined): Promise<() => Promise<void>> {
   const field = step.corruptField;
   const matcher = (url: URL) => pathMatches(step.path, url.pathname);
   const handler = async (route: Route) => {
@@ -121,10 +135,15 @@ async function corruptNextRequest(page: Page, step: SubmitStep, mutantId: string
     if (!field || hasRewrite() || request.method() !== step.method) return route.fallback();
     let body: unknown;
     try { body = request.postDataJSON(); } catch { return route.fallback(); }
+    const owner = step.bindField ? boundValue(body, step.bindField) : undefined;
+    if (step.bindField && owner !== bound) return route.fallback();
     const changed = corruptBody(body, field, step.corruptWith ?? corruptValue);
     if (!changed) return route.fallback();
-    recordRewrite(step, changed.original, changed.corrupted,
-      { method: request.method(), pathname: new URL(request.url()).pathname, field });
+    recordRewrite(step, changed.original, changed.corrupted, {
+      method: request.method(), pathname: new URL(request.url()).pathname, field,
+      ...(step.bindField && owner !== undefined && bound !== undefined
+        ? { bound: { field: step.bindField, value: owner, expected: bound } } : {}),
+    });
     return route.fallback({
       postData: JSON.stringify(changed.body),
       headers: { ...request.headers(), [MUTANT_HEADER]: mutantId },
@@ -135,16 +154,56 @@ async function corruptNextRequest(page: Page, step: SubmitStep, mutantId: string
   return () => context.unroute(matcher, handler);
 }
 
-export async function submitStep(page: Page, step: SubmitStep, click: () => Promise<void>): Promise<Response> {
+/** The string at `field` in a request body, or `undefined` when it has none. */
+function boundValue(body: unknown, field: string): string | undefined {
+  const found = valueAt(body, field.split("."));
+  return found.found && typeof found.value === "string" ? found.value : undefined;
+}
+
+/** The step's write must carry this journey's own record id, in any run. */
+function assertBound(step: SubmitStep, response: Response, bound: string | undefined): void {
+  if (!step.bindField) return;
+  let body: unknown;
+  try { body = response.request().postDataJSON(); } catch { body = undefined; }
+  const owner = boundValue(body, step.bindField);
+  if (owner !== bound) {
+    throw new Error(`${step.name}: the write's ${step.bindField} is ${JSON.stringify(owner)}, not this journey's ${JSON.stringify(bound)}`);
+  }
+}
+
+/**
+ * The one step of `steps` this submit runs as: the running mutant's own step
+ * when it is one of them, the first otherwise. Several steps name several
+ * fields of ONE write (each gets its own mutant), so they must share its
+ * method and path.
+ */
+function stepFor(steps: SubmitStep | readonly SubmitStep[]): SubmitStep {
+  const list: readonly SubmitStep[] = "name" in steps ? [steps] : steps;
+  const [first] = list;
+  if (!first) throw new Error("submitStep needs a step");
+  const differs = list.find((other) => other.method !== first.method || String(other.path) !== String(first.path));
+  if (differs) throw new Error(`${differs.name} and ${first.name} are not the same write (method and path differ)`);
+  return list.find(isCorruptStep) ?? first;
+}
+
+export async function submitStep(page: Page, steps: SubmitStep | readonly SubmitStep[], click: () => Promise<void>, options: SubmitOptions = {}): Promise<Response> {
+  const step = stepFor(steps);
+  const { bound } = options;
+  if (step.bindField && (typeof bound !== "string" || bound === "")) {
+    throw new Error(`${step.name}: the step is bound by ${step.bindField}, so submitStep needs that record's id`);
+  }
   const isMatch = (response: Response) =>
     response.request().method() === step.method && pathMatches(step.path, new URL(response.url()).pathname);
   if (!isCorruptStep(step)) {
     const pending = page.waitForResponse(isMatch);
     await click();
-    return await pending;
+    const response = await pending;
+    assertBound(step, response, bound);
+    for (const named of "name" in steps ? [steps] : steps) recordStepWrite(named.name, response.request(), response.status());
+    return response;
   }
   const mutantId = `${step.name}-${randomUUID()}`;
-  const unroute = await corruptNextRequest(page, step, mutantId);
+  const unroute = await corruptNextRequest(page, step, mutantId, bound);
   try {
     const tagged = page.waitForResponse((response) => response.request().headers()[MUTANT_HEADER] === mutantId);
     // Never awaited when nothing was rewritten; the evidence check reports that.

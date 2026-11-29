@@ -26,6 +26,20 @@ const HIDE_CATEGORY: SubmitStep = { name: "hide-category", method: "PATCH", path
  */
 const ONBOARDING_SKIP: SubmitStep = { name: "onboarding-skip", method: "PATCH", path: preferencesPath,
   corruptField: "hasCompletedWidgetSetup" };
+/**
+ * The onboarding's "Save & Continue" (QA-01): one PATCH carrying the setup
+ * flag, the optional widgets the user chose and the core set the client always
+ * sends. Each key has its own mutant: the flag saved false, Category Breakdown
+ * saved unchosen, Summary Cards saved disabled. A spec that only completes the
+ * onboarding this way is mapped to these mutants in
+ * scripts/e2e-mutation-check.mjs.
+ */
+const ONBOARDING_SETUP: SubmitStep = { name: "onboarding-setup", method: "PATCH", path: preferencesPath,
+  corruptField: "hasCompletedWidgetSetup" };
+const ONBOARDING_CHOICE: SubmitStep = { name: "onboarding-choice", method: "PATCH", path: preferencesPath,
+  corruptField: "optionalWidgets.categoryBreakdown.enabled" };
+const ONBOARDING_CORE: SubmitStep = { name: "onboarding-core", method: "PATCH", path: preferencesPath,
+  corruptField: "coreWidgets.summaryCards.enabled" };
 
 async function signIn(page: Page, fixture: CompletionFixture) {
   await page.goto("/login");
@@ -112,7 +126,7 @@ async function freshSignedInPage(browser: Browser, fixture: CompletionFixture) {
   }
 }
 
-testWithMutants("report setup, customization and reset survive fresh login and stay within the user", { corrupt: [HIDE_CATEGORY] }, async (page) => {
+testWithMutants("report setup, customization and reset survive fresh login and stay within the user", { corrupt: [ONBOARDING_SETUP, ONBOARDING_CHOICE, ONBOARDING_CORE, HIDE_CATEGORY] }, async (page) => {
   const browser = page.context().browser();
   if (!browser) throw new Error("R05 report isolation needs a browser to open fresh contexts");
   const owner = await createCompletionFixture();
@@ -123,9 +137,25 @@ testWithMutants("report setup, customization and reset survive fresh login and s
   const onboarding = page.getByRole("dialog", { name: "Welcome to Your Reports Dashboard", exact: true });
   await expect(onboarding).toBeVisible();
   await onboarding.getByRole("checkbox", { name: "Category Breakdown", exact: true }).click();
-  const setupPatch = await acceptedWrite(page, preferencesPath, "PATCH", async () => {
-    await onboarding.getByRole("button", { name: "Save & Continue", exact: true }).click();
+  const setup = await submitStep(page, [ONBOARDING_SETUP, ONBOARDING_CHOICE, ONBOARDING_CORE],
+    () => onboarding.getByRole("button", { name: "Save & Continue", exact: true }).click());
+  expect(setup.status()).toBe(200);
+  // Read-back of what Save & Continue submits: the setup flag, the optional widget chosen, and the core set it always sends.
+  await readBack(ONBOARDING_SETUP, "true", {
+    db: async () => responseValue((await storedPreferences(owner))?.hasCompletedWidgetSetup, "hasCompletedWidgetSetup"),
+    api: async () => responseValue((await freshPreferences(page)).hasCompletedWidgetSetup, "hasCompletedWidgetSetup"),
   });
+  await readBack(ONBOARDING_CHOICE, "true", {
+    db: async () => responseValue((await storedPreferences(owner))?.optionalWidgets.categoryBreakdown?.enabled, "categoryBreakdown.enabled"),
+    api: async () => responseValue((await freshPreferences(page)).optionalWidgets.categoryBreakdown?.enabled, "categoryBreakdown.enabled"),
+  });
+  await readBack(ONBOARDING_CORE, "true", {
+    db: async () => responseValue((await storedPreferences(owner))?.coreWidgets.summaryCards?.enabled, "summaryCards.enabled"),
+    api: async () => responseValue((await freshPreferences(page)).coreWidgets.summaryCards?.enabled, "summaryCards.enabled"),
+  });
+  expect(Boolean(setup.request().headers()["x-csrf-token"])).toBe(true);
+  expect((await setup.json()).success).toBe(true);
+  const setupPatch = setup.request().postDataJSON();
   expect(setupPatch).toMatchObject({
     hasCompletedWidgetSetup: true,
     optionalWidgets: { categoryBreakdown: { enabled: true }, monthlyTrends: { enabled: false } },
