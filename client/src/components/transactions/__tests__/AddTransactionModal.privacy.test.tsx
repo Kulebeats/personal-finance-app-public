@@ -264,18 +264,27 @@ it.each(["same lifetime", "same subject after retirement"])("keeps the key after
 });
 
 it("retains the exact ordinary retry when storage cannot remove a refused identity", async () => {
+  const identityStore = new Map<string, string>();
+  const remove = vi.fn((key: string) => { identityStore.delete(key); });
+  vi.stubGlobal("sessionStorage", {
+    getItem: (key: string) => identityStore.get(key) ?? null,
+    setItem: (key: string, value: string) => { identityStore.set(key, value); },
+    removeItem: remove,
+  });
   globalThis.expectConsoleMessage?.("error", "Synthetic storage removal failed");
-  const remove = vi.spyOn(Storage.prototype, "removeItem").mockImplementationOnce(() => { throw new Error("Synthetic storage removal failed"); });
+  remove.mockImplementationOnce(() => { throw new Error("Synthetic storage removal failed"); });
   mocks.create.mockImplementationOnce(async input => { throw refused(input); });
   render(<AddTransactionModal open onOpenChange={vi.fn()} initialValues={initial} />);
   await submitOrdinary();
   expect(await screen.findByText("Synthetic storage removal failed")).toBeVisible();
   const original = mocks.create.mock.calls[0][0];
   const storageKey = `capital.ordinary-create.v1:${JSON.stringify([expectations.subject, expectations.household])}`;
-  expect(sessionStorage.getItem(storageKey)).toContain(original.idempotencyKey);
-  remove.mockRestore();
+  expect(mocks.create).toHaveBeenCalledOnce();
+  expect(remove).toHaveBeenCalledExactlyOnceWith(storageKey);
+  expect(identityStore.get(storageKey)).toContain(original.idempotencyKey);
   await submitOrdinary();
-  await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(identityStore.has(storageKey)).toBe(false));
+  expect(mocks.create).toHaveBeenCalledTimes(2);
   expect(mocks.create.mock.calls[1][0]).toEqual(original);
 });
 

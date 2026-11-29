@@ -139,12 +139,21 @@ describe("Duplicate Transaction retry", () => {
   });
 
   it("after retirement requires the original date, source identity and terms to match the stored digest", async () => {
+    const identityStore = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      getItem: (key: string) => identityStore.get(key) ?? null,
+      setItem: (key: string, value: string) => { identityStore.set(key, value); },
+      removeItem: (key: string) => { identityStore.delete(key); },
+      clear: () => identityStore.clear(),
+    });
     createCopy.mockRejectedValueOnce(new TypeError("Lost copy acknowledgement"));
     const opened = renderCopy();
     fireEvent.click(initialButton());
     await screen.findByRole("alert");
     const original = createCopy.mock.calls[0][0];
-    const stored = sessionStorage.getItem(`capital.ordinary-duplicate.v1:${JSON.stringify([identity.subject, identity.household])}`);
+    const storageKey = `capital.ordinary-duplicate.v1:${JSON.stringify([identity.subject, identity.household])}`;
+    expect(Array.from(identityStore.keys())).toEqual([storageKey]);
+    const stored = identityStore.get(storageKey);
     expect(JSON.parse(stored!)).toEqual([[expect.stringMatching(/^[a-f0-9]{64}$/), original.idempotencyKey]]);
     opened.unmount();
     retireOperationLifetime();
@@ -173,6 +182,7 @@ describe("Duplicate Transaction retry", () => {
     fireEvent.click(retryButton());
     await waitFor(() => expect(reopened.onClose).toHaveBeenCalledOnce());
     expect(createCopy.mock.calls[1][0]).toEqual(original);
+    expect(identityStore.size).toBe(0);
   });
 
   it("claims rapid repeated clicks and settles a late acknowledgement without closing a different view", async () => {
