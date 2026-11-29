@@ -39,6 +39,7 @@ import {
   ConflictError,
   ForbiddenError,
   EmailVerificationRequiredError,
+  ServiceUnavailableError,
   ValidationError,
 } from "../../core/errors";
 import { sha256Hex } from "../../core/tokenHash";
@@ -254,6 +255,7 @@ export const authService = {
     user?: Record<string, unknown>;
     requiresMfa?: boolean;
     maskedEmail?: string;
+    codeSent?: boolean;
     mfa?: MfaCompliance;
   }> {
     const ipAddress = req.ip || req.socket?.remoteAddress || "unknown";
@@ -308,14 +310,14 @@ export const authService = {
     );
 
     if (user.mfaEnabled) {
-      await authMfaService.beginMfaLogin(
+      const codeSent = await authMfaService.beginMfaLogin(
         user,
         req,
         Boolean(data.rememberMe),
         ipAddress,
         userAgent,
       );
-      return { requiresMfa: true, maskedEmail };
+      return { requiresMfa: true, maskedEmail, codeSent };
     }
 
     // Complete login immediately when MFA is not required
@@ -356,14 +358,15 @@ export const authService = {
     const ipAddress = req.ip || req.socket?.remoteAddress || "unknown";
     const userAgent = req.headers["user-agent"] || "unknown";
 
-    // Regenerate code (this invalidates previous code)
-    await authMfaService.beginMfaLogin(
+    // Regenerate code (this invalidates previous code). AH-11: never claim an unsent code went out.
+    const sent = await authMfaService.beginMfaLogin(
       user,
       req,
       Boolean(req.session.mfaPendingRememberMe),
       ipAddress,
       userAgent,
     );
+    if (!sent) throw new ServiceUnavailableError("We can't send email right now, so we can't send you a code.");
 
     const maskedEmail = user.email.replace(
       /^(.)(.*)(.@.*)$/,

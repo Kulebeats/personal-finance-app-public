@@ -32,18 +32,19 @@ export function AccountGroup({
     }
   };
 
+  const label = `${title} account group, ${isLiability ? 'liability' : 'asset'} total ${labels.join("; ")}`;
+  // NEW-37: a group with no toggle is a labelled group, not a button that does nothing.
+  const toggleProps = onToggle
+    ? { role: "button", tabIndex: 0, onClick: onToggle, onKeyDown: handleKeyDown, "aria-expanded": true, "aria-label": label }
+    : { role: "group", "aria-label": label };
   return (
     <div
-      role="button"
-      tabIndex={0}
-      onClick={onToggle}
-      onKeyDown={handleKeyDown}
-      aria-expanded={true}
-      aria-label={`${title} account group, ${isLiability ? 'liability' : 'asset'} total ${labels.join("; ")}`}
-      className="flex items-center justify-between py-3 px-1 cursor-pointer group hover:bg-muted/30 rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+      {...toggleProps}
+      className={cn("flex items-center justify-between py-3 px-1 group rounded-md",
+        onToggle && "cursor-pointer hover:bg-muted/30 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2")}
     >
       <div className="flex items-center gap-2">
-        <ChevronDown className="w-4 h-4 text-muted-foreground" aria-hidden="true" />
+        {onToggle && <ChevronDown className="w-4 h-4 text-muted-foreground" aria-hidden="true" />}
         <span className="font-semibold text-foreground">{title}</span>
       </div>
       <div
