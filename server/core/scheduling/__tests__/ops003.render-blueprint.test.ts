@@ -2,23 +2,53 @@
  * OPS-003: the Render blueprint (render.yaml), parsed rather than matched by
  * substring (scripts/verify-deploy-readiness.mjs), agrees with the code it
  * deploys. The blueprint's single web service runs every catalogued job
- * in-process (no Render cron or worker service), with the scheduler switched
- * on and CRON_SECRET generated, and its deploy health check is the app's
+ * in-process (no Render cron or worker service): booted through the production
+ * bootstrap (runApp) with the blueprint's environment, it schedules each one.
+ * CRON_SECRET is generated, and its deploy health check is the app's
  * database-gated readiness probe.
  */
 import { readFileSync } from "node:fs";
+import type { Server } from "node:http";
 import type { NextFunction, Request, Response } from "express";
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
+
+// The scheduler under the bootstrap is real; only node-cron is captured, and
+// the work it would start (outbox, journal writes, boot checks) is stubbed.
+const scheduledTaskNames = vi.hoisted(() => [] as string[]);
+vi.mock("node-cron", () => ({ default: {
+  validate: () => true,
+  schedule: (_expression: string, _task: () => void, options: { name: string }) => {
+    scheduledTaskNames.push(options.name);
+    return { stop: async () => undefined };
+  },
+} }));
+vi.mock("../../events/processor", async (original) => ({
+  ...await original<typeof import("../../events/processor")>(), startProcessor: vi.fn(), stopProcessor: vi.fn(),
+}));
+vi.mock("../jobJournal", async (original) => ({
+  ...await original<typeof import("../jobJournal")>(), recordSchedulerStart: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("../../../utils/processHandlers", () => ({ registerProcessErrorHandlers: vi.fn() }));
+vi.mock("../../../modules/settings/settings.privacy-export.storage", async (original) => ({
+  ...await original<typeof import("../../../modules/settings/settings.privacy-export.storage")>(),
+  checkPersonalExportStorageAtBoot: vi.fn().mockResolvedValue(true),
+}));
+vi.mock("../../storage/runtime", async (original) => ({
+  ...await original<typeof import("../../storage/runtime")>(), checkObjectStoreAtBoot: vi.fn().mockResolvedValue(true),
+}));
+vi.mock("../../../modules/settings/settings.account-deletion.purge", async (original) => ({
+  ...await original<typeof import("../../../modules/settings/settings.account-deletion.purge")>(),
+  drainStoragePurgeItemsAtBoot: vi.fn().mockResolvedValue(undefined),
+}));
 
 vi.mock("../../../config/session-store", async () => {
   const { default: library } = await import("express-session");
   return { sessionStore: new library.MemoryStore() };
 });
-vi.mock("../../../db", () => ({ pool: { query: vi.fn().mockRejectedValue(new Error("synthetic DB outage")) } }));
+vi.mock("../../../db", () => ({ db: {}, pool: { query: vi.fn().mockRejectedValue(new Error("synthetic DB outage")) } }));
 vi.mock("../../../config/redis", () => ({ redis: null, productionRedis: null, assertRequiredJobCapabilities: vi.fn() }));
 vi.mock("../../../routes", () => ({ registerRoutes: vi.fn() }));
-vi.mock("../../../startup", () => ({ initializeServices: vi.fn() }));
 vi.mock("../../../auth", () => ({
   attachUser: (_req: Request, _res: Response, next: NextFunction) => next(),
   requireAuth: (_req: Request, _res: Response, next: NextFunction) => next(),
@@ -26,10 +56,32 @@ vi.mock("../../../auth", () => ({
 vi.mock("../../../middleware/householdGuard", () => ({ householdGuard: (_req: Request, _res: Response, next: NextFunction) => next() }));
 vi.mock("../../../middleware/uploadsAuth", () => ({ serveUpload: vi.fn() }));
 
-import { app } from "../../../app";
+import runApp, { app } from "../../../app";
+import { registerRoutes } from "../../../routes";
+import { stopScheduler } from "../../../scheduler";
+import { startProcessor } from "../../events/processor";
 import { parseBlockYaml, type YamlMap, type YamlValue } from "../../../testing/blueprint-yaml";
 import { SCHEDULED_JOB_SPECS } from "../jobCatalog";
-import { isSchedulerEnabled } from "../schedulerConfig";
+
+const RECOVERY_TASK = "scheduler.retry-incomplete";
+const SIGNALS = ["SIGTERM", "SIGINT"] as const;
+
+/** Boots the app as production does, under `env`, with no port bound and no signal handlers left behind. */
+async function bootWith(env: Readonly<Record<string, string>>): Promise<void> {
+  const listen = vi.fn();
+  vi.mocked(registerRoutes).mockResolvedValue({ listen, close: vi.fn(), getConnections: vi.fn() } as unknown as Server);
+  const before = new Map(SIGNALS.map((signal) => [signal, process.listeners(signal)]));
+  for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+  try {
+    await runApp(async () => undefined);
+    expect(listen).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllEnvs();
+    for (const signal of SIGNALS) {
+      for (const listener of process.listeners(signal)) if (!before.get(signal)?.includes(listener)) process.off(signal, listener);
+    }
+  }
+}
 
 function asMap(value: YamlValue | undefined, where: string): YamlMap {
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`${where} is not a mapping`);
@@ -65,7 +117,7 @@ describe("render.yaml declares the deployment the scheduler and readiness code e
     expect(web.numInstances).toBe(1);
   });
 
-  it("declares no Render cron or worker service: the web service runs every catalogued job in-process", () => {
+  it("declares no Render cron or worker service: booted with its environment, the web service schedules every catalogued job", async () => {
     expect(services.map((service) => service.type)).toEqual(["web", "keyvalue"]);
     expect(SCHEDULED_JOB_SPECS.length).toBeGreaterThan(0);
     const env = {
@@ -73,7 +125,16 @@ describe("render.yaml declares the deployment the scheduler and readiness code e
       SCHEDULER_ENABLED: text(envVar("SCHEDULER_ENABLED").value, "SCHEDULER_ENABLED"),
     };
     expect(env).toEqual({ NODE_ENV: "production", SCHEDULER_ENABLED: "true" });
-    expect(isSchedulerEnabled(env)).toBe(true);
+
+    try {
+      await bootWith(env);
+      // Each catalogued job once, through the production bootstrap, plus the recovery sweep and the outbox.
+      expect(scheduledTaskNames.filter((name) => name !== RECOVERY_TASK)).toEqual(SCHEDULED_JOB_SPECS.map((spec) => spec.name));
+      expect(scheduledTaskNames.filter((name) => name === RECOVERY_TASK)).toHaveLength(1);
+      expect(startProcessor).toHaveBeenCalledTimes(1);
+    } finally {
+      await stopScheduler();
+    }
   });
 
   it("generates CRON_SECRET, which production refuses to start without, and leaves the cron door mounted", () => {
@@ -114,6 +175,8 @@ describe("the blueprint parser fails closed outside its subset", () => {
     ["an ambiguous plain value", "a: yes"],
     ["a key with no value", "a:\nb: 1"],
     ["stray indentation", "a: 1\n  b: 2"],
+    // S2: an inline key keeps its own column, so the keys below it no longer line up with it.
+    ["a mapping misaligned after its item marker", "list:\n  -   type: web\n    name: app"],
   ])("rejects %s", (_name, source) => {
     expect(() => parseBlockYaml(source)).toThrow();
   });

@@ -461,15 +461,15 @@ export function useGoal(id: string) {
   });
 }
 
+export async function fetchGoalsSummary(): Promise<GoalsSummaryResponse> {
+  const res = await apiCall<ApiResponse<GoalsSummaryResponse>>("/goals/summary");
+  return res.data;
+}
+
 export function useGoalsSummary() {
   return useQuery({
     queryKey: goalKeys.summary(),
-    queryFn: async () => {
-      const res = await apiCall<ApiResponse<GoalsSummaryResponse>>(
-        "/goals/summary"
-      );
-      return res.data;
-    },
+    queryFn: fetchGoalsSummary,
     staleTime: 30_000,
   });
 }
