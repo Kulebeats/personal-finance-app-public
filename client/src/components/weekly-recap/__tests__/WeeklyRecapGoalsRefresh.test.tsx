@@ -6,12 +6,14 @@
 // provider, real useWeeklyRecapData and real useGoalsSummary (its 30 s
 // staleTime included) on a real QueryClient; only transport, formatters and
 // the chart are stubbed.
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider, focusManager } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WeeklyRecapData } from "@shared/weekly-recap";
 import WeeklyRecapWizard from "../WeeklyRecapWizard";
+import { useConfirmedGoalsSummary } from "../hooks/useConfirmedGoalsSummary";
 
 const transport = vi.hoisted(() => ({ recap: vi.fn(), goals: vi.fn(), feedback: vi.fn() }));
 vi.mock("@/lib/protected-fetch", () => ({ protectedFetch: transport.recap }));
@@ -194,4 +196,56 @@ it("shows the figures again once a goals request succeeds after the refusal", as
 
   await waitFor(() => expect(savedFigure().getByText("ZMW 95.00")).toBeInTheDocument());
   expect(screen.queryByText(HIDDEN)).not.toBeInTheDocument();
+});
+
+it("withdraws the figures when a refusal is followed by a network failure before the step renders it (E2)", async () => {
+  await openGoalsStep();
+  transport.goals.mockRejectedValueOnce(forbidden()).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+  // Both refetches settle before React Query notifies the step, so the step never renders the 403.
+  await act(async () => {
+    await client.refetchQueries({ queryKey: ["goals", "summary"] });
+    await client.refetchQueries({ queryKey: ["goals", "summary"] });
+  });
+  await act(() => new Promise<void>(resolve => { setTimeout(resolve, 0); }));
+
+  expect(goalsError()).toBeInstanceOf(TypeError);
+  expect(screen.queryByText("ZMW 40.00")).not.toBeInTheDocument();
+  expect(screen.getByText(HIDDEN)).toBeInTheDocument();
+});
+
+it("keeps a confirmation refused when its goals summary is remounted before any request succeeds (E2)", async () => {
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+  const first = renderHook(() => useConfirmedGoalsSummary(false, 1), { wrapper });
+  await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
+  transport.goals.mockRejectedValueOnce(forbidden());
+  await refetchGoals();
+  await waitFor(() => expect(first.result.current.isRefused).toBe(true));
+  transport.goals.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  await refetchGoals();
+
+  // Remounted under the same confirmation while the query still holds the summary; its next request is pending.
+  transport.goals.mockImplementation(() => new Promise(() => {}));
+  first.unmount();
+  const second = renderHook(() => useConfirmedGoalsSummary(false, 1), { wrapper });
+
+  expect(second.result.current.data?.saveUp.totalSaved).toBe("40.00");
+  expect(second.result.current.isRefused).toBe(true);
+});
+
+it("keeps the figures withdrawn when the refused key's cache is written without a goals request (E2)", async () => {
+  await openGoalsStep();
+  transport.goals.mockRejectedValueOnce(forbidden());
+  await refetchGoals();
+  await waitFor(() => expect(screen.getByText(HIDDEN)).toBeInTheDocument());
+
+  // A cache write gives the key a later dataUpdatedAt and clears its error; no request has succeeded.
+  const [query] = client.getQueryCache().findAll({ queryKey: ["goals", "summary"] });
+  act(() => { client.setQueryData(query.queryKey, summary(1, "40.00").data); });
+  await act(() => new Promise<void>(resolve => { setTimeout(resolve, 0); }));
+
+  expect(goalsError()).toBeNull();
+  expect(screen.queryByText("ZMW 40.00")).not.toBeInTheDocument();
+  expect(screen.getByText(HIDDEN)).toBeInTheDocument();
 });
