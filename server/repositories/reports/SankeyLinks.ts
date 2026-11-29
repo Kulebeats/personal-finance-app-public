@@ -12,7 +12,7 @@ import { moneyFromValue } from "./moneyUtils";
 import { buildFxRateExpr } from "./fxRateExpr";
 import { footToTotal } from "./footing";
 import { addToLink, footLinks, nodesFor, OTHER_NODE, parseNodeId, rankTotals, sumTotals } from "./sankeyFooting";
-import { fundOutflows, INCOME_NODE, refundsAsSource, REFUNDS_NODE, SAVINGS_NODE, type Outflow } from "./sankeyFlows";
+import { DEFICIT_NODE, fundOutflows, INCOME_NODE, refundsAsSource, REFUNDS_NODE, SAVINGS_NODE, type Outflow } from "./sankeyFlows";
 import { allocationAmount, allocationCategoryId, splitAllocationJoin } from "./splitAllocation";
 import {
   buildSankeyBaseConditions,
@@ -106,7 +106,8 @@ export async function buildIncomeToExpenseGroups(
   const links = [...funded.links, ...saved(INCOME_NODE.id, funded.incomeLeft), ...saved(OTHER_NODE.id, funded.refundsLeft)];
 
   const nodes = [INCOME_NODE, ...nodesFor(links, (id) => {
-    if (id === OTHER_NODE.id || id === SAVINGS_NODE.id) return id === OTHER_NODE.id ? OTHER_NODE : SAVINGS_NODE;
+    const synthetic = [OTHER_NODE, SAVINGS_NODE, DEFICIT_NODE].find((node) => node.id === id);
+    if (synthetic) return synthetic;
     const { entityId } = parseNodeId(id);
     const group = groupTotals.get(entityId);
     return { id, label: group?.name ?? "Uncategorized", nodeColor: group?.color || "#9E9E9E", entityType: "categoryGroup", entityId };
