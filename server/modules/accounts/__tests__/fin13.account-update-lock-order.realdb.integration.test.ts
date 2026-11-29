@@ -70,6 +70,44 @@ async function seedMemberPrivateAccount(): Promise<string> {
   return id;
 }
 
+const CHECKOUT_TIMEOUT_MS = 10_000;
+
+/**
+ * One pool client within CHECKOUT_TIMEOUT_MS. A checkout that loses the race
+ * releases its client when it arrives, so a slow pool leaks nothing.
+ */
+async function connectWithin(): Promise<PoolClient> {
+  const pending = pool.connect();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`No pool client within ${CHECKOUT_TIMEOUT_MS} ms`)), CHECKOUT_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([pending, timeout]);
+  } catch (error) {
+    void pending.then((client) => client.release(), () => undefined);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The race helpers' clients, each checkout bounded. If one never comes, the
+ * clients already taken are released before the error propagates, so a pool
+ * with too few free slots fails the case instead of hanging it.
+ */
+async function checkoutClients(count: number): Promise<PoolClient[]> {
+  const clients: PoolClient[] = [];
+  try {
+    for (let index = 0; index < count; index++) clients.push(await connectWithin());
+    return clients;
+  } catch (error) {
+    for (const client of clients) client.release();
+    throw error;
+  }
+}
+
 const backendPid = async (client: PoolClient) =>
   (await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
 
@@ -101,8 +139,7 @@ const waitUntilWaiting = (observer: PoolClient, pid: number) => poll(observer,
  * deadlock shows as `holderError` or as a failed response.
  */
 async function race<T>(first: Step[], send: () => PromiseLike<T>, then: Step): Promise<{ response: T; holderError: unknown }> {
-  const observer = await pool.connect();
-  const holder = await pool.connect();
+  const [observer, holder] = await checkoutClients(2);
   let pending: Promise<T> | undefined;
   let holderError: unknown;
   try {
@@ -171,8 +208,7 @@ async function untilHouseholdWaitOrSettled(observer: PoolClient, blockerPid: num
  * the patch goes on to the account the run holds.
  */
 async function processingRace(id: string, asOfDate: string) {
-  const observer = await pool.connect();
-  const holder = await pool.connect();
+  const [observer, holder] = await checkoutClients(2);
   let pending: Promise<request.Response> | undefined;
   let run: Promise<ProcessingResult> | undefined;
   try {
@@ -203,9 +239,7 @@ async function processingRace(id: string, asOfDate: string) {
  * and commits, and the custody patch, first in the queue, locks the account.
  */
 async function ownerChangeRace(id: string, newOwner: string) {
-  const observer = await pool.connect();
-  const changer = await pool.connect();
-  const tagWriter = await pool.connect();
+  const [observer, changer, tagWriter] = await checkoutClients(3);
   let pending: Promise<request.Response> | undefined;
   let tagWrite: Promise<void> | undefined;
   let tagWriterError: unknown;
