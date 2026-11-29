@@ -4,7 +4,9 @@ import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray, lte } from "drizzle-orm";
 import { accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, fxRates, householdFxRateOverrides, householdMembers, householdPreferences, households, notifications, transactions, transactionSplits, userNotificationPreferences, userPushSubscriptions, users } from "@shared/schema";
-import { db } from "../../../db";
+import { db, pool } from "../../../db";
+import { publishBudgetReview } from "../../../services/budget/BudgetAlertPublication";
+import { raceTagWriteOrder } from "../../../testing/tag-write-order";
 import { budgetService } from "../../../services/BudgetService";
 import { budgetRepository } from "../../../repositories/BudgetRepository";
 import { budgetQueryRepository } from "../../../repositories/BudgetQueryRepository";
@@ -569,6 +571,22 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
     expect(await notificationService.triggerBudgetAlert(a, flexBudget, "retired financial title", 152, "exceeded", current.year, current.month, userId)).toBe(false);
     expect(changed).toBe(true); expect(transport).not.toHaveBeenCalled(); expect(webpush.sendNotification).not.toHaveBeenCalled();
   });
+
+  // Fable follow-up (Codex A12): a tag write locks the household, then the
+  // member, transaction and account. Publication must wait on the household
+  // before it holds a contributing transaction or account, or the two deadlock.
+  it("takes the household before contributing transactions and accounts, so a tag write cannot deadlock publication", async () => {
+    await db.update(budgets).set({ amount: "200" }).where(eq(budgets.householdId, a));
+    const tagged = await source({ amount: "10" });
+    const { year, month } = await alignCurrentCronMonth();
+    const member = actors.get("member")!.id;
+    const race = await raceTagWriteOrder(pool,
+      { householdId: a, memberUserId: member, transactionId: tagged, accountId: ids.sharedAccount },
+      () => publishBudgetReview(member, a, year, month));
+    expect(race.readerWaited).toBe(true);
+    expect(race.heldByReader).toBeNull();
+    expect(race.outcome).toMatchObject({ status: "fulfilled", value: { admitted: true } });
+  }, 15_000);
 
   it("allows an overlapping normal transaction-to-account edit to finish without publisher lock inversion", async () => {
     await db.update(budgets).set({ amount: "500" }).where(eq(budgets.householdId, a));

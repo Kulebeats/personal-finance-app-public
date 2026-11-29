@@ -113,13 +113,8 @@ export async function goalsVisibleToMemberNow(
  * accounts, then goals, each by id. Tag writes, erasure and `lockHousehold` lock
  * the household and its memberships before any account, and the recurring notice
  * reads membership before its account, so none of them can hold an account while
- * waiting for a membership this reader holds.
- *
- * Not yet in this order: `BudgetAlertPublication` locks the transaction and its
- * account before the household and membership. Against this reader alone that
- * cannot deadlock (its later locks are SHARE), but with a tag write in the same
- * household the three can, as the budget alert and a tag write already can with
- * each other. Reordering the budget alert is a separate follow-up.
+ * waiting for a membership this reader holds. `BudgetAlertPublication` also
+ * share-locks the household before its transactions, accounts and membership.
  */
 async function lockGoalVerdictInputs(tx: TransactionType, member: HouseholdContext): Promise<void> {
   await tx.select({ id: households.id }).from(households)

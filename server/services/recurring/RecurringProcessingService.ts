@@ -24,7 +24,7 @@ import { db } from "../../db";
 import { householdToday } from "../householdCalendarToday";
 import { can } from "../../core/authz/capabilities";
 import { listVisibleRecurringRules } from "./RecurringAudienceQuery";
-import { withWritableRecurringRule } from "./withWritableRecurringRule";
+import { lockHouseholdBeforeMembers, withWritableRecurringRule } from "./withWritableRecurringRule";
 import { isPastEnd } from "./RecurringLifecycleRules";
 import { lockRecurringReferences, recurringPostingMetadata, type LockedRecurringAudience } from "./RecurringAudienceReferences";
 
@@ -289,7 +289,12 @@ export class RecurringProcessingService extends RecurringCreationService {
         };
         const materializeOnce = () => (actor
           ? withWritableRecurringRule(rule.id, actor, materialize, { lockTransactionsForUpdate: true, lockAccountsForUpdate: true })
-          : withTransaction(async tx => materialize(tx, await recurringRepository.findByIdForUpdate(rule.id, householdId, tx))))
+          // Household first, as the signed path and tag writes take it, before
+          // the rule and the account lockRecurringReferences locks FOR UPDATE.
+          : withTransaction(async tx => {
+            await lockHouseholdBeforeMembers(tx, householdId);
+            return materialize(tx, await recurringRepository.findByIdForUpdate(rule.id, householdId, tx));
+          }))
           .catch((error: unknown) => {
           // Idempotency backstop: a UNIQUE violation on transactions.idempotency_key
           // means another run/instance already materialized this occurrence. The

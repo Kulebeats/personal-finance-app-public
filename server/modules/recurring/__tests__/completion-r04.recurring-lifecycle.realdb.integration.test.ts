@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { eq, inArray } from "drizzle-orm";
 import { accounts, auditLogs, outboxEvents, recurringTransactionHistory, recurringTransactionLinks, recurringTransactions, transactions } from "@shared/schema";
 import { db, pool } from "../../../db";
+import { appStatementWaitingOn, appStatementWaitsOn } from "../../../testing/app-lock-wait";
 import { a, actors, app, ids, reset, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
 
 const actions = ["pause", "resume", "skip", "end", "delete"] as const;
@@ -63,7 +64,6 @@ describe("ordinary recurring lifecycle writes use the actor's full rule audience
     let pending: Promise<request.Response> | undefined;
     try {
       await blocker.query("BEGIN");
-      const { rows: [{ pid }] } = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
       if (change === "rule move") {
         await blocker.query("UPDATE recurring_transactions SET account_id=$1 WHERE id=$2", [ids.privateAccount, ruleId]);
       } else if (change === "linked source privacy") {
@@ -76,15 +76,9 @@ describe("ordinary recurring lifecycle writes use the actor's full rule audience
           ["view_only", a, actors.get("member")!.id]);
       }
       pending = mutate("pause", "member").timeout(10_000).then(response => response);
-      let blocked = false;
-      const deadline = Date.now() + 5_000;
-      while (!blocked && Date.now() < deadline) {
-        const { rows } = await pool.query<{ blocked: boolean }>(
-          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked", [pid],
-        );
-        blocked = rows[0].blocked;
-        if (!blocked) await new Promise(resolve => setTimeout(resolve, 25));
-      }
+      const blocked = await appStatementWaitsOn(blocker, {
+        from: change === "rule move" ? "recurring_transactions" : change === "linked source privacy" ? "transactions"
+          : change === "membership downgrade" ? "household_members" : "accounts" });
       await blocker.query("COMMIT");
       const response = await pending;
       expect.soft(blocked).toBe(true);
@@ -218,16 +212,9 @@ describe("ordinary recurring lifecycle writes use the actor's full rule audience
     let pending: Promise<request.Response> | undefined;
     try {
       await blocker.query("BEGIN");
-      const { rows: [{ pid }] } = await blocker.query("SELECT pg_backend_pid() AS pid");
       await blocker.query("DELETE FROM recurring_transactions WHERE id=$1", [ruleId]);
       pending = postWithPointer("member", ids.sharedAccount).timeout(10000).then(response => response);
-      let waiting = false;
-      const deadline = Date.now() + 3000;
-      while (!waiting && Date.now() < deadline) {
-        const { rows } = await pool.query("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked", [pid]);
-        waiting = rows[0].blocked;
-        if (!waiting) await new Promise(resolve => setTimeout(resolve, 25));
-      }
+      const waiting = await appStatementWaitsOn(blocker, { from: "recurring_transactions", timeoutMs: 3000 });
       await blocker.query("COMMIT");
       expect.soft(waiting).toBe(true);
       expect.soft((await pending).status).toBe(404);
@@ -253,23 +240,20 @@ describe("ordinary recurring lifecycle writes use the actor's full rule audience
     const blocker = await pool.connect();
     let creating: Promise<request.Response> | undefined;
     let deleting: Promise<request.Response> | undefined;
-    async function waitForWaiter(blockedBy: number) {
-      const deadline = Date.now() + 6000;
-      while (Date.now() < deadline) {
-        const { rows } = await pool.query("SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))", [blockedBy]);
-        if (rows.length) return Number(rows[0].pid);
-        await new Promise(resolve => setTimeout(resolve, 25));
-      }
-      throw new Error("Expected a blocked transaction");
+    // The creator waits on the held account; the deleter then waits on the
+    // creator's lock of the rule. The blocker's idle connection polls both.
+    async function waitForWaiter(from: string, blockedBy?: number) {
+      const waiter = await appStatementWaitingOn(blocker, { from, blockedBy, timeoutMs: 6000 });
+      if (waiter === undefined) throw new Error("Expected a blocked transaction");
+      return waiter;
     }
     try {
       await blocker.query("BEGIN");
-      const { rows: [{ pid }] } = await blocker.query("SELECT pg_backend_pid() AS pid");
       await blocker.query("SELECT id FROM accounts WHERE id=$1 FOR UPDATE", [ids.privateAccount]);
       creating = postWithPointer("owner", ids.privateAccount).timeout(20000).then(response => response);
-      const creator = await waitForWaiter(pid);
+      const creator = await waitForWaiter("accounts");
       deleting = mutate("delete", "member").timeout(20000).then(response => response);
-      await waitForWaiter(creator);
+      await waitForWaiter("recurring_transactions", creator);
       await blocker.query("COMMIT");
       const created = await creating;
       expect(created.status).toBe(201);

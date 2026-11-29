@@ -7,6 +7,8 @@ import {
   recurringTransactionHistory, recurringTransactionLinks, recurringTransactions, transactions,
 } from "@shared/schema";
 import { db, pool } from "../../../db";
+import { appStatementWaitsOn } from "../../../testing/app-lock-wait";
+import { raceTagWriteOrder } from "../../../testing/tag-write-order";
 import { recurringRepository } from "../../../repositories/RecurringRepository";
 import { businessAuditService } from "../../../services/BusinessAuditService";
 import { a, actors, app, b, ids, reset, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
@@ -234,7 +236,6 @@ describe("R04 signed recurring confirmation is authorized, complete and atomic",
     let waiting = false;
     try {
       await blocker.query("BEGIN");
-      const { rows: [{ pid }] } = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
       if (change === "removed grant") {
         await blocker.query("DELETE FROM household_members WHERE household_id=$1 AND user_id=$2", [a, actors.get("member")!.id]);
       } else if (change === "downgraded grant") {
@@ -247,14 +248,8 @@ describe("R04 signed recurring confirmation is authorized, complete and atomic",
       let settled = false;
       pending = confirm("member", payload).timeout(10_000).then(response => { settled = true; return response; });
       void pending.catch(() => { settled = true; });
-      const deadline = Date.now() + 5_000;
-      while (!waiting && !settled && Date.now() < deadline) {
-        const { rows } = await pool.query<{ blocked: boolean }>(
-          "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked", [pid],
-        );
-        waiting = rows[0].blocked;
-        if (!waiting) await new Promise(resolve => setTimeout(resolve, 25));
-      }
+      waiting = await appStatementWaitsOn(blocker, { isSettled: () => settled,
+        from: change.endsWith("grant") ? "household_members" : change === "source transaction" ? "transactions" : "accounts" });
       await blocker.query("COMMIT");
     } finally {
       try { await blocker.query("ROLLBACK"); } finally { blocker.release(); }
@@ -270,6 +265,20 @@ describe("R04 signed recurring confirmation is authorized, complete and atomic",
       transactions: before.transactions.map(transaction => change === "source transaction" && transaction.id === sourceIds[1]
         ? { ...transaction, isPrivate: true } : transaction),
     });
+  });
+
+  // Fable follow-up (Codex A12): a tag write locks the household, then the
+  // member, transaction and account. Confirmation must wait on the household
+  // before it holds any of those rows, or the two deadlock.
+  it("takes the household before the grant, sources and accounts, so a tag write cannot deadlock it", async () => {
+    const payload = { accountId: destinationId, pattern: await detect("member") };
+    const race = await raceTagWriteOrder(pool,
+      { householdId: a, memberUserId: actors.get("member")!.id, transactionId: sourceIds[2], accountId: sourceAccountId },
+      () => confirm("member", payload).timeout(10_000));
+    expect(race.readerWaited).toBe(true);
+    expect(race.heldByReader).toBeNull();
+    expect(race.outcome).toMatchObject({ status: "fulfilled", value: { status: 201 } });
+    expect((await state()).rules).toHaveLength(1);
   });
 
   it.each(["owner", "admin", "member"] as const)("preserves the full %s detect, confirm and readable-rule journey", async viewer => {
