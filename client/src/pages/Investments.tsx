@@ -78,7 +78,7 @@ function InvestmentsContent() {
       <div className="space-y-6">
         <HoldingDeleteRecovery />
         <HouseholdPriceRecovery />
-        <div className="flex justify-end"><HouseholdPriceTrigger /></div>
+        <div data-primary-controls className="flex justify-end"><HouseholdPriceTrigger /></div>
         {/* Header Summary */}
         {showHoldingsError ? <div>
           <h1 className="text-2xl font-bold text-foreground tracking-tight">Investments</h1>
@@ -97,7 +97,7 @@ function InvestmentsContent() {
 
         {/* Tabs */}
         <Tabs key={tab} defaultValue={tab} className="w-full">
-          <TabsList className="bg-muted/50 border border-border/50 p-1">
+          <TabsList data-primary-controls className="bg-muted/50 border border-border/50 p-1">
             <TabsTrigger
               value="holdings"
               className="data-[state=active]:bg-background dark:data-[state=active]:bg-slate-800 data-[state=active]:shadow-sm"

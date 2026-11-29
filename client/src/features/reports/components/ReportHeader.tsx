@@ -53,7 +53,7 @@ export function ReportHeader({
   lastUpdated,
 }: ReportHeaderProps) {
   return (
-    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-border pb-4">
+    <div data-primary-controls className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-border pb-4">
       {/* min-w-0: the title-and-tabs group may shrink, so the tab strip scrolls instead of widening the page. */}
       <div className="flex min-w-0 items-center gap-6">
         <div className="shrink-0">

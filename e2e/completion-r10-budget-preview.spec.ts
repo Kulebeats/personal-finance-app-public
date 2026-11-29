@@ -36,6 +36,12 @@ async function seedPreview(withManualLimit: boolean) {
   return { fixture, budgetId };
 }
 
+/** The month the preview targets: the current one on the database's UTC clock, as the seed reckons it. */
+async function currentUtcMonth(): Promise<string> {
+  return withFixtureClient(async client => (await client.query<{ month: string }>(
+    "select to_char(date_trunc('month',now() at time zone 'UTC'),'YYYY-MM') as month")).rows[0].month);
+}
+
 async function openBudgetSettings(page: Page, fixture: Awaited<ReturnType<typeof createCompletionFixture>>) {
   await page.goto("/login");
   await page.getByLabel(/email/i).fill(fixture.email);
@@ -86,9 +92,14 @@ test("signed budget preview preserves the manual limit after dismissal and reloa
 
 test("confirmed suggestion creates a limit only for the selected month", async ({ page }) => {
   const { fixture } = await seedPreview(false);
+  // S2: the month comes from the fixture's clock (the seed's history is the month before it), never
+  // from the request under test, so a UI that shows one month and submits another fails.
+  const targetPeriod = await currentUtcMonth();
+  const monthLabel = new Date(`${targetPeriod}-01T12:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
   await openBudgetSettings(page, fixture);
   await page.getByRole("button", { name: "Preview averages" }).click();
   const dialog = page.getByRole("dialog", { name: "Budget suggestions" });
+  await expect(dialog.getByRole("heading", { name: `Suggestions for ${monthLabel}` })).toBeVisible();
   const select = dialog.getByRole("checkbox", { name: "Select Golden Expense" });
   await expect(select).not.toBeChecked();
   await select.check();
@@ -98,11 +109,12 @@ test("confirmed suggestion creates a limit only for the selected month", async (
   expect(before.periods).toBeNull();
   const [response] = await Promise.all([
     page.waitForResponse(r => new URL(r.url()).pathname === "/api/budgets/recalculate/apply" && r.request().method() === "POST"),
-    dialog.getByRole("button", { name: /^Confirm changes for / }).click(),
+    dialog.getByRole("button", { name: `Confirm changes for ${monthLabel}`, exact: true }).click(),
   ]);
   expect(response.status()).toBe(200);
-  const { targetPeriod, operationId } = response.request().postDataJSON();
-  expect((await response.json()).data).toMatchObject({ operationId, targetPeriod, appliedCount: 1 });
+  const submitted = response.request().postDataJSON();
+  expect(submitted.targetPeriod).toBe(targetPeriod);
+  expect((await response.json()).data).toMatchObject({ operationId: submitted.operationId, targetPeriod, appliedCount: 1 });
   await page.reload();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: "Preview averages" }).click();

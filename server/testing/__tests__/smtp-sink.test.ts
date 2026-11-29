@@ -1,7 +1,7 @@
 import nodemailer from "nodemailer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startSmtpSink, type SmtpSink } from "../smtp-sink";
-import { extractAuthLink } from "../mail-link";
+import { extractAuthLink, extractMfaCode } from "../mail-link";
 
 const ORIGIN = "http://127.0.0.1:5000";
 const TOKEN = "a".repeat(64);
@@ -75,5 +75,32 @@ describe("AH-03 the app's own auth mails through the sink", () => {
     await authEmailService.sendVerificationEmail("sink-user@example.invalid", TOKEN);
     expect(sink.messages()).toHaveLength(2);
     expect(extractAuthLink(sink.messages()[1].raw, ORIGIN, "/verify-email").href).toBe(`${ORIGIN}/verify-email?token=${TOKEN}`);
+  });
+});
+
+describe("AH-11 outage and MFA codes through the sink", () => {
+  const saved = { ...process.env };
+  afterEach(() => { process.env = { ...saved }; });
+
+  it("refuses every recipient during an outage, so the app's real send fails, then delivers once it is over", async () => {
+    sink = await startSmtpSink();
+    Object.assign(process.env, { NODE_ENV: "development", APP_URL: ORIGIN, SMTP_HOST: "127.0.0.1",
+      SMTP_PORT: String(sink.port), SMTP_SECURE: "false", SMTP_USER: "sink", SMTP_PASS: "sink", SMTP_FROM: "no-reply@example.test" });
+    vi.resetModules();
+    const { sendMfaCodeEmail } = await import("../../services/emailService");
+
+    sink.setOutage(true);
+    expect(await sendMfaCodeEmail("sink-user@example.invalid", "123456", "Sink User", "settings")).toBe(false);
+    expect(sink.messages()).toHaveLength(0);
+
+    sink.setOutage(false);
+    expect(await sendMfaCodeEmail("sink-user@example.invalid", "654321", "Sink User", "settings")).toBe(true);
+    expect(await sendMfaCodeEmail("sink-user@example.invalid", "024680", "Sink User")).toBe(true);
+    const [settings, login] = sink.messages();
+    expect(extractMfaCode(settings.raw)).toEqual({ purpose: "settings", code: "654321" });
+    expect(extractMfaCode(login.raw)).toEqual({ purpose: "login", code: "024680" });
+    const twoCodes = "Subject: Two\r\n\r\nYour verification code for logging in is: 111111. Your verification code for logging in is: 222222.";
+    expect(() => extractMfaCode(twoCodes)).toThrow(/exactly one/);
+    expect(() => extractMfaCode("Subject: None\r\n\r\nNo code here.")).toThrow(/found 0/);
   });
 });
