@@ -33,9 +33,20 @@ export interface TransactionCreateOptions {
   };
 }
 
+/** The other member a create names as owner, whose membership prepareTransactionCreate locks. */
+function otherSelectedOwner(
+  references: Pick<InsertTransaction, "ownerUserId">, options?: TransactionCreateOptions,
+): string | undefined {
+  if (!options?.recurringActor && !options?.validateReferences) return undefined;
+  const actor = options.createActor ?? options.recurringActor;
+  if (!actor || references.ownerUserId == null || references.ownerUserId === actor.userId) return undefined;
+  return references.ownerUserId;
+}
+
 /** Hold the live ordinary grant before the account lock through financial commit. */
 export async function lockTransactionCreateGrant(
   tx: TransactionType, householdId: string, options?: TransactionCreateOptions,
+  references?: Pick<InsertTransaction, "ownerUserId">,
 ): Promise<HouseholdContext | undefined> {
   const actor = options?.createActor;
   // Caller-owned repository transactions retain their existing authorization.
@@ -44,7 +55,17 @@ export async function lockTransactionCreateGrant(
   // R08: key-share the household before the grant and the account. A membership writer
   // (removal, role change, ownership transfer, leaving) locks it FOR UPDATE and then every
   // member row; reaching the household only at the insert's foreign key deadlocked with it.
-  await tx.select({ id: households.id }).from(households).where(eq(households.id, householdId)).for("key share");
+  // R08c: a create naming another member as owner also share-locks that member's row
+  // (prepareTransactionCreate). A tag writer locks the household FOR NO KEY UPDATE, which
+  // KEY SHARE does not wait on, then the actor's and its tags' members FOR UPDATE in id
+  // order, so the create could hold the actor while the writer held the owner. SHARE
+  // queues such a create on the household before any member row, like the household-first
+  // SHARE readers. Only createWithTx passes references, and only create()'s own transaction
+  // names another owner (every createWithinTransaction caller posts for the actor), so this
+  // is that transaction's first row lock: waiting here holds nothing a writer needs. Other
+  // callers keep KEY SHARE; some arrive holding rows a tag writer locks after the household.
+  const householdLock = references && otherSelectedOwner(references, options) ? "share" : "key share";
+  await tx.select({ id: households.id }).from(households).where(eq(households.id, householdId)).for(householdLock);
   const [grant] = await tx.select({ role: householdMembers.role }).from(householdMembers).where(and(
     eq(householdMembers.householdId, householdId), eq(householdMembers.userId, actor.userId),
   )).for("share");
@@ -77,10 +98,10 @@ export async function prepareTransactionCreate(
     throw new NotFoundError("Account not found");
   }
   if (options?.recurringActor || options?.validateReferences) {
-    const actor = options.createActor ?? options.recurringActor;
-    if (actor && references.ownerUserId != null && references.ownerUserId !== actor.userId) {
+    const selectedOwner = otherSelectedOwner(references, options);
+    if (selectedOwner) {
       const [owner] = await tx.select({ id: householdMembers.userId }).from(householdMembers).where(and(
-        eq(householdMembers.householdId, householdId), eq(householdMembers.userId, references.ownerUserId),
+        eq(householdMembers.householdId, householdId), eq(householdMembers.userId, selectedOwner),
       )).for("share");
       if (!owner) throw new NotFoundError("User is not a member of this household");
     }
