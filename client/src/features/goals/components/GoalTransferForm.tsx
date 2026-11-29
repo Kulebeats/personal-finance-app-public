@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/popover";
 import { Calendar } from "@/components/ui/calendar";
 import { cn } from "@/lib/utils";
+import { useCalendarYearMonth } from "@/lib/calendarZone";
 import type { Goal } from "@/hooks/useGoals";
 
 type TransferMode = "goal-to-goal" | "account-to-goal";
@@ -68,6 +69,8 @@ export function GoalTransferForm({
   onBudgetChange,
   budgetCategory,
 }: GoalTransferFormProps) {
+  const { year, month } = useCalendarYearMonth(); // NEW-15: the household's month, not the browser's
+  const monthLabel = format(new Date(year, month - 1, 1), "MMM");
   return (
     <Tabs value={mode} onValueChange={(value) => onModeChange(value as TransferMode)} className="w-full">
       <TabsList className="grid w-full grid-cols-2">
@@ -108,7 +111,7 @@ export function GoalTransferForm({
                   )
                   .map((account) => (
                     <SelectItem key={account.id} value={account.id}>
-                      {account.name} ({format(new Date(), "MMM")})
+                      {account.name} ({monthLabel})
                     </SelectItem>
                   ))}
               </SelectContent>

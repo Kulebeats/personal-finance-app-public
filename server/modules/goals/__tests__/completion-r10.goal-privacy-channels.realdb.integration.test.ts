@@ -21,6 +21,7 @@ import {
 import { db, pool } from "../../../db";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
+import { textWithoutIds } from "../../../__tests__/hidden-number-fixture";
 import { readGoalAssignments, readGoalsStatus } from "../../ai/ai.goal-readers";
 import { sanitizeGoalAssignmentData, sanitizeGoalData } from "../../ai/ai.goal-sanitizer";
 import { notificationService } from "../../../services/NotificationService";
@@ -128,9 +129,9 @@ async function progress(goalId: string): Promise<string> {
   return goal.currentAmount;
 }
 
-/** The body discloses neither the hidden total nor any amount derived from it. */
+/** The body discloses neither the hidden total nor any amount derived from it (ids and timestamps aside). */
 function expectNoHiddenNumber(body: unknown, ...forbidden: string[]) {
-  const text = JSON.stringify(body);
+  const text = textWithoutIds(body);
   for (const value of ["7350", ...forbidden]) expect(text).not.toContain(value);
 }
 
@@ -156,6 +157,8 @@ describe("M1: every goal a write returns is the redacted read model", () => {
       const goal = response.body.data as Json;
       expect([goal.currentAmount, goal.progressAvailability]).toEqual([null, "unavailable"]);
       expectNoHiddenNumber(goal);
+      // The check still fails when the hidden total leaks into a real value.
+      expect(() => expectNoHiddenNumber({ ...goal, currentAmount: { amount: "7350.00", currency: "ZMW" } })).toThrow();
     }
   });
 

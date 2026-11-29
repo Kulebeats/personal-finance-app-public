@@ -13,6 +13,11 @@
  * The verification token here is planted by its hash, as in
  * journey-first-household.spec.ts: this spec is about CSRF, not delivery.
  * Under NODE_ENV=test CSRF is skipped, so the refusals would be stored writes.
+ *
+ * QA-01 / R20.2: the app's own account write and the registration are
+ * mutation-checked under this profile (scripts/e2e-mutation-check.mjs
+ * --profile production): each mutant sends its write with one field changed,
+ * which only the read-back of that field can see.
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
@@ -21,9 +26,15 @@ import { createCompletionFixture } from "../server/testing/fixtures/completion-f
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { signInAs } from "./utils/fixture-session";
 import { contextFrom, expectProductionProfile } from "./utils/production-profile";
+import { readBack, submitStep, type SubmitStep } from "./utils/submit";
+import { testWithMutants } from "./utils/mutants";
+import { apiAccountBalance, storedMoney, storedValue } from "./utils/observe";
+import { moneyValue } from "./utils/money-value";
 
 const SESSION_COOKIE = "connect.sid";
 const CSRF_HEADER = "x-csrf-token";
+const CREATE_ACCOUNT: SubmitStep = { name: "account", method: "POST", path: "/api/accounts", corruptField: "initialBalance" };
+const REGISTER: SubmitStep = { name: "register", method: "POST", path: "/api/auth/register", corruptField: "fullName" };
 
 interface PageResponse { status: number; body: unknown }
 
@@ -50,7 +61,7 @@ test.beforeEach(async ({ request }) => {
   await expectProductionProfile(request);
 });
 
-test("a write from a second browser context without the session's CSRF token is refused", async ({ browser }) => {
+testWithMutants("a write from a second browser context without the session's CSRF token is refused", { corrupt: [CREATE_ACCOUNT] }, async (_page, _request, browser) => {
   const fixture = await createCompletionFixture();
   const first = await contextFrom(browser, 70);
   const page = await first.newPage();
@@ -64,11 +75,13 @@ test("a write from a second browser context without the session's CSRF token is 
   await dialog.getByRole("button", { name: /^Cash Physical Cash$/ }).click();
   await dialog.getByLabel("Account Name", { exact: true }).fill(accountName);
   await dialog.locator("#balance").fill("120.00");
-  const created = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === "/api/accounts" && response.request().method() === "POST");
-  await dialog.getByRole("button", { name: "Save Account", exact: true }).click();
-  const response = await created;
+  const response = await submitStep(page, CREATE_ACCOUNT, () => dialog.getByRole("button", { name: "Save Account", exact: true }).click());
   expect(response.status()).toBe(201);
+  const accountId: string = (await response.json()).data.id;
+  await readBack(CREATE_ACCOUNT, moneyValue("120.00", "ZMW"), {
+    api: () => apiAccountBalance(page, accountId),
+    db: () => storedMoney("SELECT balance::text AS amount, currency FROM accounts WHERE id=$1 AND household_id=$2", [accountId, fixture.householdId]),
+  });
   const token = response.request().headers()[CSRF_HEADER];
   expect(token, "the app's write carries its CSRF token").toBeTruthy();
   const sentBody = response.request().postDataJSON() as Record<string, unknown>;
@@ -94,7 +107,7 @@ test("a write from a second browser context without the session's CSRF token is 
   await first.close();
 });
 
-test("e-mail verification works from a fresh browser that never held the registering session", async ({ browser }) => {
+testWithMutants("e-mail verification works from a fresh browser that never held the registering session", { corrupt: [REGISTER] }, async (_page, _request, browser) => {
   const suffix = `csrf${randomUUID().slice(0, 8)}`;
   const email = `${suffix}@example.invalid`;
   const password = `Synthetic!9-${randomUUID()}`;
@@ -106,10 +119,11 @@ test("e-mail verification works from a fresh browser that never held the registe
   await page.getByLabel("Username").fill(suffix);
   await page.getByLabel("Email").fill(email);
   await page.getByRole("textbox", { name: "Password", exact: true }).fill(password);
-  const registered = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === "/api/auth/register" && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Create Account" }).click();
-  expect((await registered).status()).toBe(201);
+  const registered = await submitStep(page, REGISTER, () => page.getByRole("button", { name: "Create Account" }).click());
+  expect(registered.status()).toBe(201);
+  await readBack(REGISTER, "CSRF Tester", {
+    db: () => storedValue("SELECT full_name AS value FROM users WHERE email=$1", [email]),
+  });
   await registering.close();
 
   const token = randomBytes(32).toString("hex");
