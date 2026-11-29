@@ -8,6 +8,7 @@ import {
 } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { appStatementWaitsOn } from "../../../testing/app-lock-wait";
+import { raceTagWriteOrder } from "../../../testing/tag-write-order";
 import { recurringRepository } from "../../../repositories/RecurringRepository";
 import { businessAuditService } from "../../../services/BusinessAuditService";
 import { a, actors, app, b, ids, reset, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
@@ -264,6 +265,20 @@ describe("R04 signed recurring confirmation is authorized, complete and atomic",
       transactions: before.transactions.map(transaction => change === "source transaction" && transaction.id === sourceIds[1]
         ? { ...transaction, isPrivate: true } : transaction),
     });
+  });
+
+  // Fable follow-up (Codex A12): a tag write locks the household, then the
+  // member, transaction and account. Confirmation must wait on the household
+  // before it holds any of those rows, or the two deadlock.
+  it("takes the household before the grant, sources and accounts, so a tag write cannot deadlock it", async () => {
+    const payload = { accountId: destinationId, pattern: await detect("member") };
+    const race = await raceTagWriteOrder(pool,
+      { householdId: a, memberUserId: actors.get("member")!.id, transactionId: sourceIds[2], accountId: sourceAccountId },
+      () => confirm("member", payload).timeout(10_000));
+    expect(race.readerWaited).toBe(true);
+    expect(race.heldByReader).toBeNull();
+    expect(race.outcome).toMatchObject({ status: "fulfilled", value: { status: 201 } });
+    expect((await state()).rules).toHaveLength(1);
   });
 
   it.each(["owner", "admin", "member"] as const)("preserves the full %s detect, confirm and readable-rule journey", async viewer => {

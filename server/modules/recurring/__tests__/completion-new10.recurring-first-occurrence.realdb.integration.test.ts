@@ -9,6 +9,7 @@ import {
 import { db, pool } from "../../../db";
 import { recurringService } from "../../../services/RecurringService";
 import { DENOMINATION_ACTION, getVerifiedRecurringRuleCurrency } from "../../../services/recurring/RecurringDenomination";
+import { raceTagWriteOrder } from "../../../testing/tag-write-order";
 import {
   a, actors, app, b, ids, resetAccountsAndMembership, start, stop,
 } from "../../tags/__tests__/completion-r04.tags.fixture";
@@ -192,6 +193,28 @@ describe("NEW-10 signed recurring creation to trusted materialization", () => {
       amount: "12.35", currency: "ZMW", postedBalanceDelta: "-12.35", source: "recurring",
     })]);
     expect(posted.rules).toEqual([expect.objectContaining({ id: ruleId, nextDueDate: nextDue })]);
+  });
+
+  // Fable follow-up (Codex A12): a tag write locks the household, then the
+  // member, transaction and account. Trusted processing must wait on the
+  // household before it holds the destination account, or the two deadlock.
+  it("takes the household before the destination account in trusted processing, so a tag write cannot deadlock it", async () => {
+    const response = await signedPost("/api/recurring", {
+      accountId: ids.sharedAccount, name: "Synthetic household-first fare", type: "expense", amount,
+      ...cadence, nextDueDate: firstDue,
+    }).expect(201);
+    expect(await getVerifiedRecurringRuleCurrency(response.body.data.id as string, a)).toBe("ZMW");
+    // The tag write's own transaction on the same account; processing never locks it.
+    const tagged = randomUUID();
+    await db.insert(transactions).values({ id: tagged, householdId: a, accountId: ids.sharedAccount, ownerUserId: actors.get("member")!.id,
+      date, name: "Synthetic tagged fare", amount: "1.00", currency: "ZMW", type: "expense", isPrivate: false });
+    const race = await raceTagWriteOrder(pool,
+      { householdId: a, memberUserId: actors.get("member")!.id, transactionId: tagged, accountId: ids.sharedAccount },
+      () => recurringService.processRecurring(a, firstDue));
+    expect(race.readerWaited).toBe(true);
+    expect(race.heldByReader).toBeNull();
+    expect(race.outcome).toMatchObject({ status: "fulfilled", value: { processed: 1, created: 1, errors: [] } });
+    expect((await readEffects()).account[0].balance).toBe("976.54");
   });
 
   it("rolls back a signed combined posting when its denomination receipt cannot commit", async () => {
