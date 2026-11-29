@@ -41,11 +41,14 @@ function recordApi(page: Page): ApiResponse[] {
   return seen;
 }
 
+/** One wrong password for every attempt, so a limiter keyed by the attempted password cannot pass for a per-address one. */
+const WRONG_PASSWORD = "Wrong!9-limits-spec";
+
 async function attemptSignIn(page: Page, email: string): Promise<Response> {
   const response = page.waitForResponse((candidate) =>
     new URL(candidate.url()).pathname === "/api/auth/login" && candidate.request().method() === "POST");
   await page.getByLabel(/email/i).fill(email);
-  await page.getByPlaceholder(/enter your password/i).fill(`Wrong!9-${randomUUID()}`);
+  await page.getByPlaceholder(/enter your password/i).fill(WRONG_PASSWORD);
   await page.getByRole("button", { name: /sign in/i }).click();
   return response;
 }

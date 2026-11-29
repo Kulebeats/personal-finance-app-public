@@ -33,7 +33,8 @@ export async function contextFrom(browser: Browser, lastOctet: number): Promise<
 
 /**
  * Moves a context (its cookies kept) to another client address. setExtraHTTPHeaders
- * replaces the whole set, so every other header the context carries is kept.
+ * replaces the whole set, so the other headers set through contextFrom and this
+ * helper are kept; a header set on the context any other way is not tracked.
  */
 export async function moveContextTo(context: BrowserContext, lastOctet: number): Promise<void> {
   const headers = { ...contextHeaders.get(context), "X-Forwarded-For": `203.0.113.${lastOctet}` };
