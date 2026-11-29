@@ -73,7 +73,7 @@ export class AccountAuditedWriteService extends AccountImportService {
       // account. Taking the account first deadlocked with both. If another
       // update moved the owner between the patch's owner read and its account
       // lock, the patch refuses rather than lock the new owner's row under the
-      // account (Codex A12). The household stays a key share, which late SHARE
+      // account (Codex A12). The household stays a key share, which the SHARE
       // readers (recurring, budget alerts) do not conflict with. The grants are
       // still re-checked under those locks inside updateAccount
       // (lockAccountCustody), after the route's admission (A-59).
