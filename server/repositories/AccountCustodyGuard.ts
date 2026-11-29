@@ -48,9 +48,9 @@ export function requireLockedCustodyOwner(
  * owner whose row it locked, for requireLockedCustodyOwner.
  *
  * The household lock stays a key share. Recurring confirmation and processing
- * and budget alert publication lock an account before they share-lock the
- * household; a stronger household lock held while this waits on the account
- * would deadlock with them (Codex A12 follow-up).
+ * and budget alert publication share-lock the household and then lock the
+ * account; a stronger household lock would make them wait on this patch for
+ * nothing, and under the old reader order it deadlocked (Codex A12 follow-up).
  */
 export async function lockAccountCustodyMembers(
   tx: TransactionType, householdId: string, accountId: string, data: Partial<Account>, actorUserId: string,

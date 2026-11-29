@@ -58,6 +58,11 @@ export async function confirmVisiblePattern(input: ConfirmPatternInput, accountI
   for (let attempt = 1; ; attempt++) {
     try {
       return await db.transaction(async tx => {
+        // Household first, as tag writes, member removal and ownership transfer
+        // take it before members, transactions and accounts. Taking it after
+        // the grant, sources or accounts deadlocked with them.
+        const [lockedHousehold] = await tx.select().from(households).where(eq(households.id, actor.householdId)).for("share");
+        if (!lockedHousehold) throw new NotFoundError("Recurring pattern");
         const [grant] = await tx.select().from(householdMembers).where(and(eq(householdMembers.householdId, actor.householdId), eq(householdMembers.userId, actor.userId))).for("share");
         if (!grant) throw new NotFoundError("Recurring pattern");
         if (!can(grant.role, "financial.write") || !can(actor.role, "financial.write")) throw new ForbiddenError("Financial write access required");
@@ -92,8 +97,6 @@ export async function confirmVisiblePattern(input: ConfirmPatternInput, accountI
         const sources = await tx.select().from(transactions).where(and(inArray(transactions.id, selectedIds), visibleTransactionPredicate(currentActor))).orderBy(transactions.id).for("update");
         if (sources.length !== selectedIds.length) throw new NotFoundError("Recurring pattern");
         const lockedAccounts = await lockReferences(tx, sources, accountId, input, currentActor);
-        const [lockedHousehold] = await tx.select().from(households).where(eq(households.id, actor.householdId)).for("share");
-        if (!lockedHousehold) throw new NotFoundError("Recurring pattern");
         const lockedClock = await readPatternTimezone(tx, actor.userId, true);
         if (JSON.stringify(lockedClock) !== JSON.stringify(clock)) throw new ConflictError(rescanIssue);
         await assertUnclaimed(tx, sources, currentActor);
