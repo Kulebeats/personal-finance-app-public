@@ -63,10 +63,10 @@ const accountAudits = (id: string) => pool.query(
   "SELECT action FROM audit_logs WHERE entity_type = 'account' AND entity_id = $1", [id]);
 
 /** A private account of the member, as removal and custody changes act on. */
-async function seedMemberPrivateAccount(): Promise<string> {
+async function seedMemberPrivateAccount(balance = "0.00"): Promise<string> {
   const id = randomUUID();
   await db.insert(accounts).values({ id, householdId: a, name: "FIN13 member private", type: "checking",
-    currency: "ZMW", initialBalance: "0.00", balance: "0.00", isPrivate: true, ownerUserId: memberId() });
+    currency: "ZMW", initialBalance: balance, balance, isPrivate: true, ownerUserId: memberId() });
   return id;
 }
 
@@ -320,7 +320,12 @@ describe("FIN-13 audited account update lock order — real DB", () => {
     });
 
   it("does not deadlock a custody change with scheduled recurring processing of the same account", async () => {
-    const id = await seedMemberPrivateAccount();
+    // A recurring expense may not overdraw an asset account
+    // (assertAssetAccountCanApplyDelta), so the account covers the rule's 10.00.
+    const id = await seedMemberPrivateAccount("100.00");
+    const [funded] = await db.select({ balance: accounts.balance, isAsset: accounts.isAsset })
+      .from(accounts).where(eq(accounts.id, id));
+    expect(funded).toEqual({ balance: "100.00", isAsset: true });
     const asOfDate = utcDay(0);
     const ruleId = randomUUID();
     // Processing posts only a rule whose ZMW denomination is proven. Without
