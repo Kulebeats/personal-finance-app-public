@@ -146,6 +146,9 @@ export function ledgerErrors(entries, notMutated, classified, specs) {
   }
   for (const [spec, entry] of Object.entries(notMutated)) {
     if (!ran.has(spec)) {
+      // An opt-in spec (OPT_IN_SPEC in e2e-mutation-check.mjs) runs only in its own
+      // workflow, never in the recorded runs; its declarations are checked on their own.
+      if (typeof entry?.optIn === 'string') continue;
       errors.push(`NOT RUN  ${spec}: no test from it ran in the recorded e2e runs, so its writes are unchecked`);
       continue;
     }

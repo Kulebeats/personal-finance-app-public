@@ -217,7 +217,19 @@ const NOT_MUTATED = {
   ] },
   'e2e/completion-fin18-monthly-trends.spec.ts': { reason: 'the months it reads are seeded in the database; its one save is the Reports onboarding choice (Quick overview, then Save & Continue)',
     writes: [LOGIN_FORM, REPORTS_SAVE] },
+  'e2e/runtime-production.spec.ts': { reason: 'reads TLS, HSTS, CSP, cookie flags and readiness from the running app; its only write is the sign-in',
+    optIn: 'playwright.production-runtime.config.ts', writes: [LOGIN_FORM] },
 };
+
+/**
+ * An entry with `optIn` runs only in that opt-in workflow (production-runtime.yml),
+ * which records no write ledger, so the ledger check cannot see it run. Only
+ * e2e/runtime-*.spec.ts may opt in: no config the recorded runs use (the smoke
+ * list, completion-* and journey-*, production-*) matches that name, so a spec the
+ * ordinary runs execute cannot opt out of the ledger check.
+ */
+const OPT_IN_SPEC = /^e2e\/runtime-[^/]+\.spec\.ts$/;
+const OPT_IN_CONFIGS = ['playwright.production-runtime.config.ts'];
 
 const profile = process.argv.includes('--profile') ? process.argv[process.argv.indexOf('--profile') + 1] : 'test';
 if (profile !== 'test' && profile !== 'production') throw new Error(`unknown --profile ${profile}`);
@@ -308,6 +320,10 @@ const classified = [...SPECS.map((entry) => entry.spec), ...Object.keys(NOT_MUTA
 for (const [spec, entry] of Object.entries(NOT_MUTATED)) {
   if (typeof entry?.reason !== 'string' || entry.reason.trim() === '') {
     console.error(`NO REASON ${spec}: a NOT_MUTATED entry must say why the spec has no mutant`);
+    failed = true;
+  }
+  if (entry?.optIn !== undefined && (!OPT_IN_SPEC.test(spec) || !OPT_IN_CONFIGS.includes(entry.optIn))) {
+    console.error(`BAD OPT-IN ${spec}: only e2e/runtime-*.spec.ts may opt in, to one of ${OPT_IN_CONFIGS.join(', ')}`);
     failed = true;
   }
 }
