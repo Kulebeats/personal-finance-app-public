@@ -4,7 +4,7 @@
  * GoalCreationWizard.validation tests); here the real app shows it.
  *
  * - "Copy balance history" puts the account's authorised CSV on the real
- *   clipboard, byte for byte the response its click fetched, and says so.
+ *   clipboard, byte for byte what the export route serves, and says so.
  * - The dashboard greets the user by name for the time of day in the user's
  *   display zone (not the browser's), never "User".
  * - Each transfer leg in the Transactions list names its direction and
@@ -135,11 +135,15 @@ test("Copy balance history puts the authorised CSV on the clipboard", async ({ p
   expect(response.status()).toBe(200);
   await expect(page.getByText("Balance history copied", { exact: true })).toBeVisible();
 
-  // Read-back: the response the click fetched holds exactly the seeded history
-  // (fixed dates, signed balances), and the clipboard holds that response.
-  const csv = await response.text();
-  expect(csvLines(csv)).toEqual(["Date,Amount", ...SNAPSHOTS.map(([date, balance]) => `${date},${balance}`)]);
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(csv);
+  // Read-back: the clipboard holds exactly the seeded history (fixed dates,
+  // signed balances), byte for byte what the export route serves. The export
+  // is an attachment, so Chromium keeps no body for the click's own response:
+  // the route is read again through the same session.
+  const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+  expect(csvLines(clipboard)).toEqual(["Date,Amount", ...SNAPSHOTS.map(([date, balance]) => `${date},${balance}`)]);
+  const served = await page.request.get(`/api/accounts/${mainId}/balance-history/export`);
+  expect(served.status()).toBe(200);
+  expect(clipboard).toBe(await served.text());
 });
 
 test.describe("greeting zone", () => {

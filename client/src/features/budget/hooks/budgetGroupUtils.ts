@@ -102,8 +102,11 @@ export function buildFlexDisplayGroups(options: {
   flexBudgetEditCurrency?: string | null;
   flexBudgetEditPending?: boolean;
   currency?: string | null;
+  /** Display groups (Fixed, Flexible, Non-Monthly) the user has collapsed. */
+  collapsedGroupIds?: ReadonlySet<string>;
 }): BudgetGroup[] {
   const { groups, flexBudgetDraft, flexBudgetAmount, flexBudgetId, hasWithheldFlexLimit, flexBudgetEditCurrency, flexBudgetEditPending, currency } = options;
+  const isExpanded = (id: string) => !options.collapsedGroupIds?.has(id);
   const expenseGroups = groups.filter((g) => g.type === "expense");
   const otherGroups = groups.filter((g) => g.type !== "expense");
   const fixedGroupIds = new Set(
@@ -153,7 +156,7 @@ export function buildFlexDisplayGroups(options: {
       name: "Fixed",
       type: "expense",
       ...fixed,
-      expanded: true,
+      expanded: isExpanded("fixed-expenses"),
     });
   }
 
@@ -162,7 +165,7 @@ export function buildFlexDisplayGroups(options: {
     name: "Flexible",
     type: "expense",
     ...flexible,
-    expanded: true,
+    expanded: isExpanded("flexible-expenses"),
     isFlexible: true,
     budget: flexibleBudgetValue,
     hasWithheldLimit: flexibleLimitWithheld,
@@ -178,7 +181,7 @@ export function buildFlexDisplayGroups(options: {
       name: "Non-Monthly",
       type: "expense",
       ...nonMonthly,
-      expanded: true,
+      expanded: isExpanded("non-monthly-expenses"),
     });
   }
 

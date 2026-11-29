@@ -269,7 +269,8 @@ const PRIMARY_PAGES: PrimaryPage[] = [
     control("radio", "Totals", sets("aria-checked")),
   ], excluded: [
     { role: "button", name: "Download CSV export", reason: "its result is a file; completion-new37-browser.spec.ts reads the download back" },
-    { role: "link", name: /^Synthetic inventory account/, reason: "an account row; it opens that account (accounts specs)" },
+    // The row's name starts with its avatar initial ("SSynthetic inventory accountManual • …").
+    { role: "link", name: /Synthetic inventory account/, reason: "an account row; it opens that account (accounts specs)" },
   ] } },
   { path: "/transactions", ready: async (page) => {
     await expect(page.getByRole("heading", { name: "Transactions", level: 1 })).toBeVisible({ timeout: PAGE_READY_MS });
@@ -407,6 +408,10 @@ const PRIMARY_PAGES: PrimaryPage[] = [
     control("button", "Logout", async (page, target) => {
       await target.click();
       await expect(page).toHaveURL(/\/login$/);
+      // Let the sign-in page finish loading, so the test does not end while
+      // its requests are still being answered.
+      await expect(page.getByRole("button", { name: /sign in/i })).toBeVisible();
+      await page.waitForLoadState("networkidle");
     }, { endsSession: true }),
   ] } },
 ];
