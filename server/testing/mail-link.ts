@@ -57,24 +57,38 @@ function decodedTexts(part: Part): string[] {
   return decodedLeaves(part).map((leaf) => leaf.text);
 }
 
-/** Where a recipient's client would go: href attributes of an HTML part, whole URLs (up to a space) of any other. */
+/** An anchor's `href` attribute, double-, single- or un-quoted; whitespace before it rules out `data-href`. */
+const ANCHOR = /<a\s[^>]*>/gi;
+const HREF = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+
+/** Where a recipient's client would go: anchor hrefs of an HTML part, whole URLs (up to a space) of any other. */
 function destinations(leaf: Leaf): string[] {
   if (leaf.type === "text/html") {
-    return [...leaf.text.matchAll(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map(([, double, single]) => unescapeHtml(double ?? single));
+    return [...leaf.text.matchAll(ANCHOR)].flatMap(([tag]) => {
+      const href = HREF.exec(tag);
+      return href ? [unescapeHtml(href[1] ?? href[2] ?? href[3])] : [];
+    });
   }
   return leaf.text.match(/https?:\/\/[^\s<>"]+/g) ?? [];
 }
 
 const unescapeHtml = (text: string) => text.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
 
+/** A destination as a URL, or undefined when it is not an absolute one (a relative link is not this origin's). */
+function parsed(href: string): URL | undefined {
+  try { return new URL(href); } catch { return undefined; }
+}
+
 /** The one `${origin}${path}?token=…` link in the message, as a URL. */
 export function extractAuthLink(raw: string, origin: string, path: AuthLinkPath): URL {
-  const target = `${origin}${path}`;
-  const exact = new RegExp(`^${target.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}\\?token=[A-Za-z0-9_-]+$`);
-  const candidates = decodedLeaves(splitPart(raw)).flatMap(destinations).filter((href) => href.startsWith(target));
-  const malformed = candidates.filter((href) => !exact.test(href));
+  // A link to exactly this origin and path; a path that only shares the prefix (/verify-email-help) is another link.
+  const candidates = decodedLeaves(splitPart(raw)).flatMap(destinations)
+    .map((href) => ({ href, url: parsed(href) }))
+    .filter(({ url }) => url?.origin === origin && url.pathname === path);
+  const malformed = candidates.filter(({ href, url }) =>
+    !/^\?token=[A-Za-z0-9_-]+$/.test(url!.search) || url!.hash !== "" || href !== `${origin}${path}${url!.search}`);
   if (malformed.length > 0) throw new Error(`Found ${malformed.length} malformed ${path} link(s) in the message`);
-  const links = new Set(candidates);
+  const links = new Set(candidates.map(({ href }) => href));
   if (links.size !== 1) throw new Error(`Expected exactly one ${path} link in the message, found ${links.size}`);
   return new URL([...links][0]);
 }
