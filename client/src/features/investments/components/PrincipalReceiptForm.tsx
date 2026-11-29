@@ -14,6 +14,7 @@ import { useSession } from "@/contexts/SessionContext";
 import type { OperationLifetime } from "@/lib/operation-lifetime";
 import { investmentKeys } from "@/hooks/investments/keys";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useHouseholdCalendarToday } from "@/lib/calendarZone";
 
 const amountPattern = "[0-9]{1,13}(\\.[0-9]{1,2})?";
 const amountFormat = new RegExp(`^${amountPattern}$`);
@@ -34,6 +35,7 @@ const requests = new WeakMap<OperationLifetime, Map<string, Attempt>>();
 export function PrincipalReceiptAction({ payment, active }: { payment: GrzBondPayment; active: boolean }) {
   const session = useSession();
   const [open, setOpen] = useState(false);
+  const today = useHouseholdCalendarToday(); // NEW-15: the server bounds receipts by the household's day
   const status = session.status, lifetime = session.lifetime?.operation;
   if (status?.state !== "ready" || !lifetime?.active || !["owner", "admin", "member"].includes(status.household.role)) return null;
   let attempts = requests.get(lifetime);
@@ -41,7 +43,7 @@ export function PrincipalReceiptAction({ payment, active }: { payment: GrzBondPa
   const previous = attempts.has(payment.id);
   if (!previous && (!active || payment.status !== "scheduled")) return null;
   return <Popover key={lifetime.id} open={open} onOpenChange={setOpen}><PopoverTrigger asChild>
-    <Button size="sm" variant="outline" disabled={!previous && payment.paymentDate > new Date().toISOString().slice(0, 10)}>
+    <Button size="sm" variant="outline" disabled={!previous && payment.paymentDate > today}>
       {previous ? "Review principal receipt" : "Record principal"}
     </Button>
   </PopoverTrigger><PopoverContent className="max-h-[70vh] w-80 overflow-y-auto">
@@ -53,6 +55,7 @@ function PrincipalReceiptForm({ payment, attempts, lifetime }: { payment: GrzBon
   const client = useQueryClient();
   const accounts = useAccounts();
   const { toast } = useToast();
+  const today = useHouseholdCalendarToday();
   const [accountId, setAccount] = useState("");
   const [date, setDate] = useState("");
   const [amount, setAmount] = useState("");
@@ -137,7 +140,7 @@ function PrincipalReceiptForm({ payment, attempts, lifetime }: { payment: GrzBon
         <option value="">Choose a ZMW account</option>{accounts.data?.filter(a => a.currency === "ZMW" && !a.isArchived)
           .map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
       </select></label>
-      <label className="block">Receipt date<Input required type="date" min={payment.paymentDate} max={new Date().toISOString().slice(0, 10)}
+      <label className="block">Receipt date<Input required type="date" min={payment.paymentDate} max={today}
         value={date} onChange={e => { setDate(e.target.value); resetMatches(); }} /></label>
       <label className="block">Cash received (ZMW)<Input required inputMode="decimal" pattern={amountPattern} value={amount}
         onChange={e => { setAmount(e.target.value); resetMatches(); }} /></label>

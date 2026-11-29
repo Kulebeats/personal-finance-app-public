@@ -45,6 +45,7 @@ import {
 
 // Import cashflow for trend comparison
 import { CashflowReportRepository } from "./CashflowReportRepository";
+import { footToTotal } from "./footing";
 
 /**
  * Repository for spending analytics.
@@ -215,7 +216,7 @@ export class SpendingReportRepository extends BaseReportRepository {
         AND (et.is_private = FALSE OR et.owner_user_id = ${userId}::uuid)
         AND (a.hide_transactions = FALSE OR a.hide_transactions IS NULL)
       GROUP BY 1, 2, 4
-      ORDER BY value DESC
+      ORDER BY value DESC, 1
       LIMIT ${limit}::integer
     `);
 
@@ -265,19 +266,18 @@ export class SpendingReportRepository extends BaseReportRepository {
         AND (a.hide_transactions = FALSE OR a.hide_transactions IS NULL)
     `);
 
-    const totalAll = moneyFromValue(
-      totalResult.rows?.[0]?.total,
-      currency
-    );
+    const totalAll = moneyFromValue(totalResult.rows?.[0]?.total, currency);
+    // NEW-34 (RC-11): the total rounds once; the items and Other foot to it.
+    const footed = footToTotal([...rows.map((row) => moneyFromValue(row.value, currency)), totalAll.subtract(totalTop)], currency);
     const toMoneyValue = (value: Money) => toMoneyDtoSafe(value, currency);
 
-    const items = rows.map((row) => {
-      const rowValue = moneyFromValue(row.value, currency);
+    const items = rows.map((row, index) => {
+      const rowValue = footed.parts[index];
       return {
         id: row.entity_id,
         label: row.label || "Uncategorized",
         value: toMoneyValue(rowValue),
-        percent: percentOf(rowValue, totalAll, 2),
+        percent: percentOf(rowValue, footed.total, 2),
         color: row.color || undefined,
         entityType: groupBy as
           | "categoryGroup"
@@ -289,13 +289,13 @@ export class SpendingReportRepository extends BaseReportRepository {
       };
     });
 
-    if (includeOther && totalAll.gt(totalTop)) {
-      const otherValue = totalAll.subtract(totalTop);
+    if (includeOther && !footed.parts[rows.length].isZero()) { // a net refund past the limit counts too
+      const otherValue = footed.parts[rows.length];
       items.push({
         id: "other",
         label: "Other",
         value: toMoneyValue(otherValue),
-        percent: percentOf(otherValue, totalAll, 2),
+        percent: percentOf(otherValue, footed.total, 2),
         entityType: groupBy as
           | "categoryGroup"
           | "category"
@@ -310,7 +310,7 @@ export class SpendingReportRepository extends BaseReportRepository {
     return {
       range: { from, to, baseCurrency: currency },
       groupBy,
-      total: toMoneyValue(totalAll),
+      total: toMoneyValue(footed.total),
       items,
     };
   }

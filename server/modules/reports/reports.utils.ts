@@ -14,7 +14,7 @@ import { BudgetDenominationUnavailable } from "../../core/money/budget-denominat
 import { ForbiddenError } from "../../core/errors";
 import { HouseholdCalendarUnavailable } from "../../services/householdCalendarToday";
 import type { ReportScope } from "./reports.types";
-import { MISSING_FX_RATE_STATUS, missingFxRateBody } from "../../core/errors/missingFxRate";
+import { logMissingFxRate, MISSING_FX_RATE_STATUS, missingFxRateBody } from "../../core/errors/missingFxRate";
 
 /**
  * Resolve report scope based on user role
@@ -110,7 +110,11 @@ export function handleReportError(
   if (error instanceof BudgetDenominationUnavailable) return res.status(error.statusCode).json(error.toJSON());
   if (error instanceof HouseholdCalendarUnavailable) return res.status(error.statusCode).json(error.toJSON());
   const missingRate = missingFxRateBody(error);
-  if (missingRate) return res.status(MISSING_FX_RATE_STATUS).json(missingRate);
+  if (missingRate) {
+    // Logged like apiErrorMiddleware does (NEW-34): route template, pair and date only.
+    logMissingFxRate(res.req, missingRate);
+    return res.status(MISSING_FX_RATE_STATUS).json(missingRate);
+  }
   if (error instanceof z.ZodError) {
     return res.status(400).json({
       success: false,
