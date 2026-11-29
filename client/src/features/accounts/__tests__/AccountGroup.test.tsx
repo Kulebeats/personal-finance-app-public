@@ -28,4 +28,9 @@ describe("AccountGroup", () => {
     expect(toggle).toHaveBeenCalledTimes(2);
     expect(group).toHaveFocus();
   });
+  it("is a labelled group, not a dead button, when it has no toggle", () => {
+    render(<AccountGroup title="Banks" totals={[{ amount: 900, currency: "ZMW" }]} />);
+    expect(screen.getByRole("group", { name: /^Banks account group, asset total / })).toBeDefined();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
 });

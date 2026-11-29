@@ -26,7 +26,7 @@ export function PortfolioSummary({
   onAddHolding,
 }: PortfolioSummaryProps) {
   return (
-    <div className="flex items-center justify-between">
+    <div data-primary-controls className="flex items-center justify-between">
       <div>
         <h1 className="text-2xl font-bold text-foreground tracking-tight">
           Investments

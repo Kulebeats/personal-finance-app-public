@@ -15,6 +15,8 @@ interface MfaVerifyFormProps {
   isBackupCode: boolean;
   setIsBackupCode: (isBackup: boolean) => void;
   maskedEmail: string;
+  /** AH-11: no code went out (mail provider down); say so and point to resend or a backup code. */
+  isCodeUndelivered?: boolean;
   isLoading: boolean;
   resendCooldown: number;
   onSubmit: (e: React.FormEvent) => void;
@@ -28,6 +30,7 @@ export function MfaVerifyForm({
   isBackupCode,
   setIsBackupCode,
   maskedEmail,
+  isCodeUndelivered = false,
   isLoading,
   resendCooldown,
   onSubmit,
@@ -43,9 +46,17 @@ export function MfaVerifyForm({
         <p className="text-sm text-muted-foreground">
           {isBackupCode
             ? "Enter one of your 8-character backup codes."
-            : `Enter the 6-digit code sent to ${maskedEmail}`}
+            : isCodeUndelivered
+              ? "Enter the 6-digit code from your email once it arrives."
+              : `Enter the 6-digit code sent to ${maskedEmail}`}
         </p>
       </div>
+
+      {isCodeUndelivered && (
+        <p role="alert" className="text-sm text-destructive text-center">
+          We couldn't send a code to {maskedEmail}. Try "Resend code" in a moment, or use a backup code.
+        </p>
+      )}
 
       <FormField
         label={isBackupCode ? "Backup Code" : "Verification Code"}

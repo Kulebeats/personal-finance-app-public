@@ -70,6 +70,7 @@ export default function Login() {
   const [maskedEmail, setMaskedEmail] = useState("");
   const [resendCooldown, setResendCooldown] = useState(0);
   const [isBackupCode, setIsBackupCode] = useState(false);
+  const [isMfaCodeUndelivered, setIsMfaCodeUndelivered] = useState(false);
 
   // Password visibility
   const [showLoginPassword, setShowLoginPassword] = useState(false);
@@ -131,7 +132,8 @@ export default function Login() {
         if (result.requiresMfa) {
           setIsMfaVerify(true);
           setMaskedEmail(result.maskedEmail || "your email");
-          toast.message("Please enter the verification code sent to your email");
+          setIsMfaCodeUndelivered(Boolean(result.isMfaCodeUndelivered));
+          if (!result.isMfaCodeUndelivered) toast.message("Please enter the verification code sent to your email");
         } else {
           if (rememberMe) {
             localStorage.setItem("rememberedEmail", loginEmail);
@@ -182,6 +184,7 @@ export default function Login() {
     const result = await handleResendMfaApi();
     if (result.success) {
       toast.success("Code resent successfully");
+      setIsMfaCodeUndelivered(false);
       setResendCooldown(60);
       if (result.maskedEmail) setMaskedEmail(result.maskedEmail);
     }
@@ -223,7 +226,7 @@ export default function Login() {
         <CardContent>
           {isMfaVerify ? (
             <MfaVerifyForm mfaCode={mfaCode} setMfaCode={setMfaCode} isBackupCode={isBackupCode}
-              setIsBackupCode={setIsBackupCode} maskedEmail={maskedEmail} isLoading={isLoading}
+              setIsBackupCode={setIsBackupCode} maskedEmail={maskedEmail} isCodeUndelivered={isMfaCodeUndelivered} isLoading={isLoading}
               resendCooldown={resendCooldown} onSubmit={handleMfaVerify} onResend={handleResendMfa}
               onBack={() => { setIsMfaVerify(false); setMfaCode(""); }} />
           ) : isLogin ? (

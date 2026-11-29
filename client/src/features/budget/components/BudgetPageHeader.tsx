@@ -36,7 +36,7 @@ export function BudgetPageHeader({
   return (
     // Both rows wrap on a phone, and every control there is at least 44 px
     // (`max-md:min-h-11`), so the header never pushes the page sideways (UX-02).
-    <div className="flex flex-wrap items-center justify-between gap-3 mb-8">
+    <div data-primary-controls className="flex flex-wrap items-center justify-between gap-3 mb-8">
       <div className="flex flex-wrap items-center gap-3 md:gap-6">
         <h1 className="text-2xl font-bold text-foreground tracking-tight">
           {headerLabel}
@@ -44,6 +44,7 @@ export function BudgetPageHeader({
         <div className="flex gap-1 bg-muted/30 p-1 rounded-lg">
           <button
             onClick={() => setViewMode("budget")}
+            aria-pressed={viewMode === "budget"}
             className={cn(
               "px-4 py-1 max-md:min-h-11 rounded-md text-sm font-medium transition-all",
               viewMode === "budget"
@@ -56,6 +57,7 @@ export function BudgetPageHeader({
           {!isMobile && (
             <button
               onClick={() => setViewMode("forecast")}
+              aria-pressed={viewMode === "forecast"}
               className={cn(
                 "px-4 py-1 max-md:min-h-11 rounded-md text-sm font-medium transition-all",
                 viewMode === "forecast"
@@ -94,6 +96,7 @@ export function BudgetPageHeader({
         <div className="flex gap-1 bg-muted/30 p-1 rounded-lg">
           <button
             onClick={() => setTimeframe("monthly")}
+            aria-pressed={timeframe === "monthly"}
             className={cn(
               "px-3 py-1 max-md:min-h-11 rounded-md text-xs font-semibold uppercase transition-all",
               timeframe === "monthly"
@@ -105,6 +108,7 @@ export function BudgetPageHeader({
           </button>
           <button
             onClick={() => setTimeframe("yearly")}
+            aria-pressed={timeframe === "yearly"}
             className={cn(
               "px-3 py-1 max-md:min-h-11 rounded-md text-xs font-semibold uppercase transition-all",
               timeframe === "yearly"
