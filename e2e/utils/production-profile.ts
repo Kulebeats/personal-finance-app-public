@@ -25,6 +25,9 @@ export async function expectProductionProfile(request: APIRequestContext): Promi
   });
 }
 
+/** The extra headers each context was given, since Playwright can set them but not read them back. */
+const contextHeaders = new WeakMap<BrowserContext, Record<string, string>>();
+
 /**
  * A browser context with its own client address. The profile trusts one proxy
  * hop (TRUST_PROXY=1, as in production), so the per-IP credential limiter keys
@@ -32,5 +35,19 @@ export async function expectProductionProfile(request: APIRequestContext): Promi
  * Addresses are from TEST-NET-3 (RFC 5737), reserved for documentation.
  */
 export async function contextFrom(browser: Browser, lastOctet: number): Promise<BrowserContext> {
-  return browser.newContext({ extraHTTPHeaders: { "X-Forwarded-For": `203.0.113.${lastOctet}` } });
+  const headers = { "X-Forwarded-For": `203.0.113.${lastOctet}` };
+  const context = await browser.newContext({ extraHTTPHeaders: headers });
+  contextHeaders.set(context, headers);
+  return context;
+}
+
+/**
+ * Moves a context (its cookies kept) to another client address. setExtraHTTPHeaders
+ * replaces the whole set, so the other headers set through contextFrom and this
+ * helper are kept; a header set on the context any other way is not tracked.
+ */
+export async function moveContextTo(context: BrowserContext, lastOctet: number): Promise<void> {
+  const headers = { ...contextHeaders.get(context), "X-Forwarded-For": `203.0.113.${lastOctet}` };
+  await context.setExtraHTTPHeaders(headers);
+  contextHeaders.set(context, headers);
 }

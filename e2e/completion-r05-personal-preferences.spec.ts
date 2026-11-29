@@ -13,6 +13,15 @@ const preferencePath = "/api/settings/user-preferences";
  * its corrupt mutant saves an OCR threshold of 1 instead of 0 (still within 0-100).
  */
 const SAVE_PREFERENCES: SubmitStep = { name: "preferences", method: "PUT", path: preferencePath, corruptField: "ocrConfidenceThreshold" };
+/**
+ * The Accounts owner filter's save (QA-01): choosing "Shared Only" stores
+ * defaultAccountFilter. Its corrupt mutant saves "mine" instead, another value
+ * the server accepts. Specs that only change the filter on their way to a
+ * control (the R18 inventory) are mapped to this mutant in
+ * scripts/e2e-mutation-check.mjs.
+ */
+const SAVE_ACCOUNT_FILTER: SubmitStep = { name: "account-filter", method: "PUT", path: preferencePath, corruptField: "defaultAccountFilter",
+  corruptWith: (value) => (value === "shared" ? "mine" : undefined) };
 
 function redactDiagnostic(message: string) {
   return message.replace(/https?:\/\/[^\s)'"`]+/gi, value => {
@@ -175,7 +184,7 @@ testWithMutants("personal settings save all nine offered fields and survive a fr
   await expect(save).toBeDisabled();
 });
 
-test("first personal account appears under default All, while saved Shared shows a filtered empty state", async ({ page }) => {
+testWithMutants("first personal account appears under default All, while saved Shared shows a filtered empty state", { corrupt: [SAVE_ACCOUNT_FILTER] }, async (page) => {
   const fixture = await createCompletionFixture();
   const accountName = `R05 personal cash ${randomUUID().slice(0, 8)}`;
   await signIn(page, fixture);
@@ -221,11 +230,15 @@ test("first personal account appears under default All, while saved Shared shows
   }]);
 
   await ownerFilter.click();
-  const savedShared = responseFor(page, preferencePath, "PUT");
   const sharedAccounts = accountFrame(page, "shared");
-  await page.getByRole("option", { name: /Shared Only$/ }).click();
-  const sharedResponse = await savedShared;
+  const sharedResponse = await submitStep(page, SAVE_ACCOUNT_FILTER,
+    () => page.getByRole("option", { name: /Shared Only$/ }).click());
   expect(sharedResponse.status()).toBe(200);
+  // Read-back: the stored row and the server's answer both hold the filter chosen.
+  await readBack(SAVE_ACCOUNT_FILTER, "shared", {
+    db: () => storedValue("SELECT default_account_filter AS value FROM user_preferences WHERE user_id=$1", [fixture.userId]),
+    api: async () => responseValue((await sharedResponse.json()).data.preferences.defaultAccountFilter, "defaultAccountFilter"),
+  });
   expect(sharedResponse.request().postDataJSON()).toEqual({ defaultAccountFilter: "shared" });
   expect((await sharedResponse.json()).data.preferences).toMatchObject({
     userId: fixture.userId, defaultAccountFilter: "shared",

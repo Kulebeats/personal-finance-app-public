@@ -326,6 +326,9 @@ jobs:
           npm run db:test:setup
 
       - name: Browser E2E smoke/regression gate
+        env:
+          # QA-01: each test records the writes the server accepted (e2e/utils/write-ledger.ts).
+          PFA_E2E_WRITE_LEDGER: ${{ runner.temp }}/pfa-e2e-writes
         run: npm run test:e2e:smoke
 
       # The completion run below empties test-results/, so the smoke failures'
@@ -346,6 +349,9 @@ jobs:
       # run reports both.
       - name: Browser E2E submit-and-read-back gate (desktop + phone)
         if: ${{ !cancelled() }}
+        env:
+          # QA-01: each test records the writes the server accepted (e2e/utils/write-ledger.ts).
+          PFA_E2E_WRITE_LEDGER: ${{ runner.temp }}/pfa-e2e-writes
         run: npm run test:e2e:completion
 
       # R20.2: each mutant corrupts one write; it must fail in that write's
@@ -366,7 +372,19 @@ jobs:
       - name: Browser E2E production-mode profile (CSRF and limiters live)
         id: production-profile
         if: ${{ !cancelled() }}
+        env:
+          # QA-01: each test records the writes the server accepted (e2e/utils/write-ledger.ts).
+          PFA_E2E_WRITE_LEDGER: ${{ runner.temp }}/pfa-e2e-writes
         run: npm run test:e2e:production
+
+      # QA-01 / R20.2: every write an exempt (NOT_MUTATED) spec had the server
+      # accept in the three runs above must be declared in its entry, each key
+      # covered by a mutant whose own journey sends the same write, or given the
+      # reason none can be; and every spec file that ran must be classified.
+      # Default condition: it runs only when all three runs passed, so the
+      # ledger is complete.
+      - name: Browser E2E exempt-spec write check
+        run: npm run test:e2e:mutation -- --writes "$RUNNER_TEMP/pfa-e2e-writes"
 
       # R20.2 under the production-mode profile: the production-*.spec.ts
       # mutants (CSRF account write, registrations), against the built client.

@@ -8,6 +8,12 @@
  * 500). An HttpError raised inside the route (409 session context changed,
  * 404) keeps its status instead of becoming a generic 500; the refusal is
  * injected at the household lookup, the rest is real HTTP against real Postgres.
+ *
+ * A threshold sent as a JSON number is read as the digits the client wrote, not
+ * as the parsed double: JSON.parse turns 9007199254740993 into 9007199254740992
+ * and 0.0099999999999999999 into 0.01, and the second would pass the check.
+ * Responses use the V7 envelope, and a 400 names the field with a message the
+ * server controls (Zod's enum text would repeat the received value).
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
@@ -30,6 +36,8 @@ let cookie: string;
 
 const put = (body: object, headers: Record<string, string> = {}) =>
   request(app).put("/api/investments/notifications/preferences").set("Cookie", cookie).set(headers).send(body);
+const putRaw = (json: string) => request(app).put("/api/investments/notifications/preferences")
+  .set("Cookie", cookie).set("Content-Type", "application/json").send(json);
 const rows = () => db.select().from(userNotificationPreferences)
   .where(and(eq(userNotificationPreferences.userId, userId), eq(userNotificationPreferences.notificationType, type)));
 
@@ -74,6 +82,33 @@ describe("investment notification threshold is exact money and refusals keep the
     expect(await rows()).toEqual([]);
   });
 
+  it.each([
+    ["a 16-digit integer that JSON.parse rounds", "9007199254740993"],
+    ["a decimal that JSON.parse rounds to an exact cent", "0.0099999999999999999"],
+    ["an exponent spelling of a whole amount", "1.5e2"],
+  ])("refuses %s, sent as a JSON number, with 400 and writes nothing", async (_label, digits) => {
+    const response = await putRaw(`{"notificationType":"${type}","thresholdAmount":${digits}}`);
+    expect(response.status).toBe(400);
+    expect(response.body).toMatchObject({ success: false, error: { code: "VALIDATION_ERROR",
+      fields: [expect.objectContaining({ field: "thresholdAmount" })] } });
+    expect(await rows()).toEqual([]);
+  });
+
+  it("stores a JSON number threshold as the digits that were sent", async () => {
+    const response = await putRaw(`{"notificationType":"${type}","thresholdAmount":12.50}`);
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ success: true, data: { thresholdAmount: "12.50" } });
+    expect((await rows())[0]).toMatchObject({ thresholdAmount: "12.50" });
+  });
+
+  it("names a bad notification type with a message that does not repeat it", async () => {
+    const response = await put({ notificationType: "SYNTHETIC_UNKNOWN_TYPE", emailEnabled: false });
+    expect(response.status).toBe(400);
+    expect(response.body).toMatchObject({ success: false, error: { code: "VALIDATION_ERROR",
+      fields: [expect.objectContaining({ field: "notificationType", code: "invalid_enum_value" })] } });
+    expect(JSON.stringify(response.body)).not.toContain("SYNTHETIC_UNKNOWN_TYPE");
+  });
+
   it("records the threshold in the audit row of a create and of an update", async () => {
     await put({ notificationType: type, thresholdAmount: "250.50" }).expect(200);
     await put({ notificationType: type, thresholdAmount: 300 }).expect(200);
@@ -92,7 +127,7 @@ describe("investment notification threshold is exact money and refusals keep the
   ] as const)("stores %s exactly as %s", async (thresholdAmount, stored) => {
     const response = await put({ notificationType: type, thresholdAmount });
     expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({ notificationType: type, thresholdAmount: stored });
+    expect(response.body).toMatchObject({ success: true, data: { notificationType: type, thresholdAmount: stored } });
     expect((await rows())[0]).toMatchObject({ thresholdAmount: stored });
   });
 
@@ -117,6 +152,7 @@ describe("investment notification threshold is exact money and refusals keep the
     try {
       const response = await put({ notificationType: type, emailEnabled: false });
       expect(response.status).toBe(500);
+      expect(response.body).toMatchObject({ success: false, error: { code: "INTERNAL_ERROR" } });
       expect(JSON.stringify(response.body)).not.toContain("SYNTHETIC_FAULT_DETAIL");
     } finally { lookup.mockRestore(); }
   });

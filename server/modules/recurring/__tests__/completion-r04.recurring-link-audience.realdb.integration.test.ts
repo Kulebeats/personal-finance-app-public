@@ -7,6 +7,7 @@ import {
   recurringTransactionLinks, recurringTransactions, transactions,
 } from "@shared/schema";
 import { db, pool } from "../../../db";
+import { appStatementWaitsOn } from "../../../testing/app-lock-wait";
 import { recurringService } from "../../../services/RecurringService";
 import { patternDetectionService } from "../../../services/PatternDetectionService";
 import { a, actors, app, b, ids, reset, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
@@ -149,7 +150,6 @@ describe("signed recurring POST link uses the full live rule and source audience
     let waiting = false;
     try {
       await blocker.query("BEGIN");
-      const { rows: [{ pid }] } = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
       if (change === "membership downgrade") {
         await blocker.query("UPDATE household_members SET role='view_only' WHERE household_id=$1 AND user_id=$2", [a, actors.get("member")!.id]);
       } else if (change === "source transaction privacy") {
@@ -160,12 +160,8 @@ describe("signed recurring POST link uses the full live rule and source audience
       let settled = false;
       pending = link("member").timeout(10_000).then(response => { settled = true; return response; });
       void pending.catch(() => { settled = true; });
-      const deadline = Date.now() + 5_000;
-      while (!waiting && !settled && Date.now() < deadline) {
-        const { rows } = await pool.query<{ blocked: boolean }>("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked", [pid]);
-        waiting = rows[0].blocked;
-        if (!waiting) await new Promise(resolve => setTimeout(resolve, 25));
-      }
+      waiting = await appStatementWaitsOn(blocker, { isSettled: () => settled,
+        from: change === "membership downgrade" ? "household_members" : change === "source transaction privacy" ? "transactions" : "accounts" });
       await blocker.query("COMMIT");
     } finally {
       try { await blocker.query("ROLLBACK"); } finally { blocker.release(); }

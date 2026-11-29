@@ -12,6 +12,7 @@ const signed = (test: request.Test, role: Role | "outsider" = "owner") => test.s
 const create = (role: Role = "owner") => signed(request(app).post("/api/reports/exports"), role).send(body);
 const clean = () => db.delete(dataExports).where(inArray(dataExports.householdId, [a, b]));
 const header = "date,name,merchant,category,account,type,amount,currency,amountBase,baseCurrency,isPending,notes,transactionId,splitId\n";
+const exportNotFound = { success: false, error: { code: "NOT_FOUND", message: "Export not found" } };
 const range = { reportType: "transactions", format: "csv", startDate: body.startDate, endDate: body.endDate, includePending: false };
 const cash = (role: Role, name: string, amount: string) => signed(request(app).post("/api/transactions"), role).send({
   accountId: ids.sharedAccount, date: "2026-10-06", type: "income", name, amount: { amount, currency: "ZMW" }, idempotencyKey: randomUUID(),
@@ -36,6 +37,69 @@ describe("R04 transaction export creation and artifact metadata protect private 
     }
     expect((await pool.query("select id from audit_logs where entity_id=$1 and action='PROCESS'", [id])).rows).toEqual([]);
   });
+  it.each(["view_only", "professional", "member", "outsider"] as const)(
+    "checks the current %s grant and artifact audience before reporting any stored shape",
+    async audience => {
+      const created = await create().expect(200);
+      const ownerId = actors.get("owner")!.id;
+      const missing = randomUUID();
+      const [missingDates, unsupportedFormat] = await db.insert(dataExports).values([
+        { householdId: a, userId: ownerId, exportType: "transactions", fileFormat: "csv",
+          status: "completed", parameters: body, dateRangeEnd: body.endDate },
+        { householdId: a, userId: ownerId, exportType: "transactions", fileFormat: "pdf",
+          status: "completed", parameters: body, dateRangeStart: body.startDate, dateRangeEnd: body.endDate },
+      ]).returning({ id: dataExports.id });
+
+      const downgraded = audience === "view_only" || audience === "professional";
+      const role = downgraded ? "owner" : audience;
+      if (downgraded) {
+        const { rows } = await pool.query(
+          "update household_members set role=$3 where household_id=$1 and user_id=$2 returning role", [a, ownerId, audience],
+        );
+        expect(rows).toEqual([{ role: audience }]);
+      }
+      const ids = [created.body.data.id as string, missingDates.id, unsupportedFormat.id, missing];
+      const status = downgraded ? 403 : 404;
+      const expectedBody = downgraded
+        ? { success: false, error: { code: "FORBIDDEN", message: "Report access unavailable", timestamp: expect.any(String) } }
+        : exportNotFound;
+      for (const id of ids) {
+        for (const suffix of ["", "?download=true"]) {
+          const denied = await signed(request(app).get(`/api/reports/exports/${id}${suffix}`), role);
+          expect.soft(denied.status).toBe(status);
+          expect.soft(denied.body).toEqual(expectedBody);
+          expect.soft(denied.headers["content-type"]).toContain("application/json");
+          expect.soft(denied.headers["content-disposition"]).toBeUndefined();
+          expect.soft(denied.text).not.toContain(body.search);
+          expect.soft(denied.text).not.toContain("777.77");
+          expect.soft(denied.text).not.toContain(header.trim());
+        }
+      }
+      const { rows } = await pool.query(
+        "select id from audit_logs where entity_type='data_export' and entity_id=any($1::uuid[]) and action='PROCESS'", [ids],
+      );
+      expect(rows).toEqual([]);
+    },
+  );
+
+  it.each([
+    { fileFormat: "csv", dateRangeStart: null, code: "INVALID_EXPORT", message: "Missing date range" },
+    { fileFormat: "pdf", dateRangeStart: body.startDate, code: "UNSUPPORTED_FORMAT", message: "CSV only for now" },
+  ])("keeps the owner's legacy $code download error and readable metadata", async fixture => {
+    const [item] = await db.insert(dataExports).values({
+      householdId: a, userId: actors.get("owner")!.id, exportType: "transactions", status: "completed",
+      fileFormat: fixture.fileFormat, dateRangeStart: fixture.dateRangeStart, dateRangeEnd: body.endDate, parameters: body,
+    }).returning({ id: dataExports.id });
+    const path = `/api/reports/exports/${item.id}`;
+    const detail = await signed(request(app).get(path)).expect(200);
+    expect(detail.body.data).toMatchObject({ id: item.id, fileFormat: fixture.fileFormat, dateRangeStart: fixture.dateRangeStart });
+    const rejected = await signed(request(app).get(path + "?download=true")).expect(400);
+    expect(rejected.body).toEqual({ success: false, error: { code: fixture.code, message: fixture.message } });
+    expect(rejected.headers["content-disposition"]).toBeUndefined();
+    const { rows } = await pool.query("select id from audit_logs where entity_id=$1 and action='PROCESS'", [item.id]);
+    expect(rows).toEqual([]);
+  });
+
   it("retains the creator's private search and count while redacting them from a different admin's list/detail", async () => {
     const response = await create().expect(200), item = response.body.data;
     expect(item).toMatchObject({ recordCount: 1, parameters: { search: body.search, accountId: ids.privateAccount, scope: "mine" } });
@@ -111,7 +175,8 @@ describe("R04 transaction export creation and artifact metadata protect private 
   });
   it.each(["member", "outsider"] as const)("keeps another creator's artifact unavailable to an ordinary %s", async role => {
     const response = await create().expect(200), id = response.body.data.id;
-    const denied = await signed(request(app).get(`/api/reports/exports/${id}`), role).expect(role === "member" ? 403 : 404);
+    const denied = await signed(request(app).get(`/api/reports/exports/${id}`), role).expect(404);
+    expect(denied.body).toEqual(exportNotFound);
     expect(denied.text).not.toContain(body.search); expect(denied.text).not.toContain(ids.privateAccount);
   });
 });

@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { dataExports } from "@shared/schema";
-import { ForbiddenError, NotFoundError } from "../../core/errors";
+import { NotFoundError } from "../../core/errors";
 import type { HouseholdContext } from "../../middleware/householdGuard";
 import { reportsExportService, toExportItem } from "./reports.export.service";
 import type { ReportsExportsQuery } from "./reports.validation";
@@ -19,9 +19,11 @@ export function listAuthorizedExportMetadata(actor: HouseholdContext, session: T
 
 export function readAuthorizedExportMetadata(actor: HouseholdContext, session: TransactionCsvSession, id: string) {
   return withReportExportAuthority(actor, session, async (tx, role) => {
-    const [row] = await tx.select().from(dataExports).where(and(eq(dataExports.id, id), eq(dataExports.householdId, actor.householdId)));
+    const includeHousehold = role === "owner" || role === "admin";
+    const conditions = [eq(dataExports.id, id), eq(dataExports.householdId, actor.householdId)];
+    if (!includeHousehold) conditions.push(eq(dataExports.userId, actor.userId));
+    const [row] = await tx.select().from(dataExports).where(and(...conditions));
     if (!row) throw new NotFoundError("Export not found");
-    if (row.userId !== actor.userId && role !== "owner" && role !== "admin") throw new ForbiddenError("Report access unavailable");
     return toExportItem(row, actor.userId);
   });
 }

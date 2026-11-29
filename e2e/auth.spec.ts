@@ -1,6 +1,9 @@
 import { test, expect } from "./protected-test";
 import { getTestUser } from "./utils/testUser";
 import { createCompletionFixture } from "../server/testing/fixtures/completion-fixtures";
+import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
+import { readBack, submitStep, type SubmitStep } from "./utils/submit";
+import { testWithMutants } from "./utils/mutants";
 
 const loadTestUser = () => getTestUser();
 
@@ -93,4 +96,46 @@ test.describe("Session Management", () => {
     // only when the household has categories (the empty state replaces the page).
     await expect(page.getByRole("button", { name: "Budget", exact: true })).toBeVisible({ timeout: 30_000 });
   });
+});
+
+/**
+ * Remember Me (QA-01, scripts/e2e-mutation-check.mjs): a successful login with
+ * it checked stores a 30-day session instead of a 1-day one
+ * (auth.session.service.ts). Its corrupt mutant sends rememberMe false; the
+ * read-back reads the stored session's expiry and names the flag it implies.
+ */
+const REMEMBER_ME: SubmitStep = { name: "remember-me", method: "POST", path: "/api/auth/login", corruptField: "rememberMe" };
+const DAY_MS = 24 * 60 * 60 * 1000;
+const REMEMBERED_MS = 30 * DAY_MS;
+/** Time the login itself may take between the anchor and the server's expiry stamp. */
+const LIFETIME_SLACK_MS = 5 * 60 * 1000;
+
+/**
+ * The stored session's lifetime, measured from `since`, as the rememberMe flag
+ * it implies: "true" for 30 days, "false" for 1 day, the hours otherwise.
+ * expires_at holds UTC wall time (a JS Date written to a timestamp column).
+ */
+async function storedRememberMe(userId: string, since: number): Promise<string> {
+  const rows = await withFixtureClient(async client => (await client.query<{ expires_ms: string }>(
+    "select (extract(epoch from expires_at at time zone 'UTC') * 1000)::bigint::text as expires_ms from user_sessions where user_id=$1",
+    [userId])).rows);
+  if (rows.length !== 1) throw new Error(`expected one stored session, found ${rows.length}`);
+  const lifetime = Number(rows[0].expires_ms) - since;
+  const near = (target: number) => lifetime >= target && lifetime <= target + LIFETIME_SLACK_MS;
+  if (near(REMEMBERED_MS)) return "true";
+  if (near(DAY_MS)) return "false";
+  return `${Math.floor(lifetime / (60 * 60 * 1000))}h`;
+}
+
+testWithMutants("Remember Me signs in with the 30-day session lifetime", { corrupt: [REMEMBER_ME] }, async (page) => {
+  const fixture = await createCompletionFixture();
+  await page.goto("/login");
+  await page.getByLabel(/email/i).fill(fixture.email);
+  await page.getByPlaceholder(/enter your password/i).fill(fixture.password);
+  await page.getByLabel(/remember me/i).check();
+  const since = Date.now();
+  const response = await submitStep(page, REMEMBER_ME, () => page.getByRole("button", { name: /sign in/i }).click());
+  expect(response.status()).toBe(200);
+  await readBack(REMEMBER_ME, "true", { db: () => storedRememberMe(fixture.userId, since) });
+  await expect(page).toHaveURL("/");
 });

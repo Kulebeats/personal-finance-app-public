@@ -1,4 +1,4 @@
-import { accounts, categories, householdMembers, merchants, type Account, type InsertTransaction } from "@shared/schema";
+import { accounts, categories, householdMembers, households, merchants, type Account, type InsertTransaction } from "@shared/schema";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { ensureMerchantAlias } from "../services/merchantRecognition";
 import { ForbiddenError, NotFoundError } from "../utils/errorHandler";
@@ -41,6 +41,10 @@ export async function lockTransactionCreateGrant(
   // Caller-owned repository transactions retain their existing authorization.
   if (!actor) return;
   if (actor.householdId !== householdId) throw new NotFoundError("Account not found");
+  // R08: key-share the household before the grant and the account. A membership writer
+  // (removal, role change, ownership transfer, leaving) locks it FOR UPDATE and then every
+  // member row; reaching the household only at the insert's foreign key deadlocked with it.
+  await tx.select({ id: households.id }).from(households).where(eq(households.id, householdId)).for("key share");
   const [grant] = await tx.select({ role: householdMembers.role }).from(householdMembers).where(and(
     eq(householdMembers.householdId, householdId), eq(householdMembers.userId, actor.userId),
   )).for("share");
