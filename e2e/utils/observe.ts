@@ -1,4 +1,4 @@
-import { expect, type Locator } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { withFixtureClient } from "../../server/testing/fixtures/fixture-context";
 import { moneyValue, valueText } from "./money-value";
 
@@ -31,6 +31,18 @@ export function responseValue(value: unknown, field: string): string {
   const text = valueText(value);
   if (text === undefined) throw new Error(`the response has no ${field}: ${JSON.stringify(value)}`);
   return text;
+}
+
+/**
+ * An account's balance as GET /api/accounts/:id serves it, as a money value:
+ * a MoneyDto as it is, a bare amount in the account's own currency.
+ */
+export async function apiAccountBalance(page: Page, accountId: string): Promise<string> {
+  const response = await page.request.get(`/api/accounts/${accountId}`);
+  expect(response.status()).toBe(200);
+  const { data } = await response.json() as { data: { balance: unknown; currency?: unknown } };
+  if (typeof data.balance === "string" && typeof data.currency === "string") return moneyValue(data.balance, data.currency);
+  return responseValue(data.balance, "balance");
 }
 
 /** Group 1 of `pattern` in the aria-label of the single element `locator` finds. */

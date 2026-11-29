@@ -193,6 +193,11 @@ export function useHouseholdCalendarToday(): string {
   return householdCalendarDate(new Date(), useHouseholdCalendarTimeZone());
 }
 
+/** The same day as `useHouseholdCalendarToday`, read once, for code outside render. */
+export function householdCalendarToday(now: Date = new Date()): string {
+  return householdCalendarDate(now, getHouseholdCalendarTimeZone());
+}
+
 export interface HouseholdDateDefault {
   /** The form's date ("YYYY-MM-DD"). */
   date: string;

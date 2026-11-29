@@ -12,7 +12,7 @@ import { requireAuth } from "../auth";
 import { INVESTMENT_NOTIFICATION_PREFERENCE_TYPES } from "@shared/notificationTypes";
 import { saveInvestmentNotificationPreference } from "../modules/settings/settings.investment-preferences.service";
 import { notificationThresholdSchema } from "../modules/settings/settings.validation";
-import { HttpError } from "../core/errors";
+import { HttpError, ValidationError } from "../core/errors";
 
 const router = Router();
 
@@ -90,9 +90,8 @@ router.put("/preferences", async (req, res, next) => {
 
     res.json(updated);
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      return res.status(400).json({ error: error.errors });
-    }
+    // V7 envelope: { success: false, error: { code: "VALIDATION_ERROR", message, fields } }.
+    if (error instanceof z.ZodError) return next(new ValidationError("Invalid notification preference", error.errors));
     // A deliberate refusal (409 session context changed, 400 bad context header, 404) keeps its status.
     if (error instanceof HttpError) return next(error);
     logger.error(
