@@ -81,6 +81,27 @@ describe("income to groups: the signed remainder and refunds", () => {
     expect(into(links, "synthetic:savings")).toBe(10);
     expect(into(links, "categoryGroup:living")).toBe(120);
   });
+
+  it("a deficit is its own source: Income sends out only income, and Deficit funds the rest", async () => {
+    selectReturns([{ amountBase: "100" }], [group("living", "150"), group("refund", "-30")]);
+
+    const { links, nodes, totalExpenses } = await buildIncomeToExpenseGroups(filters, 5, true);
+
+    expect(totalExpenses.toString()).toBe("120.00");
+    expect(from(links, "synthetic:income")).toBe(100);
+    expect(from(links, "synthetic:deficit")).toBe(20);
+    expect(into(links, "categoryGroup:living")).toBe(150);
+    expect(into(links, "synthetic:savings")).toBe(0);
+    expect(nodes.find((node) => node.id === "synthetic:deficit")?.label).toBe("Deficit");
+  });
+
+  it("with no income, Deficit funds all the net spending", async () => {
+    selectReturns([], [group("living", "40")]);
+
+    const { links } = await buildIncomeToExpenseGroups(filters, 5, true);
+
+    expect([from(links, "synthetic:income"), from(links, "synthetic:deficit")]).toEqual([0, 40]);
+  });
 });
 
 describe("account and category modes: refunds are positive links from a Refunds source", () => {
