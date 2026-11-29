@@ -18,7 +18,7 @@ import type { Page, Response } from "@playwright/test";
 import { test, expect } from "./protected-test";
 import { createCompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { signInAs } from "./utils/fixture-session";
-import { contextFrom, expectProductionProfile } from "./utils/production-profile";
+import { contextFrom, expectProductionProfile, moveContextTo } from "./utils/production-profile";
 
 const PRIMARY_PAGES = ["/", "/transactions", "/accounts", "/budget", "/goals", "/reports", "/settings", "/"];
 const GENERAL_LIMIT = "600";
@@ -109,9 +109,15 @@ test("the eleventh sign-in attempt from one address is answered 429 and the page
   await fresh.close();
 
   // And the same browser, cookies kept, is answered normally once it comes from another address.
-  await context.setExtraHTTPHeaders({ "X-Forwarded-For": "203.0.113.82" });
+  await moveContextTo(context, 82);
   await page.goto("/login");
   expect((await attemptSignIn(page, unknownEmail)).status()).toBe(401);
   await expect(toast(page, INVALID_CREDENTIALS)).toBeVisible();
+
+  // Back on the first address it is refused again, so the 401 above was the address, not a budget that had reset.
+  await moveContextTo(context, 81);
+  await page.goto("/login");
+  expect((await attemptSignIn(page, unknownEmail)).status()).toBe(429);
+  await expect(toast(page, RATE_LIMITED_COPY)).toBeVisible();
   await context.close();
 });
