@@ -12,6 +12,7 @@ import { moneyFromValue } from "./moneyUtils";
 import { buildFxRateExpr } from "./fxRateExpr";
 import { footToTotal } from "./footing";
 import { addToLink, footLinks, nodesFor, OTHER_NODE, parseNodeId, rankTotals, sumTotals } from "./sankeyFooting";
+import { fundOutflows, INCOME_NODE, refundsAsSource, REFUNDS_NODE, SAVINGS_NODE, type Outflow } from "./sankeyFlows";
 import { allocationAmount, allocationCategoryId, splitAllocationJoin } from "./splitAllocation";
 import {
   buildSankeyBaseConditions,
@@ -86,53 +87,31 @@ export async function buildIncomeToExpenseGroups(
       : { name: row.groupName || "Uncategorized", color: row.groupColor, total: amount });
   }
 
-  // Groups past the cap fold into Other, and groups that net to a refund feed
-  // the Refunds link. The expense total is the signed sum of all of them,
-  // rounded once, and the parts foot to it.
+  // The top groups, then the whole signed remainder past the cap as one Other
+  // amount. The expense total is their signed sum, rounded once (Codex B2).
   const { top, rest } = rankTotals(groupTotals, maxNodes);
-  const refunded = rest.filter(([, g]) => g.total.isNegative());
-  const footed = footToTotal([
-    ...top.map(([, g]) => g.total),
-    sumTotals(rest.filter(([, g]) => g.total.isPositive()), currency),
-    ...refunded.map(([, g]) => g.total),
-  ], currency);
+  const footed = footToTotal([...top.map(([, g]) => g.total), sumTotals(rest, currency)], currency);
   const other = footed.parts[top.length];
-  const totalRefunds = footed.parts.slice(top.length + 1).reduce((sum, part) => sum.subtract(part), Money.zero(currency));
-  const totalExpenses = footed.total;
+  const outflows: Outflow[] = [
+    ...top.map(([groupId], index) => ({ target: `categoryGroup:${groupId}`, amount: footed.parts[index],
+      meta: { entityType: "categoryGroup", entityId: String(groupId) } })),
+    ...(other.isPositive() ? [{ target: OTHER_NODE.id, amount: other, meta: { entityType: "synthetic", entityId: "other" } }] : []),
+  ];
+  // A net refund in Other is a source that offsets spending first; income
+  // funds the rest, so its outflows are the net expenses, then savings.
+  const funded = fundOutflows(outflows, { id: INCOME_NODE.id, amount: totalIncome },
+    { id: OTHER_NODE.id, amount: other.isNegative() ? other.negated() : Money.zero(currency) });
+  const saved = (source: string, value: Money): SankeyLink[] => includeSavingsNode && value.isPositive()
+    ? [{ source, target: SAVINGS_NODE.id, value, meta: { entityType: "synthetic", entityId: "savings" } }] : [];
+  const links = [...funded.links, ...saved(INCOME_NODE.id, funded.incomeLeft), ...saved(OTHER_NODE.id, funded.refundsLeft)];
 
-  const incomeNodeId = "synthetic:income";
-  const savingsNodeId = "synthetic:savings";
-  const savingsNode: SankeyNode = { id: savingsNodeId, label: "Savings", nodeColor: "#2196F3", entityType: "synthetic", entityId: "savings" };
-  const nodes: SankeyNode[] = [{ id: incomeNodeId, label: "Income", nodeColor: "#4CAF50", entityType: "synthetic", entityId: "income" }];
-  const links: SankeyLink[] = [];
-
-  top.forEach(([groupId, group], index) => {
-    const groupNodeId = `categoryGroup:${groupId}`;
-    nodes.push({ id: groupNodeId, label: group.name, nodeColor: group.color || "#9E9E9E", entityType: "categoryGroup", entityId: String(groupId) });
-    links.push({ source: incomeNodeId, target: groupNodeId, value: footed.parts[index], meta: { entityType: "categoryGroup", entityId: String(groupId) } });
-  });
-  if (other.isPositive()) {
-    nodes.push(OTHER_NODE);
-    links.push({ source: incomeNodeId, target: OTHER_NODE.id, value: other, meta: { entityType: "synthetic", entityId: "other" } });
-  }
-
-  // Income's outflows foot to income: what it paid before refunds, and the rest saved.
-  const savings = totalIncome.subtract(totalExpenses.add(totalRefunds));
-  if (includeSavingsNode && savings.isPositive()) {
-    nodes.push(savingsNode);
-    links.push({ source: incomeNodeId, target: savingsNodeId, value: savings, meta: { entityType: "synthetic", entityId: "savings" } });
-  }
-
-  // Refunds route to Savings when that node is shown; otherwise they are
-  // implicit in the net expense total.
-  if (includeSavingsNode && totalRefunds.isPositive()) {
-    const refundsNodeId = "synthetic:refunds";
-    nodes.push({ id: refundsNodeId, label: "Refunds", nodeColor: "#8BC34A", entityType: "synthetic", entityId: "refunds" });
-    if (!nodes.some((n) => n.id === savingsNodeId)) nodes.push(savingsNode);
-    links.push({ source: refundsNodeId, target: savingsNodeId, value: totalRefunds, meta: { entityType: "synthetic", entityId: "refunds" } });
-  }
-
-  return { nodes, links, totalIncome, totalExpenses };
+  const nodes = [INCOME_NODE, ...nodesFor(links, (id) => {
+    if (id === OTHER_NODE.id || id === SAVINGS_NODE.id) return id === OTHER_NODE.id ? OTHER_NODE : SAVINGS_NODE;
+    const { entityId } = parseNodeId(id);
+    const group = groupTotals.get(entityId);
+    return { id, label: group?.name ?? "Uncategorized", nodeColor: group?.color || "#9E9E9E", entityType: "categoryGroup", entityId };
+  }).filter((node) => node.id !== INCOME_NODE.id)];
+  return { nodes, links, totalIncome, totalExpenses: footed.total };
 }
 
 export async function buildAccountToExpenseGroups(
@@ -218,8 +197,9 @@ export async function buildAccountToExpenseGroups(
     });
   }
   const footed = footLinks([...candidates.values()], currency);
-  const nodes = nodesFor(footed.links, (id) => {
-    if (id === OTHER_NODE.id) return OTHER_NODE;
+  const links = refundsAsSource(footed.links); // a refund on a pair flows from Refunds (Codex B2)
+  const nodes = nodesFor(links, (id) => {
+    if (id === OTHER_NODE.id || id === REFUNDS_NODE.id) return id === OTHER_NODE.id ? OTHER_NODE : REFUNDS_NODE;
     const { kind, entityId } = parseNodeId(id);
     if (kind === "account") {
       const account = accountMap.get(entityId);
@@ -228,7 +208,7 @@ export async function buildAccountToExpenseGroups(
     const group = groupTotals.get(entityId);
     return { id, label: group?.name ?? "Uncategorized", nodeColor: group?.color || "#9E9E9E", entityType: "categoryGroup", entityId };
   });
-  return { nodes, links: footed.links, totalIncome, totalExpenses: footed.total };
+  return { nodes, links, totalIncome, totalExpenses: footed.total };
 }
 
 export async function buildIncomeToCategories(
@@ -314,8 +294,9 @@ export async function buildIncomeToCategories(
     });
   }
   const footed = footLinks([...candidates.values()], currency);
-  const nodes = nodesFor(footed.links, (id) => {
-    if (id === OTHER_NODE.id) return OTHER_NODE;
+  const links = refundsAsSource(footed.links); // a refund on a pair flows from Refunds (Codex B2)
+  const nodes = nodesFor(links, (id) => {
+    if (id === OTHER_NODE.id || id === REFUNDS_NODE.id) return id === OTHER_NODE.id ? OTHER_NODE : REFUNDS_NODE;
     const { kind, entityId } = parseNodeId(id);
     if (kind === "categoryGroup") {
       return { id, label: groupNames.get(entityId) ?? "Uncategorized", nodeColor: "#9E9E9E", entityType: "categoryGroup", entityId };
@@ -323,5 +304,5 @@ export async function buildIncomeToCategories(
     const category = categoryTotals.get(entityId);
     return { id, label: category?.name ?? "Uncategorized", nodeColor: category?.color || "#BDBDBD", entityType: "category", entityId };
   });
-  return { nodes, links: footed.links, totalIncome, totalExpenses: footed.total };
+  return { nodes, links, totalIncome, totalExpenses: footed.total };
 }
