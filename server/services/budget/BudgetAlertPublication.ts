@@ -28,11 +28,14 @@ async function withCurrentCrossing<T>(userId: string, householdId: string, year:
         { kind: "actor", actor: { householdId, userId, role: initialMember.role } }, tx);
       const targets = initial.lockTargets;
       if (!targets) throw new ConflictError("Budget publication sources are unavailable");
-      // Match ordinary transaction editing: transaction first, then account.
-      // Only contributing sources are locked; no whole-household/FX-table lock.
+      // Household first, as tag writes, member removal and ownership transfer
+      // take it before members, transactions and accounts; taking it after the
+      // sources deadlocked with them. Ordinary transaction edits key-share it,
+      // which this share does not block. Then match those edits: transaction
+      // first, then account. Only contributing sources are locked; no FX-table lock.
+      await tx.select({ id: households.id }).from(households).where(eq(households.id, householdId)).for("share");
       await tx.select({ id: transactions.id }).from(transactions).where(inArray(transactions.id, targets.transactions)).orderBy(transactions.id).for("update");
       await tx.select({ id: accounts.id }).from(accounts).where(inArray(accounts.id, targets.accounts)).orderBy(accounts.id).for("update");
-      await tx.select({ id: households.id }).from(households).where(eq(households.id, householdId)).for("share");
       const [user] = await tx.select({ verified: users.emailVerified }).from(users).where(eq(users.id, userId)).for("update");
       const [member] = await tx.select({ role: householdMembers.role }).from(householdMembers)
         .where(and(eq(householdMembers.householdId, householdId), eq(householdMembers.userId, userId))).for("share");

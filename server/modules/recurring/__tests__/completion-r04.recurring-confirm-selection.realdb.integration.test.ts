@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it, vi } 
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { accounts, auditLogs, categories, households, merchants, outboxEvents, recurringTransactionHistory, recurringTransactionLinks, recurringTransactions, transactions, userDisplaySettings, users } from "@shared/schema";
 import { db, pool } from "../../../db";
+import { appStatementWaitsOn } from "../../../testing/app-lock-wait";
 import { getVerifiedRecurringRuleCurrency, PATTERN_ORIGIN_ACTION, patternOriginSchema } from "../../../services/recurring/RecurringPatternProvenance";
 import { recordRecurringDenomination } from "../../../services/recurring/RecurringDenomination";
 import { isPostgresError } from "../../../utils/postgresError";
@@ -402,7 +403,6 @@ describe("R04 recurring confirmation binds complete derivation and preserves its
     let pending: Promise<request.Response> | undefined, waiting = false;
     try {
       await blocker.query("BEGIN");
-      const { rows: [{ pid }] } = await blocker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
       if (change === "grant") await blocker.query("UPDATE household_members SET role='view_only' WHERE household_id=$1 AND user_id=$2", [a, actors.get("member")!.id]);
       else if (change === "source privacy") await blocker.query("UPDATE transactions SET is_private=true WHERE id=$1", [sourceIds[0]]);
       else if (change === "source denomination") await blocker.query("UPDATE transactions SET currency='USD' WHERE id=$1", [sourceIds[0]]);
@@ -411,12 +411,8 @@ describe("R04 recurring confirmation binds complete derivation and preserves its
       pending = request(app).post("/api/recurring/process").set("Cookie", actors.get("member")!.cookie).send({}).timeout(10_000)
         .then(response => { settled = true; return response; });
       void pending.catch(() => { settled = true; });
-      const deadline = Date.now() + 5_000;
-      while (!waiting && !settled && Date.now() < deadline) {
-        const { rows } = await pool.query<{ blocked: boolean }>("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))) AS blocked", [pid]);
-        waiting = rows[0].blocked;
-        if (!waiting) await new Promise(resolve => setTimeout(resolve, 25));
-      }
+      waiting = await appStatementWaitsOn(blocker, { isSettled: () => settled,
+        from: change === "grant" ? "household_members" : change === "destination denomination" ? "accounts" : "transactions" });
       await blocker.query("COMMIT");
     } finally {
       try { await blocker.query("ROLLBACK"); } finally { blocker.release(); }

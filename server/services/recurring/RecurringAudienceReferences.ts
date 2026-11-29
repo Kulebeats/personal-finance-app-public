@@ -20,7 +20,11 @@ export interface LockedRecurringAudience {
 }
 export const orderedIds = (ids: Iterable<string>) => Array.from(new Set(Array.from(ids, id => id.toLowerCase()))).sort();
 
-/** Parents are already locked. Collect the full graph before acquiring any source/account lock. */
+/**
+ * Parents are already locked, after the household (each caller share-locks it
+ * first, so the household share below adds nothing). Collect the full graph
+ * before acquiring any source/account lock.
+ */
 export async function lockRecurringReferences(
   tx: TransactionType, rules: RecurringTransaction[], householdId: string,
   actor?: HouseholdContext, options?: RecurringAudienceLockOptions,
