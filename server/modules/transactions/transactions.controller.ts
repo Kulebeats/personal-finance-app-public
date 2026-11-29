@@ -9,6 +9,7 @@
 
 import { Request, Response } from "express";
 import { z } from "zod";
+import { ORDINARY_CREATE_PREWRITE_VALIDATION } from "@shared/ordinary-transaction-create";
 import { transactionService as legacyTransactionService } from "../../services/TransactionService";
 import { transactionGoalLinkService } from "../../services/TransactionGoalLinkService";
 import { readGoalSourceVisibility } from "../../services/goal/GoalViewerProgress";
@@ -29,6 +30,7 @@ import { ValidationError } from "../../core/errors";
 import { toMoneyDto } from "../../core/money";
 // Use legacy schemas for type compatibility with TransactionService
 import {
+  createTransactionBaseSchema,
   createTransactionSchema,
   updateTransactionSchema,
   transactionQuerySchema as listTransactionsQuerySchema,
@@ -191,6 +193,23 @@ export async function getGoalLinks(req: Request, res: Response): Promise<void> {
   );
 }
 
+class OrdinaryCreateValidationError extends ValidationError {
+  constructor(errors: z.ZodIssue[], private readonly idempotencyKey: string | undefined) {
+    super("Invalid transaction data", errors);
+  }
+
+  override toJSON() {
+    const envelope = super.toJSON();
+    return {
+      ...envelope,
+      error: {
+        ...envelope.error,
+        details: { outcome: ORDINARY_CREATE_PREWRITE_VALIDATION, idempotencyKey: this.idempotencyKey },
+      },
+    };
+  }
+}
+
 /**
  * Create a new transaction
  * POST /api/transactions
@@ -200,9 +219,10 @@ export async function create(req: Request, res: Response): Promise<void> {
 
   const parseResult = createTransactionSchema.safeParse(req.body);
   if (!parseResult.success) {
-    throw new ValidationError(
-      "Invalid transaction data",
+    const key = createTransactionBaseSchema.shape.idempotencyKey.safeParse(req.body?.idempotencyKey);
+    throw new OrdinaryCreateValidationError(
       parseResult.error.errors,
+      key.success ? key.data : undefined,
     );
   }
 

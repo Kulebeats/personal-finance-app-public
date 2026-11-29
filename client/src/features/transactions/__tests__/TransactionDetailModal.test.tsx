@@ -1,8 +1,11 @@
-import { render, screen, fireEvent } from "@testing-library/react";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { webcrypto } from "node:crypto";
+import { act, cleanup, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { Router } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
 import { TransactionDetailModal } from "../components/TransactionDetailModal";
+import { setHouseholdCalendarTimeZone } from "@/lib/calendarZone";
+import { activateOperationLifetime, createOperationLifetime, retireOperationLifetime } from "@/lib/operation-lifetime";
 import type { TransactionWithDetails } from "../types";
 
 vi.mock("@/hooks/useCategories", () => ({
@@ -25,9 +28,10 @@ vi.mock("@/hooks/useTags", () => ({
   useCreateTag: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
+const createCopy = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/useTransactions", () => ({
   useReviewTransaction: () => ({ mutate: vi.fn(), isPending: false }),
-  useCreateTransaction: () => ({ mutate: vi.fn(), isPending: false }),
+  useCreateTransaction: () => ({ mutateAsync: createCopy, isPending: false }),
 }));
 
 function renderAt(initialPath: string, transaction: TransactionWithDetails, onOpenRule = vi.fn(), onEdit?: (row: TransactionWithDetails) => void) {
@@ -68,6 +72,128 @@ const baseTransaction: TransactionWithDetails = {
   updatedAt: "2026-01-05T00:00:00Z",
   accountName: "Checking",
 } as unknown as TransactionWithDetails;
+
+describe("Duplicate Transaction retry", () => {
+  const source = { ...baseTransaction, amount: { amount: "42.50", currency: "USD" }, notes: "Original private annotation" };
+  const success = { transaction: { id: "copy" } };
+  let identity: { subject: string; household: string };
+  const reactivate = () => activateOperationLifetime(createOperationLifetime(identity));
+  const initialButton = () => screen.getByRole("button", { name: "Duplicate Transaction" });
+  const retryButton = () => screen.getByRole("button", { name: "Retry pending copy" });
+  const renderCopy = (row: TransactionWithDetails = source, onClose = vi.fn()) => {
+    const { hook, searchHook } = memoryLocation({ path: "/transactions" });
+    const modal = (transaction: TransactionWithDetails, close: () => void) => (
+      <Router hook={hook} searchHook={searchHook}>
+        <TransactionDetailModal transaction={transaction} onClose={close}
+          onUpdate={vi.fn()} onOpenRule={vi.fn()} onOpenRecurring={vi.fn()} />
+      </Router>
+    );
+    const view = render(modal(row, onClose));
+    return { ...view, onClose, show: (next: TransactionWithDetails, close = onClose) => view.rerender(modal(next, close)) };
+  };
+
+  beforeEach(async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-30T21:50:00Z"));
+    setHouseholdCalendarTimeZone("Africa/Lusaka");
+    await Promise.resolve();
+    identity = { subject: crypto.randomUUID(), household: source.householdId };
+    reactivate();
+    createCopy.mockReset().mockResolvedValue(success);
+  });
+  afterEach(async () => {
+    cleanup();
+    retireOperationLifetime();
+    sessionStorage.clear();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    setHouseholdCalendarTimeZone(null);
+    await Promise.resolve();
+  });
+
+  it("preserves the pending copy across midnight, modal remount and source changes, then allows a deliberate new copy", async () => {
+    createCopy.mockRejectedValueOnce(new TypeError("Lost copy acknowledgement"));
+    const opened = renderCopy();
+    fireEvent.click(initialButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Lost copy acknowledgement");
+    const original = createCopy.mock.calls[0][0];
+    expect(original).toMatchObject({ date: "2026-11-30", amount: source.amount, notes: source.notes });
+    opened.unmount();
+
+    vi.setSystemTime(new Date("2026-11-30T22:10:00Z"));
+    const updated = { ...source, amount: { amount: "57.50", currency: "USD" } };
+    const remounted = renderCopy(updated);
+    fireEvent.click(retryButton());
+    await waitFor(() => expect(remounted.onClose).toHaveBeenCalledOnce());
+    expect(createCopy.mock.calls[1][0]).toEqual(original);
+    remounted.unmount();
+
+    const reopened = renderCopy(updated);
+    fireEvent.click(initialButton());
+    await waitFor(() => expect(reopened.onClose).toHaveBeenCalledOnce());
+    expect(createCopy).toHaveBeenCalledTimes(3);
+    const next = createCopy.mock.calls[2][0];
+    expect(next).toMatchObject({ date: "2026-12-01", amount: updated.amount });
+    expect(next.idempotencyKey).not.toBe(original.idempotencyKey);
+  });
+
+  it("after retirement requires the original date, source identity and terms to match the stored digest", async () => {
+    createCopy.mockRejectedValueOnce(new TypeError("Lost copy acknowledgement"));
+    const opened = renderCopy();
+    fireEvent.click(initialButton());
+    await screen.findByRole("alert");
+    const original = createCopy.mock.calls[0][0];
+    const stored = sessionStorage.getItem(`capital.ordinary-duplicate.v1:${JSON.stringify([identity.subject, identity.household])}`);
+    expect(JSON.parse(stored!)).toEqual([[expect.stringMatching(/^[a-f0-9]{64}$/), original.idempotencyKey]]);
+    opened.unmount();
+    retireOperationLifetime();
+    reactivate();
+    vi.setSystemTime(new Date("2026-11-30T22:10:00Z"));
+    const reopened = renderCopy({ ...source, id: "another-original" });
+    expect(retryButton()).toBeDisabled();
+    const chooseDate = (value: string) => fireEvent.change(screen.getByLabelText("Original copy date"), { target: { value } });
+    chooseDate(original.date);
+    fireEvent.click(retryButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Open the original transaction");
+    expect(createCopy).toHaveBeenCalledOnce();
+
+    reopened.show({ ...source, notes: "Updated annotation" });
+    chooseDate(original.date);
+    fireEvent.click(retryButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent("If the details changed");
+    expect(createCopy).toHaveBeenCalledOnce();
+
+    reopened.show(source);
+    chooseDate("2026-12-01");
+    fireEvent.click(retryButton());
+    await waitFor(() => expect(retryButton()).toBeEnabled());
+    expect(createCopy).toHaveBeenCalledOnce();
+    chooseDate(original.date);
+    fireEvent.click(retryButton());
+    await waitFor(() => expect(reopened.onClose).toHaveBeenCalledOnce());
+    expect(createCopy.mock.calls[1][0]).toEqual(original);
+  });
+
+  it("claims rapid repeated clicks and settles a late acknowledgement without closing a different view", async () => {
+    let resolve!: (value: typeof success) => void;
+    createCopy.mockImplementationOnce(() => new Promise<typeof success>(settle => { resolve = settle; }));
+    const view = renderCopy();
+    const button = initialButton();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(() => expect(createCopy).toHaveBeenCalledOnce());
+    const nextClose = vi.fn();
+    view.show({ ...source, id: "another-source", name: "Another source" }, nextClose);
+    await act(async () => { resolve(success); });
+    expect(view.onClose).not.toHaveBeenCalled();
+    expect(nextClose).not.toHaveBeenCalled();
+    fireEvent.click(initialButton());
+    await waitFor(() => expect(nextClose).toHaveBeenCalledOnce());
+    expect(createCopy).toHaveBeenCalledTimes(2);
+    expect(createCopy.mock.calls[1][0]).toMatchObject({ name: "Another source (copy)" });
+  });
+});
 
 it("offers the real full edit handoff with the selected privacy, owner and version", () => {
   const onEdit = vi.fn(), row = { ...baseTransaction, isPrivate: true, ownerUserId: "actor" };

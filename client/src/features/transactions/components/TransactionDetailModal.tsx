@@ -5,7 +5,7 @@
  * Fixed: Tags now use IDs instead of names for proper API integration.
  */
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useId, useMemo } from "react";
 import { Link, useLocation } from "wouter";
 import {
   X,
@@ -40,12 +40,9 @@ import {
   useCreateTag,
   useTags,
 } from "@/hooks/useTags";
-import {
-  useReviewTransaction,
-  useCreateTransaction,
-} from "@/hooks/useTransactions";
+import { useReviewTransaction } from "@/hooks/useTransactions";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
-import { duplicateTransaction } from "../utils/export";
+import { useDuplicateTransaction } from "../hooks/useDuplicateTransaction";
 import { toast } from "sonner";
 import type { TransactionWithDetails } from "../types";
 import { TransactionAmountHeader } from "./TransactionAmountHeader";
@@ -100,8 +97,8 @@ export function TransactionDetailModal({
   // Review hook - use dedicated /review endpoint instead of general update
   const reviewMutation = useReviewTransaction();
 
-  // Create hook for duplication
-  const createMutation = useCreateTransaction();
+  const copy = useDuplicateTransaction(transaction, onClose);
+  const copyDateId = useId();
 
   // Focus trap for accessibility
   const modalRef = useFocusTrap<HTMLDivElement>(!!transaction);
@@ -199,23 +196,6 @@ export function TransactionDetailModal({
     );
   };
 
-  // Handle duplicating the transaction
-  const handleDuplicate = () => {
-    const duplicateData = duplicateTransaction(transaction);
-    createMutation.mutate(
-      duplicateData as Parameters<typeof createMutation.mutate>[0],
-      {
-        onSuccess: () => {
-          toast.success(`Duplicated "${transaction.name}"`);
-          onClose();
-        },
-        onError: () => {
-          toast.error("Failed to duplicate transaction");
-        },
-      },
-    );
-  };
-
   return (
     <div
       ref={modalRef}
@@ -268,14 +248,16 @@ export function TransactionDetailModal({
             >
               <ArrowRight className="w-4 h-4" />
             </button>
-            <button
-              aria-label="Duplicate Transaction"
-              className="p-2 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground disabled:opacity-50"
-              onClick={handleDuplicate}
-              disabled={createMutation.isPending}
-            >
-              <Copy className="w-4 h-4" />
-            </button>
+            {copy.canDuplicate && (
+              <button
+                aria-label={copy.pending ? "Retry pending copy" : "Duplicate Transaction"}
+                className="p-2 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground disabled:opacity-50"
+                onClick={() => void copy.submit()}
+                disabled={copy.busy || (copy.needsDate && !copy.date)}
+              >
+                <Copy className="w-4 h-4" />
+              </button>
+            )}
             {onOpenSplit && (
               <button
                 aria-label="Split Transaction"
@@ -297,6 +279,19 @@ export function TransactionDetailModal({
 
         {/* Content */}
         <div className="p-6 overflow-y-auto flex-1">
+          {copy.canDuplicate && (copy.pending || copy.error) && (
+            <div className="mb-4 space-y-2 text-sm">
+              {copy.needsDate && (
+                <>
+                  <p>A copy is still unresolved. Retry from the original transaction using the date of the first copy attempt.</p>
+                  <Label htmlFor={copyDateId}>Original copy date</Label>
+                  <Input id={copyDateId} type="date" value={copy.date} onChange={event => copy.setDate(event.target.value)} disabled={copy.busy} />
+                </>
+              )}
+              {copy.pending && !copy.needsDate && <p>Retry the pending copy from its original transaction.</p>}
+              {copy.error && <p role="alert">{copy.error}</p>}
+            </div>
+          )}
           {/* Amount Header */}
           <TransactionAmountHeader
             transaction={transaction}

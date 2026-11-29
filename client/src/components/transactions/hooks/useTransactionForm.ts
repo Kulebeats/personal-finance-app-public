@@ -33,7 +33,7 @@ import { useTransactionAttachments } from "@/hooks/useTransactionAttachments";
 import { useSettings } from "@/contexts/SettingsContext";
 import { assertOperationLifetime, captureOperationLifetime, StaleOperationError, type OperationLifetime } from "@/lib/operation-lifetime";
 import { claimOrdinaryDraft, releaseOrdinaryDraft, OrdinaryDraftBusyError, completeOrdinaryDraft, ordinaryDraftForm, ordinaryDraftRequest, ordinaryDraftState,
-  prepareOrdinaryDraft, runOrdinaryDraftFollowups, startAnotherOrdinaryDraft, type OrdinaryDraftFollowup, type PreparedOrdinaryDraft } from "@/lib/ordinary-transaction-draft";
+  prepareOrdinaryDraft, runOrdinaryDraftFollowups, sendOrdinaryDraft, startAnotherOrdinaryDraft, type OrdinaryDraftFollowup, type PreparedOrdinaryDraft } from "@/lib/ordinary-transaction-draft";
 import { assertNoUnresolvedKeyedCreate, completeKeyedCreate, confirmKeyedCreate, currentKeyedCreate, keyedCreateState,
   prepareKeyedCreate, runKeyedCreateFollowups, settleKeyedCreateFailure, startAnotherKeyedCreate,
   UNRESOLVED_SUBMISSION_MESSAGE, type KeyedCreateOperation } from "@/lib/keyed-create-operation";
@@ -450,8 +450,9 @@ export function useTransactionForm({
           }, data, generateIdempotencyKey, followups, assertCurrent);
           assertCurrent();
           refreshRecovery();
-          const result = await createTransaction.mutateAsync(ordinaryOperation.request);
+          const result = await sendOrdinaryDraft(ordinaryOperation, createClaim!, createTransaction.mutateAsync, assertCurrent);
           assertCurrent();
+          if (!result?.transaction?.id) throw new Error("The saved transaction could not be confirmed.");
           createdTransaction = result.transaction;
         }
 

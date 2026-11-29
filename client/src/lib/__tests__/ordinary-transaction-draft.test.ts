@@ -1,4 +1,5 @@
 import { webcrypto } from "node:crypto";
+import { ORDINARY_CREATE_PREWRITE_VALIDATION } from "@shared/ordinary-transaction-create";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CreateTransactionInput } from "../api";
 import * as lifetime from "../operation-lifetime";
@@ -46,4 +47,32 @@ it("blocks a retired preparation before it can register or dispatch a replacemen
   const operation = lifetime.captureOperationLifetime(); lifetime.retireOperationLifetime();
   await expect(drafts.prepareOrdinaryDraft(operation, input, {}, key)).rejects.toThrow(/session changed/i);
   expect(sessionStorage.length).toBe(0);
+});
+
+it.each(["form", "duplicate"] as const)("treats a %s key restored after a full same-tab module reload as uncertain", async kind => {
+  const target = kind === "form" ? "form" : { kind, sourceId: "original-source" } as const;
+  const operation = lifetime.captureOperationLifetime();
+  const original = await drafts.prepareOrdinaryDraft(operation, input, undefined, key, [], undefined, target);
+  const firstClaim = drafts.claimOrdinaryDraft(operation);
+  await expect(drafts.sendOrdinaryDraft(original, firstClaim, async () => { throw new TypeError("Lost reply"); }, () => {})).rejects.toThrow("Lost reply");
+  drafts.releaseOrdinaryDraft(firstClaim);
+  lifetime.retireOperationLifetime();
+  vi.resetModules();
+
+  const freshLifetime = await import("../operation-lifetime"), freshDrafts = await import("../ordinary-transaction-draft");
+  const next = freshLifetime.createOperationLifetime(identity);
+  freshLifetime.activateOperationLifetime(next);
+  try {
+    expect(freshDrafts.ordinaryDraftRequest(next, target)).toBeUndefined();
+    const restored = await freshDrafts.prepareOrdinaryDraft(next, input, undefined, key, [], undefined, target);
+    expect(restored.request).toEqual(original.request);
+    const refusal = Object.assign(new Error("Pre-write refusal"), { status: 400, code: "VALIDATION_ERROR",
+      details: { outcome: ORDINARY_CREATE_PREWRITE_VALIDATION, idempotencyKey: restored.request.idempotencyKey } });
+    const claim = freshDrafts.claimOrdinaryDraft(next);
+    await expect(freshDrafts.sendOrdinaryDraft(restored, claim, async () => { throw refusal; }, () => {})).rejects.toBe(refusal);
+    freshDrafts.releaseOrdinaryDraft(claim);
+    expect(freshDrafts.ordinaryDraftRequest(next, target)?.request).toEqual(original.request);
+    expect(freshDrafts.ordinaryDraftState(next, kind)).toMatchObject({ pending: true, canRetryOriginal: true });
+    freshDrafts.completeOrdinaryDraft(restored);
+  } finally { freshLifetime.retireOperationLifetime(); }
 });

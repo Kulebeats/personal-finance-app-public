@@ -74,11 +74,12 @@ export function exportTransactionsToCSV(transactions: Transaction[]): void {
  */
 export function duplicateTransaction(
   transaction: Transaction,
-): Partial<Transaction> {
+  date = householdCalendarToday(),
+) {
   return {
     accountId: transaction.accountId,
     ownerUserId: transaction.ownerUserId,
-    date: householdCalendarToday(), // NEW-15: today's household date, as the server defaults it
+    date,
     name: `${transaction.name || "Transaction"} (copy)`,
     amount: transaction.amount,
     type: transaction.type,
