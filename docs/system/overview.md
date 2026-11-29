@@ -251,7 +251,7 @@ _"Empower every household to achieve financial clarity and control through intui
 
 | Component       | Current Version    | Versioning Strategy                     |
 | --------------- | ------------------ | --------------------------------------- |
-| API             | v1                 | URL path versioning (/api/v1/\*)        |
+| API             | Unversioned        | Routes live at /api/\* only; there is no /api/v1 alias (NEW-33, `server/routes.ts`). The Deprecation header names /api/v1, which does not exist yet |
 | Database Schema | Drizzle migrations | Sequential numbered migrations          |
 | Documentation   | Living docs        | Date-stamped major revisions            |
 | Application     | 0.3.0              | Semantic versioning (MAJOR.MINOR.PATCH) |
