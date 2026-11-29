@@ -91,7 +91,7 @@ export default function Accounts() {
     <Layout>
       <div className="space-y-8 max-w-7xl mx-auto">
         {/* Header */}
-        <div className="flex items-center justify-between">
+        <div data-primary-controls className="flex items-center justify-between">
           <AccountFilters
             ownerUserId={ownerUserId}
             onOwnerChange={setOwnerUserId}
@@ -101,7 +101,7 @@ export default function Accounts() {
             addAccountButtonRef={fallbackFocus}
           />
         </div>
-        <div className="space-y-2">
+        <div data-primary-controls className="space-y-2">
           <Button variant="outline" onClick={resetOwnerFilter} disabled={filterSaving && ownerUserId === "all"}>Reset Filter to All</Button>
           {filterSaving && <p role="status">Saving account filter…</p>}
           {filterSaveError && <div><p role="alert">{filterSaveError}</p><Button onClick={() => { void retryOwnerFilter(); }} disabled={filterSaving}>Retry Saving Filter</Button></div>}

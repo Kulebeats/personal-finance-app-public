@@ -51,6 +51,7 @@ interface UseBudgetGroupsProps {
 
 const initialGroups: BudgetGroup[] = [];
 const noUnavailableBudgets: readonly UnavailableBudget[] = [];
+const noCollapsedGroups: ReadonlySet<string> = new Set();
 
 export function useBudgetGroups({
   apiBudgets,
@@ -69,6 +70,8 @@ export function useBudgetGroups({
   setLocation,
 }: UseBudgetGroupsProps) {
   const [groups, setGroups] = useState<BudgetGroup[]>(initialGroups);
+  // Flex mode's Fixed / Flexible / Non-Monthly groups exist only in the display.
+  const [collapsedDisplayGroups, setCollapsedDisplayGroups] = useState<ReadonlySet<string>>(noCollapsedGroups);
   const { toast } = useToast();
   // A group save must not replace the category editor's mutation callback.
   const updateBudget = useUpdateBudget();
@@ -145,6 +148,14 @@ export function useBudgetGroups({
 
   // Actions
   const toggleGroup = (id: string) => {
+    if (isFlexEnabled && !groups.some((g) => g.id === id)) {
+      setCollapsedDisplayGroups((collapsed) => {
+        const next = new Set(collapsed);
+        if (!next.delete(id)) next.add(id);
+        return next;
+      });
+      return;
+    }
     setGroups(
       groups.map((g) => (g.id === id ? { ...g, expanded: !g.expanded } : g)),
     );
@@ -326,9 +337,10 @@ export function useBudgetGroups({
       flexBudgetEditCurrency: canUseFlexScope && confirmedHouseholdCurrency ? flexBudgetEditCurrency ?? null : null,
       flexBudgetEditPending: isSavingFlexBudget,
       currency: reportingCurrency,
+      collapsedGroupIds: collapsedDisplayGroups,
     });
   }, [groups, isFlexEnabled, flexBudgetDraft, flexBudgetAmount, flexBudget?.id, withheldFlex, flexBudgetEditCurrency,
-    canUseFlexScope, confirmedHouseholdCurrency, isSavingFlexBudget, reportingCurrency]);
+    canUseFlexScope, confirmedHouseholdCurrency, isSavingFlexBudget, reportingCurrency, collapsedDisplayGroups]);
 
   const totals = useMemo(() => calculateBudgetTotals(displayGroups, unbudgetedSpend, reportingCurrency),
     [displayGroups, unbudgetedSpend, reportingCurrency]);

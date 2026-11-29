@@ -80,13 +80,13 @@ afterEach(() => { cleanup(); client?.clear(); onlineManager.setOnline(true); });
 
 it("withdraws a newly private account's list details and type breakdown despite the unchanged list cache", async () => {
   mount(); await screen.findByText("Previously visible personal");
-  expect(screen.getByRole("button", { name: /Banks account group.*1,000\.00/ })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: /Banks account group.*1,000\.00/ })).toBeInTheDocument();
   mocks.history.mockResolvedValue(frame([publicAccount]));
   await act(async () => { await client.invalidateQueries({ queryKey: accountKeys.all }); });
   await waitFor(() => expect(screen.queryByText("Previously visible personal")).not.toBeInTheDocument());
   expect(mocks.cached).toHaveLength(2);
   expect(screen.getByText("Public cash")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /Banks account group.*100\.00/ })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: /Banks account group.*100\.00/ })).toBeInTheDocument();
   expect(screen.queryByText(/1,000\.00|900\.00/)).not.toBeInTheDocument();
 });
 it("preserves Mine, Shared and All on the registered account list using the coherent visible frame", async () => {
@@ -106,21 +106,21 @@ it("withdraws the actual list as well as its type totals while access renewal is
   act(() => { onlineManager.setOnline(false); void client.invalidateQueries({ queryKey: accountKeys.all }); });
   await waitFor(() => expect(screen.queryByText("Previously visible personal")).not.toBeInTheDocument());
   expect(screen.getAllByText(/Checking current access/i).length).toBeGreaterThan(0);
-  expect(screen.queryByRole("button", { name: /Banks account group/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: /Banks account group/ })).not.toBeInTheDocument();
   expect(screen.queryByText("No accounts yet")).not.toBeInTheDocument();
 });
 
 it("keeps a single USD group's amount in USD rather than assigning ZMW", async () => {
   mocks.history.mockResolvedValue({ ...frame([{ ...publicAccount, currency: "USD" }]), latest: { assets: 100, liabilities: 0, netWorth: 100, currency: "USD" } });
   mount(); await screen.findByText("Public cash");
-  const group = screen.getByRole("button", { name: /Banks account group/ });
+  const group = screen.getByRole("group", { name: /Banks account group/ });
   expect(within(group).getByText(/USD.*100\.00/)).toBeInTheDocument();
   expect(group).not.toHaveTextContent(/K100\.00|ZMW/);
 });
 it("shows each native currency in a mixed group without an invented combined amount", async () => {
   mocks.history.mockResolvedValue(frame([{ ...publicAccount, currency: "USD", balance: "10" }, personalAccount]));
   mount(); await screen.findByText("Public cash");
-  const group = screen.getByRole("button", { name: /Banks account group/ });
+  const group = screen.getByRole("group", { name: /Banks account group/ });
   expect(within(group).getByText(/USD.*10\.00/)).toBeInTheDocument();
   expect(within(group).getByText(/ZMW.*900\.00/)).toBeInTheDocument();
   expect(group).not.toHaveTextContent(/910\.00/);
@@ -188,6 +188,6 @@ it("preserves a negative asset group's native sign", async () => {
   mocks.history.mockResolvedValue({ ...frame([{ ...publicAccount, balance: "-25", currency: "USD" }]),
     latest: { assets: -25, liabilities: 0, netWorth: -25, currency: "USD" } });
   mount(); await screen.findByText("Public cash");
-  const group = screen.getByRole("button", { name: /Banks account group/ });
+  const group = screen.getByRole("group", { name: /Banks account group/ });
   expect(within(group).getByText(/-USD.*25\.00/)).toBeInTheDocument();
 });
