@@ -69,7 +69,20 @@ describe("investment notification threshold is exact money and refusals keep the
   ] as const)("refuses %s with 400 and writes nothing", async (_label, thresholdAmount) => {
     const response = await put({ notificationType: type, thresholdAmount });
     expect(response.status).toBe(400);
+    // The V7 envelope, as from every other validated route.
+    expect(response.body).toMatchObject({ success: false, error: { code: "VALIDATION_ERROR" } });
     expect(await rows()).toEqual([]);
+  });
+
+  it("records the threshold in the audit row of a create and of an update", async () => {
+    await put({ notificationType: type, thresholdAmount: "250.50" }).expect(200);
+    await put({ notificationType: type, thresholdAmount: 300 }).expect(200);
+    const audits = await db.select({ action: auditLogs.action, details: auditLogs.details }).from(auditLogs)
+      .where(and(eq(auditLogs.userId, userId), eq(auditLogs.entityType, "user"))).orderBy(auditLogs.createdAt);
+    expect(audits.slice(-2)).toMatchObject([
+      { action: "CREATE", details: { newValue: { thresholdAmount: "250.50" } } },
+      { action: "UPDATE", details: { oldValue: { thresholdAmount: "250.50" }, newValue: { thresholdAmount: "300.00" } } },
+    ]);
   });
 
   it.each([
@@ -86,8 +99,10 @@ describe("investment notification threshold is exact money and refusals keep the
   it.each([
     ["a session-context refusal", () => new SessionContextChangedError(), 409, "SESSION_CONTEXT_CHANGED"],
     ["a not-found refusal", () => new NotFoundError("User not found"), 404, "NOT_FOUND"],
-  ] as const)("keeps the status of %s instead of answering 500", async (_label, refusal, status, code) => {
-    // The household lookup inside the route is where the route's own HttpErrors come from.
+  ] as const)("forwarding: the route passes %s on with its status instead of answering 500", async (_label, refusal, status, code) => {
+    // A forwarding test, not a race test: the refusal is injected at the household lookup (a spy),
+    // and only the route's catch → apiErrorMiddleware mapping is under test. The real 409 race is
+    // new26.investment-preference-membership-race.realdb.integration.test.ts.
     const lookup = vi.spyOn(householdRepository, "findByUserId").mockRejectedValue(refusal());
     try {
       const response = await put({ notificationType: type, emailEnabled: false });

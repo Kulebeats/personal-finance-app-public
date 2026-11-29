@@ -50,6 +50,7 @@
     "test:e2e:production": "node scripts/check-runtime.mjs && node scripts/run-protected-tests.mjs database playwright test --config playwright.production.config.ts",
     "test:e2e:production-runtime": "node scripts/check-runtime.mjs && node scripts/run-protected-tests.mjs database playwright test --config playwright.production-runtime.config.ts",
     "test:e2e:mutation": "node scripts/check-runtime.mjs && node scripts/e2e-mutation-check.mjs",
+    "test:e2e:mutation:production": "node scripts/check-runtime.mjs && node scripts/e2e-mutation-check.mjs --profile production",
     "test:e2e:headed": "node scripts/check-runtime.mjs && node scripts/run-protected-tests.mjs database playwright test --headed",
     "test:e2e:ui": "node scripts/check-runtime.mjs && node scripts/run-protected-tests.mjs database playwright test --ui",
     "migrate:merchants": "tsx server/migrate-merchant-columns.ts",

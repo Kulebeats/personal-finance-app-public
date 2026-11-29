@@ -359,12 +359,22 @@ jobs:
       # Same disposable Postgres target and synthetic data; no other service.
       # Runs even when an earlier browser step failed, so one run reports all.
       - name: Build client for the production-mode profile
+        id: production-build
         if: ${{ !cancelled() }}
         run: npx vite build
 
       - name: Browser E2E production-mode profile (CSRF and limiters live)
+        id: production-profile
         if: ${{ !cancelled() }}
         run: npm run test:e2e:production
+
+      # R20.2 under the production-mode profile: the production-*.spec.ts
+      # mutants (CSRF account write, registrations), against the built client.
+      # It needs only its own prerequisites, the built client and a green
+      # production baseline, so a smoke or completion failure still reports it.
+      - name: Browser E2E mutation check (production-mode profile)
+        if: ${{ !cancelled() && steps.production-build.outcome == 'success' && steps.production-profile.outcome == 'success' }}
+        run: npm run test:e2e:mutation:production
 
       # PNG failure screenshots only (completion and mutant runs); synthetic data only.
       - name: Upload Playwright failure screenshots

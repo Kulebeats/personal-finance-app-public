@@ -15,11 +15,11 @@ import {
 } from "../../services/emailService";
 import { auditService, AuditEventType } from "../../services/AuditService";
 import { logger } from "../../utils/logger";
-import { UnauthorizedError } from "../../core/errors";
+import { InvalidCredentialsError, UnauthorizedError } from "../../core/errors";
 import { User } from "@shared/schema";
 import { MfaLoginVerifyInput } from "./auth.validation";
 import { assertCurrentCredential } from "../../services/session-identity";
-import { consumeMfaCredential, storeMfaChallenge } from "./auth.mfa-credential";
+import { consumeMfaCredential, restoreMfaChallenge, storeMfaChallenge } from "./auth.mfa-credential";
 import { authSessionService } from "./auth.session.service";
 
 /**
@@ -34,6 +34,13 @@ export const authMfaService = {
    * The user is NOT authenticated yet. We store the pending user ID
    * and remember-me preference in the session, and store a hashed MFA
    * code with expiry on the user record.
+   *
+   * AH-11: resolves to whether the code mail was accepted. On false the
+   * pending challenge stands (a backup code still completes it, and a resend
+   * replaces the code), and the caller must tell the member no code went out.
+   * A refused mail also puts back the code it replaced, so a code that reached
+   * the member earlier still works. With no mail service no code ever went
+   * out, so there is nothing to put back.
    */
   async beginMfaLogin(
     user: User,
@@ -41,7 +48,7 @@ export const authMfaService = {
     rememberMe: boolean,
     ipAddress: string,
     userAgent: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     await assertCurrentCredential(user);
     const code = this.generateMfaCode();
     const expiry = new Date(Date.now() + MFA_CODE_TTL_MS);
@@ -52,7 +59,7 @@ export const authMfaService = {
       m.hashPassword(code),
     );
 
-    await storeMfaChallenge(user, hashedCode, expiry);
+    const previousSlot = await storeMfaChallenge(user, hashedCode, expiry);
 
     // An authenticated or different pending identity cannot keep its SID when
     // entering this challenge. Ordinary anonymous challenges/resends keep their
@@ -68,11 +75,14 @@ export const authMfaService = {
     req.session.mfaPendingRememberMe = rememberMe;
 
     // Send MFA code via email when configured
-    if (isEmailServiceConfigured()) {
-      await sendMfaCodeEmail(user.email, code, user.fullName || user.username);
-    } else {
-      logger.warn("Email service not configured, MFA code not sent", {
+    const isConfigured = isEmailServiceConfigured();
+    const codeSent = isConfigured && await sendMfaCodeEmail(user.email, code, user.fullName || user.username);
+    // A refused mail must not cost the member a code that already reached them.
+    if (isConfigured && !codeSent) await restoreMfaChallenge(user, hashedCode, previousSlot);
+    if (!codeSent) {
+      logger.warn("MFA code not sent", {
         userId: user.id.substring(0, 8) + "...",
+        reason: isConfigured ? "delivery_failed" : "email_not_configured",
       });
     }
 
@@ -82,6 +92,7 @@ export const authMfaService = {
       ipAddress,
       userAgent,
     });
+    return codeSent;
   },
 
   /**
@@ -117,6 +128,9 @@ export const authMfaService = {
         userAgent,
         details: { reason: error instanceof UnauthorizedError ? "invalid_or_expired_code" : "verification_unavailable" },
       });
+      // The pending challenge was found above, so a refused code is a wrong
+      // credential, not an expired sign-in: the member can retry or resend.
+      if (error instanceof UnauthorizedError) throw new InvalidCredentialsError("Invalid or expired MFA code");
       throw error;
     }
 

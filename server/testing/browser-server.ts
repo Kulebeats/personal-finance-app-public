@@ -52,6 +52,14 @@ if (production) {
 if (mailSink) {
   // AH-03: what the app mailed, for a spec to read and follow (synthetic recipients only).
   app.get("/__test/mail", (_req, res) => { res.json({ messages: mailSink.messages() }); });
+  // AH-11: a mail-provider outage on demand. A GET, because the profile's live
+  // CSRF guards every other method; only this test-only route changes, never the app.
+  app.get("/__test/mail/outage/:state", (req, res) => {
+    const { state } = req.params;
+    if (state !== "on" && state !== "off") { res.status(400).json({ error: "state must be on or off" }); return; }
+    mailSink.setOutage(state === "on");
+    res.json({ outage: state });
+  });
 }
 await runApp(async (expressApp, server) => {
   frontOnceListening(server);

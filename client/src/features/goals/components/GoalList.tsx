@@ -32,7 +32,7 @@ export function GoalList({
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
       <div>
         <Tabs defaultValue="save_up" className="w-full">
-          <TabsList className="grid w-full grid-cols-2 bg-muted/50 border border-border/50">
+          <TabsList data-primary-controls className="grid w-full grid-cols-2 bg-muted/50 border border-border/50">
             <TabsTrigger value="save_up">Save Up</TabsTrigger>
             <TabsTrigger value="pay_down">Pay Down</TabsTrigger>
           </TabsList>
@@ -140,7 +140,7 @@ export function GoalList({
           </TabsContent>
         </Tabs>
       </div>
-      <aside className="space-y-4">
+      <aside data-primary-controls className="space-y-4">
         <AvailableFundsDashboard />
         <Card className="p-4 space-y-2">
           <Button

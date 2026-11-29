@@ -25,6 +25,7 @@ import { getTestApp } from "../../../__tests__/fixtures";
 import { hashPassword } from "../../../auth";
 import { businessAuditService } from "../../../services/BusinessAuditService";
 import { logger } from "../../../utils/logger";
+import { waitUntilAppHouseholdLockWaitsOn } from "./ah05LockWait";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const householdId = randomUUID();
@@ -56,22 +57,11 @@ async function seedInvitation(expiresInMs: number) {
   return row;
 }
 
-/** Resolves once another backend is waiting on a lock held by `holderPid`. */
-async function waitUntilBlockedBy(holderPid: number, timeoutMs = 10_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const { rowCount } = await pool.query(
-      "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [holderPid]);
-    if (rowCount) return;
-    if (Date.now() > deadline) throw new Error("The request never queued behind the held locks");
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-}
-
 /**
  * Holds the household row FOR UPDATE (plus whatever `lockMore` takes), starts
- * the request, waits until it queues behind those locks, runs `whileWaiting`
- * on the holder and commits. Resolves to the request's response.
+ * the request, waits until the request's own household lock queues behind the
+ * holder, runs `whileWaiting` on the holder and commits. Resolves to the
+ * request's response.
  */
 async function behindHouseholdLock<T>(
   start: () => PromiseLike<T>,
@@ -85,9 +75,8 @@ async function behindHouseholdLock<T>(
     await holder.query("SET LOCAL lock_timeout = '5s'");
     await holder.query("SELECT id FROM households WHERE id = $1 FOR UPDATE", [householdId]);
     await lockMore(holder);
-    const { rows: [{ pid }] } = await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
     pending = Promise.resolve(start());
-    await waitUntilBlockedBy(pid);
+    await waitUntilAppHouseholdLockWaitsOn(holder, "The request never queued behind the household lock");
     await whileWaiting(holder);
     await holder.query("COMMIT");
   } catch (error) {

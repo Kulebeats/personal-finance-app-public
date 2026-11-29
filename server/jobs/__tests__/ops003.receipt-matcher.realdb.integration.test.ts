@@ -21,6 +21,8 @@ const NOW = new Date("2001-03-14T04:00:00.250Z");
 const PERIOD = "receipts.match@2001-03-14T04:00:00.000Z";
 const JOURNAL_NAME = `${SCHEDULED_RUN_PREFIX}receipts.match`;
 const BLOCK_TRIGGER = "block_ops003_receipt_link";
+/** Counts the trigger's refusals of this receipt; nextval is not undone when the link rolls back. */
+const BLOCK_WITNESS = "ops003_receipt_link_refusals";
 
 let receiptId: string;
 let transactionId: string;
@@ -34,6 +36,7 @@ const receiptJob = () => {
 async function dropBlock() {
   await pool.query(`drop trigger if exists ${BLOCK_TRIGGER} on audit_logs`);
   await pool.query(`drop function if exists ${BLOCK_TRIGGER}()`);
+  await pool.query(`drop sequence if exists ${BLOCK_WITNESS}`);
 }
 
 async function clean() {
@@ -95,9 +98,13 @@ describe("receipts.match under the real scheduler runner and journal (OPS-003, r
   });
 
   it("journals a receipt whose link fails as a partial failure, and leaves the receipt unmatched", async () => {
+    await pool.query(`create sequence ${BLOCK_WITNESS}`);
     await pool.query(`create or replace function ${BLOCK_TRIGGER}() returns trigger language plpgsql as $$
       begin
-        if new.entity_type = 'receipt' and new.entity_id = '${receiptId}' then raise exception 'link blocked for test'; end if;
+        if new.entity_type = 'receipt' and new.entity_id = '${receiptId}' then
+          perform nextval('${BLOCK_WITNESS}');
+          raise exception 'link blocked for test';
+        end if;
         return new;
       end $$`);
     await pool.query(`create trigger ${BLOCK_TRIGGER} before insert on audit_logs for each row execute function ${BLOCK_TRIGGER}()`);
@@ -105,6 +112,9 @@ describe("receipts.match under the real scheduler runner and journal (OPS-003, r
     const outcome = await runScheduledJob(receiptJob(), undefined, NOW);
 
     expect(outcome).toMatchObject({ status: "failed", errorCode: "PARTIAL_FAILURE" });
+    // This receipt reached the injected failure: the run's failure is not some other queued receipt's.
+    const { rows: [witness] } = await pool.query<{ refused: boolean }>(`select is_called as refused from ${BLOCK_WITNESS}`);
+    expect(witness.refused).toBe(true);
     expect(await storedReceipt()).toEqual({ matchStatus: "pending", matchedTransactionId: null });
     const rows = await journal();
     expect(rows).toHaveLength(1);

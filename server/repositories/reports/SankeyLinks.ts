@@ -10,6 +10,9 @@ import {
 import { Money } from "../../core/money";
 import { moneyFromValue } from "./moneyUtils";
 import { buildFxRateExpr } from "./fxRateExpr";
+import { footToTotal } from "./footing";
+import { addToLink, footLinks, nodesFor, OTHER_NODE, parseNodeId, rankTotals, sumTotals } from "./sankeyFooting";
+import { fundOutflows, INCOME_NODE, refundsAsSource, REFUNDS_NODE, SAVINGS_NODE, type Outflow } from "./sankeyFlows";
 import { allocationAmount, allocationCategoryId, splitAllocationJoin } from "./splitAllocation";
 import {
   buildSankeyBaseConditions,
@@ -71,129 +74,44 @@ export async function buildIncomeToExpenseGroups(
     .where(and(...baseConditions, expenseTypeCondition));
 
   const totalIncome = calculateTotalIncome(incomeRows, filters.baseCurrency);
-  let totalRefunds = Money.zero(filters.baseCurrency);
+  const currency = filters.baseCurrency;
 
+  // NEW-34: every allocation counts, signed, so a refund nets within its group.
   const groupTotals = new Map<string, GroupTotal>();
   for (const row of expenseRows) {
     const groupId = row.groupId || "uncategorized";
-    const groupName = row.groupName || "Uncategorized";
-    const amount = moneyFromValue(row.amountBase, filters.baseCurrency);
-
-    if (amount.amount.isNegative()) {
-      totalRefunds = totalRefunds.add(amount.abs());
-      continue;
-    }
-
-    if (groupTotals.has(groupId)) {
-      groupTotals.get(groupId)!.total = groupTotals
-        .get(groupId)!
-        .total.add(amount);
-    } else {
-      groupTotals.set(groupId, {
-        name: groupName,
-        color: row.groupColor,
-        total: amount,
-      });
-    }
+    const amount = moneyFromValue(row.amountBase, currency);
+    const current = groupTotals.get(groupId);
+    groupTotals.set(groupId, current
+      ? { ...current, total: current.total.add(amount) }
+      : { name: row.groupName || "Uncategorized", color: row.groupColor, total: amount });
   }
 
-  const sortedGroups = Array.from(groupTotals.entries())
-    .filter(([, g]) => g.total.isPositive())
-    .sort((a, b) => b[1].total.amount.comparedTo(a[1].total.amount))
-    .slice(0, maxNodes);
-
-  const totalExpenses = sortedGroups.reduce(
-    (sum, [, g]) => sum.add(g.total),
-    Money.zero(filters.baseCurrency),
-  );
-
-  const incomeNodeId = "synthetic:income";
-  const savingsNodeId = "synthetic:savings";
-  const nodes: SankeyNode[] = [
-    {
-      id: incomeNodeId,
-      label: "Income",
-      nodeColor: "#4CAF50",
-      entityType: "synthetic",
-      entityId: "income",
-    },
+  // The top groups, then the whole signed remainder past the cap as one Other
+  // amount. The expense total is their signed sum, rounded once (Codex B2).
+  const { top, rest } = rankTotals(groupTotals, maxNodes);
+  const footed = footToTotal([...top.map(([, g]) => g.total), sumTotals(rest, currency)], currency);
+  const other = footed.parts[top.length];
+  const outflows: Outflow[] = [
+    ...top.map(([groupId], index) => ({ target: `categoryGroup:${groupId}`, amount: footed.parts[index],
+      meta: { entityType: "categoryGroup", entityId: String(groupId) } })),
+    ...(other.isPositive() ? [{ target: OTHER_NODE.id, amount: other, meta: { entityType: "synthetic", entityId: "other" } }] : []),
   ];
-  const links: SankeyLink[] = [];
+  // A net refund in Other is a source that offsets spending first; income
+  // funds the rest, so its outflows are the net expenses, then savings.
+  const funded = fundOutflows(outflows, { id: INCOME_NODE.id, amount: totalIncome },
+    { id: OTHER_NODE.id, amount: other.isNegative() ? other.negated() : Money.zero(currency) });
+  const saved = (source: string, value: Money): SankeyLink[] => includeSavingsNode && value.isPositive()
+    ? [{ source, target: SAVINGS_NODE.id, value, meta: { entityType: "synthetic", entityId: "savings" } }] : [];
+  const links = [...funded.links, ...saved(INCOME_NODE.id, funded.incomeLeft), ...saved(OTHER_NODE.id, funded.refundsLeft)];
 
-  for (const [groupId, group] of sortedGroups) {
-    const groupNodeId = `categoryGroup:${groupId}`;
-    nodes.push({
-      id: groupNodeId,
-      label: group.name,
-      nodeColor: group.color || "#9E9E9E",
-      entityType: "categoryGroup",
-      entityId: String(groupId),
-    });
-    links.push({
-      source: incomeNodeId,
-      target: groupNodeId,
-      value: group.total,
-      meta: { entityType: "categoryGroup", entityId: String(groupId) },
-    });
-  }
-
-  const savings = totalIncome.subtract(totalExpenses);
-  // Only add savings node if requested AND positive savings
-  if (includeSavingsNode && savings.isPositive()) {
-    nodes.push({
-      id: savingsNodeId,
-      label: "Savings",
-      nodeColor: "#2196F3",
-      entityType: "synthetic",
-      entityId: "savings",
-    });
-    links.push({
-      source: incomeNodeId,
-      target: savingsNodeId,
-      value: savings,
-      meta: { entityType: "synthetic", entityId: "savings" },
-    });
-  }
-
-  if (totalRefunds.isPositive()) {
-    if (includeSavingsNode) {
-      // Scenario A: Route Refunds to Savings
-      const refundsNodeId = "synthetic:refunds";
-      nodes.push({
-        id: refundsNodeId,
-        label: "Refunds",
-        nodeColor: "#8BC34A",
-        entityType: "synthetic",
-        entityId: "refunds",
-      });
-
-      // Ensure savings node exists
-      if (!nodes.find((n) => n.id === savingsNodeId)) {
-        nodes.push({
-          id: savingsNodeId,
-          label: "Savings",
-          nodeColor: "#2196F3",
-          entityType: "synthetic",
-          entityId: "savings",
-        });
-      }
-
-      links.push({
-        source: refundsNodeId,
-        target: savingsNodeId,
-        value: totalRefunds,
-        meta: { entityType: "synthetic", entityId: "refunds" },
-      });
-    } else {
-      // Scenario B: Merge Refunds into Income (Simplified View)
-      // Visually, this increases the Income source to cover expenses that were net-reduced by refunds.
-      // We don't create a separate Refunds node to keep the graph simple/nodes limited.
-      // No action needed on nodes/links, just implicit in flow balance.
-      // (The sankey engine typically handles unbalanced usage, or we could add to totalIncome value)
-    }
-  }
-
-  return { nodes, links, totalIncome, totalExpenses };
+  const nodes = [INCOME_NODE, ...nodesFor(links, (id) => {
+    if (id === OTHER_NODE.id || id === SAVINGS_NODE.id) return id === OTHER_NODE.id ? OTHER_NODE : SAVINGS_NODE;
+    const { entityId } = parseNodeId(id);
+    const group = groupTotals.get(entityId);
+    return { id, label: group?.name ?? "Uncategorized", nodeColor: group?.color || "#9E9E9E", entityType: "categoryGroup", entityId };
+  }).filter((node) => node.id !== INCOME_NODE.id)];
+  return { nodes, links, totalIncome, totalExpenses: footed.total };
 }
 
 export async function buildAccountToExpenseGroups(
@@ -246,95 +164,51 @@ export async function buildAccountToExpenseGroups(
     .where(and(...baseConditions, expenseTypeCondition));
 
   const totalIncome = calculateTotalIncome(incomeRows, filters.baseCurrency);
+  const currency = filters.baseCurrency;
 
   const groupTotals = new Map<string, GroupTotal>();
   const accountMap = new Map<string, { name: string; color: string | null }>();
   const linkTotals = new Map<string, Money>();
-
   for (const row of expenseRows) {
     const accountId = row.accountId || "unknown";
     const groupId = row.groupId || "uncategorized";
-    const amount = moneyFromValue(row.amountBase, filters.baseCurrency);
-
-    accountMap.set(accountId, {
-      name: row.accountName || "Unknown",
-      color: row.accountColor,
-    });
-
-    if (groupTotals.has(groupId)) {
-      groupTotals.get(groupId)!.total = groupTotals
-        .get(groupId)!
-        .total.add(amount);
-    } else {
-      groupTotals.set(groupId, {
-        name: row.groupName || "Uncategorized",
-        color: row.groupColor,
-        total: amount,
-      });
-    }
-
+    const amount = moneyFromValue(row.amountBase, currency);
+    accountMap.set(accountId, { name: row.accountName || "Unknown", color: row.accountColor });
+    const current = groupTotals.get(groupId);
+    groupTotals.set(groupId, current
+      ? { ...current, total: current.total.add(amount) }
+      : { name: row.groupName || "Uncategorized", color: row.groupColor, total: amount });
     const linkKey = `${accountId}|${groupId}`;
-    const current = linkTotals.get(linkKey) || Money.zero(filters.baseCurrency);
-    linkTotals.set(linkKey, current.add(amount));
+    linkTotals.set(linkKey, (linkTotals.get(linkKey) ?? Money.zero(currency)).add(amount));
   }
 
-  const sortedGroups = Array.from(groupTotals.entries())
-    .filter(([, g]) => g.total.isPositive())
-    .sort((a, b) => b[1].total.amount.comparedTo(a[1].total.amount))
-    .slice(0, maxNodes);
-  const topGroups = new Set(sortedGroups.map(([groupId]) => groupId));
-  const totalExpenses = sortedGroups.reduce(
-    (sum, [, g]) => sum.add(g.total),
-    Money.zero(filters.baseCurrency),
-  );
-
-  const nodes: SankeyNode[] = [];
-  const links: SankeyLink[] = [];
-  const accountNodes = new Set<string>();
-  const groupNodes = new Set<string>();
-
-  for (const [linkKey, value] of linkTotals.entries()) {
+  // NEW-34: allocations to groups past the cap go to each account's Other
+  // link, so every allocation counts; the links foot to the signed total.
+  const topGroups = new Set(rankTotals(groupTotals, maxNodes).top.map(([groupId]) => groupId));
+  const candidates = new Map<string, SankeyLink>();
+  for (const [linkKey, value] of linkTotals) {
     const [accountId, groupId] = linkKey.split("|");
-    if (!topGroups.has(groupId)) continue;
-
-    const account = accountMap.get(accountId);
-    const group = groupTotals.get(groupId);
-    if (!account || !group) continue;
-
-    const accountNodeId = `account:${accountId}`;
-    const groupNodeId = `categoryGroup:${groupId}`;
-
-    if (!accountNodes.has(accountId)) {
-      nodes.push({
-        id: accountNodeId,
-        label: account.name,
-        nodeColor: account.color || "#607D8B",
-        entityType: "account",
-        entityId: accountId,
-      });
-      accountNodes.add(accountId);
-    }
-
-    if (!groupNodes.has(groupId)) {
-      nodes.push({
-        id: groupNodeId,
-        label: group.name,
-        nodeColor: group.color || "#9E9E9E",
-        entityType: "categoryGroup",
-        entityId: String(groupId),
-      });
-      groupNodes.add(groupId);
-    }
-
-    links.push({
-      source: accountNodeId,
-      target: groupNodeId,
+    const kept = topGroups.has(groupId);
+    addToLink(candidates, {
+      source: `account:${accountId}`,
+      target: kept ? `categoryGroup:${groupId}` : OTHER_NODE.id,
       value,
-      meta: { entityType: "categoryGroup", entityId: String(groupId) },
+      meta: kept ? { entityType: "categoryGroup", entityId: String(groupId) } : { entityType: "synthetic", entityId: "other" },
     });
   }
-
-  return { nodes, links, totalIncome, totalExpenses };
+  const footed = footLinks([...candidates.values()], currency);
+  const links = refundsAsSource(footed.links); // a refund on a pair flows from Refunds (Codex B2)
+  const nodes = nodesFor(links, (id) => {
+    if (id === OTHER_NODE.id || id === REFUNDS_NODE.id) return id === OTHER_NODE.id ? OTHER_NODE : REFUNDS_NODE;
+    const { kind, entityId } = parseNodeId(id);
+    if (kind === "account") {
+      const account = accountMap.get(entityId);
+      return { id, label: account?.name ?? "Unknown", nodeColor: account?.color || "#607D8B", entityType: "account", entityId };
+    }
+    const group = groupTotals.get(entityId);
+    return { id, label: group?.name ?? "Uncategorized", nodeColor: group?.color || "#9E9E9E", entityType: "categoryGroup", entityId };
+  });
+  return { nodes, links, totalIncome, totalExpenses: footed.total };
 }
 
 export async function buildIncomeToCategories(
@@ -386,92 +260,49 @@ export async function buildIncomeToCategories(
     .where(and(...baseConditions, expenseTypeCondition));
 
   const totalIncome = calculateTotalIncome(incomeRows, filters.baseCurrency);
+  const currency = filters.baseCurrency;
 
   const categoryTotals = new Map<string, CategoryTotal>();
+  const groupNames = new Map<string, string>();
   const linkTotals = new Map<string, Money>();
-
   for (const row of expenseRows) {
     const groupId = row.groupId || "uncategorized";
     const groupName = row.groupName || "Uncategorized";
     const categoryId = row.categoryId || "uncategorized";
-    const categoryName = row.categoryName || "Uncategorized";
-    const amount = moneyFromValue(row.amountBase, filters.baseCurrency);
-
-    if (categoryTotals.has(categoryId)) {
-      categoryTotals.get(categoryId)!.total = categoryTotals
-        .get(categoryId)!
-        .total.add(amount);
-    } else {
-      categoryTotals.set(categoryId, {
-        name: categoryName,
-        color: row.categoryColor,
-        groupId,
-        groupName,
-        total: amount,
-      });
-    }
-
+    const amount = moneyFromValue(row.amountBase, currency);
+    groupNames.set(groupId, groupName);
+    const current = categoryTotals.get(categoryId);
+    categoryTotals.set(categoryId, current
+      ? { ...current, total: current.total.add(amount) }
+      : { name: row.categoryName || "Uncategorized", color: row.categoryColor, groupId, groupName, total: amount });
     const linkKey = `${groupId}|${categoryId}`;
-    const current = linkTotals.get(linkKey) || Money.zero(filters.baseCurrency);
-    linkTotals.set(linkKey, current.add(amount));
+    linkTotals.set(linkKey, (linkTotals.get(linkKey) ?? Money.zero(currency)).add(amount));
   }
 
-  const sortedCategories = Array.from(categoryTotals.entries())
-    .filter(([, c]) => c.total.isPositive())
-    .sort((a, b) => b[1].total.amount.comparedTo(a[1].total.amount))
-    .slice(0, maxNodes);
-  const topCategories = new Set(
-    sortedCategories.map(([categoryId]) => categoryId),
-  );
-  const totalExpenses = sortedCategories.reduce(
-    (sum, [, c]) => sum.add(c.total),
-    Money.zero(filters.baseCurrency),
-  );
-
-  const nodes: SankeyNode[] = [];
-  const links: SankeyLink[] = [];
-  const groupNodes = new Set<string>();
-  const categoryNodes = new Set<string>();
-
-  for (const [linkKey, value] of linkTotals.entries()) {
+  // NEW-34: allocations to categories past the cap go to each group's Other
+  // link, so every allocation counts; the links foot to the signed total.
+  const topCategories = new Set(rankTotals(categoryTotals, maxNodes).top.map(([categoryId]) => categoryId));
+  const candidates = new Map<string, SankeyLink>();
+  for (const [linkKey, value] of linkTotals) {
     const [groupId, categoryId] = linkKey.split("|");
-    if (!topCategories.has(categoryId)) continue;
-
-    const category = categoryTotals.get(categoryId);
-    if (!category) continue;
-
-    const groupNodeId = `categoryGroup:${groupId}`;
-    const categoryNodeId = `category:${categoryId}`;
-
-    if (!groupNodes.has(groupId)) {
-      nodes.push({
-        id: groupNodeId,
-        label: category.groupName,
-        nodeColor: "#9E9E9E",
-        entityType: "categoryGroup",
-        entityId: String(groupId),
-      });
-      groupNodes.add(groupId);
-    }
-
-    if (!categoryNodes.has(categoryId)) {
-      nodes.push({
-        id: categoryNodeId,
-        label: category.name,
-        nodeColor: category.color || "#BDBDBD",
-        entityType: "category",
-        entityId: String(categoryId),
-      });
-      categoryNodes.add(categoryId);
-    }
-
-    links.push({
-      source: groupNodeId,
-      target: categoryNodeId,
+    const kept = topCategories.has(categoryId);
+    addToLink(candidates, {
+      source: `categoryGroup:${groupId}`,
+      target: kept ? `category:${categoryId}` : OTHER_NODE.id,
       value,
-      meta: { entityType: "category", entityId: String(categoryId) },
+      meta: kept ? { entityType: "category", entityId: String(categoryId) } : { entityType: "synthetic", entityId: "other" },
     });
   }
-
-  return { nodes, links, totalIncome, totalExpenses };
+  const footed = footLinks([...candidates.values()], currency);
+  const links = refundsAsSource(footed.links); // a refund on a pair flows from Refunds (Codex B2)
+  const nodes = nodesFor(links, (id) => {
+    if (id === OTHER_NODE.id || id === REFUNDS_NODE.id) return id === OTHER_NODE.id ? OTHER_NODE : REFUNDS_NODE;
+    const { kind, entityId } = parseNodeId(id);
+    if (kind === "categoryGroup") {
+      return { id, label: groupNames.get(entityId) ?? "Uncategorized", nodeColor: "#9E9E9E", entityType: "categoryGroup", entityId };
+    }
+    const category = categoryTotals.get(entityId);
+    return { id, label: category?.name ?? "Uncategorized", nodeColor: category?.color || "#BDBDBD", entityType: "category", entityId };
+  });
+  return { nodes, links, totalIncome, totalExpenses: footed.total };
 }

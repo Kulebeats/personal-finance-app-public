@@ -12,6 +12,7 @@
 import type { Account } from "@shared/schema";
 import { accountRepository } from "../../repositories/AccountRepository";
 import { lockAccountHousehold } from "../../repositories/AccountCreationGrant";
+import { changesAccountCustody, lockAccountCustodyMembers, requireLockedCustodyOwner, requireVisibleLockedAccount } from "../../repositories/AccountCustodyGuard";
 import { NotFoundError } from "../../utils/errorHandler";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
 import { businessAuditService } from "../BusinessAuditService";
@@ -36,9 +37,27 @@ const visibility = (row: Account) => ({
 });
 
 export class AccountAuditedWriteService extends AccountImportService {
-  /** Household first (the audit FK key-shares it), then the account row. */
-  private async lockBefore(tx: TransactionType, id: string, householdId: string): Promise<Account> {
-    await lockAccountHousehold(tx, householdId);
+  /**
+   * Household key share first (the audit FK takes the same), then the account
+   * row. A custody patch locks the actor's and owner's member rows in between
+   * (lockAccountCustodyMembers). Under the account lock it answers 404 if the
+   * row is now hidden from the actor (requireVisibleLockedAccount), and 409 if
+   * the owner moved before the lock (requireLockedCustodyOwner).
+   */
+  private async lockBefore(tx: TransactionType, id: string, householdId: string,
+    custody?: { data: Partial<Account>; userId: string }): Promise<Account> {
+    if (!custody || !changesAccountCustody(custody.data)) {
+      await lockAccountHousehold(tx, householdId);
+      return this.lockAccountForAudit(tx, id, householdId);
+    }
+    const ownerUserId = await lockAccountCustodyMembers(tx, householdId, id, custody.data, custody.userId);
+    const before = await this.lockAccountForAudit(tx, id, householdId);
+    requireVisibleLockedAccount(before, custody.userId);
+    requireLockedCustodyOwner(before, custody.data, ownerUserId);
+    return before;
+  }
+
+  private async lockAccountForAudit(tx: TransactionType, id: string, householdId: string): Promise<Account> {
     const before = await accountRepository.lockForAudit(tx, id, householdId);
     if (!before) throw new NotFoundError("Account not found");
     return before;
@@ -47,11 +66,18 @@ export class AccountAuditedWriteService extends AccountImportService {
   async updateAccountAudited(id: string, data: Partial<Account>, householdId: string, userId: string,
     expectedUpdatedAt?: Date, ipAddress?: string): Promise<Account> {
     return withTransaction(async (tx) => {
-      // Only the account row here: a custody change locks household -> members
-      // inside updateAccount, after the route's grant admission, so a grant
-      // revoked in between is still seen (A-59). Member writers never lock accounts.
-      const before = await accountRepository.lockForAudit(tx, id, householdId);
-      if (!before) throw new NotFoundError("Account not found");
+      // Household -> members -> account, the order the other writers use. The
+      // audit insert key-shares the household, and member removal locks it FOR
+      // UPDATE before the account; a custody change share-locks the actor's and
+      // owner's member rows, which a tag write locks FOR UPDATE before the
+      // account. Taking the account first deadlocked with both. If another
+      // update moved the owner between the patch's owner read and its account
+      // lock, the patch refuses rather than lock the new owner's row under the
+      // account (Codex A12). The household stays a key share, which late SHARE
+      // readers (recurring, budget alerts) do not conflict with. The grants are
+      // still re-checked under those locks inside updateAccount
+      // (lockAccountCustody), after the route's admission (A-59).
+      const before = await this.lockBefore(tx, id, householdId, { data, userId });
       const account = await this.updateAccount(id, data, householdId, userId, expectedUpdatedAt, tx);
       await businessAuditService.logUpdate({
         tx, userId, householdId: auditHousehold(householdId, before, account), entityId: id, entityType: "account",

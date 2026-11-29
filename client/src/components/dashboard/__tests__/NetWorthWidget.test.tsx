@@ -201,4 +201,29 @@ describe("NetWorthWidget", () => {
       expect(screen.queryByText(/leaves them out/)).not.toBeInTheDocument();
     });
   });
+  describe("today's value only (NEW-34, RC-14)", () => {
+    const render730 = (historyCoverage: "current_only" | "snapshots") => {
+      mockedUseReportsNetWorth.mockReturnValue({
+        data: { latest: { netWorth: 730 }, series: [{ id: "Net Worth", data: [{ x: "2026-11-28", y: 730 }] }], historyCoverage },
+        isLoading: false,
+        error: null,
+        refetch: mockRefetch,
+        isFetching: false,
+        dataUpdatedAt: Date.now(),
+      } as unknown as ReturnType<typeof useReportsNetWorth>);
+      render(<NetWorthWidget />, { wrapper: createWrapper() });
+    };
+
+    it("says no snapshot history is recorded, and shows no change badge", () => {
+      render730("current_only");
+      expect(screen.getByText("No snapshot history is recorded yet: this is today's value.")).toBeInTheDocument();
+      expect(screen.queryByText(/%$/)).not.toBeInTheDocument();
+    });
+
+    it("keeps the change badge for recorded snapshots", () => {
+      render730("snapshots");
+      expect(screen.queryByText(/No snapshot history/)).not.toBeInTheDocument();
+      expect(screen.getByText("+0.0%")).toBeInTheDocument();
+    });
+  });
 });

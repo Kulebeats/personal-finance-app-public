@@ -1,0 +1,154 @@
+/**
+ * NEW-34 (Codex B2): every Sankey flow is a positive magnitude, and the graph
+ * still foots to the signed totals.
+ *
+ * - The signed remainder past the cap is one Other amount, of either sign. A
+ *   net refund there is a source that first offsets spending.
+ * - Income sends out only what it funds: net spending, then savings.
+ * - In the account and category modes a refund on a pair is a link from the
+ *   Refunds source, never a negative link.
+ * - The breakdown reads its rows and its total in one statement, so they share
+ *   a snapshot.
+ */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../../../db", () => ({ db: { select: vi.fn(), execute: vi.fn() } }));
+
+import { db } from "../../../db";
+import {
+  buildAccountToExpenseGroups,
+  buildIncomeToCategories,
+  buildIncomeToExpenseGroups,
+  type SankeyFilters,
+  type SankeyLink,
+} from "../SankeyHelpers";
+import { CompositeReportRepository } from "../CompositeReportRepository";
+import { SpendingReportRepository } from "../SpendingReportRepository";
+
+const filters: SankeyFilters = {
+  householdId: "household-1", from: "2026-10-01", to: "2026-10-31", baseCurrency: "ZMW",
+  scope: "household", includePending: false, includeTransfers: false,
+};
+
+function rows(data: readonly object[]) {
+  const chain: Record<string, unknown> = {};
+  for (const step of ["from", "leftJoin", "innerJoin", "where", "groupBy", "orderBy", "limit"]) chain[step] = () => chain;
+  chain.then = (resolve: (value: readonly object[]) => unknown) => Promise.resolve(data).then(resolve);
+  return chain;
+}
+
+function selectReturns(...results: readonly (readonly object[])[]) {
+  for (const result of results) vi.mocked(db.select).mockReturnValueOnce(rows(result) as never);
+}
+
+const group = (groupId: string, amountBase: string) => ({ groupId, groupName: groupId, groupColor: null, amountBase });
+const sum = (links: readonly SankeyLink[]) => links.reduce((total, link) => total + Number(link.value.toString()) * 100, 0) / 100;
+const from = (links: readonly SankeyLink[], source: string) => sum(links.filter((link) => link.source === source));
+const into = (links: readonly SankeyLink[], target: string) => sum(links.filter((link) => link.target === target));
+const values = (links: readonly SankeyLink[]) => links.map((link) => link.value.toString());
+
+describe("income to groups: the signed remainder and refunds", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("a net refund past the cap offsets spending, so Income sends out the net expenses", async () => {
+    selectReturns([{ amountBase: "1000" }], [group("rent", "100"), group("returns", "-25")]);
+
+    const { links, totalExpenses } = await buildIncomeToExpenseGroups(filters, 1, false);
+
+    expect(totalExpenses.toString()).toBe("75.00");
+    expect(from(links, "synthetic:income")).toBe(75);
+    expect(into(links, "categoryGroup:rent")).toBe(100);
+    expect(values(links).every((value) => !value.startsWith("-"))).toBe(true);
+  });
+
+  it("Other is the whole signed remainder past the cap", async () => {
+    selectReturns([{ amountBase: "1000" }], [group("rent", "100"), group("food", "90"), group("returns", "-25")]);
+
+    const { links, totalExpenses } = await buildIncomeToExpenseGroups(filters, 1, false);
+
+    expect(totalExpenses.toString()).toBe("165.00");
+    expect(into(links, "synthetic:other")).toBe(65);
+    expect(from(links, "synthetic:income")).toBe(165);
+  });
+
+  it("Income sends out no more than it has; savings receive only income less net expenses", async () => {
+    selectReturns([{ amountBase: "100" }], [group("living", "120"), group("refund", "-30")]);
+
+    const { links, totalExpenses } = await buildIncomeToExpenseGroups(filters, 5, true);
+
+    expect(totalExpenses.toString()).toBe("90.00");
+    expect(from(links, "synthetic:income")).toBe(100);
+    expect(into(links, "synthetic:savings")).toBe(10);
+    expect(into(links, "categoryGroup:living")).toBe(120);
+  });
+});
+
+describe("account and category modes: refunds are positive links from a Refunds source", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("account to groups", async () => {
+    selectReturns([{ amountBase: "1000" }], [
+      { accountId: "card", accountName: "Card", accountColor: null, ...group("rent", "100") },
+      { accountId: "card", accountName: "Card", accountColor: null, ...group("returns", "-25") },
+    ]);
+
+    const { links, nodes, totalExpenses } = await buildAccountToExpenseGroups(filters, 10);
+
+    expect(totalExpenses.toString()).toBe("75.00");
+    expect(values(links).every((value) => !value.startsWith("-"))).toBe(true);
+    expect(from(links, "synthetic:refunds")).toBe(25);
+    expect(sum(links.filter((link) => link.source !== "synthetic:refunds")) - from(links, "synthetic:refunds")).toBe(75);
+    expect(nodes.find((node) => node.id === "synthetic:refunds")?.label).toBe("Refunds");
+  });
+
+  it("groups to categories", async () => {
+    selectReturns([{ amountBase: "1000" }], [
+      { groupId: "home", groupName: "Home", categoryId: "rent", categoryName: "Rent", categoryColor: null, amountBase: "100" },
+      { groupId: "home", groupName: "Home", categoryId: "returns", categoryName: "Returns", categoryColor: null, amountBase: "-25" },
+    ]);
+
+    const { links, totalExpenses } = await buildIncomeToCategories(filters, 10);
+
+    expect(totalExpenses.toString()).toBe("75.00");
+    expect(values(links).every((value) => !value.startsWith("-"))).toBe(true);
+    expect(from(links, "synthetic:refunds")).toBe(25);
+  });
+});
+
+type ReportInternals = { getHouseholdCurrency: () => Promise<string>; assertFxRatesAvailable: () => Promise<void> };
+
+describe("report reads", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("the Sankey response keeps each node's label", async () => {
+    const repository = new CompositeReportRepository();
+    vi.spyOn(repository as unknown as ReportInternals, "getHouseholdCurrency").mockResolvedValue("ZMW");
+    vi.spyOn(repository as unknown as ReportInternals, "assertFxRatesAvailable").mockResolvedValue();
+    selectReturns([{ amountBase: "1000" }], [group("rent", "100"), group("food", "90")]);
+
+    const result = await repository.getSankey("household-1", {
+      from: "2026-10-01", to: "2026-10-31", mode: "income_to_expense_groups", maxNodes: 1, includeSavingsNode: false,
+    });
+
+    expect(result.sankey.nodes.find((node) => node.id === "synthetic:other")?.label).toBe("Other");
+    expect(result.sankey.nodes.find((node) => node.id === "synthetic:income")?.label).toBe("Income");
+  });
+
+  it("the breakdown's rows and total come from one statement, so a later write cannot invent an Other", async () => {
+    const repository = new SpendingReportRepository();
+    vi.spyOn(repository as unknown as ReportInternals, "getHouseholdCurrency").mockResolvedValue("ZMW");
+    vi.spyOn(repository as unknown as ReportInternals, "assertFxRatesAvailable").mockResolvedValue();
+    // The first read sees Rent at 100.00; a write lands before any second read.
+    vi.mocked(db.execute)
+      .mockResolvedValueOnce({ rows: [{ entity_id: "rent", label: "Rent", value: "100", color: null, grand_total: "100" }] } as never)
+      .mockResolvedValueOnce({ rows: [{ total: "75" }] } as never);
+
+    const result = await repository.getSpendingBreakdown("household-1", {
+      from: "2026-10-01", to: "2026-10-31", groupBy: "categoryGroup", limit: 1, includeOther: true,
+    });
+
+    expect(db.execute).toHaveBeenCalledTimes(1);
+    expect(result.total.amount).toBe("100.00");
+    expect(result.items.map((item) => [item.id, item.value.amount])).toEqual([["rent", "100.00"]]);
+  });
+});

@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { test, expect } from "./protected-test";
+import { readBack, submitStep, type SubmitStep } from "./utils/submit";
+import { testWithMutants } from "./utils/mutants";
+import { apiAccountBalance, storedMoney } from "./utils/observe";
+import { moneyValue } from "./utils/money-value";
 import { createCompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { loadTestTarget } from "../server/testing/test-target.mjs";
@@ -55,8 +59,15 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+/**
+ * QA-01 / R20.2: the custody account's create is mutation-checked
+ * (scripts/e2e-mutation-check.mjs); its mutant saves a different opening
+ * balance. The holding's own POST is not: this spec already owns that route to
+ * drop its acknowledgement.
+ */
+const CREATE_CUSTODY: SubmitStep = { name: "custody-account", method: "POST", path: "/api/accounts", corruptField: "initialBalance" };
 
-test("recovers a committed opening through the other page control after losing its acknowledgement", async ({ page }) => {
+testWithMutants("recovers a committed opening through the other page control after losing its acknowledgement", { corrupt: [CREATE_CUSTODY] }, async (page) => {
   const fixture = await createCompletionFixture(), securityId = randomUUID();
   const securityName = "Synthetic exact opening " + securityId.slice(0, 8), date = "2026-01-20";
   const ownedOrigin = loadTestTarget().server?.origin;
@@ -80,12 +91,15 @@ test("recovers a committed opening through the other page control after losing i
   await accountDialog.getByRole("button", { name: /^Investment BOZ Bonds, Stocks$/ }).click();
   await accountDialog.getByLabel("Account Name", { exact: true }).fill("Opening custody");
   await accountDialog.locator("#balance").fill("125");
-  const [accountResponse] = await Promise.all([
-    page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/accounts"),
-    accountDialog.getByRole("button", { name: "Save Account", exact: true }).click(),
-  ]);
+  const accountResponse = await submitStep(page, CREATE_CUSTODY,
+    () => accountDialog.getByRole("button", { name: "Save Account", exact: true }).click());
   expect(accountResponse.status()).toBe(201);
   const accountId = (await accountResponse.json()).data.id;
+  // Before the opening: a wrong cash balance would also fail the persisted state below.
+  await readBack(CREATE_CUSTODY, moneyValue("125", "ZMW"), {
+    api: () => apiAccountBalance(page, accountId),
+    db: () => storedMoney("select balance::text as amount, currency from accounts where id=$1 and household_id=$2", [accountId, fixture.householdId]),
+  });
   await page.goto("/investments");
   await expect(page.getByRole("heading", { name: "No Holdings Yet" })).toBeVisible();
 
