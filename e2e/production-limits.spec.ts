@@ -18,7 +18,7 @@ import type { Page, Response } from "@playwright/test";
 import { test, expect } from "./protected-test";
 import { createCompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { signInAs } from "./utils/fixture-session";
-import { contextFrom, expectProductionProfile } from "./utils/production-profile";
+import { contextFrom, expectProductionProfile, moveContextTo } from "./utils/production-profile";
 
 const PRIMARY_PAGES = ["/", "/transactions", "/accounts", "/budget", "/goals", "/reports", "/settings", "/"];
 const GENERAL_LIMIT = "600";
@@ -41,11 +41,14 @@ function recordApi(page: Page): ApiResponse[] {
   return seen;
 }
 
+/** One wrong password for every attempt, so a limiter keyed by the attempted password cannot pass for a per-address one. */
+const WRONG_PASSWORD = "Wrong!9-limits-spec";
+
 async function attemptSignIn(page: Page, email: string): Promise<Response> {
   const response = page.waitForResponse((candidate) =>
     new URL(candidate.url()).pathname === "/api/auth/login" && candidate.request().method() === "POST");
   await page.getByLabel(/email/i).fill(email);
-  await page.getByPlaceholder(/enter your password/i).fill(`Wrong!9-${randomUUID()}`);
+  await page.getByPlaceholder(/enter your password/i).fill(WRONG_PASSWORD);
   await page.getByRole("button", { name: /sign in/i }).click();
   return response;
 }
@@ -100,12 +103,24 @@ test("the eleventh sign-in attempt from one address is answered 429 and the page
   expect(await limited.json()).toMatchObject({ success: false, error: { code: "RATE_LIMITED" } });
   await expect(toast(page, RATE_LIMITED_COPY)).toBeVisible();
 
-  // The budget is per address: another client is still answered normally.
-  const other = await contextFrom(browser, 82);
-  const otherPage = await other.newPage();
-  await otherPage.goto("/login");
-  expect((await attemptSignIn(otherPage, unknownEmail)).status()).toBe(401);
-  await expect(toast(otherPage, INVALID_CREDENTIALS)).toBeVisible();
-  await other.close();
+  // The budget belongs to the address, not the browser: a fresh browser on the same address is refused too.
+  const fresh = await contextFrom(browser, 81);
+  const freshPage = await fresh.newPage();
+  await freshPage.goto("/login");
+  expect((await attemptSignIn(freshPage, unknownEmail)).status()).toBe(429);
+  await expect(toast(freshPage, RATE_LIMITED_COPY)).toBeVisible();
+  await fresh.close();
+
+  // And the same browser, cookies kept, is answered normally once it comes from another address.
+  await moveContextTo(context, 82);
+  await page.goto("/login");
+  expect((await attemptSignIn(page, unknownEmail)).status()).toBe(401);
+  await expect(toast(page, INVALID_CREDENTIALS)).toBeVisible();
+
+  // Back on the first address it is refused again, so the 401 above was the address, not a budget that had reset.
+  await moveContextTo(context, 81);
+  await page.goto("/login");
+  expect((await attemptSignIn(page, unknownEmail)).status()).toBe(429);
+  await expect(toast(page, RATE_LIMITED_COPY)).toBeVisible();
   await context.close();
 });

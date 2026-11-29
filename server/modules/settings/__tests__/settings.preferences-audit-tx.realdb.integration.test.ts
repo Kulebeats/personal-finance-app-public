@@ -2,6 +2,7 @@
  * NEW-26: a notification-preference save and a display-settings save commit
  * together with their audit row. Each write is audited, and when the audit row
  * cannot be written the write rolls back. Real HTTP against real Postgres.
+ * A user with no household is audited the same way, with a null household id.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
@@ -19,6 +20,7 @@ import { businessAuditService } from "../../../services/BusinessAuditService";
 const password = "SyntheticPrefAuditTx123!";
 const householdId = randomUUID();
 const userId = randomUUID();
+const loneUserId = randomUUID();
 const existingType = NOTIFICATION_TYPES.LARGE_TRANSACTION;
 const freshType = NOTIFICATION_TYPES.BUDGET_WARNING;
 const createdType = NOTIFICATION_TYPES.GOAL_PROGRESS;
@@ -70,8 +72,12 @@ describe("NEW-26 preference and display saves are audited in the same transactio
   }, 30000);
 
   afterAll(async () => {
-    await db.delete(auditLogs).where(eq(auditLogs.userId, userId));
-    await db.delete(userNotificationPreferences).where(eq(userNotificationPreferences.userId, userId));
+    for (const actor of [userId, loneUserId]) {
+      await db.delete(auditLogs).where(eq(auditLogs.userId, actor));
+      await db.delete(userNotificationPreferences).where(eq(userNotificationPreferences.userId, actor));
+      await pool.query("DELETE FROM \"session\" WHERE sess->>'userId' = $1", [actor]);
+    }
+    await db.delete(users).where(eq(users.id, loneUserId));
     await db.delete(userDisplaySettings).where(eq(userDisplaySettings.userId, userId));
     await pool.query("DELETE FROM \"session\" WHERE sess->>'userId' = $1", [userId]);
     await db.delete(householdMembers).where(eq(householdMembers.householdId, householdId));
@@ -123,4 +129,20 @@ describe("NEW-26 preference and display saves are audited in the same transactio
     })]));
     expect((await display())?.theme).toBe("dark");
   });
+
+  it("audits a household-free user's notification preference create with a null household id", async () => {
+    const email = `pref-audit-tx-${loneUserId}@example.test`;
+    await db.insert(users).values({
+      id: loneUserId, email, username: `pref-audit-tx-${loneUserId}`, passwordHash: await hashPassword(password), emailVerified: true,
+    });
+    const login = await request(app).post("/api/auth/login").send({ email, password }).expect(200);
+    const loneCookie = (login.headers["set-cookie"] as unknown as string[]).join("; ");
+
+    await request(app).put("/api/settings/notifications").set("Cookie", loneCookie)
+      .send({ preferences: [{ notificationType: createdType, emailEnabled: true }] }).expect(200);
+
+    const rows = await db.select().from(auditLogs)
+      .where(and(eq(auditLogs.userId, loneUserId), eq(auditLogs.entityType, "notification_preference")));
+    expect(rows).toMatchObject([{ action: "CREATE", householdId: null, entityId: loneUserId }]);
+  }, 30000);
 });

@@ -4,7 +4,8 @@
  *
  * A refund is money coming back, so it is drawn as a flow out of a source,
  * never as a negative link. In the income view a net refund first offsets
- * spending, income funds the rest, and what each source has left is saved.
+ * spending, income funds the rest up to what it is, a Deficit source funds
+ * any spending beyond both, and what each source has left is saved.
  *
  * @module repositories/reports/sankeyFlows
  */
@@ -40,36 +41,48 @@ export interface FundingSource {
   amount: Money;
 }
 
+export const DEFICIT_NODE: SankeyNode = {
+  id: "synthetic:deficit", label: "Deficit", nodeColor: "#E57373", entityType: "synthetic", entityId: "deficit",
+};
+
 export interface FundedFlows {
   links: SankeyLink[];
-  /** What income has left after spending; negative when spending exceeds it. */
+  /** What income has left after spending (never negative). */
   incomeLeft: Money;
   /** What the refunds have left after offsetting all spending. */
   refundsLeft: Money;
 }
 
+/** Takes up to `available` from each amount, in order. */
+function take(amounts: readonly Money[], available: Money): { shares: Money[]; left: Money } {
+  return amounts.reduce<{ shares: Money[]; left: Money }>((acc, amount) => {
+    const share = acc.left.lt(amount) ? acc.left : amount;
+    return { shares: [...acc.shares, share], left: acc.left.subtract(share) };
+  }, { shares: [], left: available });
+}
+
 /**
  * Funds each outflow from refunds first (from the last outflow back), then
- * from income. Every link is positive and each outflow's inflows add up to it.
+ * from income up to what income is, then from the Deficit source for the rest
+ * (spending beyond income and refunds, Codex 09:10Z). Every link is positive
+ * and each outflow's inflows add up to it, so Income never sends out more
+ * than it has.
  */
 export function fundOutflows(outflows: readonly Outflow[], income: FundingSource, refunds: FundingSource): FundedFlows {
-  const fromRefunds = outflows.reduceRight<{ left: Money; shares: Money[] }>((acc, outflow) => {
-    const share = acc.left.lt(outflow.amount) ? acc.left : outflow.amount;
-    return { left: acc.left.subtract(share), shares: [share, ...acc.shares] };
-  }, { left: refunds.amount, shares: [] });
+  const zero = Money.zero(income.amount.currency);
+  const amounts = outflows.map((outflow) => outflow.amount);
+  const fromRefunds = take([...amounts].reverse(), refunds.amount);
+  const refundShares = [...fromRefunds.shares].reverse();
+  const afterRefunds = amounts.map((amount, index) => amount.subtract(refundShares[index]));
+  const fromIncome = take(afterRefunds, income.amount.isPositive() ? income.amount : zero);
 
   const links = outflows.flatMap((outflow, index) => {
-    const share = fromRefunds.shares[index];
-    const rest = outflow.amount.subtract(share);
-    return [
-      ...(share.isPositive() ? [{ source: refunds.id, target: outflow.target, value: share, meta: outflow.meta }] : []),
-      ...(rest.isPositive() ? [{ source: income.id, target: outflow.target, value: rest, meta: outflow.meta }] : []),
-    ];
+    const deficit = afterRefunds[index].subtract(fromIncome.shares[index]);
+    return ([[refunds.id, refundShares[index]], [income.id, fromIncome.shares[index]], [DEFICIT_NODE.id, deficit]] as const)
+      .filter(([, value]) => value.isPositive())
+      .map(([source, value]) => ({ source, target: outflow.target, value, meta: outflow.meta }));
   });
-  const incomeSpent = links
-    .filter((link) => link.source === income.id)
-    .reduce((sum, link) => sum.add(link.value), Money.zero(income.amount.currency));
-  return { links, incomeLeft: income.amount.subtract(incomeSpent), refundsLeft: fromRefunds.left };
+  return { links, incomeLeft: fromIncome.left, refundsLeft: fromRefunds.left };
 }
 
 /**

@@ -1,7 +1,8 @@
 /**
  * NEW-26 follow-up: an investment notification preference save commits together
  * with its audit row. The write and its audit run in one transaction, so a
- * failed audit rolls the write back (Rules 9 and 10).
+ * failed audit rolls the write back (Rules 9 and 10). A user with no household
+ * is audited too, with a null household id (owner ruling, 28 Nov 2026).
  */
 import { and, eq } from "drizzle-orm";
 import { householdMembers } from "@shared/schema";
@@ -48,8 +49,9 @@ async function lockCurrentMembershipScope(tx: TransactionType, userId: string, h
 /**
  * Lock order: the membership scope (above) -> users FOR UPDATE -> the
  * preference row FOR UPDATE, the household-first order the profile save and the
- * membership paths use. With no household there is nothing to audit against, so
- * the write commits with no audit row, as this route has always done.
+ * membership paths use. Every save is audited in the same transaction; with no
+ * household the row's household id is null (audit_logs.household_id is
+ * nullable), never a sentinel id.
  */
 export async function saveInvestmentNotificationPreference(
   context: PersonalSettingsContext,
@@ -59,7 +61,6 @@ export async function saveInvestmentNotificationPreference(
   return withTransaction(async (tx) => {
     await lockCurrentMembershipScope(tx, userId, householdId);
     const [write] = await writeNotificationPreferencesInTx(tx, userId, [patch], INVESTMENT_PREFERENCE_DEFAULTS);
-    if (!householdId) return write;
     const { previous, updated } = write;
     if (previous) {
       await businessAuditService.logUpdate({

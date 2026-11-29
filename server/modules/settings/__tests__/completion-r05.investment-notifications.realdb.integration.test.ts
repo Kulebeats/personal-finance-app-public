@@ -33,7 +33,9 @@ async function put(preference: object) {
 async function readBack() {
   const response = await request(app).get("/api/investments/notifications/preferences")
     .set("Cookie", cookie).expect(200);
-  return response.body.find((value: { notificationType: string }) => value.notificationType === type);
+  // V7: { success, data } like every other settings read.
+  expect(response.body.success).toBe(true);
+  return response.body.data.find((value: { notificationType: string }) => value.notificationType === type);
 }
 
 describe("R05 investment notification partial updates on disposable PostgreSQL", () => {
