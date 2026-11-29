@@ -33,12 +33,12 @@ import { useCreateGrzTBill } from "@/hooks/useGrzSecurities";
 import { useAccounts } from "@/hooks/useAccounts";
 import { TBillSettlementAccountField } from "./TBillSettlementAccountField";
 import { Loader2 } from "lucide-react";
-import { addDays } from "date-fns";
 import { useHouseholdCalendarToday } from "@/lib/calendarZone";
 import { shiftCalendarDate } from "@shared/household-calendar";
 import { tbillFormSchema } from "./AddGrzTBillModalData";
 
 const formSchema = tbillFormSchema;
+const CALENDAR_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 interface AddGrzTBillModalProps {
   children?: React.ReactNode;
@@ -82,6 +82,10 @@ export function AddGrzTBillModal({
     form.setValue("purchaseDate", today); // maturity follows only while it is still auto-calculated
     if (form.getValues("maturityDate") === shiftCalendarDate(purchase, tenor)) form.setValue("maturityDate", shiftCalendarDate(today, tenor));
   }, [open, today]);
+  // NEW-15: calendar-day arithmetic on "YYYY-MM-DD"; a cleared or partial purchase date leaves maturity as it is.
+  const setMaturityFrom = (purchase: string, tenor: number) => {
+    if (CALENDAR_DATE.test(purchase) && Number.isInteger(tenor)) form.setValue("maturityDate", shiftCalendarDate(purchase, tenor));
+  };
 
   async function onSubmit(values: z.infer<typeof formSchema>) {
     try {
@@ -160,17 +164,7 @@ export function AddGrzTBillModal({
                     <Select
                       onValueChange={(val) => {
                         field.onChange(val);
-                        // Update maturity
-                        try {
-                          const pDate = new Date(
-                            form.getValues("purchaseDate")
-                          );
-                          const mDate = addDays(pDate, Number(val));
-                          form.setValue(
-                            "maturityDate",
-                            mDate.toISOString().split("T")[0]
-                          );
-                        } catch (e) {}
+                        setMaturityFrom(form.getValues("purchaseDate"), Number(val));
                       }}
                       defaultValue={field.value.toString()}
                     >
@@ -235,15 +229,7 @@ export function AddGrzTBillModal({
                         {...field}
                         onChange={(e) => {
                           field.onChange(e);
-                          try {
-                            const pDate = new Date(e.target.value);
-                            const tenor = form.getValues("tenorDays");
-                            const mDate = addDays(pDate, Number(tenor));
-                            form.setValue(
-                              "maturityDate",
-                              mDate.toISOString().split("T")[0]
-                            );
-                          } catch (ex) {}
+                          setMaturityFrom(e.target.value, Number(form.getValues("tenorDays")));
                         }}
                       />
                     </FormControl>

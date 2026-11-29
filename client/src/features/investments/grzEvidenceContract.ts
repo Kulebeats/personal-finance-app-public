@@ -1,6 +1,7 @@
 import Decimal from "decimal.js";
 import { z } from "zod";
 import type { GrzBond } from "@/hooks/useGrzSecurities";
+import { householdCalendarToday } from "@/lib/calendarZone";
 
 const Exact = Decimal.clone({ precision: 80, rounding: Decimal.ROUND_HALF_UP });
 const maximum = "9999999999999.99";
@@ -39,13 +40,18 @@ function quote(value: string, positive = false) {
   requireValue(/^\d{1,13}(?:\.\d{1,8})?$/.test(value) && (!positive || new Exact(value).gt(0)), "Enter an explicit nonnegative quote with at most eight decimal places.");
   return value;
 }
+/** What a member is told once evidence is accepted; "today" is the household's day, as on the server. */
+export function evidenceRecordedMessage(kind: EvidenceKind, sourceDate: string): string {
+  if (kind === "acquisition") return "Acquisition evidence recorded.";
+  return sourceDate === householdCalendarToday() ? "Market evidence recorded." : "Historical market evidence recorded. It does not establish today's value.";
+}
 export function holdingEvidenceKey(bond: GrzBond) {
   return JSON.stringify([bond.id, bond.accountId, bond.isin, bond.faceValue.amount, bond.purchasePrice.amount, bond.purchaseDate, bond.maturityDate, bond.status]);
 }
 export function makeEvidencePayload(kind: EvidenceKind, bond: GrzBond, fields: EvidenceFields, operationId: string): EvidencePayload {
   requireValue(bond.status === "active" && bond.accountId && bond.isin && /^[A-Z]{2}[A-Z0-9]{9}[0-9]$/.test(bond.isin), "An active holding with its custody account and ISIN is required.");
   const nominal = money(bond.faceValue.amount, "nominal principal", true);
-  const acquisitionDate = date(bond.purchaseDate), sourceDate = date(fields.sourceDate), today = new Date().toISOString().slice(0, 10);
+  const acquisitionDate = date(bond.purchaseDate), sourceDate = date(fields.sourceDate), today = householdCalendarToday(); // NEW-15: the server's household business date
   requireValue(sourceDate >= acquisitionDate && sourceDate <= today, "The source date must be between acquisition and today.");
   const sourceReference = fields.sourceReference.trim(); requireValue(sourceReference.length > 0 && sourceReference.length <= 500, "Enter the source reference, up to 500 characters.");
   const common = { operationId, sourceDate, isin: bond.isin, currency: "ZMW" as const, sourceReference, sourceKind: fields.sourceKind };

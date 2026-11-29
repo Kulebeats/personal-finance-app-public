@@ -7,6 +7,10 @@
  * context that never held the requesting session, and reads the result back
  * from the database. Nothing here writes a token: the database only ever holds
  * the hash of the token that was mailed.
+ *
+ * QA-01 / R20.2: the registration is mutation-checked under this profile
+ * (scripts/e2e-mutation-check.mjs --profile production); its mutant registers
+ * a different full name, which only the read-back of the stored user sees.
  */
 import { createHash, randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
@@ -18,8 +22,12 @@ import { extractAuthLink, type AuthLinkPath } from "../server/testing/mail-link"
 import type { CapturedMail } from "../server/testing/smtp-sink";
 import { contextFrom, expectProductionProfile } from "./utils/production-profile";
 import { loadTestTarget } from "../server/testing/test-target.mjs";
+import { readBack, submitStep, type SubmitStep } from "./utils/submit";
+import { testWithMutants } from "./utils/mutants";
+import { storedValue } from "./utils/observe";
 
 const MAIL_WAIT_MS = 15_000;
+const REGISTER: SubmitStep = { name: "register", method: "POST", path: "/api/auth/register", corruptField: "fullName" };
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
 const origin = loadTestTarget().server!.origin;
@@ -54,7 +62,7 @@ test.beforeEach(async ({ request }) => {
   await expectProductionProfile(request);
 });
 
-test("the mailed verification link verifies the account from a fresh browser, once", async ({ browser, request }) => {
+testWithMutants("the mailed verification link verifies the account from a fresh browser, once", { corrupt: [REGISTER] }, async (_page, request, browser) => {
   const suffix = `mail${randomUUID().slice(0, 8)}`;
   const email = `${suffix}@example.invalid`;
   const password = `Synthetic!9-${randomUUID()}`;
@@ -66,10 +74,11 @@ test("the mailed verification link verifies the account from a fresh browser, on
   await page.getByLabel("Username").fill(suffix);
   await page.getByLabel("Email").fill(email);
   await page.getByRole("textbox", { name: "Password", exact: true }).fill(password);
-  const registered = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === "/api/auth/register" && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Create Account" }).click();
-  expect((await registered).status()).toBe(201);
+  const registered = await submitStep(page, REGISTER, () => page.getByRole("button", { name: "Create Account" }).click());
+  expect(registered.status()).toBe(201);
+  await readBack(REGISTER, "Mail Tester", {
+    db: () => storedValue("SELECT full_name AS value FROM users WHERE email=$1", [email]),
+  });
   await registering.close();
 
   const link = await mailedLink(request, email, "/verify-email");

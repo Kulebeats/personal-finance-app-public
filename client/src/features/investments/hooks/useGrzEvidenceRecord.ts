@@ -4,7 +4,7 @@ import { useSession } from "@/contexts/SessionContext";
 import { apiCall, generateIdempotencyKey, type ApiError } from "@/lib/api";
 import { assertOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import type { GrzBond } from "@/hooks/useGrzSecurities";
-import { holdingEvidenceKey, makeEvidencePayload, verifyEvidenceResponse, type EvidenceFields, type EvidenceKind, type EvidencePayload } from "../grzEvidenceContract";
+import { evidenceRecordedMessage, holdingEvidenceKey, makeEvidencePayload, verifyEvidenceResponse, type EvidenceFields, type EvidenceKind, type EvidencePayload } from "../grzEvidenceContract";
 
 interface FrozenRequest { kind: EvidenceKind; bondId: string; payload: EvidencePayload; body: string; operation: OperationLifetime; scope: string }
 type State = { status: "idle" | "submitting" | "uncertain" | "declined" | "recorded"; message?: string; request?: FrozenRequest; retryDenied?: boolean };
@@ -63,8 +63,7 @@ export function useGrzEvidenceRecord(bond: GrzBond) {
     try {
       await mutation.mutateAsync(request);
       if (!fresh(request)) return;
-      publish({ status: "recorded", message: request.kind === "acquisition" ? "Acquisition evidence recorded." :
-        request.payload.sourceDate === new Date().toISOString().slice(0, 10) ? "Market evidence recorded." : "Historical market evidence recorded. It does not establish today's value." });
+      publish({ status: "recorded", message: evidenceRecordedMessage(request.kind, request.payload.sourceDate) });
       // An accepted append stays accepted even when a later refresh fails.
       const client = lifetime?.client;
       if (client) for (const key of ["accounts", "grz", "investments", "dashboard"]) void client.invalidateQueries({ queryKey: [key] });

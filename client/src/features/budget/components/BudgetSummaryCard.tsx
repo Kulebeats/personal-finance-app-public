@@ -86,7 +86,7 @@ export function BudgetSummaryCard({
 
       {/* Tab Switcher */}
       <div className="p-2">
-        <div className="flex items-center justify-center gap-1 mb-4 bg-muted/30 p-1 rounded-lg mx-4 mt-4">
+        <div data-primary-controls className="flex items-center justify-center gap-1 mb-4 bg-muted/30 p-1 rounded-lg mx-4 mt-4">
           {(["summary", "income", "expenses"] as const).map((tab) => (
             <button
               key={tab}

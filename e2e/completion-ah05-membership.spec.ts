@@ -4,6 +4,8 @@ import { test, expect, type Page } from "./protected-test";
 import { createCompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { signInAs } from "./utils/fixture-session";
+import { readBack, submitStep, type SubmitStep } from "./utils/submit";
+import { testWithMutants } from "./utils/mutants";
 
 /**
  * AH-05: the membership journeys through the real UI, each read back from the
@@ -18,7 +20,16 @@ import { signInAs } from "./utils/fixture-session";
  * The invite code only leaves the server by e-mail and this profile has no
  * mail sink, so the spec reads the stored code of the invitation the UI just
  * created. That proves the accept page and endpoint, not delivery (AH-03).
+ *
+ * QA-01 / R20.2: the invite is mutation-checked (scripts/e2e-mutation-check.mjs).
+ * Its mutant invites a different, still valid address, which the read-back of
+ * the stored invitation must see. The accept and the ownership transfer carry
+ * only a code or a member's id, which the server refuses when changed.
  */
+const INVITE: SubmitStep = {
+  name: "invite", method: "POST", path: "/api/household/invite", corruptField: "email",
+  corruptWith: (email) => (typeof email === "string" ? `mutant-${email}` : undefined),
+};
 interface SyntheticUser { id: string; email: string; password: string; name: string }
 
 async function createUser(label: string): Promise<SyntheticUser> {
@@ -45,7 +56,7 @@ function responseTo(page: Page, method: string, pathname: string) {
     response.request().method() === method && new URL(response.url()).pathname === pathname);
 }
 
-test("an invitee accepts at /invite/:code, then leaves the household", async ({ page }) => {
+testWithMutants("an invitee accepts at /invite/:code, then leaves the household", { corrupt: [INVITE] }, async (page) => {
   const owner = await createCompletionFixture();
   const invitee = await createUser("invitee");
   await signInAs(page, owner);
@@ -53,9 +64,20 @@ test("an invitee accepts at /invite/:code, then leaves the household", async ({ 
   await page.getByRole("button", { name: "Add Member", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Invite a household member" });
   await dialog.getByLabel("Email address", { exact: true }).fill(invitee.email);
-  const invited = responseTo(page, "POST", "/api/household/invite");
-  await dialog.getByRole("button", { name: "Send invitation", exact: true }).click();
-  expect((await invited).status()).toBe(201);
+  const invited = await submitStep(page, INVITE, () => dialog.getByRole("button", { name: "Send invitation", exact: true }).click());
+  expect(invited.status()).toBe(201);
+  // Before the accept, which an invitation to another address would also fail.
+  await readBack(INVITE, invitee.email, {
+    api: async () => {
+      const response = await page.request.get("/api/household/invitations");
+      expect(response.status()).toBe(200);
+      const body = await response.json() as { data: { invitations: { email: string }[] } };
+      return body.data.invitations.map((invitation) => invitation.email).join(", ");
+    },
+    db: async () => withFixtureClient(async (client) => (await client.query<{ email: string }>(
+      "SELECT email FROM household_invitations WHERE household_id = $1 AND accepted_at IS NULL",
+      [owner.householdId])).rows.map((row) => row.email).join(", ")),
+  });
   const inviteCode = await withFixtureClient(async (client) => (await client.query<{ invite_code: string }>(
     "SELECT invite_code FROM household_invitations WHERE household_id = $1 AND accepted_at IS NULL",
     [owner.householdId])).rows[0].invite_code);
