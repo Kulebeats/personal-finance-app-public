@@ -19,12 +19,13 @@
 import { Router, type Request, type Response } from "express";
 import { verifyCronSecret } from "../core/scheduling/cronSecret";
 import { recoveryWindowDays, type ScheduledJobName } from "../core/scheduling/jobCatalog";
+import { hasCompletedPeriod } from "../core/scheduling/jobJournal";
 import { SCHEDULED_JOBS } from "../core/scheduling/jobRegistry";
 import {
-  JOB_OUTCOME_UNKNOWN, JobOutcomeUnknownError, runScheduledJob, type JobRunOutcome, type ScheduledJobDefinition,
+  JOB_OUTCOME_UNKNOWN, JobOutcomeUnknownError, RUN_SUPERSEDED, runScheduledJob, type JobRunOutcome, type ScheduledJobDefinition,
   type ScheduledRunOptions,
 } from "../core/scheduling/scheduledJob";
-import { isWithinScheduledWindow, scheduledSlotAtOrBefore } from "../core/scheduling/schedulePeriod";
+import { isWithinScheduledWindow, periodIdentity, scheduledSlotAtOrBefore } from "../core/scheduling/schedulePeriod";
 import { logger } from "../utils/logger";
 import { isPostgresError } from "../utils/postgresError";
 import { strictLimiter } from "../middleware/rateLimit";
@@ -62,7 +63,13 @@ const HELD_ROUTES: readonly string[] = Object.freeze(["goals-status", "market-da
  * slot, so the door runs nothing and journals nothing; call again after the slot.
  */
 type DoorSkip = { readonly status: "skipped"; readonly reason: "WINDOW_CLOSED" };
-type DoorJobResult = { readonly name: string } & (JobRunOutcome | DoorSkip);
+/**
+ * periodCompleted, on a RUN_SUPERSEDED run only: whether the newer run that
+ * fenced this one off completed the same period (OPS-013). Absent when the
+ * journal could not say.
+ */
+type DoorRunResult = JobRunOutcome & { readonly periodCompleted?: boolean };
+type DoorJobResult = { readonly name: string } & (DoorRunResult | DoorSkip);
 
 function catalogued(name: ScheduledJobName): ScheduledJobDefinition {
   const job = SCHEDULED_JOBS.find((candidate) => candidate.name === name);
@@ -75,9 +82,13 @@ const DOOR_JOBS: ReadonlyMap<string, readonly ScheduledJobDefinition[]> = new Ma
   Object.entries(DOOR_ROUTES).map(([route, names]) => [route, names.map(catalogued)]),
 );
 
-/** A failed run is 500; a lock held elsewhere is 409, retry later; completed or already done is 200. */
+/**
+ * A failed run is 500; a lock held elsewhere is 409, retry later; completed or
+ * already done is 200. A superseded run whose period a newer run completed
+ * counts as done: the period's work is recorded once, by the newer run.
+ */
 function statusFor(results: readonly DoorJobResult[]): number {
-  if (results.some((result) => result.status === "failed")) return 500;
+  if (results.some((result) => result.status === "failed" && result.periodCompleted !== true)) return 500;
   if (results.some((result) => result.status === "skipped" && result.reason !== "PERIOD_DONE")) return 409;
   return 200;
 }
@@ -91,14 +102,28 @@ function statusFor(results: readonly DoorJobResult[]): number {
 const RUNNER_UNAVAILABLE = "JOB_RUNNER_UNAVAILABLE";
 const DOOR_RUN_OPTIONS: ScheduledRunOptions = Object.freeze({ jobLockWaitMs: 0 });
 
+/** Adds periodCompleted to a superseded run; leaves it out if the journal cannot be read. */
+async function withSupersededPeriod(job: ScheduledJobDefinition, slot: Date, outcome: JobRunOutcome): Promise<DoorRunResult> {
+  if (outcome.status !== "failed" || outcome.errorCode !== RUN_SUPERSEDED) return outcome;
+  try {
+    return { ...outcome, periodCompleted: await hasCompletedPeriod(job.name, periodIdentity(job.name, slot)) };
+  } catch (error) {
+    logger.error("Cron: could not read whether a superseded run's period completed", { jobName: job.name, error });
+    return outcome;
+  }
+}
+
 async function runDoorJob(job: ScheduledJobDefinition): Promise<DoorJobResult> {
   const now = new Date();
+  // The runner derives the same slot from the same `now`.
+  const slot = scheduledSlotAtOrBefore(job.cron, now);
   const days = recoveryWindowDays(job.name);
-  if (days !== undefined && !isWithinScheduledWindow(scheduledSlotAtOrBefore(job.cron, now), now, days)) {
+  if (days !== undefined && !isWithinScheduledWindow(slot, now, days)) {
     return { name: job.name, status: "skipped", reason: "WINDOW_CLOSED" };
   }
+  let outcome: JobRunOutcome;
   try {
-    return { name: job.name, ...await runScheduledJob(job, undefined, now, DOOR_RUN_OPTIONS) };
+    outcome = await runScheduledJob(job, undefined, now, DOOR_RUN_OPTIONS);
   } catch (error) {
     // Unknown: the work ran and its journal row may still read "running".
     const errorCode = error instanceof JobOutcomeUnknownError
@@ -107,6 +132,7 @@ async function runDoorJob(job: ScheduledJobDefinition): Promise<DoorJobResult> {
     logger.error("Cron: scheduled job runner failed", { jobName: job.name, errorCode, error });
     return { name: job.name, status: "failed", errorCode, summary: null };
   }
+  return { name: job.name, ...await withSupersededPeriod(job, slot, outcome) };
 }
 
 /**
