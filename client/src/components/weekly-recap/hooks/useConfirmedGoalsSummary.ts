@@ -47,18 +47,25 @@ function recordOutcome(client: QueryClient, confirmedAt: number, isRefused: bool
  * the figures stay withdrawn when a later failure replaces the 403 before the
  * step renders it, when the step remounts, and when the key's cache is written
  * without a request.
+ *
+ * E3: only the request React Query still awaits records its outcome. A newer
+ * refetch of the same key cancels the older one and aborts its signal, so a
+ * superseded request that settles late (a success React Query discards, or a
+ * 403 after the newer request succeeded) leaves the record as it is.
  */
 export function useConfirmedGoalsSummary(withheld: boolean, confirmedAt: number) {
   const client = useQueryClient();
   const query = useQuery({
     queryKey: [...goalKeys.summary(), "recap-confirmation", confirmedAt],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       try {
         const summary = await fetchGoalsSummary();
-        recordOutcome(client, confirmedAt, false);
+        if (!signal.aborted) recordOutcome(client, confirmedAt, false);
         return summary;
       } catch (error) {
-        if ((error as HttpError | null)?.status === HTTP_FORBIDDEN) recordOutcome(client, confirmedAt, true);
+        if (!signal.aborted && (error as HttpError | null)?.status === HTTP_FORBIDDEN) {
+          recordOutcome(client, confirmedAt, true);
+        }
         throw error;
       }
     },
