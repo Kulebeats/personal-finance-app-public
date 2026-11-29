@@ -4,18 +4,10 @@ import { can } from "../core/authz/capabilities";
 import { AuthorizationError, NotFoundError, ValidationError } from "../core/errors";
 import type { TransactionType } from "../utils/withTransaction";
 
-/**
- * "key share" admits concurrent writers; "no key update" also serializes with
- * other custody changes, tag writes and lifecycle writers, while still letting
- * a foreign-key insert (an audit row) key-share the household.
- */
-export type AccountHouseholdLock = "key share" | "no key update";
-
 /** Match household lifecycle writers on the parent before locking its members. */
-export async function lockAccountHousehold(tx: TransactionType, householdId: string,
-  mode: AccountHouseholdLock = "key share"): Promise<void> {
+export async function lockAccountHousehold(tx: TransactionType, householdId: string): Promise<void> {
   const [household] = await tx.select({ id: households.id }).from(households)
-    .where(eq(households.id, householdId)).for(mode);
+    .where(eq(households.id, householdId)).for("key share");
   if (!household) throw new NotFoundError("Household");
 }
 
