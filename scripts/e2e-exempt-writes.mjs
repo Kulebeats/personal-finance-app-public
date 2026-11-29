@@ -11,7 +11,8 @@
  * `declaredWriteErrors` checks the declarations alone. `ledgerErrors` checks
  * them against the accepted writes CI recorded (e2e/utils/write-ledger.ts):
  * every exempt spec must have run; every write it had accepted must be
- * declared, with every key it sent; every declared write must have been seen;
+ * declared with exactly the key set it sent; every declared write must have
+ * been seen with that key set;
  * each covering mutant's own submit step must have had a write of the same
  * method, path and key set accepted; and every spec file that ran must be
  * classified.
@@ -61,6 +62,32 @@ export function declaredWriteErrors(notMutated, specs) {
         const error = coverageError(spec, write, key, cover, specs);
         if (error) errors.push(error);
       }
+    }
+  }
+  return errors;
+}
+
+/**
+ * An APIRequestContext write (`page.request.post(...)`, `context.request.delete(...)`,
+ * the `request` fixture) bypasses browser routing, so the ledger sees it only when the
+ * spec sends it through `ledgerRequest` (e2e/utils/write-ledger.ts). An exempt spec's
+ * writes are checked only through the ledger, so it must send none any other way.
+ */
+const DIRECT_WRITE = /\brequest\s*\.\s*(post|put|patch|delete|fetch)\s*\(/g;
+
+export function directWriteErrors(notMutated, root) {
+  const errors = [];
+  for (const spec of Object.keys(notMutated)) {
+    let source;
+    try {
+      source = readFileSync(path.join(root, spec), 'utf8');
+    } catch {
+      continue; // The on-disk check reports a missing file.
+    }
+    for (const match of source.matchAll(DIRECT_WRITE)) {
+      const line = source.slice(0, match.index).split('\n').length;
+      errors.push(`DIRECT WRITE ${spec}:${line}: request.${match[1]}() bypasses the write ledger; ` +
+        'send it through ledgerRequest (e2e/utils/write-ledger.ts) so the gate checks it');
     }
   }
   return errors;
@@ -125,14 +152,28 @@ export function ledgerErrors(entries, notMutated, classified, specs) {
     const declared = Array.isArray(entry?.writes) ? entry.writes : [];
     const seen = new Set();
     for (const write of entries.filter((line) => line.kind === 'write' && line.spec === spec)) {
-      const index = declared.findIndex((candidate) => candidate.method === write.method && pathMatches(candidate.path, write.pathname));
-      if (index < 0) {
+      const sent = write.keys ?? [];
+      const sameEndpoint = declared.map((candidate, index) => ({ candidate, index }))
+        .filter(({ candidate }) => candidate.method === write.method && pathMatches(candidate.path, write.pathname));
+      if (sameEndpoint.length === 0) {
         errors.push(`UNDECLARED ${spec}: its test "${write.test}" had ${write.method} ${write.pathname} accepted, which its entry does not declare`);
         continue;
       }
-      seen.add(index);
-      for (const key of (write.keys ?? []).filter((name) => !Object.hasOwn(declared[index].keys, name))) {
-        errors.push(`UNDECLARED ${spec}: ${write.method} ${write.pathname} sent key "${key}", which ${describe(declared[index])} does not declare`);
+      // Seen only with its exact key set: a write that sent fewer keys than declared
+      // must not let the declaration's covers stand in for a shape it never sent.
+      const exact = sameEndpoint.find(({ candidate }) => sameKeys(sent, Object.keys(candidate.keys)));
+      if (exact) {
+        seen.add(exact.index);
+        continue;
+      }
+      const nearest = sameEndpoint[0].candidate;
+      for (const key of sent.filter((name) => !Object.hasOwn(nearest.keys, name))) {
+        errors.push(`UNDECLARED ${spec}: ${write.method} ${write.pathname} sent key "${key}", which ${describe(nearest)} does not declare`);
+      }
+      const missing = Object.keys(nearest.keys).filter((name) => !sent.includes(name));
+      if (missing.length > 0) {
+        errors.push(`MISSING KEYS ${spec}: its test "${write.test}" had ${write.method} ${write.pathname} accepted without ` +
+          `[${missing.sort().join(', ')}], which ${describe(nearest)} declares; declare that key set as its own write`);
       }
     }
     declared.forEach((write, index) => {

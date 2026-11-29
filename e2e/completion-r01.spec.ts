@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "./protected-test";
 import { createCompletionFixture, type CompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
+import { ledgerRequest } from "./utils/write-ledger";
 
 async function signIn(page: Page, fixture: CompletionFixture) {
   await page.goto("/login");
@@ -48,9 +49,10 @@ test("two browser jars revoke only the selected authenticated device", async ({ 
     expect(await persistedSessions(fixture.userId)).toEqual({
       tracking: [preservedId, selected[0].id].sort(), stored: 2, revoked: 0, generation: 0,
     });
-    const stepUp = await first.request.post("/api/settings/security/step-up", { data: { password: fixture.password } });
+    const firstWrites = ledgerRequest(first.request);
+    const stepUp = await firstWrites.post("/api/settings/security/step-up", { data: { password: fixture.password } });
     expect(stepUp.status()).toBe(200);
-    const revoked = await first.request.delete(`/api/settings/security/sessions/${selected[0].id}`);
+    const revoked = await firstWrites.delete(`/api/settings/security/sessions/${selected[0].id}`);
     expect(revoked.status()).toBe(200);
     expect((await revoked.json()).success).toBe(true);
     expect((await first.request.get("/api/auth/me")).status()).toBe(200);

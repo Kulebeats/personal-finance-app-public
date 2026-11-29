@@ -18,12 +18,15 @@
  * are corrupted on purpose.
  *
  * Only requests that reach the harness are seen: one a spec fulfils or aborts
- * itself never reaches the server, and APIRequestContext calls (page.request)
- * bypass browser routing.
+ * itself never reaches the server. APIRequestContext calls (page.request)
+ * bypass browser routing, so an exempt spec sends its writes through
+ * `ledgerRequest`, which records them as `write` lines with `via: "request"`;
+ * the gate fails an exempt spec that calls request.post/put/patch/delete/fetch
+ * directly.
  */
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { test as base, type Request, type TestInfo } from "@playwright/test";
+import { test as base, type APIRequestContext, type APIResponse, type Request, type TestInfo } from "@playwright/test";
 
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
@@ -61,6 +64,10 @@ function bodyKeys(request: Request): string[] {
   } catch {
     return ["(not JSON)"];
   }
+  return keysOf(body);
+}
+
+function keysOf(body: unknown): string[] {
   if (body === null || body === undefined) return [];
   if (typeof body !== "object" || Array.isArray(body)) return ["(not an object)"];
   return Object.keys(body).sort();
@@ -87,15 +94,35 @@ export function recordStepWrite(step: string, request: Request, status: number):
   });
 }
 
-export function recordAcceptedWrite(request: Request, status: number): void {
+function appendWrite(method: string, url: string, keys: string[], status: number, via: "browser" | "request"): void {
   const dir = ledgerDir();
-  if (!dir || !WRITE_METHODS.has(request.method()) || status < 200 || status > 299) return;
-  const pathname = new URL(request.url()).pathname;
+  if (!dir || !WRITE_METHODS.has(method) || status < 200 || status > 299) return;
+  const pathname = new URL(url).pathname;
   if (!pathname.startsWith("/api/")) return;
   const testInfo = runningTest();
   append(dir, {
     kind: "write", spec: testInfo ? specOf(testInfo) : null, title: testInfo?.title ?? null,
     test: testInfo?.titlePath.slice(1).join(" > ") ?? null,
-    method: request.method(), pathname, keys: bodyKeys(request),
+    method, pathname, keys, via,
   });
+}
+
+export function recordAcceptedWrite(request: Request, status: number): void {
+  appendWrite(request.method(), request.url(), bodyKeys(request), status, "browser");
+}
+
+type LedgerWriteOptions = { data?: unknown; headers?: Record<string, string> };
+type LedgerWrite = (url: string, options?: LedgerWriteOptions) => Promise<APIResponse>;
+
+/**
+ * An APIRequestContext whose writes go in the ledger like browser writes: the
+ * method, the path, the top-level keys of `data`, and the answer's status.
+ */
+export function ledgerRequest(request: APIRequestContext): { post: LedgerWrite; put: LedgerWrite; patch: LedgerWrite; delete: LedgerWrite } {
+  const send = (method: string): LedgerWrite => async (url, options = {}) => {
+    const response = await request.fetch(url, { ...options, method });
+    appendWrite(method, response.url(), keysOf(options.data), response.status(), "request");
+    return response;
+  };
+  return { post: send("POST"), put: send("PUT"), patch: send("PATCH"), delete: send("DELETE") };
 }

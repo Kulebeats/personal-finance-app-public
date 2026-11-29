@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { declaredWriteErrors, ledgerErrors, readLedger } from './e2e-exempt-writes.mjs';
+import { declaredWriteErrors, directWriteErrors, ledgerErrors, readLedger } from './e2e-exempt-writes.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const COMPLETION = 'playwright.completion.config.ts';
@@ -191,7 +191,8 @@ const NOT_MUTATED = {
   'e2e/completion-new25-investment-tabs.spec.ts': { reason: 'read-only once the Reports onboarding is dismissed', writes: [LOGIN_FORM, REPORTS_SKIP] },
   'e2e/completion-new37-browser.spec.ts': { reason: 'read-only: data is seeded in the database; it reads the clipboard, the greeting, transfer labels and two CSV downloads, and its goal-wizard check asserts that nothing is sent',
     writes: [LOGIN_FORM] },
-  'e2e/completion-r01.spec.ts': { reason: 'its device writes go through APIRequestContext, which page routes never see, and the revoke is a DELETE with no body', writes: [LOGIN_FORM] },
+  'e2e/completion-r01.spec.ts': { reason: 'its device writes are a step-up password, refused if changed, and a revoke DELETE with no body; both go through ledgerRequest',
+    writes: [LOGIN_FORM, STEP_UP, w('DELETE', /^\/api\/settings\/security\/sessions\/[^/]+$/, {})] },
   'e2e/completion-r04-recurring-lifecycle.spec.ts': { reason: 'pause sends no body; skip sends only occurrenceDate, which is never stored (a changed date is a no-op or a 409)', writes: [
     LOGIN_FORM,
     w('POST', /^\/api\/recurring\/[^/]+\/skip$/, { occurrenceDate: 'names the occurrence skipped and is never stored; a changed date is a no-op or a 409' }),
@@ -310,7 +311,7 @@ for (const [spec, entry] of Object.entries(NOT_MUTATED)) {
     failed = true;
   }
 }
-for (const error of declaredWriteErrors(NOT_MUTATED, SPECS)) {
+for (const error of [...declaredWriteErrors(NOT_MUTATED, SPECS), ...directWriteErrors(NOT_MUTATED, root)]) {
   console.error(error);
   failed = true;
 }
