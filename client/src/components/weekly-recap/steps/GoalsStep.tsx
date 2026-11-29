@@ -24,7 +24,7 @@ export default function GoalsStep() {
   // section is confirmed; the step, its draft and its controls stay mounted.
   const withheld = isChecking || !data;
   // ...and the goals summary shown is one fetched after the latest confirmation.
-  const { data: summary, isFresh, isError } = useConfirmedGoalsSummary(withheld, confirmedAt);
+  const { data: summary, isFresh, isError, isRefused } = useConfirmedGoalsSummary(withheld, confirmedAt);
 
   const hasGoals = summary && (summary.saveUp.total > 0 || summary.payDown.total > 0);
   const totalGoals = (summary?.saveUp.total || 0) + (summary?.payDown.total || 0);
@@ -41,7 +41,7 @@ export default function GoalsStep() {
         <p className="text-foreground/70 text-sm">Your financial goals this week</p>
       </div>
 
-      {withheld ? <RecapWithheld /> : !isFresh ? (
+      {withheld || isRefused ? <RecapWithheld /> : !isFresh ? (
         <div className="flex items-center justify-center py-12">
           <div className="text-sm text-muted-foreground">Loading goals...</div>
         </div>

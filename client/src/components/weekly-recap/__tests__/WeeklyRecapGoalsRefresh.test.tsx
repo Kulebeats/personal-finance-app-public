@@ -111,3 +111,38 @@ it("never shows a goals total requested before the latest confirmation, even whe
   await waitFor(() => expect(savedFigure().getByText("ZMW 95.00")).toBeInTheDocument());
   expect(screen.queryByText("ZMW 40.00")).not.toBeInTheDocument();
 });
+
+/** Opens the recap at its Goals step, which shows the first goals summary (ZMW 40.00). */
+async function openGoalsStep() {
+  const user = userEvent.setup();
+  render(<QueryClientProvider client={client}><WeeklyRecapWizard open onOpenChange={vi.fn()} /></QueryClientProvider>);
+  await user.click(await screen.findByRole("button", { name: "Let's Dive In" }));
+  for (const heading of STEPS) {
+    await screen.findByText(heading);
+    if (heading !== "Goals Progress") await user.click(screen.getByRole("button", { name: "Continue" }));
+  }
+  await waitFor(() => expect(savedFigure().getByText("ZMW 40.00")).toBeInTheDocument());
+}
+/** A refetch of the mounted goals summary that does not re-check the recap, e.g. after a goal write. */
+const refetchGoals = () => act(async () => { await client.refetchQueries({ queryKey: ["goals", "summary"] }); });
+
+it("withdraws the goal figures when a refetch is refused (403) while the session is re-checked", async () => {
+  await openGoalsStep();
+  // The server no longer lets this member see the household's goals; the session refresh it triggers is still pending.
+  transport.goals.mockRejectedValueOnce(Object.assign(new Error("Forbidden"), { status: 403, code: "FORBIDDEN" }));
+
+  await refetchGoals();
+
+  await waitFor(() => expect(screen.queryByText("ZMW 40.00")).not.toBeInTheDocument());
+  expect(screen.getByText("Figures are hidden until your current access is confirmed.")).toBeInTheDocument();
+});
+
+it("keeps this confirmation's goal figures when a refetch fails on the network", async () => {
+  await openGoalsStep();
+  transport.goals.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+
+  await refetchGoals();
+
+  expect(savedFigure().getByText("ZMW 40.00")).toBeInTheDocument();
+  expect(screen.queryByText("Figures are hidden until your current access is confirmed.")).not.toBeInTheDocument();
+});
