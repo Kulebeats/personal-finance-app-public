@@ -41,8 +41,10 @@ const toMoney = (
   currency: string = "ZMW"
 ): Money => {
   if (value === null || value === undefined) return Money.zero(currency);
+  // A10: a DTO with an empty amount is malformed, not zero.
+  if (typeof value === "object" && value.amount === "") throw new CalculationError("INVALID_MONEY", { value: "" });
   const money = typeof value === "object"
-    ? new Money(value.amount || "0", value.currency || currency)
+    ? new Money(value.amount, value.currency || currency)
     : new Money(String(value), currency);
   // Decimal parses "NaN" and "Infinity"; neither is an amount.
   if (!money.amount.isFinite()) throw new CalculationError("INVALID_MONEY", { value: money.amount.toString() });

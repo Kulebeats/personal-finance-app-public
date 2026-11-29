@@ -278,9 +278,10 @@ describe("SankeyHelpers", () => {
 
       expect(result.totalExpenses.toString()).toBe("165.00");
       expect(fromIncome("categoryGroup:rent")).toBe("100.00");
-      expect(fromIncome("synthetic:other")).toBe("90.00");
-      expect(fromIncome("synthetic:savings")).toBe("810.00");
-      expect(result.links.find((link) => link.source === "synthetic:refunds")?.value.toString()).toBe("25.00");
+      // Codex B2: Other is the whole signed remainder (90 − 25), and savings are income less net expenses.
+      expect(fromIncome("synthetic:other")).toBe("65.00");
+      expect(fromIncome("synthetic:savings")).toBe("835.00");
+      expect(result.links.some((link) => link.source === "synthetic:refunds")).toBe(false);
     });
   });
 

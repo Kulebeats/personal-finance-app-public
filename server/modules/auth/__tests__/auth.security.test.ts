@@ -38,6 +38,7 @@ const mockAuditService = vi.hoisted(() => ({
 const mockConsumeMfa = vi.hoisted(() => vi.fn());
 vi.mock("../auth.mfa-credential", () => ({
   storeMfaChallenge: (user: { id: string }, hash: string, expiry: Date) => mockUserRepository.update(user.id, { mfaCode: hash, mfaCodeExpiry: expiry }),
+  restoreMfaChallenge: vi.fn(),
   consumeMfaCredential: mockConsumeMfa,
 }));
 
@@ -569,7 +570,17 @@ describe("Auth Module Security Tests", () => {
           code: "999999",
         });
 
+        // A refused code is a wrong credential, not an expired sign-in: the
+        // pending challenge still stands, so the client must not say it expired.
         expect(res.status).toBe(401);
+        expect(res.body.error.code).toBe("INVALID_CREDENTIALS");
+      });
+
+      it("reports a missing sign-in challenge as an expired session, not a wrong code", async () => {
+        const res = await request(app).post("/api/auth/mfa/verify").send({ code: "999999" });
+
+        expect(res.status).toBe(401);
+        expect(res.body.error.code).toBe("UNAUTHORIZED");
       });
     });
   });

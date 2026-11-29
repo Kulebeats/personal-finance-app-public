@@ -129,6 +129,8 @@ const SPECS = [
 const ONBOARDING_SKIP = { spec: 'e2e/completion-r05-report-preferences.spec.ts', step: 'onboarding-skip' };
 /** A successful login's rememberMe flag sets the stored session lifetime; its mutant lives here. */
 const REMEMBER_ME = { spec: 'e2e/auth.spec.ts', step: 'remember-me' };
+/** The Reports onboarding's widget choice ("Save & Continue") persists the enabled widgets; its mutant lives here. */
+const WIDGET_CHOICE = { spec: 'e2e/completion-r05-report-preferences.spec.ts', step: 'hide-category' };
 
 /**
  * Specs with no mutant of their own, and why (QA-01 R20.2 re-list). A corrupt
@@ -152,6 +154,7 @@ const NOT_MUTATED = {
   'e2e/completion-ah11-mfa-grace.spec.ts': { reason: 'sign-in only, through the login form; the grace is seeded in the database', incidental: [REMEMBER_ME] },
   'e2e/completion-c2-credentials.spec.ts': { reason: 'every write is a refusal by design (wrong step-up, wrong current password, wrong login); a changed credential on its one successful login turns it into a refusal, but its rememberMe flag does not', incidental: [REMEMBER_ME] },
   'e2e/completion-new25-investment-tabs.spec.ts': { reason: 'read-only apart from its sign-in through the login form and dismissing the Reports onboarding', incidental: [REMEMBER_ME, ONBOARDING_SKIP] },
+  'e2e/completion-new37-browser.spec.ts': { reason: 'read-only: data is seeded in the database; it reads the clipboard, the greeting, transfer labels and two CSV downloads, and its goal-wizard check asserts that nothing is sent. Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME] },
   'e2e/completion-r01.spec.ts': { reason: 'its writes go through APIRequestContext, which page routes never see, and the revoke is a DELETE with no body. Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME] },
   'e2e/completion-r04-recurring-lifecycle.spec.ts': { reason: 'pause sends no body; skip sends only occurrenceDate, which is never stored (a changed date is a no-op or a 409). Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME] },
   'e2e/completion-r04-recurring-upcoming.spec.ts': { reason: 'read-only (the rules are seeded in the database) apart from its sign-in through the login form', incidental: [REMEMBER_ME] },
@@ -161,6 +164,8 @@ const NOT_MUTATED = {
   'e2e/completion-ux-reports-layout.spec.ts': { reason: 'layout only, apart from its sign-in through the login form and dismissing the Reports onboarding', incidental: [REMEMBER_ME, ONBOARDING_SKIP] },
   'e2e/completion-ux01-public-pages.spec.ts': { reason: 'public pages, no writes' },
   'e2e/production-limits.spec.ts': { reason: 'limiter refusals (429); the writes it counts are not accepted. Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME] },
+  'e2e/production-mfa.spec.ts': { reason: 'its writes carry only a mailed code, a backup code or the password, and a changed one is refused (the refusals are asserted). Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME] },
+  'e2e/completion-fin18-monthly-trends.spec.ts': { reason: 'the months it reads are seeded in the database; its one browser write is the reports onboarding choice (Quick overview, then Save & Continue), setup it never reads back. Apart from that, its sign-in through the login form', incidental: [REMEMBER_ME, ONBOARDING_SKIP, WIDGET_CHOICE] },
 };
 
 const profile = process.argv.includes('--profile') ? process.argv[process.argv.indexOf('--profile') + 1] : 'test';

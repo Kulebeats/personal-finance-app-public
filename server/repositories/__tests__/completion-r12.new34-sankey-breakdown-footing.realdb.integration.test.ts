@@ -218,13 +218,13 @@ describe("NEW-34 report totals count every signed allocation (Codex A13) — rea
     expect(report.totals.expenses.amount).toBe("165.00");
   });
 
-  it("Sankey past its cap: groups beyond maxNodes fold into Other, the refund nets, and expenses are cash flow's 165.00", async () => {
+  it("Sankey past its cap: the signed remainder (Food 90.00, Returns −25.00) is one Other of 65.00, and expenses are cash flow's 165.00", async () => {
     const report = await compositeReportRepository.getSankey(householdId, {
       ...OCTOBER, userId, mode: "income_to_expense_groups", maxNodes: 1, includeSavingsNode: true,
     });
     const value = (target: string) => report.sankey.links.find((link) => link.target === target)?.value.amount;
     expect(value(`categoryGroup:${groupIds.rent}`)).toBe("100.00");
-    expect(value("synthetic:other")).toBe("90.00");
+    expect(value("synthetic:other")).toBe("65.00"); // Codex B2: the whole signed remainder
     expect(report.totals.expenses.amount).toBe("165.00");
     expect(report.totals.savings.amount).toBe("835.00");
     const fromIncome = report.sankey.links.filter((link) => link.source === "synthetic:income");
@@ -236,12 +236,27 @@ describe("NEW-34 report totals count every signed allocation (Codex A13) — rea
   it.each([
     ["account_to_expense_groups", "account:"],
     ["expense_groups_to_categories", "categoryGroup:"],
-  ] as const)("Sankey %s past its cap: the signed links (Other included) foot to cash flow's 165.00", async (mode, sourcePrefix) => {
+  ] as const)("Sankey %s past its cap: positive links, less the Refunds source, foot to cash flow's 165.00", async (mode, sourcePrefix) => {
     const report = await compositeReportRepository.getSankey(householdId, { ...OCTOBER, userId, mode, maxNodes: 1 });
     const expenseLinks = report.sankey.links.filter((link) => link.source.startsWith(sourcePrefix));
+    const refundLinks = report.sankey.links.filter((link) => link.source === "synthetic:refunds");
     expect(report.totals.expenses.amount).toBe("165.00");
-    expect(sum(expenseLinks.map((link) => link.value.amount))).toBe("165.00");
+    expect(report.sankey.links.every((link) => !link.value.amount.startsWith("-"))).toBe(true);
+    expect(zmw(sum(expenseLinks.map((link) => link.value.amount))).subtract(zmw(sum(refundLinks.map((link) => link.value.amount)))).toString())
+      .toBe("165.00");
     expect(expenseLinks.some((link) => link.target === "synthetic:other")).toBe(true);
+  });
+
+  it("Sankey with savings hidden: a net refund past the cap offsets Rent, so Income sends out the net 75.00 (Codex B2)", async () => {
+    const report = await compositeReportRepository.getSankey(householdId, {
+      from: "2026-11-01", to: "2026-11-30", userId, mode: "income_to_expense_groups", maxNodes: 1, includeSavingsNode: false,
+    });
+    const fromIncome = report.sankey.links.filter((link) => link.source === "synthetic:income");
+    const intoRent = report.sankey.links.filter((link) => link.target === `categoryGroup:${groupIds.rent}`);
+    expect(report.totals.expenses.amount).toBe("75.00");
+    expect(sum(fromIncome.map((link) => link.value.amount))).toBe("75.00");
+    expect(sum(intoRent.map((link) => link.value.amount))).toBe("100.00");
+    expect(report.sankey.nodes.find((node) => node.id === "synthetic:other")?.label).toBe("Other");
   });
 
   it("spending breakdown by group: the refund is an item, and the total is cash flow's 165.00", async () => {

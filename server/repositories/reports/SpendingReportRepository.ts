@@ -174,6 +174,7 @@ export class SpendingReportRepository extends BaseReportRepository {
       label: string;
       value: string;
       color: string | null;
+      grand_total: string | null;
     }>(sql`
       WITH effective_transactions AS (
         SELECT
@@ -194,6 +195,7 @@ export class SpendingReportRepository extends BaseReportRepository {
         LEFT JOIN ${transactionSplits} s ON s.transaction_id = t.id
         WHERE t.deleted_at IS NULL
       )
+      , grouped AS (
       SELECT
         ${selectEntityId} AS entity_id,
         ${selectLabel} AS label,
@@ -216,6 +218,10 @@ export class SpendingReportRepository extends BaseReportRepository {
         AND (et.is_private = FALSE OR et.owner_user_id = ${userId}::uuid)
         AND (a.hide_transactions = FALSE OR a.hide_transactions IS NULL)
       GROUP BY 1, 2, 4
+      )
+      -- Codex B2: the rows and the total over every group share one snapshot.
+      SELECT grouped.*, SUM(value) OVER () AS grand_total
+      FROM grouped
       ORDER BY value DESC, 1
       LIMIT ${limit}::integer
     `);
@@ -226,47 +232,7 @@ export class SpendingReportRepository extends BaseReportRepository {
       Money.zero(currency)
     );
 
-    const totalResult = await db.execute<{ total: string }>(sql`
-      WITH effective_transactions AS (
-        SELECT
-          t.id,
-          t.household_id,
-          t.date,
-          t.type,
-          t.is_pending,
-          t.is_excluded_from_reports,
-          t.is_private,
-          t.owner_user_id,
-          t.account_id,
-          t.currency,
-          COALESCE(s.category_id, t.category_id) AS category_id,
-          COALESCE(s.merchant_id, t.merchant_id) AS merchant_id,
-          COALESCE(s.amount, t.amount)::numeric AS amount
-        FROM ${transactions} t
-        LEFT JOIN ${transactionSplits} s ON s.transaction_id = t.id
-        WHERE t.deleted_at IS NULL
-      )
-      SELECT
-        SUM(et.amount * ${fxRateExpr}) AS total
-      FROM effective_transactions et
-      ${joinClause}
-      JOIN ${accounts} a ON a.id = et.account_id
-      WHERE et.household_id = ${householdId}::uuid
-        AND et.type::text = ${type}::text
-        AND et.is_excluded_from_reports = FALSE
-        AND et.date >= ${from}::date
-        AND et.date <= ${to}::date
-        AND (${merchantFilterId}::uuid IS NULL OR et.merchant_id = ${merchantFilterId}::uuid)
-        ${categoryGroupFilterClause}
-        AND (${includePending}::boolean = TRUE OR et.is_pending = FALSE)
-        AND (${includeTransfers}::boolean = TRUE OR et.type::text != 'transfer')
-        AND (${scope}::text = 'household' OR et.owner_user_id = ${userId}::uuid)
-        AND (a.is_private = FALSE OR a.owner_user_id = ${userId}::uuid)
-        AND (et.is_private = FALSE OR et.owner_user_id = ${userId}::uuid)
-        AND (a.hide_transactions = FALSE OR a.hide_transactions IS NULL)
-    `);
-
-    const totalAll = moneyFromValue(totalResult.rows?.[0]?.total, currency);
+    const totalAll = moneyFromValue(rows[0]?.grand_total, currency);
     // NEW-34 (RC-11): the total rounds once; the items and Other foot to it.
     const footed = footToTotal([...rows.map((row) => moneyFromValue(row.value, currency)), totalAll.subtract(totalTop)], currency);
     const toMoneyValue = (value: Money) => toMoneyDtoSafe(value, currency);

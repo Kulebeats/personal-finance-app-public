@@ -9,7 +9,8 @@
  * second row, invitations.create.ts maps that to 409, and an
  * expired, never accepted invitation is cleared first so the address can be
  * invited again. The last case runs the migration file itself against
- * duplicates, inside a transaction that is rolled back.
+ * duplicates, inside a transaction that is rolled back, and once more behind
+ * a concurrent revoke of a duplicate it deletes.
  */
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -23,6 +24,7 @@ import { getTestApp } from "../../../__tests__/fixtures";
 import { hashPassword } from "../../../auth";
 import { householdRepository } from "../../../repositories/HouseholdRepository";
 import { getPostgresError } from "../../../utils/postgresError";
+import { waitUntilAppHouseholdLockWaitsOn, waitUntilBackendWaitsOn } from "./ah05LockWait";
 
 const INDEX_NAME = "household_invitations_pending_email_unique";
 const MIGRATION_PATH = fileURLToPath(
@@ -51,17 +53,7 @@ const inviteRow = (email: string, offsetMs: { expires: number; created: number }
   createdAt: new Date(Date.now() + offsetMs.created),
 });
 
-/** Resolves once another backend is waiting on a lock held by `holderPid`. */
-async function waitUntilBlockedBy(holderPid: number, timeoutMs = 10_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const { rowCount } = await pool.query(
-      "SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [holderPid]);
-    if (rowCount) return;
-    if (Date.now() > deadline) throw new Error("The re-invite never queued behind the household lock");
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-}
+const migrationStatements = () => readFileSync(MIGRATION_PATH, "utf8").split("--> statement-breakpoint");
 
 describe("AH-05 pending invitation uniqueness — real DB", () => {
   beforeAll(async () => {
@@ -136,9 +128,8 @@ describe("AH-05 pending invitation uniqueness — real DB", () => {
       await holder.query("BEGIN");
       await holder.query("SET LOCAL lock_timeout = '5s'");
       await holder.query("SELECT id FROM households WHERE id = $1 FOR UPDATE", [householdId]);
-      const { rows: [{ pid }] } = await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
       reinvite = Promise.resolve(invite(guest));
-      await waitUntilBlockedBy(pid);
+      await waitUntilAppHouseholdLockWaitsOn(holder, "The re-invite never queued behind the household lock");
 
       // With the expired row locked by the re-invite this would be a 40P01.
       await holder.query("SELECT id FROM household_invitations WHERE id = $1 FOR UPDATE", [stored.id]);
@@ -177,7 +168,7 @@ describe("AH-05 pending invitation uniqueness — real DB", () => {
   });
 
   it("runs migration 0064 twice over existing duplicates: keeps the latest expiry, leaves accepted rows, builds the index", async () => {
-    const statements = readFileSync(MIGRATION_PATH, "utf8").split("--> statement-breakpoint");
+    const statements = migrationStatements();
     const kept = inviteRow(guest.toUpperCase(), { expires: 7 * DAY_MS, created: -2 * DAY_MS });
     const older = inviteRow(guest, { expires: DAY_MS, created: -3 * DAY_MS });
     const expired = inviteRow(guest, { expires: -DAY_MS, created: -DAY_MS });
@@ -213,6 +204,67 @@ describe("AH-05 pending invitation uniqueness — real DB", () => {
     } finally {
       await client.query("ROLLBACK");
       client.release();
+    }
+  });
+
+  it("runs migration 0064 behind a revoke that holds a duplicate it deletes, without a deadlock", async () => {
+    // Codex A9. A revoke locks the invitation FOR UPDATE, then deletes it. With
+    // SHARE ROW EXCLUSIVE the migration took its table lock past that row lock,
+    // waited on the row in its DELETE, and the revoke's DELETE waited on the
+    // table lock: 40P01. EXCLUSIVE waits for the revoke instead. The file runs
+    // as written against a scratch copy of the table, in one transaction, as
+    // the migrator runs it; only the table and index names are swapped.
+    const table = `ah05_a9_${stamp}`;
+    const statements = migrationStatements().map((statement) => statement
+      .replaceAll(INDEX_NAME, `${table}_pending_email_unique`)
+      .replaceAll('"household_invitations"', `"${table}"`));
+    expect(statements.every((statement) => statement.includes(`"${table}"`))).toBe(true);
+    const insert = (row: ReturnType<typeof inviteRow>) => pool.query<{ id: string }>(
+      `INSERT INTO "${table}" (household_id, email, role, invite_code, invited_by, expires_at, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+      [householdId, row.email, row.role, row.inviteCode, row.invitedBy, row.expiresAt, row.createdAt]);
+
+    await pool.query(`CREATE TABLE "${table}" (LIKE household_invitations INCLUDING DEFAULTS)`);
+    const revoker = await pool.connect();
+    const migrator = await pool.connect();
+    let migration: Promise<void> | undefined;
+    let migrationError: unknown;
+    let revokeError: unknown;
+    try {
+      const { rows: [kept] } = await insert(inviteRow(guest, { expires: 7 * DAY_MS, created: -DAY_MS }));
+      const { rows: [duplicate] } = await insert(inviteRow(guest, { expires: DAY_MS, created: -2 * DAY_MS }));
+
+      await revoker.query("BEGIN");
+      await revoker.query("SET LOCAL lock_timeout = '5s'");
+      await revoker.query(`SELECT id FROM "${table}" WHERE id = $1 FOR UPDATE`, [duplicate.id]);
+
+      const { rows: [{ pid }] } = await migrator.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+      await migrator.query("BEGIN");
+      await migrator.query("SET LOCAL lock_timeout = '5s'");
+      migration = (async () => {
+        for (const statement of statements) await migrator.query(statement);
+      })().catch((error: unknown) => { migrationError = error; });
+      await waitUntilBackendWaitsOn(revoker, pid, "The migration never queued behind the revoke");
+
+      await revoker.query(`DELETE FROM "${table}" WHERE id = $1`, [duplicate.id])
+        .catch((error: unknown) => { revokeError = error; });
+      await revoker.query(revokeError ? "ROLLBACK" : "COMMIT");
+      await migration;
+      await migrator.query(migrationError ? "ROLLBACK" : "COMMIT");
+
+      expect(revokeError).toBeUndefined();
+      expect(migrationError).toBeUndefined();
+      const remaining = await pool.query<{ id: string }>(`SELECT id FROM "${table}"`);
+      expect(remaining.rows).toEqual([{ id: kept.id }]);
+      const index = await pool.query("SELECT 1 FROM pg_indexes WHERE tablename = $1", [table]);
+      expect(index.rowCount).toBe(1);
+    } finally {
+      await revoker.query("ROLLBACK").catch(() => undefined);
+      await migration;
+      await migrator.query("ROLLBACK").catch(() => undefined);
+      revoker.release();
+      migrator.release();
+      await pool.query(`DROP TABLE IF EXISTS "${table}"`);
     }
   });
 });

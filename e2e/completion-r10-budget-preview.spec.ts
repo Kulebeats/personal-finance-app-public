@@ -60,6 +60,12 @@ async function seedPreview(withManualLimit: boolean) {
   return { fixture, budgetId };
 }
 
+/** The month the preview targets: the current one on the database's UTC clock, as the seed reckons it. */
+async function currentUtcMonth(): Promise<string> {
+  return withFixtureClient(async client => (await client.query<{ month: string }>(
+    "select to_char(date_trunc('month',now() at time zone 'UTC'),'YYYY-MM') as month")).rows[0].month);
+}
+
 async function openBudgetSettings(page: Page, fixture: Awaited<ReturnType<typeof createCompletionFixture>>) {
   await page.goto("/login");
   await page.getByLabel(/email/i).fill(fixture.email);
@@ -110,9 +116,14 @@ test("signed budget preview preserves the manual limit after dismissal and reloa
 
 testWithMutants("confirmed suggestion creates a limit only for the selected month", { corrupt: [BUDGET_APPLY] }, async (page) => {
   const { fixture } = await seedPreview(false);
+  // S2: the month comes from the fixture's clock (the seed's history is the month before it), never
+  // from the request under test, so a UI that shows one month and submits another fails.
+  const targetPeriod = await currentUtcMonth();
+  const monthLabel = new Date(`${targetPeriod}-01T12:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
   await openBudgetSettings(page, fixture);
   await page.getByRole("button", { name: "Preview averages" }).click();
   const dialog = page.getByRole("dialog", { name: "Budget suggestions" });
+  await expect(dialog.getByRole("heading", { name: `Suggestions for ${monthLabel}` })).toBeVisible();
   const select = dialog.getByRole("checkbox", { name: "Select Golden Expense" });
   await expect(select).not.toBeChecked();
   await select.check();
@@ -127,10 +138,11 @@ testWithMutants("confirmed suggestion creates a limit only for the selected mont
     if (new URL(request.url()).pathname === APPLY_PATH && request.method() === "POST") sent.push(request.postDataJSON());
   });
   const response = await submitStep(page, BUDGET_APPLY,
-    () => dialog.getByRole("button", { name: /^Confirm changes for / }).click());
+    () => dialog.getByRole("button", { name: `Confirm changes for ${monthLabel}`, exact: true }).click());
   expect(response.status()).toBe(200);
   expect(sent).toHaveLength(1);
-  const { targetPeriod, operationId } = sent[0];
+  expect(sent[0].targetPeriod).toBe(targetPeriod);
+  const { operationId } = sent[0];
   expect(operationId).toEqual(expect.any(String));
   // Read-back: the receipt is stored under the client's own key, so a replay finds it.
   await readBack(BUDGET_APPLY, operationId!, { db: () => storedReceiptKey(fixture.householdId) });

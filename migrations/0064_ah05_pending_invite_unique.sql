@@ -14,10 +14,13 @@
 -- invitations are untouched. Deterministic and idempotent (a no-op once the
 -- table is already unique).
 --
--- Step 0 (lock): SHARE ROW EXCLUSIVE blocks inserts and updates (but not
--- reads) from here until the migration's transaction commits, so no duplicate
--- can land between the DELETE and the index build.
-LOCK TABLE "household_invitations" IN SHARE ROW EXCLUSIVE MODE;
+-- Step 0 (lock): EXCLUSIVE blocks inserts, updates, deletes and row locks (but
+-- not plain reads) from here until the migration's transaction commits, so no
+-- duplicate can land between the DELETE and the index build. It must also
+-- conflict with SELECT ... FOR UPDATE: a revoke that has locked a duplicate
+-- the DELETE removes would otherwise wait on this lock for its own DELETE
+-- while the migration waits on its row, a deadlock (Codex A9).
+LOCK TABLE "household_invitations" IN EXCLUSIVE MODE;
 --> statement-breakpoint
 DELETE FROM "household_invitations"
 WHERE "id" IN (
