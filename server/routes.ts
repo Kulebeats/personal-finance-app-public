@@ -111,7 +111,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     { router: personalSettingsRoutes, params: ["id"] },
     { router: investmentRecurringRoutes, params: ["id"] },
     { router: investmentOccurrencesRoutes, params: ["planId"] },
-    { router: modularHouseholdRoutes, params: ["inviteId"] },
+    { router: modularHouseholdRoutes, params: ["inviteId", "userId"] },
     { router: adminRoutes, params: ["id", "roleId"] },
     { router: transactionsRoutes, params: ["id", "attachmentId"] },
     { router: accountsRoutes, params: ["id"] },
