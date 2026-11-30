@@ -52,6 +52,17 @@ async function navigate(page: Page, path: string) {
   return response;
 }
 
+/**
+ * Close the guarded pages first, then wait for their in-flight route handlers before
+ * disposing the context that owns the fetched responses (as completion-r01.spec.ts does).
+ * networkidle alone can return from an earlier document state after an SPA navigation.
+ */
+async function closeDrained(context: BrowserContext): Promise<void> {
+  for (const page of context.pages()) await page.close();
+  await context.unrouteAll({ behavior: "wait" });
+  await context.close();
+}
+
 async function expectNoCspViolations(page: Page, path: string): Promise<void> {
   await page.waitForLoadState("networkidle");
   const recorded = await page.evaluate(() => window.cspViolations);
@@ -96,25 +107,32 @@ test("the app is served over TLS with HSTS and CSP, and the built client loads w
       await expectNoCspViolations(page, path);
     }
   } finally {
-    await context.close();
+    await closeDrained(context);
   }
 });
 
 test("the session and CSRF cookies are Secure, and the CSRF cookie is __Host- prefixed", async ({ browser }) => {
   const fixture = await createCompletionFixture();
   const context = await contextFrom(browser, 141);
-  const page = await context.newPage();
-  await signInAs(page, fixture);
+  try {
+    const page = await context.newPage();
+    await signInAs(page, fixture);
+    // Signed in for real: the dashboard renders before the cookies are read.
+    await expect(heading(page, "Dashboard")).toBeVisible({ timeout: 30_000 });
 
-  const cookies = await context.cookies();
-  const byName = (name: string) => cookies.find((cookie) => cookie.name === name);
-  expect(byName("connect.sid")).toMatchObject({ secure: true, httpOnly: true, sameSite: "Lax" });
-  const csrf = byName("__Host-csrf");
-  expect(csrf).toMatchObject({ secure: true, httpOnly: true, path: "/" });
-  // __Host-: host-only, so no leading-dot domain.
-  expect(csrf?.domain).toBe(new URL(page.url()).hostname);
-  expect(byName("csrf-token"), "the development CSRF cookie name is not used in production").toBeUndefined();
-  await context.close();
+    const cookies = await context.cookies();
+    const byName = (name: string) => cookies.find((cookie) => cookie.name === name);
+    expect(byName("connect.sid")).toMatchObject({ secure: true, httpOnly: true, sameSite: "Lax" });
+    const csrf = byName("__Host-csrf");
+    expect(csrf).toMatchObject({ secure: true, httpOnly: true, path: "/" });
+    // __Host-: host-only, so no leading-dot domain.
+    expect(csrf?.domain).toBe(new URL(page.url()).hostname);
+    expect(byName("csrf-token"), "the development CSRF cookie name is not used in production").toBeUndefined();
+  } finally {
+    // The first runtime run closed this context with dashboard fetches in flight, and
+    // route.fulfill met a disposed response; drain the handlers first.
+    await closeDrained(context);
+  }
 });
 
 test("the app talks to its database over TLS, and readiness reports the database and Redis healthy", async ({ request }) => {
