@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ImportTransactionsModal } from "../../accounts/ImportTransactionsModal";
 import { IMPORT_REVIEW_REQUIRED } from "@/lib/api";
@@ -159,5 +159,32 @@ describe("R09 account import success belongs to the submitted file", () => {
     expect(screen.getByRole("checkbox", { name: /Skip row 1: Shop/ })).not.toBeChecked();
     expect(screen.getByRole("button", { name: "Import with these choices" })).toBeEnabled();
     expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("reports the posted result while a newer skip choice remains prospective", async () => {
+    const { finishReview, onOpenChange } = await beginImport();
+    await finishReview();
+    const skip = screen.getByRole("checkbox", { name: /Skip row 1: Shop/ });
+    fireEvent.click(skip);
+    expect(skip).not.toBeChecked();
+    let finishPost!: (reply: { imported: number }) => void;
+    send.mockReturnValueOnce(new Promise(resolve => { finishPost = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Import with these choices" }));
+    expect(send).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      decisions: [{ row: 1, matchesTransactionId: "synthetic-match", decision: "post" }],
+    }));
+    expect(screen.getByRole("button", { name: "Importing..." })).toBeDisabled();
+    fireEvent.click(skip);
+    expect(skip).toBeChecked();
+    await act(async () => { finishPost({ imported: 1 }); });
+
+    const review = within(screen.getByTestId("account-import-review"));
+    expect(review.getByRole("checkbox", { name: /Skip row 1: Shop/ })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Import with these choices" })).toBeEnabled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(review.getByRole("status")).toHaveTextContent("Previous submission added 1 transaction.");
+    expect(review.getByText("These choices apply to your next submission.")).toBeVisible();
+    expect(review.queryByText(/Nothing has been imported yet/)).not.toBeInTheDocument();
   });
 });
