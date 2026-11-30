@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { accounts, dataExports, grzBondPayments, grzBonds, outboxEvents, users } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { transactionReportRepository } from "../../../repositories/reports";
-import { reportsExportService } from "../reports.export.service";
+import * as reportExportAuthority from "../reportExportAuthority";
 import { revokeSessionByToken } from "../../../services/session-revocation";
 import { a, b, actors, app, ids, reset, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
 
@@ -40,6 +40,23 @@ async function csv(search?: string, filters: { merchantId?: string; accountId?: 
       accountId: ids.sharedAccount, search, ...filters, includeCharts: false, includeForecast: false, forecastMonths: 3 } }).returning({ id: dataExports.id });
   return peer(request(app).get(`/api/reports/exports/${item.id}?download=true`));
 }
+// Pause the real route after admission, before the authority transaction starts.
+function holdOwnerExportAtAuthority() {
+  let admitted: { role: string; verified: boolean | null; generation: number } | undefined;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const actual = reportExportAuthority.withReportExportAuthority;
+  const spy = vi.spyOn(reportExportAuthority, "withReportExportAuthority").mockImplementation(async (...args) => {
+    const [actor, session] = args;
+    if (!admitted && actor.householdId === a && actor.userId === actors.get("owner")!.id) {
+      admitted = { role: actor.role, verified: session.snapshot.emailVerified, generation: session.generation ?? 0 };
+      await gate;
+    }
+    return actual(...args);
+  });
+  return { admitted: () => admitted, release, restore: () => spy.mockRestore() };
+}
+
 function noSecret(text: string) {
   for (const value of [secret.toLowerCase(), "gross:", "wht:"]) expect(text.toLowerCase()).not.toContain(value);
 }
@@ -141,17 +158,26 @@ describe("R04 transaction drilldown and CSV protect coupon custody details", () 
     const [item] = await db.insert(dataExports).values({ householdId: a, userId: actors.get("owner")!.id, exportType: "transactions", fileFormat: "csv",
       status: "completed", dateRangeStart: date, dateRangeEnd: date, recordCount: 1,
       parameters: { reportType: "transactions", format: "csv", startDate: date, endDate: date, scope: "mine" } }).returning({ id: dataExports.id });
-    let entered = false, release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
-    const actual = reportsExportService.getExportById.bind(reportsExportService);
-    vi.spyOn(reportsExportService, "getExportById").mockImplementationOnce(async (...args) => { const result = await actual(...args); entered = true; await gate; return result; });
+    const barrier = holdOwnerExportAtAuthority();
     const download = owner(request(app).get(`/api/reports/exports/${item.id}?download=true`)).then(result => result);
     try {
-      await expect.poll(() => entered, { timeout: 5000 }).toBe(true);
-      await pool.query("update household_members set role='view_only' where household_id=$1 and user_id=$2", [a, actors.get("owner")!.id]);
-      release(); const response = await download; expect(response.status).toBe(403); noSecret(response.text); expect(response.text).not.toContain("85.00");
+      await expect.poll(barrier.admitted, { timeout: 5000 }).toMatchObject({ role: "owner", verified: true });
+      const { rows } = await pool.query(
+        "update household_members set role='view_only' where household_id=$1 and user_id=$2 returning role",
+        [a, actors.get("owner")!.id],
+      );
+      expect(rows).toEqual([{ role: "view_only" }]);
+      barrier.release();
+      const response = await download;
+      expect(response.status).toBe(403); noSecret(response.text); expect(response.text).not.toContain("85.00");
+      expect(response.headers["content-disposition"]).toBeUndefined();
       expect((await pool.query("select id from audit_logs where entity_id=$1 and action='PROCESS'", [item.id])).rows).toEqual([]);
-    } finally { release(); await Promise.allSettled([download]); }
-  });
+    } finally {
+      barrier.release();
+      await Promise.allSettled([download]);
+      barrier.restore();
+    }
+  }, 20_000);
   it("audits the actual emitted count after privacy changes the stored job's result", async () => {
     const hidden = await posting("public");
     await owner(request(app).post("/api/transactions")).send({ accountId: ids.sharedAccount, date, name: "Visible current cash", type: "income",
@@ -170,27 +196,40 @@ describe("R04 transaction drilldown and CSV protect coupon custody details", () 
   });
   it.each(["security generation", "verification"] as const)("denies a committed %s withdrawal behind route admission with membership retained", async field => {
     await posting("public");
-    const { rows: [profile] } = await pool.query("select email from users where id=$1", [actors.get("owner")!.id]);
+    const { rows: [profile] } = await pool.query("select email,security_generation from users where id=$1", [actors.get("owner")!.id]);
     const [item] = await db.insert(dataExports).values({ householdId: a, userId: actors.get("owner")!.id, exportType: "transactions", fileFormat: "csv",
       status: "completed", dateRangeStart: date, dateRangeEnd: date, recordCount: 1,
       parameters: { reportType: "transactions", format: "csv", startDate: date, endDate: date, scope: "mine" } }).returning({ id: dataExports.id });
-    let entered = false, release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
-    const actual = reportsExportService.getExportById.bind(reportsExportService);
-    vi.spyOn(reportsExportService, "getExportById").mockImplementationOnce(async (...args) => { const result = await actual(...args); entered = true; await gate; return result; });
+    const barrier = holdOwnerExportAtAuthority();
     const download = owner(request(app).get(`/api/reports/exports/${item.id}?download=true`)).then(result => result);
     try {
-      await expect.poll(() => entered, { timeout: 5000 }).toBe(true);
-      await pool.query(field === "security generation" ? "update users set security_generation=security_generation+1 where id=$1" : "update users set email_verified=false where id=$1", [actors.get("owner")!.id]);
-      release(); const response = await download; expect(response.status).toBe(field === "security generation" ? 401 : 403); noSecret(response.text); expect(response.text).not.toContain("85.00");
+      await expect.poll(barrier.admitted, { timeout: 5000 }).toEqual({
+        role: "owner", verified: true, generation: profile.security_generation,
+      });
+      const generationChange = field === "security generation";
+      const statement = generationChange
+        ? "update users set security_generation=security_generation+1 where id=$1 returning security_generation,email_verified"
+        : "update users set email_verified=false where id=$1 returning security_generation,email_verified";
+      const { rows } = await pool.query(statement, [actors.get("owner")!.id]);
+      expect(rows).toEqual([{
+        security_generation: profile.security_generation + (generationChange ? 1 : 0), email_verified: generationChange,
+      }]);
+      barrier.release();
+      const response = await download;
+      expect(response.status).toBe(generationChange ? 401 : 403); noSecret(response.text); expect(response.text).not.toContain("85.00");
+      expect(response.headers["content-disposition"]).toBeUndefined();
       expect((await pool.query("select id from audit_logs where entity_id=$1 and action='PROCESS'", [item.id])).rows).toEqual([]);
-      expect((await pool.query("select user_id from household_members where household_id=$1 and user_id=$2", [a, actors.get("owner")!.id])).rows).toHaveLength(1);
+      expect((await pool.query("select role from household_members where household_id=$1 and user_id=$2", [a, actors.get("owner")!.id])).rows)
+        .toEqual([{ role: "owner" }]);
     } finally {
-      release(); await Promise.allSettled([download]);
+      barrier.release();
+      await Promise.allSettled([download]);
+      barrier.restore();
       await pool.query("update users set email_verified=true where id=$1", [actors.get("owner")!.id]);
       const login = await request(app).post("/api/auth/login").send({ email: profile.email, password: "SyntheticR04Tags123!" }).expect(200);
       actors.get("owner")!.cookie = (login.headers["set-cookie"] as unknown as string[]).join("; ");
     }
-  });
+  }, 20_000);
   it("rejects a selected SID revoked while its unchanged user row blocks the publication snapshot", async () => {
     await posting("public");
     const ownerId = actors.get("owner")!.id;

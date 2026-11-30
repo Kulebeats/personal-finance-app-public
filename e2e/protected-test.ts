@@ -1,6 +1,7 @@
 import { test as base, expect, type BrowserContext, type Route } from "@playwright/test";
 import { loadTestTarget } from "../server/testing/test-target.mjs";
 import { prepareBrowserClient } from "../server/testing/browser-client.mjs";
+import { recordAcceptedWrite, recordTestRan } from "./utils/write-ledger";
 
 const origin = loadTestTarget().server?.origin;
 if (!origin) throw new Error("Protected browser tests require a manifest server origin");
@@ -147,6 +148,8 @@ async function protectContext(context: BrowserContext) {
       console.error("TEST BROWSER REDIRECT DENIED: ordinary foundation profile does not support HTTP redirects");
       return route.abort("blockedbyclient");
     }
+    // The server has answered this request; a 2xx write goes in the QA-01 write ledger.
+    recordAcceptedWrite(route.request(), response.status());
     try {
       await route.fulfill({ response });
     } catch (error) {
@@ -169,7 +172,7 @@ async function protectContext(context: BrowserContext) {
   });
 }
 
-export const test = base.extend({
+const protectedBrowser = base.extend({
   browser: async ({ browser }, use) => {
     const newContext = browser.newContext.bind(browser);
     const newPage = browser.newPage.bind(browser);
@@ -186,6 +189,14 @@ export const test = base.extend({
     try { await use(browser); }
     finally { browser.newContext = newContext; browser.newPage = newPage; }
   },
+});
+
+/** Every test records the spec it ran from in the QA-01 write ledger (e2e/utils/write-ledger.ts). */
+export const test = protectedBrowser.extend<{ writeLedger: void }>({
+  writeLedger: [async ({}, use, testInfo) => {
+    recordTestRan(testInfo);
+    await use();
+  }, { auto: true }],
 });
 export { expect };
 export type { Page } from "@playwright/test";
