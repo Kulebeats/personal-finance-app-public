@@ -18,6 +18,7 @@ import { writeRuleApplyAudit } from "./apply-audit";
 import { EMPTY_PROPOSAL, summarizeEffects, type RuleProposal } from "./proposal";
 import { matchesRule } from "./matching";
 import { evaluateActions, linkGoalsToTransaction, planRuleActions } from "./actions";
+import { shareHouseholdForMemberOwners } from "./entity-references";
 import { EMPTY_OUTCOME, failureOf, withRow, type RuleApplyOutcome } from "./apply-outcome";
 
 /** A rule's blocked ids as a run entry, or null when it blocked nothing. */
@@ -70,6 +71,8 @@ export class RuleService {
     context?: { userId?: string }
   ): Promise<{ transaction: Transaction; changed: boolean }> {
     return withTransaction(async (tx) => {
+      // R08f: the household before any rule's effects lock rows a tag writer takes after it.
+      await shareHouseholdForMemberOwners(tx, householdId, rules.map((rule) => rule.actions));
       let currentTransaction = { ...transaction };
       let updates: Partial<Transaction> = {};
       const linkGoalIds: string[] = [];
