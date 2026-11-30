@@ -5,7 +5,7 @@
  * CSV Format: Date, Merchant, Category, Account, Original Statement, Notes, Amount, Tags
  */
 
-import { useState, useCallback, useMemo, useRef } from "react";
+import { useState, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import {
   Dialog,
   DialogContent,
@@ -45,6 +45,8 @@ export function ImportTransactionsModal({
   const [sourceText, setSourceText] = useState<string | null>(null);
   const [dateFormat, setDateFormat] = useState<ImportDateFormat>("auto");
   const readVersion = useRef(0);
+  const draftVersion = useRef(0);
+  const committedScope = useRef({ accountId, open });
   const [parseError, setParseError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   // A-01: rows the server held back as possible duplicates, and the ones the member skips.
@@ -58,16 +60,46 @@ export function ImportTransactionsModal({
     catch (error) { return { rows: [], error: error instanceof Error ? error.message : "Failed to parse CSV" }; }
   }, [sourceText, dateFormat]);
   const parsedData = parsed.rows;
-  const clearReview = () => { setReview(null); setSkipRows([]); };
   const displayedError = parseError ?? parsed.error;
+  const clearReview = useCallback(() => { setReview(null); setSkipRows([]); }, []);
+  const resetDraft = useCallback(() => {
+    ++draftVersion.current;
+    ++readVersion.current;
+    setFile(null);
+    setSourceText(null);
+    setDateFormat("auto");
+    setParseError(null);
+    setAdjustBalance(false);
+    setIsDragging(false);
+    clearReview();
+  }, [clearReview]);
+
+  useLayoutEffect(() => {
+    const previous = committedScope.current;
+    if (previous.accountId !== accountId || previous.open !== open) {
+      committedScope.current = { accountId, open };
+      resetDraft();
+    }
+    // The old scope ends at commit, before a pending file read or import can touch the next one.
+    return () => {
+      ++draftVersion.current;
+      ++readVersion.current;
+    };
+  }, [accountId, open, resetDraft]);
+
+  const handleClose = () => {
+    resetDraft();
+    onOpenChange(false);
+  };
 
   const handleFileSelect = useCallback(
     (selectedFile: File) => {
+      ++draftVersion.current;
+      const version = ++readVersion.current;
       setFile(selectedFile);
       setParseError(null);
       clearReview();
       setSourceText(null);
-      const version = ++readVersion.current;
 
       const reader = new FileReader();
       reader.onload = (e) => {
@@ -80,7 +112,7 @@ export function ImportTransactionsModal({
       };
       reader.readAsText(selectedFile);
     },
-    []
+    [clearReview]
   );
 
   const handleDrop = useCallback(
@@ -92,6 +124,7 @@ export function ImportTransactionsModal({
       if (droppedFile && droppedFile.type === "text/csv") {
         handleFileSelect(droppedFile);
       } else {
+        ++draftVersion.current;
         setParseError("Please upload a CSV file");
       }
     },
@@ -99,7 +132,9 @@ export function ImportTransactionsModal({
   );
 
   const handleImport = async () => {
-    if (parsedData.length === 0 || displayedError) return;
+    if (!open || parsedData.length === 0 || displayedError) return;
+    // The request still settles through the mutation hook. Only this draft can use its local result.
+    const version = ++draftVersion.current;
 
     try {
       await importTransactions.mutateAsync({
@@ -109,6 +144,7 @@ export function ImportTransactionsModal({
         decisions: review ? importDecisions(review, skipRows) : [],
       });
     } catch (error) {
+      if (version !== draftVersion.current) return;
       const apiError = error as ApiError;
       if (apiError.code !== IMPORT_REVIEW_REQUIRED) return;
       // The fresh list replaces any earlier one; every row starts skipped (A-01).
@@ -118,25 +154,7 @@ export function ImportTransactionsModal({
       return;
     }
 
-    // Reset and close
-    setFile(null);
-    setSourceText(null);
-    setDateFormat("auto");
-    ++readVersion.current;
-    setAdjustBalance(false);
-    clearReview();
-    onOpenChange(false);
-  };
-
-  const handleClose = () => {
-    clearReview();
-    setFile(null);
-    setSourceText(null);
-    setDateFormat("auto");
-    ++readVersion.current;
-    setParseError(null);
-    setAdjustBalance(false);
-    onOpenChange(false);
+    if (version === draftVersion.current) handleClose();
   };
 
   return (
@@ -150,7 +168,11 @@ export function ImportTransactionsModal({
         </DialogHeader>
 
         <div className="space-y-4 py-4">
-          <DateFormatSelect value={dateFormat} onChange={format => { setDateFormat(format); clearReview(); }} />
+          <DateFormatSelect value={dateFormat} onChange={format => {
+            ++draftVersion.current;
+            setDateFormat(format);
+            clearReview();
+          }} />
           {/* File Upload Zone */}
           <div
             className={cn(
@@ -178,10 +200,12 @@ export function ImportTransactionsModal({
                   variant="ghost"
                   size="sm"
                   onClick={() => {
+                    ++draftVersion.current;
+                    ++readVersion.current;
                     setFile(null);
                     setSourceText(null);
-                    ++readVersion.current;
                     setParseError(null);
+                    clearReview();
                   }}
                 >
                   <X className="w-4 h-4 mr-1" />
@@ -227,7 +251,10 @@ export function ImportTransactionsModal({
             </div>
           )}
           {review && review.length > 0 && (
-            <ImportDuplicateDecisions items={review} rows={parsedData} skipRows={skipRows} onSkipRowsChange={setSkipRows} />
+            <ImportDuplicateDecisions items={review} rows={parsedData} skipRows={skipRows} onSkipRowsChange={rows => {
+              ++draftVersion.current;
+              setSkipRows(rows);
+            }} />
           )}
           {parsedData.length > 0 && <ImportDatePreview dates={parsedData.map((row, index) => ({
             rowIndex: index + 2, dateString: row.date,
@@ -246,7 +273,10 @@ export function ImportTransactionsModal({
             <Switch
               id="adjust-balance"
               checked={adjustBalance}
-              onCheckedChange={setAdjustBalance}
+              onCheckedChange={checked => {
+                ++draftVersion.current;
+                setAdjustBalance(checked);
+              }}
             />
           </div>
 

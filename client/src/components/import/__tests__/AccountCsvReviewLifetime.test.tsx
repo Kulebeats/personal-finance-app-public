@@ -29,7 +29,9 @@ async function beginImport() {
   let resolveReply!: (reply: { imported: number }) => void;
   send.mockReturnValueOnce(new Promise((resolve, reject) => { resolveReply = resolve; rejectReply = reject; }));
   const onOpenChange = vi.fn();
-  render(<ImportTransactionsModal accountId="account" accountName="Synthetic account" open onOpenChange={onOpenChange} />);
+  const dialog = (accountId: string, open: boolean) =>
+    <ImportTransactionsModal accountId={accountId} accountName={accountId} open={open} onOpenChange={onOpenChange} />;
+  const { rerender } = render(dialog("account", true));
   const format = screen.getByLabelText("CSV date format");
   fireEvent.change(format, { target: { value: "DD/MM/YYYY" } });
   const data = "Date,Merchant,Category,Account,Original Statement,Notes,Amount,Tags\n01/02/2026,Shop,,,,,1.00,";
@@ -41,8 +43,17 @@ async function beginImport() {
     transactions: [expect.objectContaining({ date: "2026-02-01" })],
   })));
   expect(screen.getByRole("button", { name: "Importing..." })).toBeDisabled();
-  return { format, onOpenChange, finishReview: () => act(async () => { rejectReply(staleReview); }),
+  return { format, onOpenChange, show: (accountId: string, open = true) => rerender(dialog(accountId, open)),
+    finishReview: () => act(async () => { rejectReply(staleReview); }),
     finishSuccess: () => act(async () => { resolveReply({ imported: 1 }); }) };
+}
+
+async function uploadReplacement() {
+  const data = "Date,Merchant,Category,Account,Original Statement,Notes,Amount,Tags\n2026-04-03,Other shop,,,,,2.00,";
+  fireEvent.change(document.querySelector('input[type="file"]')!, {
+    target: { files: [new File([data], "replacement.csv", { type: "text/csv" })] },
+  });
+  expect(await screen.findByText("2026-04-03")).toBeInTheDocument();
 }
 
 describe("R09 account import review responds to the current draft", () => {
@@ -62,6 +73,20 @@ describe("R09 account import review responds to the current draft", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId("account-import-review")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add 1 transactions" })).toBeEnabled();
+  });
+
+  it("does not attach an old account's duplicate review to a different account", async () => {
+    const { finishReview, show } = await beginImport();
+    show("replacement account");
+    expect(screen.getByText("Upload a CSV File")).toBeInTheDocument();
+    await finishReview();
+    expect(screen.queryByTestId("account-import-review")).not.toBeInTheDocument();
+    await uploadReplacement();
+    send.mockResolvedValueOnce({ imported: 1 });
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 transactions" }));
+    await waitFor(() => expect(send).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      id: "replacement account", decisions: [], transactions: [expect.objectContaining({ date: "2026-04-03" })],
+    })));
   });
 });
 
@@ -87,5 +112,52 @@ describe("R09 account import success belongs to the submitted file", () => {
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(screen.getByText("replacement.csv")).toBeInTheDocument();
     expect(screen.getByText("2026-04-03")).toBeInTheDocument();
+  });
+
+  it("keeps the dialog open after the parent closes and reopens the same account", async () => {
+    const { finishSuccess, onOpenChange, show } = await beginImport();
+    show("account", false);
+    show("account");
+    expect(screen.getByText("Upload a CSV File")).toBeInTheDocument();
+    await finishSuccess();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByText("Upload a CSV File")).toBeInTheDocument();
+  });
+
+  it("invalidates a cancelled draft before the parent's open prop changes", async () => {
+    const { finishSuccess, onOpenChange } = await beginImport();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+    await finishSuccess();
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
+  });
+
+  it("does not close after the member changes whether to adjust the balance", async () => {
+    const { finishSuccess, onOpenChange } = await beginImport();
+    const adjustBalance = screen.getByRole("switch", { name: "Adjust account's balance" });
+    fireEvent.click(adjustBalance);
+    expect(adjustBalance).toBeChecked();
+    await finishSuccess();
+    expect(adjustBalance).toBeChecked();
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it("keeps new skip decisions when an earlier reviewed submission completes", async () => {
+    const { finishReview, onOpenChange } = await beginImport();
+    await finishReview();
+    const skip = screen.getByRole("checkbox", { name: /Skip row 1: Shop/ });
+    expect(skip).toBeChecked();
+    let finishRetry!: (reply: { imported: number }) => void;
+    send.mockReturnValueOnce(new Promise(resolve => { finishRetry = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Import with these choices" }));
+    expect(send).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      decisions: [{ row: 1, matchesTransactionId: "synthetic-match", decision: "skip" }],
+    }));
+    fireEvent.click(skip);
+    expect(skip).not.toBeChecked();
+    await act(async () => { finishRetry({ imported: 0 }); });
+    expect(screen.getByRole("checkbox", { name: /Skip row 1: Shop/ })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Import with these choices" })).toBeEnabled();
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
 });
