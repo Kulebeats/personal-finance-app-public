@@ -41,7 +41,8 @@ export interface TlsFrontOptions {
   /** The manifest origin's loopback host and port. */
   host: string;
   port: number;
-  /** The app's own loopback port. */
+  /** The address and port returned by the app's listening socket. */
+  appHost: string;
   appPort: number;
   tls: Pick<TlsFiles, "certFile" | "keyFile">;
 }
@@ -54,7 +55,7 @@ function forwardedFor(req: http.IncomingMessage): string {
 
 function forward(options: TlsFrontOptions, req: http.IncomingMessage, res: http.ServerResponse): void {
   const headers = { ...req.headers, "x-forwarded-proto": "https", "x-forwarded-for": forwardedFor(req) };
-  const upstream = http.request({ host: "127.0.0.1", port: options.appPort, method: req.method, path: req.url, headers },
+  const upstream = http.request({ host: options.appHost, port: options.appPort, method: req.method, path: req.url, headers },
     (response) => {
       res.writeHead(response.statusCode ?? BAD_GATEWAY, response.statusMessage, response.headers);
       response.pipe(res);

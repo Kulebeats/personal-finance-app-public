@@ -121,11 +121,15 @@ jobs:
           sudo chmod 600 "$tls/server.key"
           docker run -d --name pfa-postgres --network host -v "$tls:/tls:ro" \
             -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=postgres -e PGPORT=55432 \
-            postgres:18 -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key
+            postgres:18 -c listen_addresses=127.0.0.1 -c ssl=on \
+            -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key
           for attempt in $(seq 1 30); do
             if docker exec pfa-postgres pg_isready -U ci -h 127.0.0.1 -p 55432; then
               docker exec -e PGPASSWORD=ci pfa-postgres psql "host=127.0.0.1 port=55432 user=ci dbname=postgres sslmode=require" \
-                -tAc "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()" | grep -qx t
+                -v ON_ERROR_STOP=1 -tAc "SELECT current_setting('listen_addresses') = '127.0.0.1'
+                  AND inet_server_addr() = '127.0.0.1'::inet AND inet_server_port() = 55432
+                  AND current_setting('ssl') = 'on' AND ssl
+                  FROM pg_stat_ssl WHERE pid = pg_backend_pid()" | grep -qx t
               exit 0
             fi
             sleep 2
@@ -133,15 +137,21 @@ jobs:
           docker logs pfa-postgres
           exit 1
 
-      - name: Start Redis on the runner's loopback
+      - name: Start Redis on the runner's loopback and capture its process identity
         run: |
-          docker run -d --name pfa-redis --network host redis:7 \
-            redis-server --port 56379 --bind 127.0.0.1 --save '' --appendonly no
+          container=$(docker run -d --name pfa-redis --network host redis:7 \
+            redis-server --port 56379 --bind 127.0.0.1 --save '' --appendonly no \
+            --unixsocket /tmp/pfa-ci-redis.sock --unixsocketperm 700)
           for attempt in $(seq 1 30); do
-            if docker exec pfa-redis redis-cli -p 56379 ping | grep -qx PONG; then exit 0; fi
+            # This socket lives in the new container, independent of the host TCP listener.
+            if run_id=$(docker exec "$container" redis-cli -s /tmp/pfa-ci-redis.sock --raw INFO server \
+                | tr -d '\r' | sed -n 's/^run_id://p') && [[ "$run_id" =~ ^[a-f0-9]{40}$ ]]; then
+              echo "TEST_REDIS_RUN_ID=$run_id" >> "$GITHUB_ENV"
+              exit 0
+            fi
             sleep 1
           done
-          docker logs pfa-redis
+          docker logs "$container"
           exit 1
 
       - uses: actions/setup-node@v6
@@ -162,8 +172,10 @@ jobs:
           node scripts/create-test-target.mjs "$TEST_TARGET_MANIFEST"
           npm run db:test:setup
 
-      - name: Build client
-        run: npx vite build
+      - name: Build production client
+        env:
+          NODE_ENV: production
+        run: npx vite build --mode production
 
       - name: Browser E2E production runtime (NODE_ENV=production, TLS, Redis)
         run: npm run test:e2e:production-runtime

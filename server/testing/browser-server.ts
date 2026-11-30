@@ -4,7 +4,6 @@ import { prepareTestEnvironment, verifyDatabaseTarget } from "./test-target.mjs"
 import { installNetworkGuard } from "./network-guard.mjs";
 import { installPostgresGuard } from "./postgres-guard.mjs";
 import type { Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { applyProductionProfile, isProductionProfile, isProductionRuntime, startProfileMailSink, tlsFilesFrom } from "./production-profile";
 import { freeLoopbackPort, startTlsFront } from "./tls-front";
 
@@ -12,26 +11,34 @@ const environment = prepareTestEnvironment();
 if (environment.mode !== "database" || !environment.target?.server) {
   throw new Error("Browser tests require a manifest database and owned server origin");
 }
-installNetworkGuard(environment);
+const productionRuntime = isProductionProfile() && isProductionRuntime();
+if (productionRuntime && process.env.TEST_BROWSER_CLIENT !== "built") {
+  throw new Error("The production runtime needs TEST_BROWSER_CLIENT=built");
+}
+const tlsFront = productionRuntime ? tlsFilesFrom() : undefined;
+const network = installNetworkGuard({ ...environment, productionRuntime });
 await installPostgresGuard(environment);
 const target = await verifyDatabaseTarget();
+const redisProxy = await network?.startProductionRedisProxy();
 const origin = new URL(target.server!.origin);
 const host = origin.hostname.replace(/^\[|\]$/g, "");
 // The production runtime's TLS front owns the manifest port; the app listens on a free loopback port behind it.
-const tlsFront = isProductionProfile() && isProductionRuntime() ? tlsFilesFrom() : undefined;
 process.env.PORT = tlsFront ? String(await freeLoopbackPort(host)) : origin.port;
 process.env.HOST = host;
 process.env.CLIENT_URL = origin.origin;
 process.env.APP_URL = origin.origin;
 // R20.3: leave test mode (CSRF and limiters live) before the application import.
-const production = isProductionProfile() ? applyProductionProfile(process.env, target) : undefined;
+const production = isProductionProfile() ? applyProductionProfile(process.env, target, redisProxy?.url) : undefined;
 const mailSink = production ? await startProfileMailSink() : undefined;
 
 function frontOnceListening(server: Server): void {
   if (!tlsFront) return;
   server.once("listening", () => {
-    const appPort = (server.address() as AddressInfo).port;
-    startTlsFront({ host, port: Number(origin.port), appPort, tls: tlsFront }).catch((error: Error) => {
+    const address = server.address();
+    if (!address || typeof address === "string" || !["127.0.0.1", "::1"].includes(address.address)) {
+      throw new Error("The production runtime app must be bound to a numeric loopback address");
+    }
+    startTlsFront({ host, port: Number(origin.port), appHost: address.address, appPort: address.port, tls: tlsFront }).catch((error: Error) => {
       console.error("TLS FRONT FAILED TO START", error.message);
       process.exit(1);
     });
@@ -62,6 +69,7 @@ if (mailSink) {
   });
 }
 await runApp(async (expressApp, server) => {
+  if (redisProxy) server.once("close", redisProxy.close);
   frontOnceListening(server);
   if (process.env.TEST_BROWSER_CLIENT === "built") {
     const { default: express } = await import("express");

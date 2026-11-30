@@ -78,14 +78,16 @@ export function isProductionProfile(env: NodeJS.ProcessEnv = process.env): boole
  * Leaves test mode. Call after the network and Postgres guards are installed
  * and the target is verified, and before any application import.
  */
-export function applyProductionProfile(env: NodeJS.ProcessEnv = process.env, target?: ProfileTarget): ProductionProfileIdentity {
+export function applyProductionProfile(
+  env: NodeJS.ProcessEnv = process.env, target?: ProfileTarget, verifiedRedisUrl?: string,
+): ProductionProfileIdentity {
   if (env.NODE_ENV !== "test" || env.PFA_TEST_MODE !== "database" || env.PFA_TEST_OUTBOUND !== "deny") {
     throw new Error("The production-mode profile starts only from the protected database test environment");
   }
   if (env.TEST_BROWSER_CLIENT !== "built") {
     throw new Error("The production-mode profile serves the built client: set TEST_BROWSER_CLIENT=built");
   }
-  if (isProductionRuntime(env)) return applyProductionRuntime(env, target);
+  if (isProductionRuntime(env)) return applyProductionRuntime(env, target, verifiedRedisUrl);
   env.NODE_ENV = "development";
   env.DATABASE_SSL = "false";
   env.TRUST_PROXY = "1";
@@ -98,17 +100,16 @@ export function applyProductionProfile(env: NodeJS.ProcessEnv = process.env, tar
  * TLS front), its Redis and verified TLS to its database, with the job's CA.
  * validateEnv still runs at the application import and refuses anything less.
  */
-function applyProductionRuntime(env: NodeJS.ProcessEnv, target?: ProfileTarget): ProductionProfileIdentity {
+function applyProductionRuntime(env: NodeJS.ProcessEnv, target?: ProfileTarget, verifiedRedisUrl?: string): ProductionProfileIdentity {
   const origin = target?.server ? new URL(target.server.origin) : undefined;
-  if (origin?.protocol !== "https:" || !target?.redis) {
-    throw new Error("The production runtime needs an https manifest origin and a manifest Redis");
+  if (origin?.protocol !== "https:" || !target?.redis || !verifiedRedisUrl) {
+    throw new Error("The production runtime needs an https manifest origin and verified manifest Redis");
   }
   const { caFile } = tlsFilesFrom(env);
-  const redisHost = target.redis.host.includes(":") ? `[${target.redis.host}]` : target.redis.host;
   env.NODE_ENV = "production";
   env.DATABASE_SSL = "true";
   env.DATABASE_SSL_CA_FILE = caFile;
-  env.REDIS_URL = `redis://${redisHost}:${target.redis.port}`;
+  env.REDIS_URL = verifiedRedisUrl;
   env.TRUST_PROXY = "1";
   env.SCHEDULER_ENABLED = "false";
   env.WEBAUTHN_RP_ID = origin.hostname;

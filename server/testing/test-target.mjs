@@ -29,17 +29,21 @@ export function validateManifest(target, runId) {
     if (+origin.port === target.port) refuse('server and database ports must differ');
   }
   if (target.redis !== undefined) {
-    const { host, port } = target.redis ?? {};
+    const { host, port, runId: redisRunId } = target.redis ?? {};
     if (!loopback.has(host) || !Number.isInteger(port) || port < 1 || port > 65535) {
       refuse('manifest redis must be an explicit loopback host and port');
     }
-    if (port === target.port || (target.server && port === +new URL(target.server.origin).port)) {
+    if (!isTlsTarget(target)) refuse('manifest Redis requires an https server origin');
+    if (typeof redisRunId !== 'string' || redisRunId.length !== 40 || !/^[a-f0-9]{40}$/.test(redisRunId)) {
+      refuse('manifest Redis run_id must identify the disposable Redis process');
+    }
+    if (port === target.port || port === +new URL(target.server.origin).port) {
       refuse('redis, database and server ports must differ');
     }
   }
   return Object.freeze({
     ...target, server: target.server && Object.freeze({ ...target.server }),
-    ...(target.redis ? { redis: Object.freeze({ host: target.redis.host, port: target.redis.port }) } : {}),
+    ...(target.redis ? { redis: Object.freeze({ host: target.redis.host, port: target.redis.port, runId: target.redis.runId }) } : {}),
   });
 }
 

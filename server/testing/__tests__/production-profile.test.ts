@@ -33,6 +33,7 @@ describe("R20.3 production-mode browser profile", () => {
 
 describe("the production runtime (NODE_ENV=production on the manifest's TLS origin, Redis and database TLS)", () => {
   const target = { server: { origin: "https://127.0.0.1:5443" }, redis: { host: "127.0.0.1", port: 56379 } };
+  const verifiedRedisUrl = "redis://127.0.0.1:56379";
   const runtime = (): NodeJS.ProcessEnv => ({
     ...prepared(), PFA_BROWSER_RUNTIME: "production",
     PFA_TEST_TLS_CA_FILE: "/job/ca.crt", PFA_TEST_TLS_CERT_FILE: "/job/server.crt", PFA_TEST_TLS_KEY_FILE: "/job/server.key",
@@ -40,7 +41,7 @@ describe("the production runtime (NODE_ENV=production on the manifest's TLS orig
 
   it("runs the app as production on the manifest's endpoints, with verified database TLS", () => {
     const env = runtime();
-    expect(applyProductionProfile(env, target)).toEqual({ profile: "production", nodeEnv: "production", client: "built", trustProxy: "1" });
+    expect(applyProductionProfile(env, target, verifiedRedisUrl)).toEqual({ profile: "production", nodeEnv: "production", client: "built", trustProxy: "1" });
     expect(env).toMatchObject({
       NODE_ENV: "production", DATABASE_SSL: "true", DATABASE_SSL_CA_FILE: "/job/ca.crt", REDIS_URL: "redis://127.0.0.1:56379",
       TRUST_PROXY: "1", SCHEDULER_ENABLED: "false", WEBAUTHN_RP_ID: "127.0.0.1", WEBAUTHN_ORIGIN: "https://127.0.0.1:5443",
@@ -53,7 +54,14 @@ describe("the production runtime (NODE_ENV=production on the manifest's TLS orig
     ["no manifest", runtime(), undefined],
     ["no generated CA", { ...runtime(), PFA_TEST_TLS_CA_FILE: undefined }, target],
   ])("refuses %s and stays in test mode", (_case, env, given) => {
-    expect(() => applyProductionProfile(env, given)).toThrow(/production runtime/);
+    expect(() => applyProductionProfile(env, given, verifiedRedisUrl)).toThrow(/production runtime/);
     expect(env.NODE_ENV).toBe("test");
+  });
+
+  it("refuses to enter production until the Redis identity has been verified", () => {
+    const env = runtime();
+    expect(() => applyProductionProfile(env, target)).toThrow(/verified manifest Redis/);
+    expect(env.NODE_ENV).toBe("test");
+    expect(env.REDIS_URL).toBeUndefined();
   });
 });

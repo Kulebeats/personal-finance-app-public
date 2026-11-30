@@ -1,19 +1,21 @@
 import net from 'node:net';
 import tls from 'node:tls';
 import { syncBuiltinESMExports } from 'node:module';
-import { isTlsTarget } from './test-target.mjs';
+import { startRedisIdentityProxy } from './redis-identity.mjs';
+import { isTlsTarget, validateManifest } from './test-target.mjs';
 
 const installed = Symbol.for('pfa.test.network.guard');
 const loopback = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 /**
- * Allow only the verified fixture DB, the manifest's Redis (if it names one)
- * and HTTP servers created by this process. TLS dispatch stays disabled unless
+ * Allow only the fixture DB, browser origin and process-owned listeners.
+ * The production-runtime app can use a process-owned Redis identity proxy.
+ * TLS dispatch stays disabled unless
  * the manifest origin is https (the production-runtime profile); even then its
  * TCP connection goes through the same endpoint check below, because a TLS
  * socket connects through net.Socket.prototype.connect.
  */
-export function installNetworkGuard({ target, browserOrigin } = {}) {
+export function installNetworkGuard({ target, browserOrigin, productionRuntime = false } = {}) {
   if (globalThis[installed]) return;
   const numeric = (host) => (host === 'localhost' ? '127.0.0.1' : host.replace(/^\[|\]$/g, ''));
   let browserEndpoint;
@@ -24,7 +26,15 @@ export function installNetworkGuard({ target, browserOrigin } = {}) {
     if (!['http:', 'https:'].includes(origin.protocol) || !loopback.has(host) || !origin.port) throw new Error('TEST NETWORK DENIED: invalid browser origin');
     browserEndpoint = { host: numeric(host), port: +origin.port };
   }
-  const redisEndpoint = target?.redis && { host: numeric(target.redis.host), port: target.redis.port };
+  const runtimeTarget = productionRuntime ? validateManifest(target, target?.runId) : undefined;
+  if (productionRuntime && (!isTlsTarget(runtimeTarget) || !runtimeTarget.redis)) {
+    throw new Error('TEST NETWORK DENIED: production Redis requires an https manifest origin and disposable Redis');
+  }
+  const redis = runtimeTarget?.redis;
+  const redisEndpoint = redis && { host: numeric(redis.host), port: redis.port };
+  const redisUpstreams = new WeakSet();
+  let redisProxy;
+  let startingRedisProxy;
   const ownedEndpoints = new Map();
   const automaticIPv6Ports = new Map();
   const automaticListeners = new WeakSet();
@@ -96,13 +106,16 @@ export function installNetworkGuard({ target, browserOrigin } = {}) {
     }
     // Supertest requests IPv4 after an automatic IPv6 wildcard bind. Pin that
     // request to the actually owned ::1 endpoint, never an unrelated IPv4 port.
-    if (!(target && host === databaseHost && port === target.port) && host === '127.0.0.1' &&
+    if (!(target && host === databaseHost && port === target.port) &&
+        !(redisEndpoint && host === redisEndpoint.host && port === redisEndpoint.port) && host === '127.0.0.1' &&
         !ownedEndpoints.has(endpoint(host, port)) && automaticIPv6Ports.has(port)) host = '::1';
     const database = target && host === databaseHost && port === target.port;
     const browser = browserEndpoint && host === browserEndpoint.host && port === browserEndpoint.port;
-    const redis = redisEndpoint && host === redisEndpoint.host && port === redisEndpoint.port;
-    if (options.path || options.lookup || !loopback.has(host) ||
-        (!database && !browser && !redis && !ownedEndpoints.has(endpoint(host, port)))) {
+    const rawRedis = redisEndpoint && host === redisEndpoint.host && port === redisEndpoint.port;
+    const proxy = redisProxy && host === '127.0.0.1' && port === redisProxy.port;
+    const allowed = rawRedis ? redisUpstreams.delete(this) : proxy ? redisProxy.isListening() :
+      database || browser || ownedEndpoints.has(endpoint(host, port));
+    if (options.path || options.lookup || !loopback.has(host) || !allowed) {
       throw new Error('TEST NETWORK DENIED: only the manifest database and process-owned loopback servers are allowed');
     }
     // Dispatch numeric destinations only. No DNS or caller-supplied lookup can
@@ -116,4 +129,22 @@ export function installNetworkGuard({ target, browserOrigin } = {}) {
   }
   syncBuiltinESMExports();
   globalThis[installed] = true;
+  if (!redisEndpoint) return;
+  return {
+    startProductionRedisProxy() {
+      startingRedisProxy ??= startRedisIdentityProxy({
+        endpoint: redisEndpoint,
+        expectedRunId: redis.runId,
+        createUpstream: () => {
+          const socket = new net.Socket();
+          redisUpstreams.add(socket);
+          return socket;
+        },
+      }).then((proxy) => {
+        redisProxy = proxy;
+        return { url: proxy.url, close: proxy.close };
+      });
+      return startingRedisProxy;
+    },
+  };
 }

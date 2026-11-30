@@ -11,7 +11,7 @@
  * - The app's database connections are TLS, and readiness reports both the
  *   database and the Redis store healthy.
  */
-import type { BrowserContext, Page } from "@playwright/test";
+import type { BrowserContext, Locator, Page } from "@playwright/test";
 import { createCompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { test, expect } from "./protected-test";
@@ -19,7 +19,16 @@ import { signInAs } from "./utils/fixture-session";
 import { IS_PRODUCTION_RUNTIME, contextFrom, expectProductionProfile } from "./utils/production-profile";
 
 const HSTS_MAX_AGE = "max-age=31536000";
-const PAGES = ["/", "/transactions", "/accounts", "/budget", "/goals", "/reports", "/settings/security"];
+const heading = (page: Page, name: string, level = 1) => page.getByRole("heading", { name, level, exact: true });
+const PAGES: { path: string; ready: (page: Page) => Locator }[] = [
+  { path: "/", ready: (page) => heading(page, "Dashboard") },
+  { path: "/transactions", ready: (page) => heading(page, "Transactions") },
+  { path: "/accounts", ready: (page) => page.getByRole("button", { name: "Add a new account", exact: true }) },
+  { path: "/budget", ready: (page) => page.getByRole("button", { name: "Budget", exact: true }) },
+  { path: "/goals", ready: (page) => heading(page, "Goals") },
+  { path: "/reports", ready: (page) => page.getByRole("dialog", { name: "Welcome to Your Reports Dashboard", exact: true }) },
+  { path: "/settings/security", ready: (page) => heading(page, "Security", 2) },
+];
 
 declare global {
   interface Window { cspViolations?: string[] }
@@ -28,14 +37,27 @@ declare global {
 /** Records every CSP violation a page reports, from before its first script runs. */
 async function recordCspViolations(context: BrowserContext): Promise<void> {
   await context.addInitScript(() => {
-    window.cspViolations = [];
+    const recorded: string[] = [];
+    window.cspViolations = recorded;
     document.addEventListener("securitypolicyviolation", (event) => {
-      window.cspViolations?.push(`${event.violatedDirective} ${event.blockedURI}`);
+      recorded.push(`${event.violatedDirective} ${event.blockedURI}`);
     });
   });
 }
 
-const violations = (page: Page) => page.evaluate(() => window.cspViolations ?? []);
+async function navigate(page: Page, path: string) {
+  const response = await page.goto(path);
+  if (!response?.ok()) throw new Error(`Navigation to ${path} failed (HTTP ${response?.status() ?? "no response"})`);
+  await expect(page).toHaveURL(path);
+  return response;
+}
+
+async function expectNoCspViolations(page: Page, path: string): Promise<void> {
+  await page.waitForLoadState("networkidle");
+  const recorded = await page.evaluate(() => window.cspViolations);
+  expect(Array.isArray(recorded), `CSP recorder initialized on ${path}`).toBe(true);
+  expect(recorded, `CSP violations on ${path}`).toEqual([]);
+}
 
 test.beforeEach(async ({ request }) => {
   expect(IS_PRODUCTION_RUNTIME, "run this spec with playwright.production-runtime.config.ts").toBe(true);
@@ -45,23 +67,37 @@ test.beforeEach(async ({ request }) => {
 test("the app is served over TLS with HSTS and CSP, and the built client loads without a CSP violation", async ({ browser }) => {
   const fixture = await createCompletionFixture();
   const context = await contextFrom(browser, 140);
-  await recordCspViolations(context);
-  const page = await context.newPage();
+  try {
+    await recordCspViolations(context);
+    const page = await context.newPage();
+    const login = await navigate(page, "/login");
+    expect(new URL(page.url()).protocol).toBe("https:");
+    const headers = login.headers();
+    expect(headers["strict-transport-security"]).toContain(HSTS_MAX_AGE);
+    expect(headers["content-security-policy"]).toContain("default-src 'self'");
+    expect(headers["content-security-policy"]).toContain("script-src 'self' 'wasm-unsafe-eval'");
 
-  const login = await page.goto("/login");
-  expect(new URL(page.url()).protocol).toBe("https:");
-  const headers = login!.headers();
-  expect(headers["strict-transport-security"]).toContain(HSTS_MAX_AGE);
-  expect(headers["content-security-policy"]).toContain("default-src 'self'");
-  expect(headers["content-security-policy"]).toContain("script-src 'self' 'wasm-unsafe-eval'");
+    const signIn = page.getByRole("button", { name: /sign in/i });
+    await expect(signIn).toBeVisible();
+    await expectNoCspViolations(page, "/login");
+    await page.getByLabel(/email/i).fill(fixture.email);
+    await page.getByPlaceholder(/enter your password/i).fill(fixture.password);
+    const [loginResponse] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === "/api/auth/login" && response.request().method() === "POST"),
+      signIn.click(),
+    ]);
+    expect(loginResponse.ok(), "sign-in request succeeded").toBe(true);
+    await expect(page).toHaveURL("/");
+    await expectNoCspViolations(page, "sign-in transition");
 
-  await signInAs(page, fixture);
-  for (const path of PAGES) {
-    await page.goto(path);
-    await page.waitForLoadState("networkidle");
-    expect(await violations(page), `CSP violations on ${path}`).toEqual([]);
+    for (const { path, ready } of PAGES) {
+      await navigate(page, path);
+      await expect(ready(page), `content for ${path}`).toBeVisible({ timeout: 30_000 });
+      await expectNoCspViolations(page, path);
+    }
+  } finally {
+    await context.close();
   }
-  await context.close();
 });
 
 test("the session and CSRF cookies are Secure, and the CSRF cookie is __Host- prefixed", async ({ browser }) => {
