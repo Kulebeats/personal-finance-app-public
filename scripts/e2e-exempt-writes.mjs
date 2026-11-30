@@ -16,6 +16,8 @@
  * each covering mutant's own submit step must have had a write of the same
  * method, path and key set accepted; and every spec file that ran must be
  * classified.
+ * `rewroteExpected` also checks the actual mutant rewrite against the key set
+ * of every exempt write that credits it.
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -110,6 +112,36 @@ export function readLedger(dir) {
 }
 
 const sameKeys = (left, right) => JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
+
+/** The kill came from the manifest's write and matches the key set of every exemption it covers. */
+export const rewroteExpected = (expected, rewrite, spec, notMutated) => !!rewrite && rewrite.method === expected.method &&
+  rewrite.field === expected.field && typeof rewrite.pathname === 'string' && pathMatches(expected.path, rewrite.pathname) &&
+  boundAsExpected(expected, rewrite) && matchesExemptKeys(spec, expected.step, rewrite.keys, notMutated);
+
+function matchesExemptKeys(spec, step, keys, notMutated) {
+  for (const entry of Object.values(notMutated)) {
+    if (!Array.isArray(entry?.writes)) continue;
+    for (const write of entry.writes) {
+      const declaredKeys = Object.keys(write?.keys ?? {});
+      const creditsMutant = declaredKeys.some((key) => {
+        const cover = write.keys[key];
+        return cover?.spec === spec && cover.step === step;
+      });
+      if (creditsMutant && (!Array.isArray(keys) || !keys.every((key) => typeof key === 'string') || !sameKeys(keys, declaredKeys))) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/** A bound mutant's rewritten request carried the journey's own record id; an unbound one claims no binding. */
+function boundAsExpected(expected, rewrite) {
+  if (!expected.bind) return rewrite.bound === undefined;
+  const bound = rewrite.bound;
+  return !!bound && bound.field === expected.bind && typeof bound.value === 'string' && bound.value !== '' &&
+    bound.value === bound.expected;
+}
 
 /** The Playwright project the mutation run corrupts its steps in (e2e-mutation-check.mjs --project). */
 export const MUTATION_PROJECT = 'chromium';

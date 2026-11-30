@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { MUTATION_PROJECT, declaredWriteErrors, directWriteErrors, ledgerErrors, readLedger } from './e2e-exempt-writes.mjs';
+import { MUTATION_PROJECT, declaredWriteErrors, directWriteErrors, ledgerErrors, readLedger, rewroteExpected } from './e2e-exempt-writes.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const COMPLETION = 'playwright.completion.config.ts';
@@ -41,7 +41,8 @@ const PRODUCTION = 'playwright.production.config.ts';
  * request it corrupts: method, path (a string, or a RegExp tested against the
  * rewritten request's pathname) and body field. The test's mutation-target
  * annotation must equal one entry, and its kill evidence must come from a
- * request with that method, path and field (e2e/utils/mutants.ts). So a mutant
+ * request with that method, path and field, plus the exact body keys of each
+ * exempt write that credits that mutant (e2e/utils/mutants.ts). So a mutant
  * that disappears, is renamed, or is swapped for another write under the same
  * step name fails the check, as does an unexpected one.
  *
@@ -341,18 +342,6 @@ const pathText = (pattern) => (typeof pattern === 'string' ? pattern : String(pa
 /** One mutant's identity, as the manifest and the mutation-target annotation both spell it. */
 const identity = ({ journey, step, method, path: pattern, field, bind }) =>
   JSON.stringify([journey, step, method, pathText(pattern), field, bind ?? null]);
-const pathMatches = (pattern, pathname) => (typeof pattern === 'string' ? pattern === pathname : pattern.test(pathname));
-/** The kill came from the expected request: same method and field, and a pathname the expected path matches. */
-const rewroteExpected = (expected, rewrite) => !!rewrite && rewrite.method === expected.method &&
-  rewrite.field === expected.field && typeof rewrite.pathname === 'string' && pathMatches(expected.path, rewrite.pathname) &&
-  boundAsExpected(expected, rewrite);
-/** A bound mutant's rewritten request carried the journey's own record id; an unbound one claims no binding. */
-function boundAsExpected(expected, rewrite) {
-  if (!expected.bind) return rewrite.bound === undefined;
-  const bound = rewrite.bound;
-  return !!bound && bound.field === expected.bind && typeof bound.value === 'string' && bound.value !== '' &&
-    bound.value === bound.expected;
-}
 for (const entry of selected) {
   const { spec } = entry;
   const report = runMutants(entry);
@@ -392,8 +381,8 @@ for (const entry of selected) {
       failed = true;
       continue;
     }
-    if (mutant.status === 'unexpected' && (!expected || !rewroteExpected(expected, mutant.rewrite))) {
-      console.error(`INVALID  ${spec} > ${mutant.title}: killed, but not by the manifest's write (rewrote ${JSON.stringify(mutant.rewrite)})`);
+    if (mutant.status === 'unexpected' && (!expected || !rewroteExpected(expected, mutant.rewrite, spec, NOT_MUTATED))) {
+      console.error(`INVALID  ${spec} > ${mutant.title}: kill evidence must match the manifest's write and every credited exempt key set (rewrote ${JSON.stringify(mutant.rewrite)})`);
       failed = true;
       continue;
     }

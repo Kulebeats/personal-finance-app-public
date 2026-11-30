@@ -2,7 +2,7 @@
 // attributed, nor credit a mutant with a write shape another project sent.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ledgerErrors } from '../e2e-exempt-writes.mjs';
+import { ledgerErrors, rewroteExpected } from '../e2e-exempt-writes.mjs';
 
 const EXEMPT = 'e2e/dashboard.spec.ts';
 const MUTATED = 'e2e/reports-setup.spec.ts';
@@ -42,4 +42,46 @@ test('the chromium step with the declared shape still credits the cover', () => 
   const entries = [ran(EXEMPT), ran(MUTATED), write(EXEMPT, 'PATCH', '/api/x', ['flag']),
     { kind: 'step', spec: MUTATED, title: 'j', step: 'setup', method: 'PATCH', pathname: '/api/x', keys: ['flag'], project: 'chromium' }];
   assert.deepEqual(ledgerErrors(entries, { [EXEMPT]: { reason: 'r', writes: [SAVE] } }, [EXEMPT, MUTATED], specs), []);
+});
+
+const REPORT_PATH = '/api/settings/report-widgets';
+const SETUP_MUTANT = { journey: 'setup journey', step: 'save', method: 'PATCH', path: REPORT_PATH, field: 'flag' };
+const SAVE_KEYS = { flag: { spec: MUTATED, step: 'save' }, core: 'fixture reason' };
+const SAVE_EXEMPTIONS = { [EXEMPT]: { reason: 'r', writes: [{ method: 'PATCH', path: REPORT_PATH, keys: SAVE_KEYS }] } };
+const SAVE_REWRITE = { method: 'PATCH', pathname: REPORT_PATH, field: 'flag' };
+
+test('a full Chromium ledger write cannot lend its shape to the actual mutant rewrite', () => {
+  const entries = [ran(EXEMPT), ran(MUTATED), write(EXEMPT, 'PATCH', REPORT_PATH, ['flag', 'core']),
+    { kind: 'step', spec: MUTATED, title: SETUP_MUTANT.journey, step: SETUP_MUTANT.step, method: 'PATCH',
+      pathname: REPORT_PATH, keys: ['flag', 'core'], project: 'chromium' }];
+  const specs = [{ spec: MUTATED, mutants: [SETUP_MUTANT] }];
+  assert.deepEqual(ledgerErrors(entries, SAVE_EXEMPTIONS, [EXEMPT, MUTATED], specs), []);
+  assert.equal(rewroteExpected(SETUP_MUTANT, { ...SAVE_REWRITE, keys: ['flag'] }, MUTATED, SAVE_EXEMPTIONS), false);
+});
+
+test('the actual mutant rewrite can match the exempt keys in a different order', () => {
+  assert.equal(rewroteExpected(SETUP_MUTANT, { ...SAVE_REWRITE, keys: ['core', 'flag'] }, MUTATED, SAVE_EXEMPTIONS), true);
+});
+
+test('a covering mutant needs exact and well-formed rewrite keys', () => {
+  for (const keys of [undefined, null, 'core,flag', [false, 'flag'], ['flag', 'core', 'flag'], ['flag', 'core', 'extra']]) {
+    const rewrite = keys === undefined ? SAVE_REWRITE : { ...SAVE_REWRITE, keys };
+    assert.equal(rewroteExpected(SETUP_MUTANT, rewrite, MUTATED, SAVE_EXEMPTIONS), false, JSON.stringify(rewrite));
+  }
+});
+
+test('a covering mutant must match every exempt write that credits it', () => {
+  const exemptions = {
+    ...SAVE_EXEMPTIONS,
+    'e2e/another-exempt.spec.ts': { reason: 'r', writes: [{ method: 'PATCH', path: REPORT_PATH,
+      keys: { ...SAVE_KEYS, optional: 'fixture reason' } }] },
+  };
+  assert.equal(rewroteExpected(SETUP_MUTANT, { ...SAVE_REWRITE, keys: ['flag', 'core'] }, MUTATED, exemptions), false);
+});
+
+test('a mutant that covers no exemptions keeps the existing rewrite binding check', () => {
+  const expected = { ...SETUP_MUTANT, step: 'different-step', bind: 'accountId' };
+  const rewrite = { ...SAVE_REWRITE, bound: { field: 'accountId', value: 'fixture-id', expected: 'fixture-id' } };
+  assert.equal(rewroteExpected(expected, rewrite, MUTATED, SAVE_EXEMPTIONS), true);
+  assert.equal(rewroteExpected(expected, { ...rewrite, bound: { ...rewrite.bound, value: 'other-id' } }, MUTATED, SAVE_EXEMPTIONS), false);
 });
