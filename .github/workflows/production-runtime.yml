@@ -1,0 +1,191 @@
+# Opt-in production runtime (owner, 28 Nov 2026): the production-mode browser
+# specs with the app under NODE_ENV=production, as a deploy runs it. It is not
+# on any pull request: run it by hand (workflow_dispatch) or nightly.
+#
+# What it adds over the e2e job's production-mode profile (development mode):
+#   - HTTPS through one trusted proxy hop: an in-process TLS front on the
+#     manifest's https origin (server/testing/tls-front.ts), TRUST_PROXY=1;
+#   - Secure session cookie, the __Host-csrf cookie, HSTS and the CSP;
+#   - Redis as the limiter and cache store (a disposable container);
+#   - verified TLS from the app to Postgres, with the job's CA.
+# It runs production-*.spec.ts and runtime-production.spec.ts
+# (playwright.production-runtime.config.ts).
+#
+# No secrets: the CA, the server certificate, SESSION_SECRET and CRON_SECRET are
+# generated in the job and live only in its temp directory. Synthetic data only.
+#
+# Capacity: the first job counts this repository's other queued and running
+# workflow runs and holds this one back (a notice, not a failure) when three or
+# more are in flight, so it never adds a fourth.
+name: Production runtime
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 2 * * *"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: production-runtime
+  cancel-in-progress: false
+
+jobs:
+  capacity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      clear: ${{ steps.count.outputs.clear }}
+    steps:
+      - name: Hold back while three other runs are in flight
+        id: count
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          THIS_RUN: ${{ github.run_id }}
+          LIMIT: 3
+        run: |
+          busy=0
+          for status in queued in_progress; do
+            count=$(gh api "repos/$REPOSITORY/actions/runs?status=$status&per_page=100" \
+              --jq "[.workflow_runs[] | select(.id != $THIS_RUN)] | length")
+            busy=$((busy + count))
+          done
+          echo "Other workflow runs in flight: $busy (limit $LIMIT)"
+          if [ "$busy" -ge "$LIMIT" ]; then
+            echo "::notice title=Production runtime held back::$busy other runs are in flight; start it again when fewer than $LIMIT are."
+            echo "clear=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "clear=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  production-runtime:
+    needs: capacity
+    if: needs.capacity.outputs.clear == 'true'
+    # Playwright 1.58 cannot install Chromium on ubuntu-26.04, which ubuntu-latest now selects.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    env:
+      TEST_RUN_ID: prt${{ github.run_id }}a${{ github.run_attempt }}
+      TEST_DATABASE_URL: postgres://ci:ci@127.0.0.1:55432/pfa_ci_runtime_prt${{ github.run_id }}a${{ github.run_attempt }}_test
+      TEST_DATABASE_ADMIN_URL: postgres://ci:ci@127.0.0.1:55432/postgres
+      TEST_SERVER_ORIGIN: https://127.0.0.1:5443
+      TEST_REDIS_URL: redis://127.0.0.1:56379
+      PFA_BROWSER_RUNTIME: production
+      NODE_ENV: test
+      SHUTDOWN_TIMEOUT_MS: 10000
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # One throwaway CA signs one server certificate for 127.0.0.1, used by the
+      # TLS front and by Postgres. The CA key is deleted once it has signed.
+      - name: Generate the job's certificates and secrets
+        run: |
+          dir="$RUNNER_TEMP/pfa-tls"
+          mkdir -p "$dir"
+          cd "$dir"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=pfa-ci-throwaway-ca" \
+            -keyout ca.key -out ca.crt \
+            -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign"
+          openssl req -newkey rsa:2048 -nodes -subj "/CN=127.0.0.1" -keyout server.key -out server.csr
+          printf 'subjectAltName=IP:127.0.0.1,DNS:localhost\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' > server.ext
+          openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 \
+            -extfile server.ext -out server.crt
+          rm ca.key server.csr
+          openssl verify -CAfile ca.crt server.crt
+          {
+            echo "PFA_TEST_TLS_CA_FILE=$dir/ca.crt"
+            echo "PFA_TEST_TLS_CERT_FILE=$dir/server.crt"
+            echo "PFA_TEST_TLS_KEY_FILE=$dir/server.key"
+            echo "NODE_EXTRA_CA_CERTS=$dir/ca.crt"
+          } >> "$GITHUB_ENV"
+          for name in SESSION_SECRET CRON_SECRET; do
+            value=$(openssl rand -hex 32)
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+
+      - name: Start PostgreSQL 18 with TLS on the runner's loopback
+        # Host network and port 55432, as in ci.yml's e2e job (the target guard
+        # needs a server that reports a loopback address). TLS is on; plaintext
+        # stays allowed for the migrations and the specs' fixture reads.
+        run: |
+          tls="$RUNNER_TEMP/pfa-postgres-tls"
+          mkdir -p "$tls"
+          cp "$PFA_TEST_TLS_CERT_FILE" "$PFA_TEST_TLS_KEY_FILE" "$tls/"
+          sudo chown 999:999 "$tls/server.crt" "$tls/server.key"
+          sudo chmod 600 "$tls/server.key"
+          docker run -d --name pfa-postgres --network host -v "$tls:/tls:ro" \
+            -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=postgres -e PGPORT=55432 \
+            postgres:18 -c listen_addresses=127.0.0.1 -c ssl=on \
+            -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key
+          for attempt in $(seq 1 30); do
+            if docker exec pfa-postgres pg_isready -U ci -h 127.0.0.1 -p 55432; then
+              docker exec -e PGPASSWORD=ci pfa-postgres psql "host=127.0.0.1 port=55432 user=ci dbname=postgres sslmode=require" \
+                -v ON_ERROR_STOP=1 -tAc "SELECT current_setting('listen_addresses') = '127.0.0.1'
+                  AND inet_server_addr() = '127.0.0.1'::inet AND inet_server_port() = 55432
+                  AND current_setting('ssl') = 'on' AND ssl
+                  FROM pg_stat_ssl WHERE pid = pg_backend_pid()" | grep -qx t
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs pfa-postgres
+          exit 1
+
+      - name: Start Redis on the runner's loopback and capture its process identity
+        run: |
+          container=$(docker run -d --name pfa-redis --network host redis:7 \
+            redis-server --port 56379 --bind 127.0.0.1 --save '' --appendonly no \
+            --unixsocket /tmp/pfa-ci-redis.sock --unixsocketperm 700)
+          for attempt in $(seq 1 30); do
+            # This socket lives in the new container, independent of the host TCP listener.
+            if run_id=$(docker exec "$container" redis-cli -s /tmp/pfa-ci-redis.sock --raw INFO server \
+                | tr -d '\r' | sed -n 's/^run_id://p') && [[ "$run_id" =~ ^[a-f0-9]{40}$ ]]; then
+              echo "TEST_REDIS_RUN_ID=$run_id" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$container"
+          exit 1
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Declare and bootstrap disposable browser test target
+        run: |
+          export TEST_TARGET_MANIFEST="$RUNNER_TEMP/pfa-runtime-target.json"
+          echo "TEST_TARGET_MANIFEST=$TEST_TARGET_MANIFEST" >> "$GITHUB_ENV"
+          node scripts/create-test-target.mjs "$TEST_TARGET_MANIFEST"
+          npm run db:test:setup
+
+      - name: Build production client
+        env:
+          NODE_ENV: production
+        run: npx vite build --mode production
+
+      - name: Browser E2E production runtime (NODE_ENV=production, TLS, Redis)
+        run: npm run test:e2e:production-runtime
+
+      # PNG failure screenshots only; synthetic data only.
+      - name: Upload failure screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-production-runtime-failures-${{ github.run_attempt }}
+          path: test-results/**/*.png
+          retention-days: 7
+          if-no-files-found: ignore

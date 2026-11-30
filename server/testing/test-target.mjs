@@ -22,13 +22,33 @@ export function validateManifest(target, runId) {
   if (target.server) {
     let origin;
     try { origin = new URL(target.server.origin); } catch { refuse('invalid server origin'); }
-    if (origin.protocol !== 'http:' || !loopback.has(origin.hostname) || !origin.port ||
+    // https is the production-runtime profile, whose in-process TLS front owns the port.
+    if (!['http:', 'https:'].includes(origin.protocol) || !loopback.has(origin.hostname) || !origin.port ||
         origin.username || origin.password || origin.search || origin.hash || origin.pathname !== '/' ||
-        origin.origin !== target.server.origin) refuse('server origin must be an exact loopback http origin with explicit port');
+        origin.origin !== target.server.origin) refuse('server origin must be an exact loopback http(s) origin with explicit port');
     if (+origin.port === target.port) refuse('server and database ports must differ');
   }
-  return Object.freeze({ ...target, server: target.server && Object.freeze({ ...target.server }) });
+  if (target.redis !== undefined) {
+    const { host, port, runId: redisRunId } = target.redis ?? {};
+    if (!loopback.has(host) || !Number.isInteger(port) || port < 1 || port > 65535) {
+      refuse('manifest redis must be an explicit loopback host and port');
+    }
+    if (!isTlsTarget(target)) refuse('manifest Redis requires an https server origin');
+    if (typeof redisRunId !== 'string' || redisRunId.length !== 40 || !/^[a-f0-9]{40}$/.test(redisRunId)) {
+      refuse('manifest Redis run_id must identify the disposable Redis process');
+    }
+    if (port === target.port || port === +new URL(target.server.origin).port) {
+      refuse('redis, database and server ports must differ');
+    }
+  }
+  return Object.freeze({
+    ...target, server: target.server && Object.freeze({ ...target.server }),
+    ...(target.redis ? { redis: Object.freeze({ host: target.redis.host, port: target.redis.port, runId: target.redis.runId }) } : {}),
+  });
 }
+
+/** The manifest origin speaks TLS: the production-runtime profile, where TLS dispatch is allowed. */
+export const isTlsTarget = (target) => Boolean(target?.server && new URL(target.server.origin).protocol === 'https:');
 
 export function loadTestTarget(env = process.env) {
   let target = env.TEST_TARGET;

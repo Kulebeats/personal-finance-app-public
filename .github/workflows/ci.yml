@@ -225,7 +225,7 @@ jobs:
           node scripts/check-production-audit.mjs
 
       - name: Runtime and native dependency compatibility
-        run: npm run test:runtime && npm run test:dependencies && npm run test:targets && npm run test:limiters
+        run: npm run test:runtime && npm run test:dependencies && npm run test:targets && npm run test:limiters && npm run test:e2e-gate
 
       - name: Deploy readiness (static)
         run: npm run deploy:verify

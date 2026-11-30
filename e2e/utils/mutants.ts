@@ -32,7 +32,7 @@ export const MUTATION_INVALID = "mutation-invalid";
 export const MUTATION_KILLED_BY = "mutation-killed-by";
 /** The mutant's identity (journey, step, method, path, field, bind), matched by the gate against its manifest. */
 export const MUTATION_TARGET = "mutation-target";
-/** The request the mutant actually rewrote (method, pathname, field, and a bound step's record id), matched against that identity. */
+/** The actual rewrite's method, pathname, field, body keys and any bound record id. */
 export const MUTATION_REWRITE = "mutation-rewrite";
 
 /** A path as the manifest spells it: the string itself, or the RegExp's literal (`/^\/api\/x$/`). */
