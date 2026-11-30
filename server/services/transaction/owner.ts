@@ -6,7 +6,7 @@
  * @module services/transaction/owner
  */
 
-import { accounts, householdMembers, transactions, type Transaction } from "@shared/schema";
+import { accounts, householdMembers, households, transactions, type Transaction } from "@shared/schema";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
 import { householdRepository } from "../../repositories/HouseholdRepository";
@@ -81,6 +81,12 @@ export async function bulkUpdateOwner(
 
   const requested = Array.from(new Set(ids.map(id => id.toLowerCase()))), ordered = [...requested].sort();
   const results = await withTransaction(async tx => {
+    // R08d: share-lock the household as this transaction's first row lock. A tag writer
+    // locks it FOR NO KEY UPDATE (which KEY SHARE does not wait on), then members FOR
+    // UPDATE in id order, then the transaction and account. Without this the batch could
+    // hold the actor's grant, transactions and accounts while waiting on the new owner's
+    // membership the writer holds. Waiting here holds nothing a household-first writer needs.
+    await tx.select({ id: households.id }).from(households).where(eq(households.id, householdId)).for("share");
     const actor = await lockTransactionCreateGrant(tx, householdId, { createActor: { householdId, userId } });
     if (!actor) throw new NotFoundError("Transaction not found");
     const parents = await tx.select().from(transactions).where(and(inArray(transactions.id, ordered),
