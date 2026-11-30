@@ -1,6 +1,6 @@
 import Decimal from "decimal.js";
 import { assertPrincipalCashUpdate } from "../services/grz/principalCashGuard";
-import { accounts, householdMembers, transactions, type Account, type Transaction } from "@shared/schema";
+import { accounts, householdMembers, households, transactions, type Account, type Transaction } from "@shared/schema";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { visibleAccountPredicate, visibleTransactionPredicate } from "../core/authz/transaction-visibility";
 import { isPostgresError } from "../utils/postgresError";
@@ -118,6 +118,15 @@ export async function writeTransactionUpdate(
 ): Promise<{ transaction?: Transaction; conflict: boolean }> {
   if (!data || Array.isArray(data) || (Object.getPrototypeOf(data) !== Object.prototype && Object.getPrototypeOf(data) !== null)) invalidUpdate("body");
   data = { ...data };
+  // R08e: an owner change to another member share-locks the household first, as its own
+  // transaction's first row lock. A tag writer locks it FOR NO KEY UPDATE (which the
+  // grant's KEY SHARE does not wait on), then members FOR UPDATE in id order, then the
+  // transaction and account; the new owner's membership is share-locked only after them.
+  // Caller-owned transactions may already hold rows and keep their own order (R08d).
+  if (options?.actor && !dependencies.callerOwnsTransaction && data.ownerUserId != null &&
+      data.ownerUserId !== options.actor.userId) {
+    await tx.select({ id: households.id }).from(households).where(eq(households.id, householdId)).for("share");
+  }
   // Ordinary service writes retain the existing R04 grant lock order.
   const actor = options?.actor
     ? await lockTransactionCreateGrant(tx, householdId, { createActor: options.actor })
