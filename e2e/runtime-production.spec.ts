@@ -105,6 +105,10 @@ test("the session and CSRF cookies are Secure, and the CSRF cookie is __Host- pr
   const context = await contextFrom(browser, 141);
   const page = await context.newPage();
   await signInAs(page, fixture);
+  // Let the dashboard finish loading first: closing the context with its chunk and API
+  // fetches in flight leaves route.fulfill on a disposed response (first runtime run).
+  await expect(heading(page, "Dashboard")).toBeVisible({ timeout: 30_000 });
+  await page.waitForLoadState("networkidle");
 
   const cookies = await context.cookies();
   const byName = (name: string) => cookies.find((cookie) => cookie.name === name);
