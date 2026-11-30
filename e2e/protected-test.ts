@@ -1,7 +1,7 @@
 import { test as base, expect, type BrowserContext, type Route } from "@playwright/test";
 import { loadTestTarget } from "../server/testing/test-target.mjs";
 import { prepareBrowserClient } from "../server/testing/browser-client.mjs";
-import { recordAcceptedWrite, recordTestRan } from "./utils/write-ledger";
+import { recordAcceptedWrite, recordTestRan, writeOwner } from "./utils/write-ledger";
 
 const origin = loadTestTarget().server?.origin;
 if (!origin) throw new Error("Protected browser tests require a manifest server origin");
@@ -133,6 +133,8 @@ async function protectContext(context: BrowserContext) {
   const isContextClosed = () => isClosed;
   await context.route("**/*", async (route) => {
     if (new URL(route.request().url()).origin !== origin) return route.abort("blockedbyclient");
+    // The owning test is read as the request is routed, before its answer can outlive the test.
+    const owner = writeOwner();
     let response;
     const startedAt = Date.now();
     try {
@@ -149,7 +151,7 @@ async function protectContext(context: BrowserContext) {
       return route.abort("blockedbyclient");
     }
     // The server has answered this request; a 2xx write goes in the QA-01 write ledger.
-    recordAcceptedWrite(route.request(), response.status());
+    recordAcceptedWrite(owner, route.request(), response.status());
     try {
       await route.fulfill({ response });
     } catch (error) {

@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { declaredWriteErrors, directWriteErrors, ledgerErrors, readLedger } from './e2e-exempt-writes.mjs';
+import { MUTATION_PROJECT, declaredWriteErrors, directWriteErrors, ledgerErrors, readLedger } from './e2e-exempt-writes.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const COMPLETION = 'playwright.completion.config.ts';
@@ -256,7 +256,7 @@ function runMutants({ spec, config }) {
   const reportFile = path.join(dir, 'report.json');
   const result = spawnSync(process.execPath, [
     path.join(root, 'scripts/run-protected-tests.mjs'), 'database', 'playwright', 'test',
-    '--config', config, '--project=chromium', '--grep', 'mutant:', '--retries=0', '--reporter=json',
+    '--config', config, `--project=${MUTATION_PROJECT}`, '--grep', 'mutant:', '--retries=0', '--reporter=json',
     '--output', path.join(OUTPUT_ROOT, path.basename(spec, '.spec.ts')), spec,
   ], {
     cwd: root,

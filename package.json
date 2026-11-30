@@ -65,7 +65,8 @@
     "db:test:setup": "node scripts/setup-test-db.mjs",
     "test:server:unit": "node scripts/check-runtime.mjs && node scripts/run-protected-tests.mjs unit vitest --server run",
     "test:targets": "node scripts/check-runtime.mjs && node --test server/testing/__tests__/completion-r00.regression.mjs",
-    "test:limiters": "node scripts/check-runtime.mjs && node --test scripts/__tests__/limiters.test.mjs"
+    "test:limiters": "node scripts/check-runtime.mjs && node --test scripts/__tests__/limiters.test.mjs",
+    "test:e2e-gate": "node --test scripts/__tests__/e2e-exempt-writes.test.mjs"
   },
   "notes": "removed framer motion dependency",
   "dependencies": {
