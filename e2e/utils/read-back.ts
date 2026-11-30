@@ -25,6 +25,8 @@ export interface RewrittenRequest {
   method: string;
   pathname: string;
   field: string;
+  /** Top-level keys in the serialized body; no body values are included here. */
+  keys: string[];
   /** For a bound step: the record id the rewritten request carried, and the journey's own (they are equal). */
   bound?: { field: string; value: string; expected: string };
 }

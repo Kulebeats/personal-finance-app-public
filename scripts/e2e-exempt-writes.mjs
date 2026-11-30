@@ -16,6 +16,8 @@
  * each covering mutant's own submit step must have had a write of the same
  * method, path and key set accepted; and every spec file that ran must be
  * classified.
+ * `rewroteExpected` also checks the actual mutant rewrite against the key set
+ * of every exempt write that credits it.
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -111,13 +113,47 @@ export function readLedger(dir) {
 
 const sameKeys = (left, right) => JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
 
+/** The kill came from the manifest's write and matches the key set of every exemption it covers. */
+export const rewroteExpected = (expected, rewrite, spec, notMutated) => !!rewrite && rewrite.method === expected.method &&
+  rewrite.field === expected.field && typeof rewrite.pathname === 'string' && pathMatches(expected.path, rewrite.pathname) &&
+  boundAsExpected(expected, rewrite) && matchesExemptKeys(spec, expected.step, rewrite.keys, notMutated);
+
+function matchesExemptKeys(spec, step, keys, notMutated) {
+  for (const entry of Object.values(notMutated)) {
+    if (!Array.isArray(entry?.writes)) continue;
+    for (const write of entry.writes) {
+      const declaredKeys = Object.keys(write?.keys ?? {});
+      const creditsMutant = declaredKeys.some((key) => {
+        const cover = write.keys[key];
+        return cover?.spec === spec && cover.step === step;
+      });
+      if (creditsMutant && (!Array.isArray(keys) || !keys.every((key) => typeof key === 'string') || !sameKeys(keys, declaredKeys))) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/** A bound mutant's rewritten request carried the journey's own record id; an unbound one claims no binding. */
+function boundAsExpected(expected, rewrite) {
+  if (!expected.bind) return rewrite.bound === undefined;
+  const bound = rewrite.bound;
+  return !!bound && bound.field === expected.bind && typeof bound.value === 'string' && bound.value !== '' &&
+    bound.value === bound.expected;
+}
+
+/** The Playwright project the mutation run corrupts its steps in (e2e-mutation-check.mjs --project). */
+export const MUTATION_PROJECT = 'chromium';
+
 /**
  * A declared write's covering mutants must each corrupt a write of the same
  * shape (method, path and key set): the mutant's own submit step, in a normal
- * run, must have had such a write accepted (the ledger's `step` lines). A
- * mutant on a different write to the same endpoint (the gallery's one-switch
- * PATCH credited for the onboarding's Save & Continue) proves nothing about it,
- * even when its journey sends both.
+ * run of the project the mutants run in, must have had such a write accepted
+ * (the ledger's `step` lines). A mutant on a different write to the same
+ * endpoint (the gallery's one-switch PATCH credited for the onboarding's Save &
+ * Continue) proves nothing about it, even when its journey sends both; nor does
+ * the same step in another project (the phone journey), which no mutant runs.
  */
 function coverShapeErrors(entries, spec, write, specs) {
   const errors = [];
@@ -126,8 +162,8 @@ function coverShapeErrors(entries, spec, write, specs) {
     if (typeof cover === 'string') continue;
     const mutant = specs.find((entry) => entry.spec === cover?.spec)?.mutants.find((candidate) => candidate.step === cover?.step);
     if (!mutant) continue; // declaredWriteErrors reports it.
-    const isSameShape = entries.some((line) => line.kind === 'step' && line.spec === cover.spec && line.title === mutant.journey &&
-      line.step === cover.step && line.method === write.method && pathMatches(write.path, line.pathname) &&
+    const isSameShape = entries.some((line) => line.kind === 'step' && line.project === MUTATION_PROJECT &&
+      line.spec === cover.spec && line.title === mutant.journey && line.step === cover.step && line.method === write.method && pathMatches(write.path, line.pathname) &&
       sameKeys(line.keys ?? [], declaredKeys));
     if (!isSameShape) {
       errors.push(`MISMATCHED COVER ${spec}: ${describe(write)} key "${key}" is credited to ${cover.spec} > ${cover.step}, ` +
@@ -143,6 +179,11 @@ export function ledgerErrors(entries, notMutated, classified, specs) {
   const ran = new Set(entries.filter((entry) => entry.kind === 'ran').map((entry) => entry.spec));
   for (const spec of [...ran].filter((name) => !classified.includes(name)).sort()) {
     errors.push(`UNCLASSIFIED ${spec}: Playwright ran it, but it is in neither SPECS nor NOT_MUTATED`);
+  }
+  // The ledger names a write's test from when it was sent; a write sent while no
+  // test was running cannot be checked against any spec's declarations.
+  for (const write of entries.filter((line) => line.kind === 'write' && !line.spec)) {
+    errors.push(`UNOWNED  ${write.method} ${write.pathname}: accepted while no test was running, so no spec's declarations check it`);
   }
   for (const [spec, entry] of Object.entries(notMutated)) {
     if (!ran.has(spec)) {
