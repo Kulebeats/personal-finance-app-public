@@ -2,7 +2,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import { accounts, auditLogs, dataExports, grzBondPayments, grzBonds, transactions } from "@shared/schema";
 import type { HouseholdContext } from "../../middleware/householdGuard";
 import { businessAuditService } from "../../services/BusinessAuditService";
-import { ForbiddenError, NotFoundError, ValidationError } from "../../utils/errorHandler";
+import { ForbiddenError, HttpError, NotFoundError, ValidationError } from "../../core/errors";
 import type { TransactionType } from "../../utils/withTransaction";
 import { reportsExportService } from "./reports.export.service";
 import { exportReportSchema, type ExportReportInput } from "./reports.validation";
@@ -40,6 +40,14 @@ export async function lockEmittedSources(tx: TransactionType, householdId: strin
 type StoredExport = typeof dataExports.$inferSelect;
 type GeneratedCsv = { content: string; fileName: string; transactionIds?: string[] };
 
+class ReportCsvArtifactError extends HttpError {
+  readonly statusCode = 400;
+
+  constructor(readonly code: "INVALID_EXPORT" | "UNSUPPORTED_FORMAT", message: string) {
+    super(message);
+  }
+}
+
 /** Rebuild the creator's stored intent (or a legacy null one) for the current
  * grant. Enum errors include received values, so a malformed stored intent
  * yields one generic error without echoing any stored content.
@@ -68,14 +76,16 @@ function logProcess(tx: TransactionType, actor: HouseholdContext, record: Stored
       dateRangeStart: record.dateRangeStart, dateRangeEnd: record.dateRangeEnd, fileName: generated.fileName }, ipAddress });
 }
 
-/** Lock the export row and apply the current grant's visibility to it. */
+/** Select and lock only an export visible under the current grant. */
 async function lockPublishableExport(tx: TransactionType, actor: HouseholdContext, role: string, exportId: string) {
-  const [record] = await tx.select().from(dataExports).where(and(eq(dataExports.id, exportId), eq(dataExports.householdId, actor.householdId))).for("share");
-  if (!record) throw new NotFoundError("Export not found");
   const householdAllowed = role === "owner" || role === "admin";
-  if (record.userId !== actor.userId && !householdAllowed) throw new ForbiddenError("Report access unavailable");
+  const conditions = [eq(dataExports.id, exportId), eq(dataExports.householdId, actor.householdId)];
+  if (!householdAllowed) conditions.push(eq(dataExports.userId, actor.userId));
+  const [record] = await tx.select().from(dataExports).where(and(...conditions)).for("share");
+  if (!record) throw new NotFoundError("Export not found");
+  if (!record.dateRangeStart || !record.dateRangeEnd) throw new ReportCsvArtifactError("INVALID_EXPORT", "Missing date range");
+  if (record.fileFormat !== "csv") throw new ReportCsvArtifactError("UNSUPPORTED_FORMAT", "CSV only for now");
   if (record.status !== "completed") throw new ValidationError("Export is not completed");
-  if (record.fileFormat !== "csv") throw new ValidationError("Invalid report export");
   return { record, householdAllowed };
 }
 

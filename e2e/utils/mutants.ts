@@ -1,7 +1,7 @@
 import type { APIRequestContext, Browser, Page } from "@playwright/test";
 import { test } from "../protected-test";
 import type { SubmitStep } from "./submit";
-import { isMutationRun, mutationEvidence, setCorruptStep } from "./read-back";
+import { isMutationRun, mutationEvidence, rewrittenRequest, setCorruptStep } from "./read-back";
 
 /**
  * QA-01 / R20.2: a persistence test plus its mutants.
@@ -30,6 +30,13 @@ export interface MutantPlan {
 
 export const MUTATION_INVALID = "mutation-invalid";
 export const MUTATION_KILLED_BY = "mutation-killed-by";
+/** The mutant's identity (journey, step, method, path, field, bind), matched by the gate against its manifest. */
+export const MUTATION_TARGET = "mutation-target";
+/** The request the mutant actually rewrote (method, pathname, field, and a bound step's record id), matched against that identity. */
+export const MUTATION_REWRITE = "mutation-rewrite";
+
+/** A path as the manifest spells it: the string itself, or the RegExp's literal (`/^\/api\/x$/`). */
+const pathText = (path: string | RegExp): string => (typeof path === "string" ? path : String(path));
 
 /**
  * The test's page, its own `request` fixture (an API context apart from the
@@ -49,6 +56,10 @@ export function testWithMutants(title: string, plan: MutantPlan, body: MutantBod
   for (const step of plan.corrupt ?? []) {
     test(`mutant: corrupt ${step.name} submit`, async ({ page, request, browser }, testInfo) => {
       if (plan.timeoutMs) testInfo.setTimeout(plan.timeoutMs);
+      testInfo.annotations.push({ type: MUTATION_TARGET, description: JSON.stringify({
+        journey: title, step: step.name, method: step.method, path: pathText(step.path), field: step.corruptField ?? null,
+        bind: step.bindField ?? null,
+      }) });
       setCorruptStep(step.name);
       let failure: { error: unknown } | undefined;
       try {
@@ -57,6 +68,8 @@ export function testWithMutants(title: string, plan: MutantPlan, body: MutantBod
         failure = { error };
         throw error;
       } finally {
+        const rewritten = rewrittenRequest(step);
+        if (rewritten) testInfo.annotations.push({ type: MUTATION_REWRITE, description: JSON.stringify(rewritten) });
         const evidence = mutationEvidence(step, failure);
         if (evidence && "invalid" in evidence) testInfo.annotations.push({ type: MUTATION_INVALID, description: evidence.invalid });
         else if (evidence) testInfo.annotations.push({ type: MUTATION_KILLED_BY, description: evidence.killedBy });

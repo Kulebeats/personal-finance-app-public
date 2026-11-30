@@ -109,7 +109,11 @@ mockReportsService: {
 }
 
 mockReportsExportService: {
-  listExports, createExport, getExportById, generateExportFile
+  listExports, generateExportFile
+}
+
+mockExportMetadata: {
+  list, read
 }
 
 mockBusinessAuditService: {

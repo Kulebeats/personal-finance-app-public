@@ -35,8 +35,13 @@ for (const scenario of [
   { accountKind: "cash", typeLabel: /^Cash Physical Cash$/, balance: "899.99", delta: "-100.01", isAsset: true },
   { accountKind: "credit", typeLabel: /^Credit Card Visa, Mastercard$/, balance: "1100.01", delta: "100.01", isAsset: false },
 ]) {
-/** The expense the split is made on; its corrupt mutant saves a different amount (QA-01, scripts/e2e-mutation-check.mjs). */
-const createExpense: SubmitStep = { name: `${scenario.accountKind} expense`, method: "POST", path: "/api/transactions", corruptField: "amount" };
+/**
+ * The expense the split is made on; its corrupt mutant saves a different amount (QA-01, scripts/e2e-mutation-check.mjs).
+ * Bound by accountId to the account this journey creates, so the cash and credit mutants (the same write) are each
+ * rewritten, and read back, only on their own account.
+ */
+const createExpense: SubmitStep = { name: `${scenario.accountKind} expense`, method: "POST", path: "/api/transactions",
+  corruptField: "amount", bindField: "accountId" };
 testWithMutants(`split save retains the recorded ${scenario.accountKind} balance impact after reopen and reload`, { corrupt: [createExpense] }, async (page) => {
   const fixture = await createCompletionFixture();
   const accountName = `R08 Split ${scenario.accountKind} ` + randomUUID().slice(0, 8);
@@ -90,16 +95,21 @@ testWithMutants(`split save retains the recorded ${scenario.accountKind} balance
     await transactionDialog.getByRole("combobox").filter({ hasText: "Select merchant" }).click();
     await page.getByPlaceholder("Search merchants...", { exact: true }).fill(merchantName);
     await page.getByPlaceholder("Search merchants...", { exact: true }).press("Escape");
+    const ownAccountId = accountId;
     const transactionResponse = await submitStep(page, createExpense,
-      () => transactionDialog.getByRole("button", { name: "Add Transaction", exact: true }).click());
+      () => transactionDialog.getByRole("button", { name: "Add Transaction", exact: true }).click(), { bound: ownAccountId });
     expect(transactionResponse.status()).toBe(201);
-    const original = (await transactionResponse.json()).data as { id: string; name: string; updatedAt: string; amount: unknown };
+    const original = (await transactionResponse.json()).data as { id: string; name: string; updatedAt: string; amount: unknown; accountId: unknown };
     transactionId = original.id;
     // The parent amount, before the balance and split checks below, which a wrong amount would also fail.
+    // Both places read it on this journey's own account only: an expense on any other account is never observed.
     await readBack(createExpense, moneyValue("100.01", "ZMW"), {
-      api: async () => responseValue(original.amount, "amount"),
-      db: () => storedMoney("SELECT amount::text AS amount, currency FROM transactions WHERE id=$1 AND household_id=$2",
-        [transactionId, fixture.householdId]),
+      api: async () => {
+        if (original.accountId !== ownAccountId) throw new Error(`the saved expense is on account ${JSON.stringify(original.accountId)}`);
+        return responseValue(original.amount, "amount");
+      },
+      db: () => storedMoney("SELECT amount::text AS amount, currency FROM transactions WHERE id=$1 AND household_id=$2 AND account_id=$3",
+        [transactionId, fixture.householdId, ownAccountId]),
     });
     expect(original.name).toBe(merchantName);
     await expect(transactionDialog).toBeHidden();

@@ -42,7 +42,6 @@ const { mockReportsExportService } = vi.hoisted(() => {
   return {
     mockReportsExportService: {
       listExports: vi.fn(),
-      getExportById: vi.fn(),
       generateExportFile: vi.fn(),
     },
   };
@@ -887,7 +886,6 @@ describe("Reports Routes Integration", () => {
         status: "completed",
         createdAt: "2024-02-01T00:00:00Z",
       };
-      mockReportsExportService.getExportById.mockResolvedValue(exportMetadata);
       mockExportMetadata.read.mockResolvedValue(exportMetadata);
 
       const res = await request(app).get(`/api/reports/exports/${exportId}`);
@@ -900,26 +898,12 @@ describe("Reports Routes Integration", () => {
         expectedExportSession,
         exportId,
       );
-      expect(mockReportsExportService.getExportById).toHaveBeenCalledWith(exportId, "house-1", "user-1");
     });
   });
 
   describe("GET /api/reports/exports/:id?download=true", () => {
     it("should return export file", async () => {
       const exportId = "00000000-0000-0000-0000-000000000003";
-      mockReportsExportService.getExportById.mockResolvedValue({
-        id: exportId,
-        userId: "user-1",
-        householdId: "house-1",
-        exportType: "cashflow",
-        fileFormat: "csv",
-        fileUrl: `/api/reports/exports/${exportId}?download=true`,
-        dateRangeStart: "2024-01-01",
-        dateRangeEnd: "2024-01-31",
-        recordCount: 2,
-        status: "completed",
-        createdAt: "2024-02-01T00:00:00Z",
-      });
       mockReportCsvPublication.mockResolvedValue({
         content: "col1,col2\n1,2",
         fileName: "cashflow_2024-01-01_2024-01-31.csv",
@@ -959,7 +943,6 @@ describe("Reports Routes Integration", () => {
       expect(res.body.error.code).toBe("UNAUTHORIZED");
       expect(mockExportMetadata.list).not.toHaveBeenCalled();
       expect(mockExportMetadata.read).not.toHaveBeenCalled();
-      expect(mockReportsExportService.getExportById).not.toHaveBeenCalled();
       expect(mockReportsExportService.generateExportFile).not.toHaveBeenCalled();
       expect(mockReportCsvPublication).not.toHaveBeenCalled();
       expect(mockBusinessAuditService.log).not.toHaveBeenCalled();

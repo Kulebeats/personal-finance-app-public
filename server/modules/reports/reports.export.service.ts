@@ -110,26 +110,6 @@ export class ReportsExportService {
     return { exports: rows.map(row => toExportItem(row, userId)) };
   }
 
-  async getExportById(
-    exportId: string,
-    householdId: string,
-    requesterId?: string,
-  ): Promise<ReportsExportItem | null> {
-    const rows = await db
-      .select()
-      .from(dataExports)
-      .where(
-        and(
-          eq(dataExports.id, exportId),
-          eq(dataExports.householdId, householdId),
-        ),
-      )
-      .limit(1);
-
-    if (!rows[0]) return null;
-    return toExportItem(rows[0], requesterId);
-  }
-
   async generateExportFile(
     householdId: string,
     userId: string,

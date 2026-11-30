@@ -318,7 +318,7 @@ export class TransactionRepository extends TransactionRepositoryDelegates {
       }
       applyInitialTags = await tagWriteRepository.prepareImport(tx, txnData.householdId, options.createActor.userId, options.initialImportTagNames);
     }
-    const createActor = await lockTransactionCreateGrant(tx, txnData.householdId, options);
+    const createActor = await lockTransactionCreateGrant(tx, txnData.householdId, options, txnData);
     const coupon = options?.couponPaymentId && await lockCouponPostingAccount(tx, createActor, options.couponPaymentId, txnData);
     if (coupon && !options?.audit) throw new ValidationError("Coupon posting requires its original audit");
     if (coupon) {
