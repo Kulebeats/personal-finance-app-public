@@ -39,7 +39,9 @@ export function ImportDuplicateDecisions({
         {previousImported === undefined ? (
           <p>Nothing has been imported yet from the submission that requested this review.</p>
         ) : (
-          <p role="status">Previous submission added {previousImported} {previousImported === 1 ? "transaction" : "transactions"}.</p>
+          <p role="status">
+            Last successful submission added {previousImported} {previousImported === 1 ? "transaction" : "transactions"}.
+          </p>
         )}
         <p>These choices apply to your next submission.</p>
         <p>Tick rows to skip them. Untick rows to request that they be added.</p>

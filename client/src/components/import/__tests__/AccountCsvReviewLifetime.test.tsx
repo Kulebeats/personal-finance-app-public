@@ -183,9 +183,16 @@ describe("R09 account import success belongs to the submitted file", () => {
     expect(screen.getByRole("button", { name: "Import with these choices" })).toBeEnabled();
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(send).toHaveBeenCalledTimes(2);
-    expect(review.getByRole("status")).toHaveTextContent("Previous submission added 1 transaction.");
+    expect(review.getByRole("status")).toHaveTextContent("Last successful submission added 1 transaction.");
     expect(review.getByText("These choices apply to your next submission.")).toBeVisible();
     expect(review.queryByText(/Nothing has been imported yet/)).not.toBeInTheDocument();
+
+    send.mockRejectedValueOnce(new Error("Import failed"));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Import with these choices" })); });
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(review.getByRole("status")).toHaveTextContent("Last successful submission added 1 transaction.");
+    expect(review.getByRole("checkbox", { name: /Skip row 1: Shop/ })).toBeChecked();
+    expect(onOpenChange).not.toHaveBeenCalled();
 
     fireEvent.change(format, { target: { value: "MM/DD/YYYY" } });
     expect(await screen.findByText("2026-01-02")).toBeInTheDocument();
@@ -218,7 +225,7 @@ describe("R09 account import success belongs to the submitted file", () => {
 
     expect(screen.getByText("replacement.csv")).toBeInTheDocument();
     expect(screen.queryByTestId("account-import-review")).not.toBeInTheDocument();
-    expect(screen.queryByText("Previous submission added 1 transaction.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Last successful submission added 1 transaction.")).not.toBeInTheDocument();
     expect(onOpenChange).not.toHaveBeenCalled();
   });
 });
