@@ -162,7 +162,7 @@ describe("R09 account import success belongs to the submitted file", () => {
   });
 
   it("reports the posted result while a newer skip choice remains prospective", async () => {
-    const { finishReview, onOpenChange } = await beginImport();
+    const { finishReview, format, onOpenChange } = await beginImport();
     await finishReview();
     const skip = screen.getByRole("checkbox", { name: /Skip row 1: Shop/ });
     fireEvent.click(skip);
@@ -186,5 +186,39 @@ describe("R09 account import success belongs to the submitted file", () => {
     expect(review.getByRole("status")).toHaveTextContent("Previous submission added 1 transaction.");
     expect(review.getByText("These choices apply to your next submission.")).toBeVisible();
     expect(review.queryByText(/Nothing has been imported yet/)).not.toBeInTheDocument();
+
+    fireEvent.change(format, { target: { value: "MM/DD/YYYY" } });
+    expect(await screen.findByText("2026-01-02")).toBeInTheDocument();
+    const originalMatch = staleReview.details.possibleDuplicates[0];
+    send.mockRejectedValueOnce(Object.assign(new Error("Review required"), {
+      code: IMPORT_REVIEW_REQUIRED,
+      details: { possibleDuplicates: [{ ...originalMatch, matchesTransactionId: "january-match",
+        match: { ...originalMatch.match, name: "Existing January entry", date: "2026-01-02" } }] },
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Add 1 transactions" }));
+    const freshReview = within(await screen.findByTestId("account-import-review"));
+    expect(freshReview.getByText(/Existing January entry/)).toBeVisible();
+    expect(freshReview.getByText("Nothing has been imported yet from the submission that requested this review.")).toBeVisible();
+    expect(freshReview.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("keeps a reviewed result out of a replacement file's draft", async () => {
+    const { finishReview, onOpenChange } = await beginImport();
+    await finishReview();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Skip row 1: Shop/ }));
+    let finishPost!: (reply: { imported: number }) => void;
+    send.mockReturnValueOnce(new Promise(resolve => { finishPost = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Import with these choices" }));
+    expect(send).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      decisions: [{ row: 1, matchesTransactionId: "synthetic-match", decision: "post" }],
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await uploadReplacement();
+    await act(async () => { finishPost({ imported: 1 }); });
+
+    expect(screen.getByText("replacement.csv")).toBeInTheDocument();
+    expect(screen.queryByTestId("account-import-review")).not.toBeInTheDocument();
+    expect(screen.queryByText("Previous submission added 1 transaction.")).not.toBeInTheDocument();
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
 });
