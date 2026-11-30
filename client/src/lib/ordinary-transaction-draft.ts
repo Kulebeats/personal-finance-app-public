@@ -174,6 +174,9 @@ export async function sendOrdinaryDraft<T>(prepared: PreparedOrdinaryDraft, clai
     return await send(request);
   } catch (error) {
     if (!mayHaveWritten && ownsDraft() && isPrewriteRefusal(error, request.idempotencyKey)) {
+      // Keep the proof in this lifetime if storage refuses to remove the identity.
+      // A subsequent dispatch still starts uncertain until its own response proves no write.
+      pending.mayHaveWritten = false;
       // The exact operation can settle after its form or detail view closes.
       completeOrdinaryDraft(prepared);
     }

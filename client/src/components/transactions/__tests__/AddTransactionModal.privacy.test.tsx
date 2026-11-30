@@ -272,9 +272,13 @@ it("retains the exact ordinary retry when storage cannot remove a refused identi
     removeItem: remove,
   });
   globalThis.expectConsoleMessage?.("error", "Synthetic storage removal failed");
+  globalThis.expectConsoleMessage?.("error", notesError);
   remove.mockImplementationOnce(() => { throw new Error("Synthetic storage removal failed"); });
-  mocks.create.mockImplementationOnce(async input => { throw refused(input); });
-  render(<AddTransactionModal open onOpenChange={vi.fn()} initialValues={initial} />);
+  mocks.create.mockImplementationOnce(async input => { throw refused(input); })
+    .mockImplementationOnce(async input => { throw refused(input); });
+  const onOpenChange = vi.fn();
+  const invalidNotes = "n".repeat(1001);
+  render(<AddTransactionModal open onOpenChange={onOpenChange} initialValues={{ ...initial, notes: invalidNotes }} />);
   await submitOrdinary();
   expect(await screen.findByText("Synthetic storage removal failed")).toBeVisible();
   const original = mocks.create.mock.calls[0][0];
@@ -282,10 +286,22 @@ it("retains the exact ordinary retry when storage cannot remove a refused identi
   expect(mocks.create).toHaveBeenCalledOnce();
   expect(remove).toHaveBeenCalledExactlyOnceWith(storageKey);
   expect(identityStore.get(storageKey)).toContain(original.idempotencyKey);
+  expect(original.notes).toBe(invalidNotes);
   await submitOrdinary();
-  await waitFor(() => expect(identityStore.has(storageKey)).toBe(false));
+  expect(await screen.findByText("Check the highlighted fields.")).toBeVisible();
+  expect(identityStore.has(storageKey)).toBe(false);
+  expect(remove).toHaveBeenCalledTimes(2);
   expect(mocks.create).toHaveBeenCalledTimes(2);
   expect(mocks.create.mock.calls[1][0]).toEqual(original);
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Notes")).toHaveValue(invalidNotes);
+  fireEvent.change(screen.getByLabelText("Notes"), { target: { value: "Corrected notes" } });
+  await submitOrdinary();
+  await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+  expect(mocks.create).toHaveBeenCalledTimes(3);
+  const corrected = mocks.create.mock.calls[2][0];
+  expect(corrected).toEqual({ ...original, notes: "Corrected notes", idempotencyKey: corrected.idempotencyKey });
+  expect(corrected.idempotencyKey).not.toBe(original.idempotencyKey);
 });
 
 it("keeps the acknowledged operation and completed follow-up when a later step rejects with an identical marker", async () => {

@@ -215,6 +215,47 @@ describe("Duplicate Transaction retry", () => {
     expect(deliberate.idempotencyKey).not.toBe(original.idempotencyKey);
   });
 
+  it("releases a refused overlong copy after retry storage recovers and permits a corrected source name", async () => {
+    const longName = "n".repeat(255);
+    const refused = async ({ idempotencyKey }: CreateTransactionInput) => {
+      throw Object.assign(new Error("Synthetic name length refusal"), {
+        status: 400, code: "VALIDATION_ERROR",
+        details: { outcome: ORDINARY_CREATE_PREWRITE_VALIDATION, idempotencyKey },
+        fields: [{ field: "name", message: "Name is too long" }],
+      });
+    };
+    createCopy.mockImplementationOnce(refused).mockImplementationOnce(refused);
+    const remove = vi.spyOn(sessionStorage, "removeItem").mockImplementationOnce(() => {
+      throw new Error("Synthetic storage removal failed");
+    });
+    const opened = renderCopy({ ...source, name: longName });
+    await startCopy();
+    expect(await screen.findByRole("alert")).toHaveTextContent("The transaction copy could not be confirmed");
+    const original: CreateTransactionInput = createCopy.mock.calls[0][0];
+    expect(original.name).toBe(`${longName} (copy)`);
+    expect(identityStore.size).toBe(1);
+    const [[storageKey, stored]] = identityStore.entries();
+    expect(stored).toContain(original.idempotencyKey);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(storageKey);
+    expect(opened.onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(retryButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent("Some of the details aren't valid");
+    expect(createCopy).toHaveBeenCalledTimes(2);
+    expect(createCopy.mock.calls[1][0]).toEqual(original);
+    expect(identityStore.size).toBe(0);
+    expect(opened.onClose).not.toHaveBeenCalled();
+
+    opened.show({ ...source, name: "Corrected source" });
+    await startCopy();
+    await waitFor(() => expect(opened.onClose).toHaveBeenCalledOnce());
+    expect(createCopy).toHaveBeenCalledTimes(3);
+    const corrected = createCopy.mock.calls[2][0];
+    expect(corrected).toEqual({ ...original, name: "Corrected source (copy)", idempotencyKey: corrected.idempotencyKey });
+    expect(corrected.idempotencyKey).not.toBe(original.idempotencyKey);
+    remove.mockRestore();
+  });
+
   it("claims rapid repeated clicks and settles a late acknowledgement without closing a different view", async () => {
     let resolve!: (value: typeof success) => void;
     createCopy.mockImplementationOnce(() => new Promise<typeof success>(settle => { resolve = settle; }));
