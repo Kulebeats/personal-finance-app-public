@@ -423,7 +423,10 @@ it("does not reset a replacement session's draft when an old receipt callback fi
   mocks.receiptId = "old-receipt"; mocks.receiptLink.mockImplementationOnce(() => blocked);
   const view = render(<AddTransactionModal open onOpenChange={vi.fn()} onSuccess={onSuccess} initialValues={initial} />);
   await submitOrdinary(); await waitFor(() => expect(mocks.receiptLink).toHaveBeenCalledOnce());
-  retireOperationLifetime(); activateOperationLifetime(createOperationLifetime({ subject: mocks.actor, household: mocks.peer }));
+  act(() => {
+    retireOperationLifetime();
+    activateOperationLifetime(createOperationLifetime({ subject: mocks.actor, household: mocks.peer }));
+  });
   view.rerender(<AddTransactionModal open={false} onOpenChange={vi.fn()} onSuccess={onSuccess} initialValues={initial} />);
   view.rerender(<AddTransactionModal open onOpenChange={vi.fn()} onSuccess={onSuccess} initialValues={{ ...initial, merchantName: "Replacement draft" }} />);
   await act(async () => { release(); }); expect(screen.getByLabelText("Merchant")).toHaveValue("Replacement draft"); expect(onSuccess).not.toHaveBeenCalled();
