@@ -95,26 +95,36 @@ export function recordStepWrite(step: string, request: Request, status: number):
   const testInfo = runningTest();
   if (!dir || !testInfo || status < 200 || status > 299) return;
   append(dir, {
-    kind: "step", spec: specOf(testInfo), title: testInfo.title, step,
+    kind: "step", spec: specOf(testInfo), title: testInfo.title, project: testInfo.project.name, step,
     method: request.method(), pathname: new URL(request.url()).pathname, keys: bodyKeys(request),
   });
 }
 
-function appendWrite(method: string, url: string, keys: string[], status: number, via: "browser" | "request"): void {
+/**
+ * The test a write belongs to, read when the request is sent: its response can
+ * arrive after that test has ended (or while the next one runs), so reading the
+ * running test then would drop the write or credit it to the wrong spec. A write
+ * sent while no test runs is recorded with no owner, and the gate fails it.
+ */
+export function writeOwner(): TestInfo | null {
+  return runningTest();
+}
+
+function appendWrite(owner: TestInfo | null, method: string, url: string, keys: string[], status: number, via: "browser" | "request"): void {
   const dir = ledgerDir();
   if (!dir || !WRITE_METHODS.has(method) || status < 200 || status > 299) return;
   const pathname = new URL(url).pathname;
   if (!pathname.startsWith("/api/")) return;
-  const testInfo = runningTest();
   append(dir, {
-    kind: "write", spec: testInfo ? specOf(testInfo) : null, title: testInfo?.title ?? null,
-    test: testInfo?.titlePath.slice(1).join(" > ") ?? null,
+    kind: "write", spec: owner ? specOf(owner) : null, title: owner?.title ?? null,
+    test: owner?.titlePath.slice(1).join(" > ") ?? null, project: owner?.project.name ?? null,
     method, pathname, keys, via,
   });
 }
 
-export function recordAcceptedWrite(request: Request, status: number): void {
-  appendWrite(request.method(), request.url(), bodyKeys(request), status, "browser");
+/** A browser write the harness fetched; `owner` is writeOwner() as of when the request was routed. */
+export function recordAcceptedWrite(owner: TestInfo | null, request: Request, status: number): void {
+  appendWrite(owner, request.method(), request.url(), bodyKeys(request), status, "browser");
 }
 
 type LedgerWriteOptions = { data?: unknown; headers?: Record<string, string> };
@@ -126,8 +136,9 @@ type LedgerWrite = (url: string, options?: LedgerWriteOptions) => Promise<APIRes
  */
 export function ledgerRequest(request: APIRequestContext): { post: LedgerWrite; put: LedgerWrite; patch: LedgerWrite; delete: LedgerWrite } {
   const send = (method: string): LedgerWrite => async (url, options = {}) => {
+    const owner = writeOwner();
     const response = await request.fetch(url, { ...options, method });
-    appendWrite(method, response.url(), keysOf(options.data), response.status(), "request");
+    appendWrite(owner, method, response.url(), keysOf(options.data), response.status(), "request");
     return response;
   };
   return { post: send("POST"), put: send("PUT"), patch: send("PATCH"), delete: send("DELETE") };

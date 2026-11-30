@@ -1,4 +1,4 @@
-import { assertDatabaseIdentity } from './test-target.mjs';
+import { assertDatabaseIdentity, isTlsTarget } from './test-target.mjs';
 import pg from 'pg';
 
 const installed = Symbol.for('pfa.test.postgres.guard');
@@ -13,11 +13,14 @@ export async function installPostgresGuard({ mode, target }) {
     if (!verified.has(this)) throw new Error('TEST DATABASE DENIED: client has not passed the persisted run-marker check');
     return query.apply(this, args);
   };
+  // TLS to the same manifest endpoint is allowed only verified, and only for the
+  // production-runtime profile (an https manifest origin); everything else is plaintext.
+  const sslAllowed = (ssl) => !ssl || (isTlsTarget(target) && typeof ssl === 'object' && ssl.rejectUnauthorized === true);
   pg.Client.prototype.connect = function (callback) {
     const parameters = this.connectionParameters;
     const matches = mode === 'database' && target &&
       parameters.host === target.host.replace(/^\[|\]$/g, '') &&
-      +parameters.port === target.port && parameters.database === target.database && !parameters.ssl;
+      +parameters.port === target.port && parameters.database === target.database && sslAllowed(parameters.ssl);
     const promise = new Promise((resolve, reject) => {
       if (!matches) return reject(new Error('TEST DATABASE DENIED: connection host/port/database must match the immutable disposable manifest'));
       let finished = false;

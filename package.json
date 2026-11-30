@@ -48,6 +48,7 @@
     "test:e2e:smoke": "node scripts/check-runtime.mjs && node scripts/run-protected-tests.mjs database playwright test e2e/auth.spec.ts e2e/transactions.spec.ts e2e/accounts.spec.ts e2e/budget.spec.ts e2e/dashboard.spec.ts e2e/organization.spec.ts e2e/goals.spec.ts e2e/investments.spec.ts e2e/recurring.spec.ts e2e/reports.spec.ts --project=chromium --reporter=line",
     "test:e2e:completion": "node scripts/check-runtime.mjs && node scripts/run-protected-tests.mjs database playwright test --config playwright.completion.config.ts",
     "test:e2e:production": "node scripts/check-runtime.mjs && node scripts/run-protected-tests.mjs database playwright test --config playwright.production.config.ts",
+    "test:e2e:production-runtime": "node scripts/check-runtime.mjs && node scripts/run-protected-tests.mjs database playwright test --config playwright.production-runtime.config.ts",
     "test:e2e:mutation": "node scripts/check-runtime.mjs && node scripts/e2e-mutation-check.mjs",
     "test:e2e:mutation:production": "node scripts/check-runtime.mjs && node scripts/e2e-mutation-check.mjs --profile production",
     "test:e2e:headed": "node scripts/check-runtime.mjs && node scripts/run-protected-tests.mjs database playwright test --headed",
@@ -65,7 +66,8 @@
     "db:test:setup": "node scripts/setup-test-db.mjs",
     "test:server:unit": "node scripts/check-runtime.mjs && node scripts/run-protected-tests.mjs unit vitest --server run",
     "test:targets": "node scripts/check-runtime.mjs && node --test server/testing/__tests__/completion-r00.regression.mjs",
-    "test:limiters": "node scripts/check-runtime.mjs && node --test scripts/__tests__/limiters.test.mjs"
+    "test:limiters": "node scripts/check-runtime.mjs && node --test scripts/__tests__/limiters.test.mjs",
+    "test:e2e-gate": "node --test scripts/__tests__/e2e-exempt-writes.test.mjs"
   },
   "notes": "removed framer motion dependency",
   "dependencies": {

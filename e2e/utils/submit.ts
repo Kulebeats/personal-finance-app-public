@@ -139,13 +139,17 @@ async function corruptNextRequest(page: Page, step: SubmitStep, mutantId: string
     if (step.bindField && owner !== bound) return route.fallback();
     const changed = corruptBody(body, field, step.corruptWith ?? corruptValue);
     if (!changed) return route.fallback();
+    const postData = JSON.stringify(changed.body);
+    // Record the keys from the serialized payload the tagged request will send.
+    const sentBody: unknown = JSON.parse(postData);
     recordRewrite(step, changed.original, changed.corrupted, {
       method: request.method(), pathname: new URL(request.url()).pathname, field,
+      keys: isContainer(sentBody) && !Array.isArray(sentBody) ? Object.keys(sentBody).sort() : [],
       ...(step.bindField && owner !== undefined && bound !== undefined
         ? { bound: { field: step.bindField, value: owner, expected: bound } } : {}),
     });
     return route.fallback({
-      postData: JSON.stringify(changed.body),
+      postData,
       headers: { ...request.headers(), [MUTANT_HEADER]: mutantId },
     });
   };

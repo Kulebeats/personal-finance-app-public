@@ -1,6 +1,7 @@
 export interface TestTarget {
   version: 1; disposable: true; synthetic: true; host: string; port: number;
   database: string; runId: string; server?: { origin: string };
+  redis?: { host: string; port: number; runId: string };
 }
 export interface TargetEnvironment {
   [key: string]: string | TestTarget | undefined;
