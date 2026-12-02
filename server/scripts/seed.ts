@@ -16,6 +16,8 @@ import {
   type InsertAccount,
 } from "@shared/schema";
 import { and, eq, isNull } from "drizzle-orm";
+import { SEED_CATEGORIES } from "./seed-data/categories";
+import { buildSeedTransactions } from "./seed-data/transactions";
 
 async function seed() {
   console.log("🌱 Starting database seed...\n");
@@ -202,63 +204,7 @@ async function seed() {
   // =========================================================================
   console.log("🏷️  Creating categories...");
 
-  const categoryData = [
-    { name: "Salary", type: "income" as const, color: "#10B981", icon: "💰" },
-    {
-      name: "Freelance",
-      type: "income" as const,
-      color: "#6366F1",
-      icon: "💻",
-    },
-    {
-      name: "Groceries",
-      type: "expense" as const,
-      color: "#F97316",
-      icon: "🛒",
-    },
-    {
-      name: "Transport",
-      type: "expense" as const,
-      color: "#3B82F6",
-      icon: "🚗",
-    },
-    {
-      name: "Utilities",
-      type: "expense" as const,
-      color: "#14B8A6",
-      icon: "💡",
-    },
-    {
-      name: "Entertainment",
-      type: "expense" as const,
-      color: "#EC4899",
-      icon: "🎬",
-    },
-    {
-      name: "Dining Out",
-      type: "expense" as const,
-      color: "#F59E0B",
-      icon: "🍔",
-    },
-    {
-      name: "Shopping",
-      type: "expense" as const,
-      color: "#8B5CF6",
-      icon: "🛍️",
-    },
-    {
-      name: "Healthcare",
-      type: "expense" as const,
-      color: "#EF4444",
-      icon: "🏥",
-    },
-    {
-      name: "Education",
-      type: "expense" as const,
-      color: "#06B6D4",
-      icon: "📚",
-    },
-  ];
+  const categoryData = SEED_CATEGORIES;
 
   const createdCategories: Record<string, string> = {};
   let catOrder = 0;
@@ -281,159 +227,7 @@ async function seed() {
   console.log("💸 Creating transactions...");
 
   const today = new Date();
-  const transactionData = [
-    // This month - Income
-    {
-      days: 1,
-      name: "Monthly Salary",
-      amount: "15000.00",
-      type: "income" as const,
-      category: "Salary",
-      accountId: mainAccountId,
-    },
-    {
-      days: 5,
-      name: "Freelance Project",
-      amount: "2500.00",
-      type: "income" as const,
-      category: "Freelance",
-      accountId: mainAccountId,
-    },
-
-    // This month - Expenses
-    {
-      days: 2,
-      name: "Shoprite Groceries",
-      amount: "850.00",
-      type: "expense" as const,
-      category: "Groceries",
-      accountId: mainAccountId,
-    },
-    {
-      days: 3,
-      name: "Fuel",
-      amount: "350.00",
-      type: "expense" as const,
-      category: "Transport",
-      accountId: mainAccountId,
-    },
-    {
-      days: 4,
-      name: "ZESCO Bill",
-      amount: "480.00",
-      type: "expense" as const,
-      category: "Utilities",
-      accountId: mainAccountId,
-    },
-    {
-      days: 6,
-      name: "Netflix",
-      amount: "45.00",
-      type: "expense" as const,
-      category: "Entertainment",
-      accountId: creditCard.id,
-    },
-    {
-      days: 7,
-      name: "Dinner at Rhapsody's",
-      amount: "320.00",
-      type: "expense" as const,
-      category: "Dining Out",
-      accountId: creditCard.id,
-    },
-    {
-      days: 8,
-      name: "Game Store",
-      amount: "180.00",
-      type: "expense" as const,
-      category: "Shopping",
-      accountId: creditCard.id,
-    },
-
-    // Last month
-    {
-      days: 32,
-      name: "Monthly Salary",
-      amount: "15000.00",
-      type: "income" as const,
-      category: "Salary",
-      accountId: mainAccountId,
-    },
-    {
-      days: 35,
-      name: "Pick n Pay",
-      amount: "720.00",
-      type: "expense" as const,
-      category: "Groceries",
-      accountId: mainAccountId,
-    },
-    {
-      days: 36,
-      name: "Fuel",
-      amount: "400.00",
-      type: "expense" as const,
-      category: "Transport",
-      accountId: mainAccountId,
-    },
-    {
-      days: 38,
-      name: "ZESCO Bill",
-      amount: "520.00",
-      type: "expense" as const,
-      category: "Utilities",
-      accountId: mainAccountId,
-    },
-    {
-      days: 40,
-      name: "Pharmacy",
-      amount: "150.00",
-      type: "expense" as const,
-      category: "Healthcare",
-      accountId: mainAccountId,
-    },
-    {
-      days: 42,
-      name: "Spotify",
-      amount: "25.00",
-      type: "expense" as const,
-      category: "Entertainment",
-      accountId: creditCard.id,
-    },
-
-    // Two months ago
-    {
-      days: 62,
-      name: "Monthly Salary",
-      amount: "15000.00",
-      type: "income" as const,
-      category: "Salary",
-      accountId: mainAccountId,
-    },
-    {
-      days: 65,
-      name: "Groceries",
-      amount: "680.00",
-      type: "expense" as const,
-      category: "Groceries",
-      accountId: mainAccountId,
-    },
-    {
-      days: 68,
-      name: "Water Bill",
-      amount: "180.00",
-      type: "expense" as const,
-      category: "Utilities",
-      accountId: mainAccountId,
-    },
-    {
-      days: 70,
-      name: "Cinema",
-      amount: "120.00",
-      type: "expense" as const,
-      category: "Entertainment",
-      accountId: mainAccountId,
-    },
-  ];
+  const transactionData = buildSeedTransactions(mainAccountId, creditCard.id);
 
   for (const txn of transactionData) {
     const date = new Date(today);
