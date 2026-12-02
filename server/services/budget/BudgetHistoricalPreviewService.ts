@@ -3,7 +3,7 @@ import { isCurrencyCode } from "@shared/denomination";
 import { db } from "../../db";
 import { ConflictError, HttpError, ValidationError } from "../../core/errors";
 import { Money, toMoneyDto } from "../../core/money";
-import { budgetPreviewCut, readBudgetPreviewInputs, type BudgetPreviewInputs } from "../../repositories/BudgetPreviewReadRepository";
+import { budgetPreviewCut, readBudgetPreviewCalendar, readBudgetPreviewInputs, type BudgetPreviewInputs } from "../../repositories/BudgetPreviewReadRepository";
 
 class BudgetPreviewUnavailable extends HttpError {
   readonly statusCode = 422;
@@ -80,16 +80,17 @@ export function assembleBudgetRecalculationPreview(input: BudgetPreviewInputs): 
  * use this actor-bound reader; the historical direct writer remains separate. */
 export async function previewBudgetRecalculation(householdId: string, userId: string, months = 3): Promise<BudgetRecalculationPreview> {
   if (!Number.isInteger(months) || months < 1 || months > 12) throw new ValidationError("Months must be between 1 and 12");
+  const readCurrentInputs = () => db.transaction(async tx => {
+    const calendar = await readBudgetPreviewCalendar(tx, householdId, userId);
+    return readBudgetPreviewInputs(tx, householdId, userId, months, calendar);
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
   for (let attempt = 0; attempt < 3; attempt++) {
-    const input = await db.transaction(tx => readBudgetPreviewInputs(tx, householdId, userId, months),
-      { isolationLevel: "repeatable read", accessMode: "read only" });
+    const input = await readCurrentInputs();
     let result: BudgetRecalculationPreview | undefined, failure: BudgetPreviewUnavailable | undefined;
     try { result = assembleBudgetRecalculationPreview(input); }
     catch (error) { if (error instanceof BudgetPreviewUnavailable) failure = error; else throw error; }
-    // Re-read the grouped financial cut in a NEW transaction. Reusing an RR
-    // snapshot cannot validate a grant or source changed after assembly.
-    const current = await db.transaction(tx => readBudgetPreviewInputs(tx, householdId, userId, months),
-      { isolationLevel: "read committed", accessMode: "read only" });
+    // A new snapshot rechecks grants, calendar and financial inputs together.
+    const current = await readCurrentInputs();
     if (budgetPreviewCut(input) !== budgetPreviewCut(current)) continue;
     if (failure) throw failure;
     return result!;

@@ -6,7 +6,7 @@ import { auditLogs, budgetPeriods, budgets, householdMembers, households } from 
 import { db } from "../../db";
 import { ConflictError, ForbiddenError, ValidationError } from "../../core/errors";
 import { Money } from "../../core/money";
-import { readBudgetPreviewInputs } from "../../repositories/BudgetPreviewReadRepository";
+import { readBudgetPreviewCalendar, readBudgetPreviewInputs } from "../../repositories/BudgetPreviewReadRepository";
 import { isPostgresError } from "../../utils/postgresError";
 import { assembleBudgetRecalculationPreview } from "./BudgetHistoricalPreviewService";
 import { invalidateOnChangeAfterCommit } from "../CacheInvalidation";
@@ -55,10 +55,11 @@ async function commitBudgetRecalculation(householdId: string, userId: string,
         const lockedBudgets = await tx.select().from(budgets).where(eq(budgets.householdId, householdId)).orderBy(budgets.id).for("update");
         if (lockedBudgets.length) await tx.select({ id: budgetPeriods.id }).from(budgetPeriods)
           .where(inArray(budgetPeriods.budgetId, lockedBudgets.map(row => row.id))).orderBy(budgetPeriods.id).for("update");
-        const visibleInputs = await readBudgetPreviewInputs(tx, householdId, userId, input.months);
+        const calendar = await readBudgetPreviewCalendar(tx, householdId, userId);
+        if (calendar.monthStart !== `${input.targetPeriod}-01`) throw stale();
+        const visibleInputs = await readBudgetPreviewInputs(tx, householdId, userId, input.months, calendar);
         const visible = assembleBudgetRecalculationPreview(visibleInputs);
-        const shared = assembleBudgetRecalculationPreview(await readBudgetPreviewInputs(tx, householdId, userId, input.months, true));
-        if (visible.targetPeriod !== input.targetPeriod) throw stale();
+        const shared = assembleBudgetRecalculationPreview(await readBudgetPreviewInputs(tx, householdId, userId, input.months, calendar, true));
         for (const selected of input.suggestions) {
           const current = visible.suggestions.find(row => key(row) === key(selected));
           const shareable = shared.suggestions.find(row => key(row) === key(selected));

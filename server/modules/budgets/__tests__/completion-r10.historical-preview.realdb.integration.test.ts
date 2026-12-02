@@ -83,13 +83,14 @@ async function seedUngrouped() {
     .map((row, displayOrder) => ({ ...row, householdId: a, groupId: null, includeInBudget: true, isArchived: false, displayOrder })));
   await db.insert(budgets).values({ id: ungroupedBudget, householdId: a, name: "Ungrouped manual limit", categoryId: ungroupedA, amount: "500" });
 }
-function beforeActivity(change: () => Promise<unknown>, atRead = 1) {
+function beforePreviewRead(change: () => Promise<unknown>, atRead = 1) {
   const actual = Client.prototype.query, gate = vi.fn(change);
   let changed = false, reads = 0;
   const intercepted = function(this: Client, ...args: unknown[]) {
     const command = args[0];
     const text = typeof command === "string" ? command : command && typeof command === "object" && "text" in command ? String(command.text) : "";
-    if (!changed && /^\s*(select|with)\b/i.test(text) && /from\s+"transactions"/i.test(text) && ++reads === atRead) {
+    // The calendar SELECT starts each projection's repeatable-read snapshot.
+    if (!changed && /^\s*select h\.time_zone\s+from\s+"households" h\b/i.test(text) && ++reads === atRead) {
       changed = true; return gate().then(() => Reflect.apply(actual, this, args));
     }
     return Reflect.apply(actual, this, args);
@@ -357,7 +358,7 @@ describe("FIN-07 fresh signed historical preview preserves manual financial stat
   });
   it("rechecks a grant removed after admission before publishing any preview", async () => {
     const before = await financialState();
-    const gate = beforeActivity(() => db.delete(householdMembers).where(and(eq(householdMembers.householdId, a), eq(householdMembers.userId, actors.get("member")!.id))));
+    const gate = beforePreviewRead(() => db.delete(householdMembers).where(and(eq(householdMembers.householdId, a), eq(householdMembers.userId, actors.get("member")!.id))));
     await post({ months: 3 }).expect(403);
     expect(gate).toHaveBeenCalledOnce();
     expect(await financialState()).toEqual(before);
@@ -366,7 +367,7 @@ describe("FIN-07 fresh signed historical preview preserves manual financial stat
     if (kind === "account privacy") await db.insert(accounts).values({ id: fxAccount, householdId: a, name: "Shared until final publication", type: "checking", currency: "ZMW" });
     const id = await source({ amount: "90", accountId: kind === "account privacy" ? fxAccount : ids.sharedAccount });
     const before = await financialState();
-    const gate = beforeActivity(() => kind === "account privacy"
+    const gate = beforePreviewRead(() => kind === "account privacy"
       ? db.update(accounts).set({ isPrivate: true, ownerUserId: actors.get("owner")!.id }).where(eq(accounts.id, fxAccount))
       : db.update(transactions).set(kind === "amount" ? { amount: "120" } : { isPrivate: true, ownerUserId: actors.get("owner")!.id }).where(eq(transactions.id, id)), 2);
     const data: Preview = (await post({ months: 3 }).expect(200)).body.data;
