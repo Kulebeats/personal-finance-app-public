@@ -14,6 +14,7 @@ interface ImportDuplicateDecisionsProps {
   items: TransactionImportReviewItem[];
   rows: TransactionImportRow[];
   skipRows: number[];
+  previousImported?: number;
   onSkipRowsChange: (rows: number[]) => void;
 }
 
@@ -23,7 +24,9 @@ export function importDecisions(items: TransactionImportReviewItem[], skipRows: 
     decision: skipRows.includes(item.row) ? "skip" : "post" }));
 }
 
-export function ImportDuplicateDecisions({ items, rows, skipRows, onSkipRowsChange }: ImportDuplicateDecisionsProps) {
+export function ImportDuplicateDecisions({
+  items, rows, skipRows, previousImported, onSkipRowsChange,
+}: ImportDuplicateDecisionsProps) {
   const toggle = (row: number, skip: boolean) =>
     onSkipRowsChange(skip ? [...skipRows.filter(value => value !== row), row] : skipRows.filter(value => value !== row));
   return (
@@ -33,7 +36,15 @@ export function ImportDuplicateDecisions({ items, rows, skipRows, onSkipRowsChan
         {items.length} row{items.length === 1 ? "" : "s"} may already be on this account
       </AlertTitle>
       <AlertDescription>
-        <p>Nothing has been imported yet. Ticked rows are skipped; untick a row to add it anyway.</p>
+        {previousImported === undefined ? (
+          <p>Nothing has been imported yet from the submission that requested this review.</p>
+        ) : (
+          <p role="status">
+            Last successful submission added {previousImported} {previousImported === 1 ? "transaction" : "transactions"}.
+          </p>
+        )}
+        <p>These choices apply to your next submission.</p>
+        <p>Tick rows to skip them. Untick rows to request that they be added.</p>
         <ul className="mt-2 space-y-2">
           {items.map(item => {
             const id = `account-import-skip-${item.row}`;

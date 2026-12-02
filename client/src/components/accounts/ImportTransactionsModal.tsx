@@ -5,7 +5,7 @@
  * CSV Format: Date, Merchant, Category, Account, Original Statement, Notes, Amount, Tags
  */
 
-import { useState, useCallback, useMemo, useRef } from "react";
+import { useState, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import {
   Dialog,
   DialogContent,
@@ -45,10 +45,12 @@ export function ImportTransactionsModal({
   const [sourceText, setSourceText] = useState<string | null>(null);
   const [dateFormat, setDateFormat] = useState<ImportDateFormat>("auto");
   const readVersion = useRef(0);
+  const draftVersion = useRef(0);
+  const committedScope = useRef({ accountId, open });
   const [parseError, setParseError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   // A-01: rows the server held back as possible duplicates, and the ones the member skips.
-  const [review, setReview] = useState<TransactionImportReviewItem[] | null>(null);
+  const [review, setReview] = useState<{ items: TransactionImportReviewItem[]; previousImported?: number } | null>(null);
   const [skipRows, setSkipRows] = useState<number[]>([]);
 
   const importTransactions = useImportTransactions();
@@ -58,17 +60,45 @@ export function ImportTransactionsModal({
     catch (error) { return { rows: [], error: error instanceof Error ? error.message : "Failed to parse CSV" }; }
   }, [sourceText, dateFormat]);
   const parsedData = parsed.rows;
-  const clearReview = () => { setReview(null); setSkipRows([]); };
   const displayedError = parseError ?? parsed.error;
+  const clearReview = useCallback(() => { setReview(null); setSkipRows([]); }, []);
+  const replaceFile = useCallback((next: File | null) => {
+    ++draftVersion.current;
+    const version = ++readVersion.current;
+    setFile(next);
+    setSourceText(null);
+    setParseError(null);
+    clearReview();
+    return version;
+  }, [clearReview]);
+  const resetDraft = useCallback(() => {
+    replaceFile(null);
+    setDateFormat("auto");
+    setAdjustBalance(false);
+    setIsDragging(false);
+  }, [replaceFile]);
+
+  useLayoutEffect(() => {
+    const previous = committedScope.current;
+    if (previous.accountId !== accountId || previous.open !== open) {
+      committedScope.current = { accountId, open };
+      resetDraft();
+    }
+    // The old scope ends at commit, before a pending file read or import can touch the next one.
+    return () => {
+      ++draftVersion.current;
+      ++readVersion.current;
+    };
+  }, [accountId, open, resetDraft]);
+
+  const handleClose = () => {
+    resetDraft();
+    onOpenChange(false);
+  };
 
   const handleFileSelect = useCallback(
     (selectedFile: File) => {
-      setFile(selectedFile);
-      setParseError(null);
-      clearReview();
-      setSourceText(null);
-      const version = ++readVersion.current;
-
+      const version = replaceFile(selectedFile);
       const reader = new FileReader();
       reader.onload = (e) => {
         if (version !== readVersion.current) return;
@@ -80,7 +110,7 @@ export function ImportTransactionsModal({
       };
       reader.readAsText(selectedFile);
     },
-    []
+    [replaceFile]
   );
 
   const handleDrop = useCallback(
@@ -92,6 +122,7 @@ export function ImportTransactionsModal({
       if (droppedFile && droppedFile.type === "text/csv") {
         handleFileSelect(droppedFile);
       } else {
+        ++draftVersion.current;
         setParseError("Please upload a CSV file");
       }
     },
@@ -99,44 +130,34 @@ export function ImportTransactionsModal({
   );
 
   const handleImport = async () => {
-    if (parsedData.length === 0 || displayedError) return;
-
+    if (!open || parsedData.length === 0 || displayedError) return;
+    // The request still settles through the mutation hook. Only this draft can use its local result.
+    const version = ++draftVersion.current;
+    const fileVersion = readVersion.current;
+    let imported: number;
     try {
-      await importTransactions.mutateAsync({
+      const result = await importTransactions.mutateAsync({
         id: accountId,
         transactions: parsedData,
         adjustBalance,
-        decisions: review ? importDecisions(review, skipRows) : [],
+        decisions: review ? importDecisions(review.items, skipRows) : [],
       });
+      imported = result.imported;
     } catch (error) {
+      if (version !== draftVersion.current) return;
       const apiError = error as ApiError;
       if (apiError.code !== IMPORT_REVIEW_REQUIRED) return;
       // The fresh list replaces any earlier one; every row starts skipped (A-01).
       const items = (apiError.details as { possibleDuplicates?: TransactionImportReviewItem[] } | undefined)?.possibleDuplicates ?? [];
-      setReview(items);
+      setReview({ items });
       setSkipRows(items.map(item => item.row));
       return;
     }
 
-    // Reset and close
-    setFile(null);
-    setSourceText(null);
-    setDateFormat("auto");
-    ++readVersion.current;
-    setAdjustBalance(false);
-    clearReview();
-    onOpenChange(false);
-  };
-
-  const handleClose = () => {
-    clearReview();
-    setFile(null);
-    setSourceText(null);
-    setDateFormat("auto");
-    ++readVersion.current;
-    setParseError(null);
-    setAdjustBalance(false);
-    onOpenChange(false);
+    if (version === draftVersion.current) handleClose();
+    else if (review && fileVersion === readVersion.current) {
+      setReview(current => current === review ? { ...current, previousImported: imported } : current);
+    }
   };
 
   return (
@@ -150,7 +171,11 @@ export function ImportTransactionsModal({
         </DialogHeader>
 
         <div className="space-y-4 py-4">
-          <DateFormatSelect value={dateFormat} onChange={format => { setDateFormat(format); clearReview(); }} />
+          <DateFormatSelect value={dateFormat} onChange={format => {
+            ++draftVersion.current;
+            setDateFormat(format);
+            clearReview();
+          }} />
           {/* File Upload Zone */}
           <div
             className={cn(
@@ -177,12 +202,7 @@ export function ImportTransactionsModal({
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => {
-                    setFile(null);
-                    setSourceText(null);
-                    ++readVersion.current;
-                    setParseError(null);
-                  }}
+                  onClick={() => replaceFile(null)}
                 >
                   <X className="w-4 h-4 mr-1" />
                   Remove
@@ -226,8 +246,17 @@ export function ImportTransactionsModal({
               </div>
             </div>
           )}
-          {review && review.length > 0 && (
-            <ImportDuplicateDecisions items={review} rows={parsedData} skipRows={skipRows} onSkipRowsChange={setSkipRows} />
+          {review && review.items.length > 0 && (
+            <ImportDuplicateDecisions
+              items={review.items}
+              rows={parsedData}
+              skipRows={skipRows}
+              previousImported={review.previousImported}
+              onSkipRowsChange={rows => {
+                ++draftVersion.current;
+                setSkipRows(rows);
+              }}
+            />
           )}
           {parsedData.length > 0 && <ImportDatePreview dates={parsedData.map((row, index) => ({
             rowIndex: index + 2, dateString: row.date,
@@ -246,7 +275,10 @@ export function ImportTransactionsModal({
             <Switch
               id="adjust-balance"
               checked={adjustBalance}
-              onCheckedChange={setAdjustBalance}
+              onCheckedChange={checked => {
+                ++draftVersion.current;
+                setAdjustBalance(checked);
+              }}
             />
           </div>
 
