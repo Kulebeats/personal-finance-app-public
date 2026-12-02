@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { accounts, auditLogs, holdings, householdMembers, households, investmentOpeningOperationReceipts,
+import { accounts, auditLogs, holdings, householdMembers, households, investmentManualTradeReceipts, investmentOpeningOperationReceipts,
   investmentTransactions, securities, taxLots, userSessions, users } from "@shared/schema";
 import { db, pool } from "../../db";
 import { getTestApp } from "../../__tests__/fixtures";
@@ -20,6 +20,14 @@ function opening(operationId: string, cookie = subjectCookie, custody = accountI
   return request(app).post("/api/investments/holdings").set("Cookie", cookie).send({ operationId, expectedCurrency: "ZMW",
     accountId: custody, securityId, quantity: "2", costBasis: "100", acquiredDate: "2031-01-20" });
 }
+async function manualPurchase(cookie = subjectCookie, custody = accountId, idempotencyKey = randomUUID()) {
+  const opened = await opening(randomUUID(), cookie, custody).expect(201);
+  const intent = { idempotencyKey, accountId: custody, holdingId: opened.body.data.id as string, securityId,
+    type: "buy", quantity: "2", price: "10", amount: "21.00", fees: "1.00", currency: "ZMW", transactionDate: "2031-01-21" };
+  const submit = () => request(app).post("/api/investments/transactions").set("Cookie", cookie).send(intent);
+  const created = await submit().expect(201);
+  return { tradeId: created.body.data.id as string, idempotencyKey, submit };
+}
 async function financial() {
   return {
     accounts: await db.select().from(accounts).where(inArray(accounts.householdId, hhIds())).orderBy(accounts.id),
@@ -36,6 +44,10 @@ async function receipts() {
 async function deletionReceipts() {
   return (await pool.query("select * from investment_holding_deletion_receipts where household_id=ANY($1::uuid[]) order by actor_user_id,holding_id", [hhIds()])).rows;
 }
+async function manualTradeReceipts() {
+  return db.select().from(investmentManualTradeReceipts)
+    .where(inArray(investmentManualTradeReceipts.householdId, hhIds())).orderBy(investmentManualTradeReceipts.tradeId);
+}
 async function deleteShell(cookie = subjectCookie, custody = accountId) {
   const created = await request(app).post("/api/investments/holdings").set("Cookie", cookie).send({ operationId: randomUUID(), expectedCurrency: "ZMW",
     accountId: custody, securityId, quantity: "0", costBasis: "0", acquiredDate: "2031-01-20" }).expect(201);
@@ -49,7 +61,8 @@ async function identity() {
     devices: await db.select().from(userSessions).where(inArray(userSessions.userId, userIds())).orderBy(userSessions.id),
   };
 }
-const erase = () => eraseAccount({ userId: subjectId, householdId, userEmail: subjectEmail, ipAddress: "127.0.0.1" });
+const erase = (activeHousehold: string | null = householdId) =>
+  eraseAccount({ userId: subjectId, householdId: activeHousehold, userEmail: subjectEmail, ipAddress: "127.0.0.1" });
 
 describe("R13 opening retries follow the actual account-erasure transaction", () => {
   beforeAll(async () => { app = await getTestApp(); passwordHash = await hashPassword(password); }, 30_000);
@@ -120,14 +133,53 @@ describe("R13 opening retries follow the actual account-erasure transaction", ()
   it("permits the physical last-household cascade while retaining only the anonymized identity", async () => {
     await db.delete(householdMembers).where(eq(householdMembers.userId, peerId));
     const key = randomUUID(); await opening(key).expect(201); await deleteShell(); expect(await receipts()).toHaveLength(2); expect(await deletionReceipts()).toHaveLength(1);
+    const purchase = await manualPurchase();
+    expect(await manualTradeReceipts()).toEqual([expect.objectContaining({ actorUserId: subjectId, tradeId: purchase.tradeId })]);
     expect(await erase()).toEqual({ householdDeleted: true });
     expect(await receipts()).toEqual([]); expect(await db.select().from(households).where(eq(households.id, householdId))).toEqual([]);
     expect(await deletionReceipts()).toEqual([]);
+    expect(await manualTradeReceipts()).toEqual([]);
     expect(await db.select().from(holdings).where(eq(holdings.householdId, householdId))).toEqual([]);
     expect(await db.select().from(investmentTransactions).where(eq(investmentTransactions.householdId, householdId))).toEqual([]);
     const [subject] = await db.select().from(users).where(eq(users.id, subjectId)); expect(subject.erasedAt).not.toBeNull();
     await opening(key).expect(401);
   });
+
+  it.each(["current member", "former member"] as const)(
+    "purges only the %s's manual trade receipts across households and preserves shared trades",
+    async membership => {
+      await db.delete(householdMembers).where(eq(householdMembers.userId, subjectId));
+      await db.insert(householdMembers).values({ householdId: historicalHouseholdId, userId: subjectId, role: "member" });
+      const historical = await manualPurchase(subjectCookie, historicalAccountId);
+      await db.delete(householdMembers).where(eq(householdMembers.userId, subjectId));
+      await db.insert(householdMembers).values({ householdId, userId: subjectId, role: "member" });
+      const current = await manualPurchase();
+      const peer = await manualPurchase(peerCookie, accountId, current.idempotencyKey);
+      expect((await current.submit().expect(200)).body.data.id).toBe(current.tradeId);
+      expect((await peer.submit().expect(200)).body.data.id).toBe(peer.tradeId);
+
+      if (membership === "former member") {
+        await db.delete(householdMembers).where(eq(householdMembers.userId, subjectId));
+      }
+      const rows = await manualTradeReceipts();
+      const peerRows = rows.filter(row => row.actorUserId === peerId);
+      expect(rows).toHaveLength(3);
+      expect(rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ actorUserId: subjectId, householdId: historicalHouseholdId, tradeId: historical.tradeId }),
+        expect.objectContaining({ actorUserId: subjectId, householdId, tradeId: current.tradeId }),
+        expect.objectContaining({ actorUserId: peerId, householdId, tradeId: peer.tradeId }),
+      ]));
+      const before = await financial();
+      expect(before.purchases.map(row => row.id)).toEqual(expect.arrayContaining([historical.tradeId, current.tradeId, peer.tradeId]));
+      expect(await erase(membership === "former member" ? null : householdId)).toEqual({ householdDeleted: false });
+      await current.submit().expect(401);
+      expect((await peer.submit().expect(200)).body.data.id).toBe(peer.tradeId);
+      expect(await manualTradeReceipts()).toEqual(peerRows);
+      const after = await financial();
+      expect({ ...after, audits: undefined }).toEqual({ ...before, audits: undefined });
+      expect(after.audits.filter(row => row.entityType !== "user_account")).toEqual(before.audits);
+    },
+  );
 
   it("retains positive-origin deletion protection after actual erasure purges the creator receipt but keeps its actor tombstone", async () => {
     const key = randomUUID(), created = await opening(key).expect(201), holdingId = created.body.data.id;

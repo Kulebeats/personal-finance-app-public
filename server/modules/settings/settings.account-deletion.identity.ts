@@ -7,7 +7,7 @@ import {
   users, userLoginHistory, passwordHistory, userPushSubscriptions,
   userQuietHours, csdAccounts, userTwoFactorAuth, userAIPreferences,
   userPreferences, userDisplaySettings, userNotificationPreferences, notifications, passwordResetTokens, investmentOpeningOperationReceipts, investmentHoldingDeletionReceipts,
-  weeklyRecapFeedback,
+  investmentManualTradeReceipts, weeklyRecapFeedback,
 } from "@shared/schema";
 export async function anonymiseUser(
   tx: TransactionType,
@@ -93,6 +93,7 @@ export async function anonymiseUser(
   // the database guard's admission boundary; purge failure rolls back erasure.
   await tx.delete(investmentOpeningOperationReceipts).where(eq(investmentOpeningOperationReceipts.actorUserId, userId));
   await tx.delete(investmentHoldingDeletionReceipts).where(eq(investmentHoldingDeletionReceipts.actorUserId, userId));
+  await tx.delete(investmentManualTradeReceipts).where(eq(investmentManualTradeReceipts.actorUserId, userId));
   await purgeErasedSipAuthorizations(tx, userId);
   return tombstoneEmail;
 }

@@ -1,8 +1,10 @@
+import { webcrypto } from "node:crypto";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Holding } from "@/hooks/useInvestments";
 import { setCalendarTimeZone, setHouseholdCalendarTimeZone } from "@/lib/calendarZone";
+import { activateOperationLifetime, createOperationLifetime, retireOperationLifetime } from "@/lib/operation-lifetime";
 import { RecordInvestmentTransactionModal } from "../RecordInvestmentTransactionModal";
 
 const { submit, display } = vi.hoisted(() => ({ submit: vi.fn(), display: { numberFormat: "US", currency: "ZMW" } }));
@@ -25,7 +27,16 @@ async function openActivity(type: "Interest" | "Dividend" | "Buy" | "Sell", sour
   return { user, form, save: form.getByRole("button", { name: `Record ${type}` }) };
 }
 
-beforeEach(() => { submit.mockReset().mockResolvedValue({}); display.numberFormat = "US"; });
+beforeEach(() => {
+  submit.mockReset().mockResolvedValue({});
+  display.numberFormat = "US";
+  activateOperationLifetime(createOperationLifetime({ subject: "synthetic-owner", household: holding.householdId }));
+  vi.stubGlobal("crypto", webcrypto);
+});
+afterEach(() => {
+  retireOperationLifetime();
+  vi.unstubAllGlobals();
+});
 
 it.each([["Interest", "15%", "0.08", "0.02"], ["Dividend", "0%", "0.10", "0.00"]] as const)(
   "%s previews and submits gross less one rounded withholding deduction", async (type, rate, net, withheld) => {
@@ -40,6 +51,7 @@ it.each([["Interest", "15%", "0.08", "0.02"], ["Dividend", "0%", "0.10", "0.00"]
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
     expect(submit).toHaveBeenCalledWith(expect.objectContaining({ type: type.toLowerCase(), currency: "USD",
       holdingId: holding.id, amount: net, withholdingTax: withheld }));
+    expect(submit.mock.calls[0][0]).not.toHaveProperty("idempotencyKey");
   });
 
 it("requires valid stated amounts and an explicit custom rate", async () => {

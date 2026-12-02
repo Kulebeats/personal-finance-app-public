@@ -241,6 +241,7 @@ export const listTaxLotsQuerySchema = z.object({
 export const createInvestmentTransactionSchema = z
   .object({
     accountId: z.string().uuid(),
+    idempotencyKey: z.string().uuid().transform(value => value.toLowerCase()).optional(),
     securityId: z.string().uuid().optional().nullable(),
     holdingId: z.string().uuid().optional().nullable(),
     type: z.enum(investmentTransactionTypes),
@@ -257,6 +258,12 @@ export const createInvestmentTransactionSchema = z
   .superRefine((data, ctx) => {
     // H2 FIX: Conditional validation based on transaction type
     const { type, holdingId, securityId, quantity, price } = data;
+    if (data.idempotencyKey !== undefined && type !== "buy" && type !== "sell") {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["idempotencyKey"], message: "Keys apply only to buys and sells" });
+    }
+    if (data.idempotencyKey !== undefined && data.transactionDate.startsWith("0000-")) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["transactionDate"], message: "Manual trade date must have a year of 0001 or later" });
+    }
     if (data.fees !== undefined && type !== "buy" && type !== "sell") {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["fees"], message: "Trade fees apply only to buys and sells" });
     }

@@ -10,15 +10,16 @@ async function discoverHouseholds(tx: TransactionType, userId: string, household
     UNION SELECT household_id FROM public.investment_plan_authorizations WHERE author_user_id=${userId}::uuid
     UNION SELECT household_id FROM public.investment_plan_operations WHERE actor_user_id=${userId}::uuid
     UNION SELECT household_id FROM public.investment_sip_confirmations WHERE actor_user_id=${userId}::uuid
+    UNION SELECT household_id FROM public.investment_manual_trade_receipts WHERE actor_user_id=${userId}::uuid
     ORDER BY household_id`);
   // A household-free erasure (A-20) passes no current household: drop its NULL.
   return result.rows.map(row => row.household_id).filter((id): id is string => id !== null);
 }
 
-/** Current membership alone misses mandates left in historical households.
+/** Current membership alone misses investment grants and receipts in historical households.
  * Lock all discovered anchors in UUID order before members, identity or writes;
  * this retains the invite/erasure anchor without crossing two erasures' order. */
-export async function lockSipErasureHouseholds(tx: TransactionType, userId: string, householdId: string | null): Promise<ReadonlySet<string>> {
+export async function lockInvestmentErasureHouseholds(tx: TransactionType, userId: string, householdId: string | null): Promise<ReadonlySet<string>> {
   const discovered = await discoverHouseholds(tx, userId, householdId);
   // One array parameter keeps historical scope independent of the SQL bind
   // limit. A vanished historical household need not be locked; current is required.
@@ -29,12 +30,12 @@ export async function lockSipErasureHouseholds(tx: TransactionType, userId: stri
   return locked;
 }
 
-/** Signed grant/replay writers also lock this identity before their writes.
+/** Signed investment writers also lock this identity before their writes.
  * Recheck the global scope AFTER waiting for it and BEFORE destructive work.
  * An unbound late household requires a fresh request, never a later HH lock.
  * Returns the address on the locked row: the one erasure must remove, even if
  * an e-mail change committed after the request read the user. */
-export async function lockSipErasureIdentity(tx: TransactionType, userId: string, householdId: string | null,
+export async function lockInvestmentErasureIdentity(tx: TransactionType, userId: string, householdId: string | null,
   lockedHouseholds: ReadonlySet<string>): Promise<string> {
   const [identity] = await tx.select({ email: users.email }).from(users).where(eq(users.id, userId)).for("update");
   if (!identity) throw new NotFoundError("User not found");
