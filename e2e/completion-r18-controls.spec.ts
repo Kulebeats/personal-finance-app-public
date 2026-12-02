@@ -102,11 +102,18 @@ const opensListbox = (option?: string): Check => async (page, target) => {
   await expect(listbox).toHaveCount(0);
 };
 
-/** The control's aria-expanded flips to true on click and back on Escape (a popover or menu). */
+/**
+ * The control's aria-expanded flips to true on click and back on Escape (a popover or menu).
+ * Radix sets aria-expanded in the render commit, before the layer's Escape listener and
+ * focus move run in later effects, so the Escape waits for focus inside the layer the
+ * trigger's aria-controls names, as escapeFrom does for dialogs, menus and selects.
+ */
 const expands: Check = async (page, target) => {
   await target.click();
   await expect(target).toHaveAttribute("aria-expanded", "true");
-  await page.keyboard.press("Escape");
+  const layerId = await target.getAttribute("aria-controls");
+  expect(layerId, "the expanded control names the layer it opened (aria-controls)").toBeTruthy();
+  await escapeFrom(page, page.locator(`[id="${layerId}"]`));
   await expect(target).toHaveAttribute("aria-expanded", "false");
 };
 
