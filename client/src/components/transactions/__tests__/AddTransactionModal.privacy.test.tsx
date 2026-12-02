@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { webcrypto } from "node:crypto";
+import { ORDINARY_CREATE_PREWRITE_VALIDATION } from "@shared/ordinary-transaction-create";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { UseFormReturn } from "react-hook-form";
-import type { Transaction } from "@/lib/api";
+import type { CreateTransactionInput, Transaction } from "@/lib/api";
 import type { TransactionFormValues } from "../form/schema";
 import { activateOperationLifetime, createOperationLifetime, retireOperationLifetime } from "@/lib/operation-lifetime";
 import { toast } from "sonner";
@@ -162,6 +163,166 @@ function loseCreateResponse(message: string) {
   globalThis.expectConsoleMessage?.("error", `Failed to save transaction: Error: ${message}`);
   mocks.create.mockRejectedValueOnce(new Error(message));
 }
+const notesError = "Notes were rejected by the ordinary create schema";
+function refused({ idempotencyKey }: CreateTransactionInput, status = 400, includeMarker = true) {
+  return Object.assign(new Error(notesError), {
+    status,
+    code: "VALIDATION_ERROR",
+    fields: [{ field: "notes", message: notesError }],
+    ...(includeMarker ? { details: { outcome: ORDINARY_CREATE_PREWRITE_VALIDATION, idempotencyKey } } : {}),
+  });
+}
+it("keeps editable values after the first keyed pre-write refusal and posts corrected notes under a new key", async () => {
+  const notes = "n".repeat(1001);
+  const onOpenChange = vi.fn();
+  globalThis.expectConsoleMessage?.("error", notesError);
+  mocks.create.mockImplementationOnce(async input => { throw refused(input); });
+  render(<AddTransactionModal open onOpenChange={onOpenChange} initialValues={initial} />);
+  fireEvent.change(screen.getByLabelText("Notes"), { target: { value: notes } });
+  await submitOrdinary();
+
+  expect(await screen.findByText("Check the highlighted fields.")).toBeVisible();
+  expect(screen.getByLabelText("Notes")).toHaveValue(notes);
+  expect(screen.getByLabelText("Merchant")).toHaveValue(initial.merchantName);
+  expect(screen.getByLabelText("Amount")).toHaveValue(initial.amount);
+  expect(screen.queryByRole("button", { name: "Start another transaction" })).toBeNull();
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(mocks.create).toHaveBeenCalledOnce();
+  const original = mocks.create.mock.calls[0][0];
+  expect(original.notes).toHaveLength(1001);
+
+  fireEvent.change(screen.getByLabelText("Notes"), { target: { value: "Corrected notes" } });
+  await submitOrdinary();
+  await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+  expect(mocks.create).toHaveBeenCalledTimes(2);
+  const corrected = mocks.create.mock.calls[1][0];
+  expect(corrected).toEqual({ ...original, notes: "Corrected notes", idempotencyKey: corrected.idempotencyKey });
+  expect(corrected.idempotencyKey).not.toBe(original.idempotencyKey);
+});
+
+it("uses a fresh key for a deliberately identical ordinary submission after acknowledgement", async () => {
+  const first = vi.fn();
+  const view = render(<AddTransactionModal open onOpenChange={first} initialValues={initial} />);
+  await submitOrdinary();
+  await waitFor(() => expect(first).toHaveBeenCalledWith(false));
+  view.unmount();
+  const second = vi.fn();
+  render(<AddTransactionModal open onOpenChange={second} initialValues={initial} />);
+  await submitOrdinary();
+  await waitFor(() => expect(second).toHaveBeenCalledWith(false));
+  expect(mocks.create).toHaveBeenCalledTimes(2);
+  const original = mocks.create.mock.calls[0][0], next = mocks.create.mock.calls[1][0];
+  expect(next).toEqual({ ...original, idempotencyKey: next.idempotencyKey });
+  expect(next.idempotencyKey).not.toBe(original.idempotencyKey);
+});
+
+it.each(["generic validation", "unrelated key", "404 response"])("retains the original operation after a %s", async scenario => {
+  globalThis.expectConsoleMessage?.("error", notesError);
+  mocks.create.mockImplementationOnce(async input => {
+    const request = scenario === "unrelated key" ? { ...input, idempotencyKey: crypto.randomUUID() } : input;
+    throw refused(request, scenario === "404 response" ? 404 : 400, scenario === "unrelated key");
+  });
+  render(<AddTransactionModal open onOpenChange={vi.fn()} initialValues={initial} />);
+  await submitOrdinary();
+  expect(await screen.findByRole("button", { name: "Retry original transaction" })).toBeEnabled();
+  const original = mocks.create.mock.calls[0][0];
+  await submitOrdinary();
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(2));
+  expect(mocks.create.mock.calls[1][0]).toEqual(original);
+});
+
+it.each(["same lifetime", "same subject after retirement"])("keeps the key after preceding ambiguity and a typed refusal in the %s", async scenario => {
+  const values = { ...initial, notes: "Original note" };
+  loseCreateResponse("Synthetic response lost before a typed refusal");
+  globalThis.expectConsoleMessage?.("error", notesError);
+  mocks.create.mockImplementationOnce(async input => { throw refused(input); });
+  const view = render(<AddTransactionModal open onOpenChange={vi.fn()} initialValues={values} />);
+  await submitOrdinary();
+  expect(await screen.findByRole("button", { name: "Retry original transaction" })).toBeEnabled();
+  const original = mocks.create.mock.calls[0][0];
+  if (scenario === "same subject after retirement") {
+    view.unmount();
+    retireOperationLifetime();
+    activateOperationLifetime(createOperationLifetime(expectations));
+    render(<AddTransactionModal open onOpenChange={vi.fn()} initialValues={{ ...initial, notes: "" }} />);
+    expect(screen.getByLabelText("Notes")).toHaveValue("");
+    fireEvent.change(screen.getByLabelText("Notes"), { target: { value: values.notes } });
+  }
+  await submitOrdinary();
+  expect(await screen.findByText("Check the highlighted fields.")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Retry original transaction" })).toBeEnabled();
+  expect(mocks.create.mock.calls[1][0]).toEqual(original);
+
+  fireEvent.change(screen.getByLabelText("Notes"), { target: { value: "Changed notes" } });
+  globalThis.expectConsoleMessage?.("error", /earlier submission is unresolved/i);
+  fireEvent.submit(screen.getByLabelText("Notes").closest("form")!);
+  expect(await screen.findByText(/earlier submission is unresolved/i)).toBeVisible();
+  expect(mocks.create).toHaveBeenCalledTimes(2);
+  await submitOrdinary();
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(3));
+  expect(mocks.create.mock.calls[2][0]).toEqual(original);
+});
+
+it("retains the exact ordinary retry when storage cannot remove a refused identity", async () => {
+  const identityStore = new Map<string, string>();
+  const remove = vi.fn((key: string) => { identityStore.delete(key); });
+  vi.stubGlobal("sessionStorage", {
+    getItem: (key: string) => identityStore.get(key) ?? null,
+    setItem: (key: string, value: string) => { identityStore.set(key, value); },
+    removeItem: remove,
+  });
+  globalThis.expectConsoleMessage?.("error", "Synthetic storage removal failed");
+  globalThis.expectConsoleMessage?.("error", notesError);
+  remove.mockImplementationOnce(() => { throw new Error("Synthetic storage removal failed"); });
+  mocks.create.mockImplementationOnce(async input => { throw refused(input); })
+    .mockImplementationOnce(async input => { throw refused(input); });
+  const onOpenChange = vi.fn();
+  const invalidNotes = "n".repeat(1001);
+  render(<AddTransactionModal open onOpenChange={onOpenChange} initialValues={{ ...initial, notes: invalidNotes }} />);
+  await submitOrdinary();
+  expect(await screen.findByText("Synthetic storage removal failed")).toBeVisible();
+  const original = mocks.create.mock.calls[0][0];
+  const storageKey = `capital.ordinary-create.v1:${JSON.stringify([expectations.subject, expectations.household])}`;
+  expect(mocks.create).toHaveBeenCalledOnce();
+  expect(remove).toHaveBeenCalledExactlyOnceWith(storageKey);
+  expect(identityStore.get(storageKey)).toContain(original.idempotencyKey);
+  expect(original.notes).toBe(invalidNotes);
+  await submitOrdinary();
+  expect(await screen.findByText("Check the highlighted fields.")).toBeVisible();
+  expect(identityStore.has(storageKey)).toBe(false);
+  expect(remove).toHaveBeenCalledTimes(2);
+  expect(mocks.create).toHaveBeenCalledTimes(2);
+  expect(mocks.create.mock.calls[1][0]).toEqual(original);
+  expect(onOpenChange).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Notes")).toHaveValue(invalidNotes);
+  fireEvent.change(screen.getByLabelText("Notes"), { target: { value: "Corrected notes" } });
+  await submitOrdinary();
+  await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+  expect(mocks.create).toHaveBeenCalledTimes(3);
+  const corrected = mocks.create.mock.calls[2][0];
+  expect(corrected).toEqual({ ...original, notes: "Corrected notes", idempotencyKey: corrected.idempotencyKey });
+  expect(corrected.idempotencyKey).not.toBe(original.idempotencyKey);
+});
+
+it("keeps the acknowledged operation and completed follow-up when a later step rejects with an identical marker", async () => {
+  globalThis.expectConsoleMessage?.("error", notesError);
+  mocks.files = [new File(["synthetic"], "fixture.pdf", { type: "application/pdf" })];
+  mocks.receiptId = "original-receipt";
+  mocks.uploadAll.mockImplementationOnce(async () => { throw refused(mocks.create.mock.calls[0][0]); });
+  render(<AddTransactionModal open onOpenChange={vi.fn()} initialValues={{ ...initial, tags: ["original-tag"] }} />);
+  await submitOrdinary();
+  expect(await screen.findByText("Check the highlighted fields.")).toBeVisible();
+  expect(mocks.create).toHaveBeenCalledOnce();
+  expect(mocks.tagsAdd).toHaveBeenCalledOnce();
+  expect(mocks.receiptLink).not.toHaveBeenCalled();
+  const original = mocks.create.mock.calls[0][0];
+  await submitOrdinary();
+  await waitFor(() => expect(mocks.receiptLink).toHaveBeenCalledOnce());
+  expect(mocks.create.mock.calls[1][0]).toEqual(original);
+  expect(mocks.tagsAdd).toHaveBeenCalledOnce();
+  expect(mocks.uploadAll).toHaveBeenCalledTimes(2);
+});
+
 it.each(["same form", "remounted form"])("retries an unresolved ordinary submission with its original exact key and payload in the %s", async mode => {
   loseCreateResponse("Synthetic committed response lost");
   const view = render(<AddTransactionModal open onOpenChange={vi.fn()} initialValues={initial} />);
@@ -262,7 +423,10 @@ it("does not reset a replacement session's draft when an old receipt callback fi
   mocks.receiptId = "old-receipt"; mocks.receiptLink.mockImplementationOnce(() => blocked);
   const view = render(<AddTransactionModal open onOpenChange={vi.fn()} onSuccess={onSuccess} initialValues={initial} />);
   await submitOrdinary(); await waitFor(() => expect(mocks.receiptLink).toHaveBeenCalledOnce());
-  retireOperationLifetime(); activateOperationLifetime(createOperationLifetime({ subject: mocks.actor, household: mocks.peer }));
+  act(() => {
+    retireOperationLifetime();
+    activateOperationLifetime(createOperationLifetime({ subject: mocks.actor, household: mocks.peer }));
+  });
   view.rerender(<AddTransactionModal open={false} onOpenChange={vi.fn()} onSuccess={onSuccess} initialValues={initial} />);
   view.rerender(<AddTransactionModal open onOpenChange={vi.fn()} onSuccess={onSuccess} initialValues={{ ...initial, merchantName: "Replacement draft" }} />);
   await act(async () => { release(); }); expect(screen.getByLabelText("Merchant")).toHaveValue("Replacement draft"); expect(onSuccess).not.toHaveBeenCalled();

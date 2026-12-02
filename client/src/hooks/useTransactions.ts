@@ -141,11 +141,12 @@ export function useTransactionSummary(
 /**
  * Hook to create a transaction
  */
-export function useCreateTransaction() {
+export function useCreateTransaction({ feedback = "hook" }: { feedback?: "hook" | "caller" } = {}) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
 
   return useMutation({
+    meta: { suppressErrorToast: feedback === "caller" },
     mutationFn: (data: CreateTransactionInput) =>
       transactionsApi.create({
         ...data,
@@ -160,6 +161,7 @@ export function useCreateTransaction() {
       queryClient.invalidateQueries({ queryKey: ["categories"] });
       invalidateReportsForChange(queryClient, "transaction");
 
+      if (feedback === "caller") return;
       if (result.isDuplicate) {
         toast({
           title: "Duplicate detected",
@@ -173,6 +175,7 @@ export function useCreateTransaction() {
       }
     },
     onError: (error: Error) => {
+      if (feedback === "caller") return;
       toast({
         title: "Failed to create transaction",
         description: userErrorMessage(error, "Please try again."),

@@ -1,4 +1,5 @@
 import { webcrypto } from "node:crypto";
+import { ORDINARY_CREATE_PREWRITE_VALIDATION } from "@shared/ordinary-transaction-create";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CreateTransactionInput } from "../api";
 import * as lifetime from "../operation-lifetime";
@@ -46,4 +47,55 @@ it("blocks a retired preparation before it can register or dispatch a replacemen
   const operation = lifetime.captureOperationLifetime(); lifetime.retireOperationLifetime();
   await expect(drafts.prepareOrdinaryDraft(operation, input, {}, key)).rejects.toThrow(/session changed/i);
   expect(sessionStorage.length).toBe(0);
+});
+
+it.each(["form", "duplicate"] as const)("treats a %s key restored after a full same-tab module reload as uncertain", async kind => {
+  const operation = lifetime.captureOperationLifetime();
+  const target = kind === "form" ? "form" : await drafts.identifyOrdinaryDuplicate(operation, "original-source");
+  const original = await drafts.prepareOrdinaryDraft(operation, input, undefined, key, [], undefined, target);
+  const firstClaim = drafts.claimOrdinaryDraft(operation);
+  await expect(drafts.sendOrdinaryDraft(original, firstClaim, async () => { throw new TypeError("Lost reply"); }, () => {})).rejects.toThrow("Lost reply");
+  drafts.releaseOrdinaryDraft(firstClaim);
+  lifetime.retireOperationLifetime();
+  vi.resetModules();
+
+  const freshLifetime = await import("../operation-lifetime"), freshDrafts = await import("../ordinary-transaction-draft");
+  const next = freshLifetime.createOperationLifetime(identity);
+  freshLifetime.activateOperationLifetime(next);
+  try {
+    const nextTarget = kind === "form" ? "form" : await freshDrafts.identifyOrdinaryDuplicate(next, "original-source");
+    expect(nextTarget).toEqual(target);
+    expect(freshDrafts.ordinaryDraftRequest(next, nextTarget)).toBeUndefined();
+    const restored = await freshDrafts.prepareOrdinaryDraft(next, input, undefined, key, [], undefined, nextTarget);
+    expect(restored.request).toEqual(original.request);
+    const refusal = Object.assign(new Error("Pre-write refusal"), { status: 400, code: "VALIDATION_ERROR",
+      details: { outcome: ORDINARY_CREATE_PREWRITE_VALIDATION, idempotencyKey: restored.request.idempotencyKey } });
+    const claim = freshDrafts.claimOrdinaryDraft(next);
+    await expect(freshDrafts.sendOrdinaryDraft(restored, claim, async () => { throw refusal; }, () => {})).rejects.toBe(refusal);
+    freshDrafts.releaseOrdinaryDraft(claim);
+    expect(freshDrafts.ordinaryDraftRequest(next, nextTarget)?.request).toEqual(original.request);
+    expect(freshDrafts.ordinaryDraftState(next, nextTarget)).toMatchObject({ pending: true, canRetryOriginal: true });
+    freshDrafts.completeOrdinaryDraft(restored);
+  } finally { freshLifetime.retireOperationLifetime(); }
+});
+
+it("keeps the same copy source independent across verified households and retains its earlier key", async () => {
+  const operation = lifetime.captureOperationLifetime();
+  const first = await drafts.identifyOrdinaryDuplicate(operation, "original-source");
+  const original = await drafts.prepareOrdinaryDraft(operation, input, undefined, key, [], undefined, first);
+  const otherLifetime = lifetime.createOperationLifetime({ ...identity, household: "household-b" });
+  lifetime.activateOperationLifetime(otherLifetime);
+  const other = await drafts.identifyOrdinaryDuplicate(otherLifetime, "original-source");
+  expect(other.sourceDigest).not.toBe(first.sourceDigest);
+  expect(drafts.ordinaryDraftState(otherLifetime, other).pending).toBe(false);
+  const next = await drafts.prepareOrdinaryDraft(otherLifetime, input, undefined, key, [], undefined, other);
+  expect(next.request.idempotencyKey).not.toBe(original.request.idempotencyKey);
+  drafts.completeOrdinaryDraft(next);
+
+  const returning = lifetime.createOperationLifetime(identity);
+  lifetime.activateOperationLifetime(returning);
+  const originalTarget = await drafts.identifyOrdinaryDuplicate(returning, "original-source");
+  const restored = await drafts.prepareOrdinaryDraft(returning, input, undefined, key, [], undefined, originalTarget);
+  expect(restored.request).toEqual(original.request);
+  drafts.completeOrdinaryDraft(restored);
 });
