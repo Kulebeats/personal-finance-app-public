@@ -39,6 +39,7 @@ import { useCommandPalette } from "@/contexts/CommandPaletteContext";
 import { useFilterPresets } from "@/features/transactions/hooks/useFilterPresets";
 import { buildTransactionsUrl } from "@/features/transactions/transactionFilterParams";
 import { presetToTransactionFilters } from "@/features/transactions/filterPresetFilters";
+import { useCommandPaletteShortcuts } from "./CommandPalette/useCommandPaletteShortcuts";
 
 export function CommandPalette() {
   const { open, setOpen, toggle } = useCommandPalette();
@@ -51,86 +52,7 @@ export function CommandPalette() {
 
   const categories = categoriesData?.categories || [];
 
-  // Global Key Handler
-  React.useEffect(() => {
-    let lastKeyTime = 0;
-
-    const down = (e: KeyboardEvent) => {
-      // Ignore if typing in an input
-      const target = e.target instanceof HTMLElement ? e.target : null;
-      if (
-        e.defaultPrevented || e.isComposing || e.repeat || !target ||
-        target.isContentEditable ||
-        target.closest('input, textarea, select, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="menu"], [role="dialog"]')
-      ) {
-        lastKeyString = "";
-        return;
-      }
-
-      // Open Command Palette (Ctrl+K / Cmd+K)
-      // Logic moved to provider
-      /* 
-      if (e.key === "k" && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        setOpen((open) => !open);
-        return;
-      } 
-      */
-
-      // Toggle Sidebar ( [ )
-      if (e.key === "[" && !e.altKey && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault();
-        toggleSidebar();
-        return;
-      }
-
-      // Toggle Theme (Alt + T)
-      if (e.key.toLowerCase() === "t" && e.altKey && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault();
-        setTheme(theme === "dark" ? "light" : "dark");
-        return;
-      }
-
-      // "G then ..." Navigation Logic
-      if (e.altKey || e.ctrlKey || e.metaKey) { lastKeyString = ""; return; }
-      const currentTime = Date.now();
-      const key = e.key.toLowerCase();
-
-      if (lastKeyString === "g" && currentTime - lastKeyTime < 1000) {
-        // Handle second key press within 1 second of 'g'
-        const shortcuts: Record<string, string> = {
-          a: "/accounts",
-          b: "/budget",
-          d: "/", // Dashboard
-          g: "/goals",
-          i: "/investments",
-          c: "/recurring", // Calendar/Recurring
-          r: "/reports",
-          t: "/transactions",
-          f: "/cash-flow",
-        };
-
-        if (shortcuts[key]) {
-          e.preventDefault();
-          setLocation(shortcuts[key]);
-          lastKeyString = ""; // Reset
-        }
-      } else if (key === "g") {
-        lastKeyString = "g";
-        lastKeyTime = currentTime;
-        return;
-      }
-    };
-
-    // Need a variable outside the closure/effect scope? No, ref is better for state tracking in event listener
-    // But modifying local var inside effect works if listener is not re-bound.
-    // We'll use a local var in the scope of the effect? No, listener needs to persist.
-    // Let's use a mutable variable in the effect scope.
-    let lastKeyString = "";
-
-    document.addEventListener("keydown", down);
-    return () => document.removeEventListener("keydown", down);
-  }, [setLocation, setTheme, theme, toggleSidebar]);
+  useCommandPaletteShortcuts({ setLocation, setTheme, theme, toggleSidebar });
 
   const runCommand = React.useCallback((command: () => void) => {
     setOpen(false);
