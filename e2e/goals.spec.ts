@@ -265,7 +265,7 @@ async function expectGoalProgress(surface: Locator, progress: { amount: string; 
 
 test("shared save-up goal keeps its native target when private funding hides progress", async ({ page, browser }) => {
   const peerId = randomUUID();
-  const peerEmail = `goal-peer-${peerId}@example.invalid`;
+  const peerEmail = `goal-peer-${peerId}@example.test`;
   const accountId = randomUUID();
   const funded = { id: randomUUID(), name: "Synthetic shared savings" };
   const unfunded = { id: randomUUID(), name: "Synthetic unfunded savings" };
