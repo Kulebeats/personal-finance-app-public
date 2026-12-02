@@ -3,10 +3,12 @@ import { Client } from "pg";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import type { BudgetRecalculationApplyInput } from "@shared/budget-recalculation-apply";
 import type { BudgetRecalculationPreview, BudgetRecalculationSuggestion } from "@shared/budget-recalculation-preview";
 import { accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, householdMembers, households, transactions } from "@shared/schema";
 import { db } from "../../../db";
 import { analyticsCache } from "../../../services/AnalyticsCache";
+import { calendarClock } from "../../../services/householdCalendarToday";
 import type { AnalyticsCacheBackend } from "../../../services/analytics-cache-backend";
 import { OrdinaryAnalyticsInvalidationError } from "../../../services/ordinary-analytics-invalidation";
 import { analyticsLogicalKeyMatches } from "../../../config/redis/keys.mjs";
@@ -174,6 +176,130 @@ describe("FIN-07 explicitly confirmed signed budget suggestion apply", () => {
     await signed("/recalculate/apply").send({ ...body, suggestions: body.suggestions.slice(0, 1) }).expect(409);
     await signed("/recalculate/apply", "admin").send(body).expect(409);
     expect(await state()).toEqual(applied);
+  });
+  it("uses the Lusaka business month for signed previews and apply while retaining a committed replay", async () => {
+    const crossingCategory = randomUUID(), replayCategory = randomUUID(), crossingBudget = randomUUID();
+    const january = randomUUID(), february = randomUUID(), march = randomUUID();
+    const months: BudgetRecalculationApplyInput["months"] = 3;
+    const money = (amount: string) => ({ amount, currency: "ZMW" });
+    const getPreview = () => request(app).get("/api/budgets/recalculate/preview").query({ months })
+      .set("Cookie", actors.get("member")!.cookie).set("X-Capital-Subject", actors.get("member")!.id).set("X-Capital-Household", a);
+    const postPreview = () => signed("/recalculate").send({ months });
+    const draft = (shown: BudgetRecalculationPreview, categoryId: string): BudgetRecalculationApplyInput => {
+      const suggestion = shown.suggestions.find(row => row.categoryId === categoryId);
+      if (!suggestion) throw new Error("Expected a synthetic budget estimate");
+      return { operationId: randomUUID(), months, targetPeriod: shown.targetPeriod, suggestions: [suggestion] };
+    };
+    const durableState = async () => ({ ...await state(), activity: await db.select().from(transactions)
+      .where(inArray(transactions.householdId, [a, b])).orderBy(transactions.id) });
+    await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
+    try {
+      await db.insert(categories).values([
+        { id: crossingCategory, householdId: a, groupId: group, name: "Synthetic business-month estimate", includeInBudget: true, displayOrder: 3 },
+        { id: replayCategory, householdId: a, groupId: group, name: "Synthetic pre-boundary replay", includeInBudget: true, displayOrder: 4 },
+      ]);
+      await db.insert(budgets).values({ id: crossingBudget, householdId: a, categoryId: crossingCategory,
+        name: "Synthetic business-month limit", amount: "700.00", currency: "ZMW" });
+      await db.insert(budgetPeriods).values([
+        { id: january, budgetId: crossingBudget, startDate: "2026-01-01", endDate: "2026-01-31", budgetAmount: "440.00", version: 2 },
+        { id: february, budgetId: crossingBudget, startDate: "2026-02-01", endDate: "2026-02-28", budgetAmount: "610.00", version: 4 },
+        { id: march, budgetId: crossingBudget, startDate: "2026-03-01", endDate: "2026-03-31", budgetAmount: "755.00", version: 7,
+          spentAmount: "23.00", rolloverIn: "17.00" },
+      ]);
+      const source = { householdId: a, accountId: ids.sharedAccount, ownerUserId: actors.get("member")!.id,
+        name: "Synthetic closed-month activity", type: "expense" as const, currency: "ZMW" };
+      await db.insert(transactions).values([
+        // November leaves the window as February enters it at Lusaka midnight.
+        { ...source, categoryId: crossingCategory, date: "2025-11-01", amount: "23.47" },
+        { ...source, categoryId: crossingCategory, date: "2026-01-31", amount: "150.00" },
+        { ...source, categoryId: crossingCategory, date: "2026-02-28", amount: "250.00" },
+        { ...source, categoryId: crossingCategory, date: "2026-03-01", amount: "999.00" },
+        { ...source, categoryId: replayCategory, date: "2026-01-31", amount: "91.00" },
+      ]);
+
+      const clock = vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2026-02-28T21:59:59Z"));
+      const beforePreviews = await durableState();
+      const before: BudgetRecalculationPreview = (await getPreview().expect(200)).body.data;
+      expect((await postPreview().expect(200)).body.data).toEqual(before);
+      expect(before).toMatchObject({ targetPeriod: "2026-02", periods: ["2025-11", "2025-12", "2026-01"] });
+      const stale = draft(before, crossingCategory);
+      expect(stale.suggestions).toEqual([{ categoryId: crossingCategory, categoryGroupId: null,
+        historicalTotal: money("173.47"), amount: money("57.82"),
+        currentBudget: { id: crossingBudget, amount: money("610.00"), periodId: february, periodVersion: 4 } }]);
+      expect(await durableState()).toEqual(beforePreviews);
+
+      // Commit a separate category before midnight, leaving the stale draft terms untouched.
+      const committed = draft(before, replayCategory);
+      expect(committed.suggestions).toMatchObject([{ historicalTotal: money("91.00"), amount: money("30.33"), currentBudget: null }]);
+      const original = await signed("/recalculate/apply").send(committed).expect(200);
+      expect(original.body).toEqual({ success: true, data: { operationId: committed.operationId, targetPeriod: "2026-02", appliedCount: 1 } });
+      const prior = await durableState();
+      const replayBudget = prior.budgets.find(row => row.categoryId === replayCategory);
+      if (!replayBudget) throw new Error("Expected the confirmed February budget");
+      expect(replayBudget).toMatchObject({ amount: null, period: "monthly", currency: "ZMW" });
+      const replayPeriods = prior.periods.filter(row => row.budgetId === replayBudget.id);
+      expect(replayPeriods).toMatchObject([
+        { startDate: "2026-02-01", endDate: "2026-02-28", budgetAmount: "30.33", currency: "ZMW" },
+      ]);
+      expect(prior.budgets.filter(row => row.id !== replayBudget.id)).toEqual(beforePreviews.budgets);
+      expect(prior.periods.filter(row => row.budgetId !== replayBudget.id)).toEqual(beforePreviews.periods);
+      expect(prior.accounts).toEqual(beforePreviews.accounts);
+      expect(prior.activity).toEqual(beforePreviews.activity);
+      expect(prior.audits.filter(row => row.id !== committed.operationId)).toEqual(beforePreviews.audits);
+      expect(prior.audits.find(row => row.id === committed.operationId)).toMatchObject({ householdId: a,
+        userId: actors.get("member")!.id, entityType: "budget", action: "UPDATE", details: { targetPeriod: "2026-02",
+          appliedCount: 1, changes: [{ budgetId: replayBudget.id, periodId: replayPeriods[0].id, before: null, amount: money("30.33") }] } });
+
+      clock.mockReturnValue(new Date("2026-02-28T22:00:00Z"));
+      const refusal = await signed("/recalculate/apply").send(stale).expect(409);
+      expect(refusal.body).toMatchObject({ success: false, error: { code: "CONFLICT" } });
+      expect(await durableState()).toEqual(prior);
+      const replay = await signed("/recalculate/apply").send(committed).expect(200);
+      expect(replay.body).toEqual(original.body);
+      expect(await durableState()).toEqual(prior);
+
+      const after: BudgetRecalculationPreview = (await getPreview().expect(200)).body.data;
+      expect((await postPreview().expect(200)).body.data).toEqual(after);
+      expect(after).toMatchObject({ targetPeriod: "2026-03", periods: ["2025-12", "2026-01", "2026-02"] });
+      const fresh = draft(after, crossingCategory);
+      expect(fresh.suggestions).toEqual([{ categoryId: crossingCategory, categoryGroupId: null,
+        historicalTotal: money("400.00"), amount: money("133.33"),
+        currentBudget: { id: crossingBudget, amount: money("755.00"), periodId: march, periodVersion: 7 } }]);
+      expect(await durableState()).toEqual(prior);
+      const applied = await signed("/recalculate/apply").send(fresh).expect(200);
+      expect(applied.body).toEqual({ success: true, data: { operationId: fresh.operationId, targetPeriod: "2026-03", appliedCount: 1 } });
+      const final = await durableState();
+      expect(final.budgets).toEqual(prior.budgets);
+      expect(final.accounts).toEqual(prior.accounts);
+      expect(final.activity).toEqual(prior.activity);
+      expect(final.periods.filter(row => row.id !== march)).toEqual(prior.periods.filter(row => row.id !== march));
+      expect(final.periods.find(row => row.id === march)).toMatchObject({ budgetId: crossingBudget, startDate: "2026-03-01",
+        endDate: "2026-03-31", budgetAmount: "133.33", currency: "ZMW", version: 8, spentAmount: "23.00", rolloverIn: "17.00" });
+      expect(final.audits.filter(row => row.id !== fresh.operationId)).toEqual(prior.audits);
+      expect(final.audits.find(row => row.id === fresh.operationId)).toMatchObject({ householdId: a,
+        userId: actors.get("member")!.id, entityType: "budget", action: "UPDATE", details: { targetPeriod: "2026-03",
+          appliedCount: 1, changes: [{ budgetId: crossingBudget, periodId: march, amount: money("133.33") }] } });
+    } finally {
+      await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
+    }
+  }, 30_000);
+
+  it("uses the existing calendar-unavailable response for fresh work and still replays a committed exact receipt", async () => {
+    vi.spyOn(calendarClock, "now").mockReturnValue(new Date(`${targetPeriod}-15T12:00:00Z`));
+    const [suggestion] = await selected();
+    const committed = intent([suggestion]);
+    const original = await signed("/recalculate/apply").send(committed).expect(200);
+    await db.update(households).set({ timeZone: "Africa/Unknown" }).where(eq(households.id, a));
+    try {
+      const before = await state();
+      const invalid = { success: false, error: { code: "HOUSEHOLD_CALENDAR_UNAVAILABLE" } };
+      expect((await signed("/recalculate").send({ months: 3 }).expect(422)).body).toMatchObject(invalid);
+      expect((await signed("/recalculate/apply").send(intent([suggestion])).expect(422)).body).toMatchObject(invalid);
+      expect((await signed("/recalculate/apply").send(committed).expect(200)).body).toEqual(original.body);
+      expect(await state()).toEqual(before);
+    } finally {
+      await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
+    }
   });
   it.each(["group", "ungrouped"] as const)("creates a month-only %s limit through signed apply and progress readback", async mode => {
     if (mode === "group") await db.update(categoryGroups).set({ budgetMode: "by_group" }).where(eq(categoryGroups.id, group));

@@ -1,12 +1,15 @@
 import { and, eq, gte, lte, sql } from "drizzle-orm";
+import { householdCalendarDate } from "@shared/household-calendar";
 import { accounts, budgetPeriods, budgets, categories, categoryGroups, householdMembers, households, transactions, transactionSplits } from "@shared/schema";
 import type { db } from "../db";
 import { visibleTransactionPredicate } from "../core/authz/transaction-visibility";
 import { ForbiddenError } from "../core/errors";
+import { calendarClock, storedHouseholdCalendarZone } from "../services/householdCalendarToday";
 import { BUDGET_GROUP_TYPES } from "./budgetGroupTypes";
 import { budgetFlowRates } from "./fx/budgetFlowRates";
 
 type ReadTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type BudgetPreviewCalendar = Readonly<{ observedAt: string; monthStart: string }>;
 export type BudgetPreviewInputs = {
   allowed: boolean; observedAt: string; targetPeriod: string; periods: string[]; currency: string | null;
   categories: Array<{ id: string; groupId: string | null; mode: string; type: string | null }>;
@@ -17,17 +20,31 @@ export type BudgetPreviewInputs = {
   invalidSplits: boolean;
 };
 
-/** Each invocation is one MVCC statement. Return explicit financial projections
- * and grouped flows, never an unbounded payload of raw transactions or notes. */
-export async function readBudgetPreviewInputs(tx: ReadTransaction, householdId: string, userId: string, months: number, sharedOnly = false) {
+function allowedMember(householdId: string, userId: string) {
+  return sql`select 1 from ${householdMembers} where household_id=${householdId}::uuid and user_id=${userId}::uuid
+    and role in ('owner','admin','member')`;
+}
+
+/** Resolve calendar policy in the same transaction snapshot as the financial read. */
+export async function readBudgetPreviewCalendar(tx: ReadTransaction, householdId: string, userId: string): Promise<BudgetPreviewCalendar> {
+  const instant = calendarClock.now();
+  const { rows: [household] } = await tx.execute<{ time_zone: string | null }>(sql`select h.time_zone
+    from ${households} h where h.id=${householdId}::uuid and exists(${allowedMember(householdId, userId)})`);
+  if (!household) throw new ForbiddenError("Budget preview access denied");
+  const date = householdCalendarDate(instant, storedHouseholdCalendarZone(household.time_zone));
+  return { observedAt: instant.toISOString(), monthStart: `${date.slice(0, 7)}-01` };
+}
+
+/** Read the grouped financial projection in one statement under the calendar's snapshot. */
+export async function readBudgetPreviewInputs(tx: ReadTransaction, householdId: string, userId: string, months: number,
+  calendar: BudgetPreviewCalendar, sharedOnly = false) {
   const visible = visibleTransactionPredicate({ householdId, userId, role: "member" });
   const result = await tx.execute<BudgetPreviewInputs>(sql`with allowed_member as (
-    select 1 from ${householdMembers} where household_id=${householdId}::uuid and user_id=${userId}::uuid
-      and role in ('owner','admin','member')
+    ${allowedMember(householdId, userId)}
   ), clock as (
-    select date_trunc('month',transaction_timestamp() at time zone 'UTC')::date as target,
-      date_trunc('month',transaction_timestamp() at time zone 'UTC')::date - make_interval(months=>${months}::int) as first,
-      transaction_timestamp() as observed
+    select ${calendar.monthStart}::date as target,
+      ${calendar.monthStart}::date - make_interval(months=>${months}::int) as first,
+      ${calendar.observedAt}::text as observed
   ), base as (
     select currency from ${households} where id=${householdId}::uuid and exists(select 1 from allowed_member)
   ), eligible_categories as (
@@ -77,7 +94,7 @@ export async function readBudgetPreviewInputs(tx: ReadTransaction, householdId: 
     select p.* from ${budgetPeriods} p inner join current_budgets b on b.id=p.budget_id cross join clock
     where p.start_date<=((clock.target+interval '1 month')::date-1) and p.end_date>=clock.target
   ) select exists(select 1 from allowed_member) as allowed,
-    to_char(clock.observed at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "observedAt",
+    clock.observed as "observedAt",
     to_char(clock.target,'YYYY-MM') as "targetPeriod",(select currency from base) as currency,
     (select jsonb_agg(to_char(clock.first+make_interval(months=>n),'YYYY-MM') order by n)
       from generate_series(0,${months}::int-1) n) as periods,
