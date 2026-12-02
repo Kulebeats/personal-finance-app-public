@@ -146,6 +146,10 @@ testWithMutants("retries a committed manual sale after a lost acknowledgment and
   const openingDialog = page.getByRole("dialog");
   await openingDialog.getByPlaceholder(/Search securities/).fill(securityName);
   await openingDialog.getByRole("button").filter({ hasText: securityName }).click();
+  const accountPicker = openingDialog.getByRole("combobox", { name: /^Investment Account\b/ });
+  await accountPicker.click();
+  await page.getByRole("option", { name: custodyName, exact: true }).click();
+  await expect(accountPicker).toHaveText(custodyName);
   await openingDialog.getByLabel("Quantity", { exact: false }).fill("3");
   await openingDialog.getByLabel("Purchase Price (ZMW)", { exact: false }).fill("4.25");
   await openingDialog.getByLabel("Purchase Date", { exact: true }).fill("2026-01-20");
