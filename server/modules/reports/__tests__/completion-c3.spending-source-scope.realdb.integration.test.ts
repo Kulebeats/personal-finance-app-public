@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parse } from "csv-parse/sync";
+import { sql } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { transactions, transactionSplits, transactionTags } from "@shared/schema";
@@ -12,6 +13,7 @@ const merchantDay = "2026-10-11";
 const tagDay = "2026-10-12";
 const accountDay = "2026-10-13";
 const rateDay = "2026-10-14";
+const unpricedCurrency = "BWP";
 
 function post(actor: SignedHousehold, path: string, body: object) {
   return request(actor.app).post(path).set(actor.headers).send(body);
@@ -175,12 +177,21 @@ describe("C3 spending reports keep effective attribution in the transaction's ho
   });
 
   it("requires rates only for eligible spending entries in JSON and CSV", async () => {
+    const { rows: quotes } = await db.execute(sql`
+      SELECT 1 FROM public.household_fx_rate_overrides
+      WHERE household_id = ${reader.householdId}::uuid AND from_currency = ${unpricedCurrency} AND to_currency = 'ZMW'
+        AND effective_date <= ${rateDay}::date AND valid_through >= ${rateDay}::date
+      UNION ALL
+      SELECT 1 FROM public.fx_rates
+      WHERE from_currency = ${unpricedCurrency} AND to_currency = 'ZMW' AND date <= ${rateDay}::date
+    `);
+    expect(quotes).toEqual([]);
     const selectedMerchant = await createMerchant(reader, "Included split merchant", "Included class");
     const otherMerchant = await createMerchant(reader, "Separate split merchant", "Separate class");
     const selected = await createExpenseCategory(reader, "Included split category");
     const other = await createExpenseCategory(reader, "Separate split category");
     const usd = await insertAccount(reader, { currency: "USD" });
-    const xts = await insertAccount(reader, { currency: "XTS" });
+    const unpricedAccount = await insertAccount(reader, { currency: unpricedCurrency });
     await post(reader, "/api/investments/fx-rates", {
       fromCurrency: "USD", toCurrency: "ZMW", rate: "2.50", date: rateDay, validThrough: rateDay,
     }).expect(201);
@@ -195,13 +206,13 @@ describe("C3 spending reports keep effective attribution in the transaction's ho
       ],
     }).expect(201);
     await post(reader, "/api/transactions", {
-      accountId: xts, date: rateDay, type: "expense", name: "Synthetic expense without a rate",
-      idempotencyKey: randomUUID(), merchantId: selectedMerchant, amount: money("4.00", "XTS"),
-      splits: [{ merchantId: otherMerchant, categoryId: other.categoryId, amount: money("4.00", "XTS") }],
+      accountId: unpricedAccount, date: rateDay, type: "expense", name: "Synthetic expense without a rate",
+      idempotencyKey: randomUUID(), merchantId: selectedMerchant, amount: money("4.00", unpricedCurrency),
+      splits: [{ merchantId: otherMerchant, categoryId: other.categoryId, amount: money("4.00", unpricedCurrency) }],
     }).expect(201);
     await post(reader, "/api/transactions", {
-      accountId: xts, date: rateDay, type: "income", name: "Synthetic income without a rate",
-      idempotencyKey: randomUUID(), merchantId: selectedMerchant, amount: money("5.00", "XTS"),
+      accountId: unpricedAccount, date: rateDay, type: "income", name: "Synthetic income without a rate",
+      idempotencyKey: randomUUID(), merchantId: selectedMerchant, amount: money("5.00", unpricedCurrency),
     }).expect(201);
 
     expect(await breakdown(reader, rateDay, "merchant", { merchantId: selectedMerchant })).toMatchObject({
@@ -229,7 +240,7 @@ describe("C3 spending reports keep effective attribution in the transaction's ho
       .query({ from: rateDay, to: rateDay, scope: "household", groupBy: "merchant", merchantId: otherMerchant })
       .expect(422);
     expect(missing.body).toMatchObject({
-      success: false, error: { code: "MISSING_FX_RATE", details: { from: "XTS", to: "ZMW", date: rateDay } },
+      success: false, error: { code: "MISSING_FX_RATE", details: { from: unpricedCurrency, to: "ZMW", date: rateDay } },
     });
     const failedExport = await post(reader, "/api/reports/exports", {
       ...csvRequest, merchantId: otherMerchant,

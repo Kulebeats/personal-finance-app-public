@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parse } from "csv-parse/sync";
-import { inArray } from "drizzle-orm";
+import { inArray, sql } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { holdings, householdMembers, investmentTransactions, securities, transactions } from "@shared/schema";
@@ -12,6 +12,8 @@ const custodyDay = "2026-10-16";
 const missingIncomeDay = "2026-10-17";
 const convertedDividendDay = "2026-10-18";
 const debtRepaymentDay = "2026-10-19";
+const forecastDay = "2026-10-22";
+const unpricedCurrency = "BWP";
 const money = (amount: string, currency = "ZMW") => ({ amount, currency });
 
 function post(actor: SignedHousehold, path: string, body: object) {
@@ -44,9 +46,9 @@ async function income(actor: SignedHousehold, accountId: string, date: string, a
   return response.body.data.id as string;
 }
 
-function expectMissingRate(body: unknown, date: string) {
+function expectMissingRate(body: unknown, date: string, currency = unpricedCurrency) {
   expect(body).toMatchObject({
-    success: false, error: { code: "MISSING_FX_RATE", details: { from: "XTS", to: "ZMW", date } },
+    success: false, error: { code: "MISSING_FX_RATE", details: { from: currency, to: "ZMW", date } },
   });
 }
 
@@ -63,6 +65,16 @@ describe("C3 cashflow uses household-scoped sources and their actual rate needs"
   beforeAll(async () => {
     reader = await createSignedHousehold("c313-cash-a", "ZMW");
     peer = await createSignedHousehold("c313-cash-b", "ZMW");
+    // Neither the signed foreign postings nor the stored XTS controls have an eligible quote.
+    const { rows: quotes } = await db.execute(sql`
+      SELECT 1 FROM public.household_fx_rate_overrides
+      WHERE household_id = ${reader.householdId}::uuid AND from_currency IN (${unpricedCurrency}, 'XTS') AND to_currency = 'ZMW'
+        AND effective_date <= ${forecastDay}::date AND valid_through >= ${merchantDay}::date
+      UNION ALL
+      SELECT 1 FROM public.fx_rates
+      WHERE from_currency IN (${unpricedCurrency}, 'XTS') AND to_currency = 'ZMW' AND date <= ${forecastDay}::date
+    `);
+    expect(quotes).toEqual([]);
     localAccount = await insertAccount(reader);
     peerAccount = await insertAccount(peer);
   }, 30_000);
@@ -78,12 +90,12 @@ describe("C3 cashflow uses household-scoped sources and their actual rate needs"
     const unpriced = await merchant(reader, "Unpriced cashflow merchant");
     const foreign = await merchant(peer, "Other household cashflow merchant");
     const usd = await insertAccount(reader, { currency: "USD" });
-    const xts = await insertAccount(reader, { currency: "XTS" });
+    const unpricedAccount = await insertAccount(reader, { currency: unpricedCurrency });
     await post(reader, "/api/investments/fx-rates", {
       fromCurrency: "USD", toCurrency: "ZMW", rate: "2.50", date: merchantDay, validThrough: merchantDay,
     }).expect(201);
     await income(reader, usd, merchantDay, "3.20", "USD", selected);
-    await income(reader, xts, merchantDay, "11.00", "XTS", unpriced);
+    await income(reader, unpricedAccount, merchantDay, "11.00", unpricedCurrency, unpriced);
     await income(peer, peerAccount, merchantDay, "7.00", "ZMW", foreign);
     await db.insert(transactions).values({
       householdId: reader.householdId, accountId: localAccount, date: merchantDay, currency: "ZMW",
@@ -129,12 +141,13 @@ describe("C3 cashflow uses household-scoped sources and their actual rate needs"
       accountId: custody, holdingId, securityId, transactionDate: custodyDay, type: "dividend", currency: "ZMW", amount: "3.25",
     }).expect(201);
 
+    const transferFrom = await insertAccount(reader, { currency: unpricedCurrency });
+    const transferTo = await insertAccount(reader, { currency: unpricedCurrency });
     const ownXts = await insertAccount(reader, { currency: "XTS" });
-    const ownOtherXts = await insertAccount(reader, { currency: "XTS" });
     const foreignXts = await insertAccount(peer, { currency: "XTS" });
     await stepUpSignedHousehold(reader);
     await post(reader, "/api/transactions/transfer", {
-      fromAccountId: ownXts, toAccountId: ownOtherXts, amount: money("9.00", "XTS"),
+      fromAccountId: transferFrom, toAccountId: transferTo, amount: money("9.00", unpricedCurrency),
       date: custodyDay, name: "Synthetic same-currency movement", idempotencyKey: randomUUID(),
     }).expect(201);
 
@@ -158,7 +171,7 @@ describe("C3 cashflow uses household-scoped sources and their actual rate needs"
     const withTransfer = await cashflow(reader, custodyDay, { includeTransfers: "true" }).expect(422);
     expectMissingRate(withTransfer.body, custodyDay);
     const unratedStandalone = await cashflow(reader, missingIncomeDay).expect(422);
-    expectMissingRate(unratedStandalone.body, missingIncomeDay);
+    expectMissingRate(unratedStandalone.body, missingIncomeDay, "XTS");
   });
 
   it("marks a converted standalone dividend mixed and a noncontributing foreign repayment leg household", async () => {
@@ -202,13 +215,13 @@ describe("C3 cashflow uses household-scoped sources and their actual rate needs"
   });
 
   it("uses categorized household history and only its FX rates for a monthly forecast", async () => {
-    const date = "2026-10-22";
+    const date = forecastDay;
     const categoryId = await expenseCategory(reader, "Reader forecast history");
     const peerCategoryId = await expenseCategory(peer, "Peer forecast history");
     const hiddenUsd = await insertAccount(reader, { currency: "USD", hideTransactions: true });
     const hiddenXts = await insertAccount(reader, { currency: "XTS", hideTransactions: true });
-    const transferFrom = await insertAccount(reader, { currency: "XTS" });
-    const transferTo = await insertAccount(reader, { currency: "XTS" });
+    const transferFrom = await insertAccount(reader, { currency: unpricedCurrency });
+    const transferTo = await insertAccount(reader, { currency: unpricedCurrency });
 
     await post(reader, "/api/investments/fx-rates", {
       fromCurrency: "USD", toCurrency: "ZMW", rate: "2.50", date, validThrough: date,
@@ -235,7 +248,7 @@ describe("C3 cashflow uses household-scoped sources and their actual rate needs"
     ]);
     await stepUpSignedHousehold(reader);
     await post(reader, "/api/transactions/transfer", {
-      fromAccountId: transferFrom, toAccountId: transferTo, amount: money("9.00", "XTS"),
+      fromAccountId: transferFrom, toAccountId: transferTo, amount: money("9.00", unpricedCurrency),
       date, name: "Synthetic transfer outside the forecast history", idempotencyKey: randomUUID(),
     }).expect(201);
 
@@ -269,7 +282,7 @@ describe("C3 cashflow uses household-scoped sources and their actual rate needs"
       ...expense, accountId: hiddenXts, categoryId, currency: "XTS", amount: "8.00", name: "Synthetic unrated categorized history",
     });
     const missing = await forecast().expect(422);
-    expectMissingRate(missing.body, date);
+    expectMissingRate(missing.body, date, "XTS");
   });
 
   it("checks live holding custody for standalone investment income and its FX rates", async () => {
