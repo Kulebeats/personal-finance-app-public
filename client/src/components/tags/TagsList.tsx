@@ -9,51 +9,12 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Label } from "@/components/ui/label";
-import {
-  Archive,
-  Loader2,
-  Merge,
-  MoreHorizontal,
-  Plus,
-  Trash2,
-  User,
-} from "lucide-react";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { Loader2, Merge, Plus } from "lucide-react";
 import { useTags, useDeleteTag, useMergeTags, useArchiveTag } from "@/hooks";
 import { TagModal } from "./TagModal";
+import { TagRow } from "./TagsList/components/TagRow";
+import { ArchiveTagDialog, DeleteTagDialog } from "./TagsList/components/TagConfirmDialogs";
+import { MergeTagsDialog } from "./TagsList/components/MergeTagsDialog";
 import type { Tag } from "@/lib/api";
 
 export function TagsList() {
@@ -174,68 +135,13 @@ export function TagsList() {
       {tags && tags.length > 0 ? (
         <div className="divide-y rounded-lg border">
           {tags.map((tag) => (
-            <div
+            <TagRow
               key={tag.id}
-              className="flex items-center justify-between px-4 py-3"
-            >
-              <div className="flex items-center gap-3">
-                <span
-                  className="h-3 w-3 rounded-full"
-                  style={{ backgroundColor: tag.color || "#A3A3A3" }}
-                  aria-hidden="true"
-                />
-                <div className="flex flex-col">
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium">{tag.name}</span>
-                    {/* CODE-004: Member-specific tag indicator */}
-                    {tag.memberSpecific && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 text-xs">
-                        <User className="h-3 w-3" aria-hidden="true" />
-                        <span>Personal</span>
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-xs text-muted-foreground">
-                    {tag.usageCount || 0} {tag.usageCount === 1 ? "transaction" : "transactions"}
-                  </span>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => handleEdit(tag)}
-                  aria-label={`Edit ${tag.name} tag`}
-                >
-                  Edit
-                </Button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      aria-label={`More actions for ${tag.name}`}
-                    >
-                      <MoreHorizontal className="h-4 w-4" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem onClick={() => setArchivingTag(tag)}>
-                      <Archive className="h-4 w-4 mr-2" />
-                      Archive
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onClick={() => setDeletingTag(tag)}
-                      className="text-destructive focus:text-destructive"
-                    >
-                      <Trash2 className="h-4 w-4 mr-2" />
-                      Delete
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-            </div>
+              tag={tag}
+              onEdit={handleEdit}
+              onArchive={setArchivingTag}
+              onDelete={setDeletingTag}
+            />
           ))}
         </div>
       ) : (
@@ -255,162 +161,33 @@ export function TagsList() {
       />
 
       {/* Delete Confirmation */}
-      <AlertDialog
-        open={!!deletingTag}
-        onOpenChange={(open) => !open && setDeletingTag(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete tag?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Are you sure you want to delete "{deletingTag?.name}"? This will
-              remove the tag from all transactions. This action cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDelete}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {deleteTag.isPending ? (
-                <Loader2 className="h-4 w-4 animate-spin mr-2" />
-              ) : (
-                <Trash2 className="h-4 w-4 mr-2" />
-              )}
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <DeleteTagDialog
+        tag={deletingTag}
+        isPending={deleteTag.isPending}
+        onClose={() => setDeletingTag(null)}
+        onConfirm={handleDelete}
+      />
 
       {/* Archive Confirmation */}
-      <AlertDialog
-        open={!!archivingTag}
-        onOpenChange={(open) => !open && setArchivingTag(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Archive tag?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Are you sure you want to archive "{archivingTag?.name}"? The tag
-              will be removed from your active list but transaction history will
-              be preserved.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={handleArchive}>
-              {archiveTag.isPending ? (
-                <Loader2 className="h-4 w-4 animate-spin mr-2" />
-              ) : (
-                <Archive className="h-4 w-4 mr-2" />
-              )}
-              Archive
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ArchiveTagDialog
+        tag={archivingTag}
+        isPending={archiveTag.isPending}
+        onClose={() => setArchivingTag(null)}
+        onConfirm={handleArchive}
+      />
 
       {/* Merge Tags Dialog */}
-      <Dialog open={mergeDialogOpen} onOpenChange={setMergeDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Merge Tags</DialogTitle>
-            <DialogDescription>
-              Select tags to merge and choose a target tag. All transactions
-              from selected tags will be moved to the target tag.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label>Select tags to merge</Label>
-              <div className="max-h-48 overflow-y-auto rounded-md border p-2 space-y-2">
-                {tags?.map((tag) => (
-                  <div
-                    key={tag.id}
-                    className="flex items-center gap-3 p-2 hover:bg-muted rounded"
-                  >
-                    <Checkbox
-                      id={`merge-${tag.id}`}
-                      checked={selectedForMerge.includes(tag.id)}
-                      onCheckedChange={() => toggleMergeSelection(tag.id)}
-                      aria-label={`Select ${tag.name} for merge`}
-                    />
-                    <span
-                      className="h-3 w-3 rounded-full flex-shrink-0"
-                      style={{ backgroundColor: tag.color || "#A3A3A3" }}
-                      aria-hidden="true"
-                    />
-                    <label
-                      htmlFor={`merge-${tag.id}`}
-                      className="flex-1 cursor-pointer text-sm"
-                    >
-                      {tag.name}
-                      <span className="text-muted-foreground ml-2">
-                        ({tag.usageCount || 0})
-                      </span>
-                    </label>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {selectedForMerge.length >= 2 && (
-              <div className="space-y-2">
-                <Label htmlFor="target-tag">Merge into (target tag)</Label>
-                <Select value={targetTagId} onValueChange={setTargetTagId}>
-                  <SelectTrigger id="target-tag">
-                    <SelectValue placeholder="Select target tag" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {tags
-                      ?.filter((tag) => selectedForMerge.includes(tag.id))
-                      .map((tag) => (
-                        <SelectItem key={tag.id} value={tag.id}>
-                          <div className="flex items-center gap-2">
-                            <span
-                              className="h-2 w-2 rounded-full"
-                              style={{ backgroundColor: tag.color || "#A3A3A3" }}
-                            />
-                            {tag.name}
-                          </div>
-                        </SelectItem>
-                      ))}
-                  </SelectContent>
-                </Select>
-                <p className="text-xs text-muted-foreground">
-                  {selectedForMerge.length - 1} tag(s) will be merged into the
-                  target and deleted.
-                </p>
-              </div>
-            )}
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setMergeDialogOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              onClick={handleMerge}
-              disabled={
-                selectedForMerge.length < 2 ||
-                !targetTagId ||
-                mergeTags.isPending
-              }
-            >
-              {mergeTags.isPending ? (
-                <Loader2 className="h-4 w-4 animate-spin mr-2" />
-              ) : (
-                <Merge className="h-4 w-4 mr-2" />
-              )}
-              Merge Tags
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <MergeTagsDialog
+        tags={tags}
+        open={mergeDialogOpen}
+        onOpenChange={setMergeDialogOpen}
+        selectedForMerge={selectedForMerge}
+        onToggleSelection={toggleMergeSelection}
+        targetTagId={targetTagId}
+        onTargetTagChange={setTargetTagId}
+        isPending={mergeTags.isPending}
+        onMerge={handleMerge}
+      />
     </div>
   );
 }

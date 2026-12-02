@@ -17,7 +17,6 @@ const router = Router();
 // All routes require auth and household context
 router.use(householdGuard);
 
-
 // =========================================================================
 // Query Routes (before :id to avoid conflicts)
 // =========================================================================
@@ -45,11 +44,7 @@ router.post(
   requireRole("member"),
   recurringController.detectPatterns,
 );
-router.post(
-  "/confirm",
-  requireRole("member"),
-  recurringController.confirmPattern,
-);
+router.post("/confirm", requireRole("member"), recurringController.confirmPattern);
 
 // =========================================================================
 // Create New Rule
@@ -76,25 +71,13 @@ router.post("/:id/end", requireRole("member"), recurringController.end);
 // =========================================================================
 // Transaction Linking
 // =========================================================================
-router.post(
-  "/:id/link",
-  requireRole("member"),
-  recurringController.linkTransaction,
-);
-router.delete(
-  "/:id/link/:linkId",
-  requireRole("member"),
-  recurringController.unlinkTransaction,
-);
+router.post("/:id/link", requireRole("member"), recurringController.linkTransaction);
+router.delete("/:id/link/:linkId", requireRole("member"), recurringController.unlinkTransaction);
 
 // =========================================================================
 // Create from Transaction
 // =========================================================================
-router.post(
-  "/transaction",
-  requireRole("member"),
-  recurringController.createWithTransaction,
-);
+router.post("/transaction", requireRole("member"), recurringController.createWithTransaction);
 router.post(
   "/transaction/:transactionId",
   requireRole("member"),

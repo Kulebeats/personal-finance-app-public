@@ -1,4 +1,4 @@
-import { eq, and, or, isNull, sql } from "drizzle-orm";
+import { eq, and, or, isNull } from "drizzle-orm";
 import { db } from "../db";
 import {
   accounts,
@@ -14,6 +14,8 @@ import {
 import { includesAccountBasis, prepareAccountBasisUpdate } from "./AccountBasisUpdate";
 import { changesAccountCustody, lockAccountCustody } from "./AccountCustodyGuard";
 import { accountSnapshotRepository } from "./AccountSnapshotRepository";
+import * as readQueries from "./AccountReadQueries";
+import type { NetWorthBalanceRow } from "./AccountReadQueries";
 
 /**
  * AccountRepository
@@ -392,94 +394,23 @@ export class AccountRepository {
     return { account: result[0] };
   }
 
-  /**
-   * Get account balances for net worth calculation
-   * Returns only visible, non-hidden, non-deleted, non-excluded accounts
-   * TODO-005: Now honors excludeFromNetWorth and isArchived flags
-   */
+  /** Net-worth balances (visible, non-hidden, non-deleted, non-excluded); see AccountReadQueries. */
   async getBalancesForNetWorth(
     householdId: string,
     userId?: string,
     options?: { includeArchived?: boolean },
-  ): Promise<
-    {
-      id: string;
-      balance: string;
-      isAsset: boolean;
-      type: string;
-      currency: string;
-    }[]
-  > {
-    const conditions = [
-      eq(accounts.householdId, householdId),
-      isNull(accounts.deletedAt),
-      eq(accounts.isHidden, false),
-      eq(accounts.excludeFromNetWorth, false), // TODO-005: Exclude accounts marked as excluded
-    ];
-
-    // Default: exclude archived unless explicitly requested
-    if (!options?.includeArchived) {
-      conditions.push(eq(accounts.isArchived, false));
-    }
-
-    // Enforce visibility at the SQL layer when a user context is provided
-    if (userId) {
-      conditions.push(
-        or(eq(accounts.isPrivate, false), eq(accounts.ownerUserId, userId))!,
-      );
-    }
-
-    const balanceExpression = sql<string>`
-      CASE
-        WHEN ${accounts.type} IN ('real_estate', 'vehicle')
-          AND ${accounts.estimatedValue} IS NOT NULL
-          THEN ${accounts.estimatedValue}
-        ELSE ${accounts.balance}
-      END
-    `;
-
-    const results = await db
-      .select({
-        id: accounts.id,
-        balance: balanceExpression,
-        isAsset: accounts.isAsset,
-        type: accounts.type,
-        currency: accounts.currency,
-        isPrivate: accounts.isPrivate,
-        ownerUserId: accounts.ownerUserId,
-      })
-      .from(accounts)
-      .where(and(...conditions));
-
-    if (userId) {
-      return results.map(({ isPrivate, ownerUserId, ...rest }) => rest);
-    }
-
-    return results.map(({ isPrivate, ownerUserId, ...rest }) => rest);
+  ): Promise<NetWorthBalanceRow[]> {
+    return readQueries.getBalancesForNetWorth(householdId, userId, options);
   }
 
-  /**
-   * Count accounts in a household
-   */
+  /** Count accounts in a household; see AccountReadQueries. */
   async countByHousehold(householdId: string): Promise<number> {
-    const result = await db
-      .select({ count: sql<number>`count(*)` })
-      .from(accounts)
-      .where(
-        and(eq(accounts.householdId, householdId), isNull(accounts.deletedAt)),
-      );
-    return Number(result[0]?.count ?? 0);
+    return readQueries.countByHousehold(householdId);
   }
 
-  /**
-   * Get next display order value
-   */
+  /** Get next display order value; see AccountReadQueries. */
   async getNextDisplayOrder(householdId: string): Promise<number> {
-    const result = await db
-      .select({ maxOrder: sql<number>`COALESCE(MAX(display_order), -1)` })
-      .from(accounts)
-      .where(eq(accounts.householdId, householdId));
-    return (result[0]?.maxOrder ?? -1) + 1;
+    return readQueries.getNextDisplayOrder(householdId);
   }
 
   /**
