@@ -3,6 +3,8 @@ import request from "supertest";
 import { inArray } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { outboxEvents } from "@shared/schema";
+import { ORDINARY_CREATE_PREWRITE_VALIDATION } from "@shared/ordinary-transaction-create";
+import { NotFoundError } from "../../../core/errors";
 import { db, pool } from "../../../db";
 import { transactionService } from "../../../services/TransactionService";
 import { a, b, actors, app, ids, reset, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
@@ -23,12 +25,57 @@ describe("R04 real signed committed create retries retain one financial effect",
   beforeEach(async () => { await db.delete(outboxEvents).where(inArray(outboxEvents.householdId, [a, b])); await reset(); });
   afterEach(() => vi.restoreAllMocks());
   afterAll(async () => { await db.delete(outboxEvents).where(inArray(outboxEvents.householdId, [a, b])); await stop(); });
-  it.each(["failed acknowledgement projection", "discarded committed success"] as const)("replays after a %s without a second posting, balance change or evidence", async scenario => {
+  it("refuses 1001-character notes before the service and posts one corrected ordinary transaction", async () => {
+    const rejectedKey = randomUUID(), correctedKey = randomUUID();
+    const body = { accountId: ids.sharedAccount, date: "2026-02-12", name: "Synthetic ordinary correction", type: "expense",
+      amount: { amount: "25.00", currency: "ZMW" }, ownerUserId: actors.get("owner")!.id, isPrivate: false };
+    const snapshot = async () => {
+      const [postings, account, audit, outbox] = await Promise.all([
+        pool.query("select * from transactions where household_id=$1 order by id", [a]),
+        pool.query("select id,balance from accounts where id=$1", [ids.sharedAccount]),
+        pool.query("select * from audit_logs where household_id=$1 order by id", [a]),
+        pool.query("select * from outbox_events where household_id=$1 order by id", [a]),
+      ]);
+      return { postings: postings.rows, account: account.rows, audit: audit.rows, outbox: outbox.rows };
+    };
+    const before = await snapshot();
+    const create = vi.spyOn(transactionService, "createTransaction");
+    try {
+      const refusal = await post({ ...body, notes: "n".repeat(1001), idempotencyKey: rejectedKey }).expect(400);
+      expect(refusal.body).toEqual({ success: false, error: {
+        code: "VALIDATION_ERROR", message: "Invalid transaction data", timestamp: expect.any(String),
+        fields: [{ field: "notes", message: expect.stringContaining("1000"), code: "too_big" }],
+        details: { outcome: ORDINARY_CREATE_PREWRITE_VALIDATION, idempotencyKey: rejectedKey },
+      } });
+      expect(create).not.toHaveBeenCalled();
+      expect(await snapshot()).toEqual(before);
+    } finally { create.mockRestore(); }
+
+    const correctedBody = { ...body, notes: "Corrected notes", idempotencyKey: correctedKey };
+    const result = await post(correctedBody).expect(201);
+    const after = await persisted(correctedKey);
+    expect(after.row).toMatchObject({ id: result.body.data.id, notes: "Corrected notes" });
+    expect(after.cash).toEqual([{ id: ids.sharedAccount, balance: "963.89" }]);
+    expect(after.audit).toHaveLength(1);
+    expect(after.events).toHaveLength(1);
+    const full = await snapshot();
+    expect(full.postings).toHaveLength(before.postings.length + 1);
+    expect(full.postings.some(row => row.idempotency_key === rejectedKey)).toBe(false);
+    const retry = await post(correctedBody).expect(200);
+    expect(retry.body).toMatchObject({ isDuplicate: true, data: { id: after.row.id } });
+    expect(await persisted(correctedKey)).toEqual(after);
+  });
+
+  it.each(["failed acknowledgement projection", "404 acknowledgement projection", "discarded committed success"] as const)("replays after a %s without a second posting, balance change or evidence", async scenario => {
     const key = randomUUID(), body = { accountId: ids.sharedAccount, date: "2026-02-12", name: "Synthetic retry orchard", type: "expense",
       amount: { amount: "25.00", currency: "ZMW" }, ownerUserId: actors.get("owner")!.id, isPrivate: true, idempotencyKey: key };
-    const fault = scenario === "failed acknowledgement projection"
-      ? vi.spyOn(transactionService, "getTransactionById").mockRejectedValueOnce(new Error("Synthetic projection failure after financial commit")) : undefined;
-    try { await post(body).expect(fault ? 500 : 201); } finally { fault?.mockRestore(); }
+    const projectionError = scenario === "404 acknowledgement projection" ? new NotFoundError("Synthetic response transaction")
+      : scenario === "failed acknowledgement projection" ? new Error("Synthetic projection failure after financial commit") : undefined;
+    const fault = projectionError ? vi.spyOn(transactionService, "getTransactionById").mockRejectedValueOnce(projectionError) : undefined;
+    try {
+      const result = await post(body).expect(projectionError instanceof NotFoundError ? 404 : fault ? 500 : 201);
+      if (fault) expect(result.body.error.details?.outcome).not.toBe(ORDINARY_CREATE_PREWRITE_VALIDATION);
+    } finally { fault?.mockRestore(); }
     const before = await persisted(key);
     expect(before.row).toMatchObject({ amount: "25.00", is_private: true, owner_user_id: actors.get("owner")!.id });
     expect(before.cash).toEqual([{ id: ids.sharedAccount, balance: "963.89" }]);

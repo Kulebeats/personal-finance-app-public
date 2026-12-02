@@ -23,6 +23,8 @@ vi.mock("../rule/apply-audit", () => ({
 
 vi.mock("../rule/entity-references", () => ({
   assertRuleActionReferencesCurrent: vi.fn().mockResolvedValue(undefined),
+  // R08f: the household share lock is real-DB behaviour (r08f.rule-owner-tag-order).
+  shareHouseholdForMemberOwners: vi.fn().mockResolvedValue(undefined),
 }));
 
 // The apply-time category/tag household check also reads the database (ORG-003).

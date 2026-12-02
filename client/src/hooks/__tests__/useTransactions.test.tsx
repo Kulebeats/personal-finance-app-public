@@ -13,12 +13,15 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ReactNode } from "react";
-import type { Transaction, transactionsApi } from "@/lib/api";
+import type { CreateTransactionInput, Transaction, transactionsApi } from "@/lib/api";
+import { createDataQueryClient } from "@/lib/queryClient";
+import { toast } from "sonner";
 
 // Mock toast
+const hookToast = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({
-    toast: vi.fn(),
+    toast: hookToast,
   }),
 }));
 
@@ -299,6 +302,7 @@ describe("useCreateTransaction Hook", () => {
     });
 
     expect(mockTransactionsApi.create).toHaveBeenCalled();
+    expect(hookToast).toHaveBeenCalledWith(expect.objectContaining({ title: "Transaction created" }));
   });
 
   it("should handle duplicate detection", async () => {
@@ -324,6 +328,36 @@ describe("useCreateTransaction Hook", () => {
     });
 
     expect(response.isDuplicate).toBe(true);
+  });
+
+  it("lets the copy view own feedback while the real mutation invalidates data and reports boundary failures", async () => {
+    const onBoundaryError = vi.fn();
+    const queryClient = createDataQueryClient(onBoundaryError);
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const globalToast = vi.spyOn(toast, "error").mockReturnValue("suppressed-toast");
+    try {
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      );
+      const { result, unmount } = renderHook(() => useCreateTransaction({ feedback: "caller" }), { wrapper });
+      const terms: CreateTransactionInput = {
+        accountId: "cash", amount: { amount: "15.00", currency: "ZMW" }, type: "expense",
+        date: "2026-02-12", name: "Synthetic copy", idempotencyKey: "explicit-copy-key",
+      };
+      mockTransactionsApi.create.mockResolvedValueOnce({ transaction: { id: "copy" }, isDuplicate: true });
+      await act(async () => { await result.current.mutateAsync(terms); });
+      expect(mockTransactionsApi.create).toHaveBeenCalledExactlyOnceWith(terms);
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["transactions"] });
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["accounts"] });
+
+      const denied = Object.assign(new Error("Synthetic internal refusal detail"), { status: 403, code: "FORBIDDEN" });
+      mockTransactionsApi.create.mockRejectedValueOnce(denied);
+      await act(async () => { await expect(result.current.mutateAsync(terms)).rejects.toBe(denied); });
+      expect(onBoundaryError).toHaveBeenCalledExactlyOnceWith(false);
+      expect(hookToast).not.toHaveBeenCalled();
+      expect(globalToast).not.toHaveBeenCalled();
+      unmount();
+    } finally { globalToast.mockRestore(); queryClient.clear(); }
   });
 });
 

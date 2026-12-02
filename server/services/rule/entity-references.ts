@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { accounts, goals, householdMembers, merchants } from "@shared/schema";
+import { accounts, goals, householdMembers, households, merchants } from "@shared/schema";
 import { ValidationError } from "../../core/errors";
 import { can } from "../../core/authz/capabilities";
 import { visibleAccountPredicate } from "../../core/authz/transaction-visibility";
@@ -177,4 +177,31 @@ export async function assertRuleActionReferencesCurrent(
   };
   if (tx) return run(tx);
   return withTransaction(run);
+}
+
+/** Whether a rule's enabled actions name a member owner (not "shared"/empty). Never throws. */
+function hasMemberOwnerAction(actions: unknown): boolean {
+  return Array.isArray(actions) && actions.some((action) => {
+    if (!action || typeof action !== "object") return false;
+    const { type, value, enabled } = action as { type?: unknown; value?: unknown; enabled?: unknown };
+    return enabled !== false && type === "set_owner" && value !== "shared" && value !== "";
+  });
+}
+
+/**
+ * R08f: one rule apply runs every matched rule in one transaction, so an
+ * earlier rule's effects can hold the transaction and its account before a
+ * later set_owner rule share-locks the owner's membership (verifyMembers). A
+ * tag writer locks the household, then members, then the transaction: share
+ * the household first, before any rule runs, whenever an enabled action may
+ * attribute a member. Unmatched or malformed rules only add this lock; their
+ * references are still validated per matched rule.
+ */
+export async function shareHouseholdForMemberOwners(
+  tx: TransactionType,
+  householdId: string,
+  actionSets: readonly unknown[],
+): Promise<void> {
+  if (!actionSets.some(hasMemberOwnerAction)) return;
+  await tx.select({ id: households.id }).from(households).where(eq(households.id, householdId)).for("share");
 }

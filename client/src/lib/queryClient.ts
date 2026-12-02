@@ -107,7 +107,7 @@ export const DATA_STALE_TIME_MS = 30_000;
 export const MUTATION_FAILED_COPY = "Your change may not have been saved. Check it and try again.";
 
 export function createDataQueryClient(onBoundaryError?: (withdraw: boolean) => void, operation?: OperationLifetime | null): QueryClient {
-  const onError = (error: unknown, mutation = false) => {
+  const onError = (error: unknown, mutation = false, showToast = true) => {
     if (retiredClients.has(client) || error instanceof StaleOperationError) return;
     const failure = error as HttpError;
     if (onBoundaryError && ((failure.status === 401 && !["STEP_UP_REQUIRED", "INVALID_CREDENTIALS"].includes(failure.code || "")) || ["EMAIL_VERIFICATION_REQUIRED", "MFA_ENROLMENT_REQUIRED", "HOUSEHOLD_NOT_FOUND", "SESSION_CONTEXT_CHANGED"].includes(failure.code || ""))) {
@@ -118,6 +118,7 @@ export function createDataQueryClient(onBoundaryError?: (withdraw: boolean) => v
     // only means "signed out", which the page shows itself; a public form's failure still toasts.
     if (!onBoundaryError && !mutation && failure.status === 401) return;
     if (failure.status === 403) onBoundaryError?.(false);
+    if (!showToast) return;
     toast.error(mutation ? "Action failed" : "Error loading data", { description: userErrorMessage(error, mutation ? MUTATION_FAILED_COPY : "An unknown error occurred") });
   };
   const client = new LifetimeQueryClient({
@@ -126,7 +127,9 @@ export function createDataQueryClient(onBoundaryError?: (withdraw: boolean) => v
       mutations: { retry: false },
     },
     queryCache: new QueryCache({ onError: error => onError(error) }),
-    mutationCache: new MutationCache({ onError: error => onError(error, true) }),
+    mutationCache: new MutationCache({
+      onError: (error, _variables, _onMutateResult, mutation) => onError(error, true, mutation.meta?.suppressErrorToast !== true),
+    }),
   }, operation);
   return client;
 }
