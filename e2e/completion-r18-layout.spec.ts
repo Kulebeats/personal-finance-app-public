@@ -157,6 +157,11 @@ for (const width of PHONE_WIDTHS) {
     test("the Add Transaction dialog fits and its controls are named", async ({ page }) => {
       await signInAs(page, await populatedHousehold());
       await page.goto("/transactions");
+      // The button only renders inside the signed-in Transactions page. Wait for that page
+      // (with the same budget the page walk above gives it) so a session that fails to load
+      // fails here, as "page not ready", instead of as an unexplained click timeout.
+      await expect(page.getByRole("heading", { name: "Transactions", level: 1 }),
+        "the signed-in Transactions page has rendered").toBeVisible({ timeout: 30_000 });
       await page.getByRole("button", { name: "Add Transaction", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "Add Transaction", exact: true });
       await expect(dialog).toBeVisible();
