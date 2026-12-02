@@ -3,6 +3,7 @@ import { Client } from "pg";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import type { BudgetRecalculationApplyInput } from "@shared/budget-recalculation-apply";
 import type { BudgetRecalculationPreview, BudgetRecalculationSuggestion } from "@shared/budget-recalculation-preview";
 import { accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, householdMembers, households, transactions } from "@shared/schema";
 import { db } from "../../../db";
@@ -179,14 +180,15 @@ describe("FIN-07 explicitly confirmed signed budget suggestion apply", () => {
   it("uses the Lusaka business month for signed previews and apply while retaining a committed replay", async () => {
     const crossingCategory = randomUUID(), replayCategory = randomUUID(), crossingBudget = randomUUID();
     const january = randomUUID(), february = randomUUID(), march = randomUUID();
+    const months: BudgetRecalculationApplyInput["months"] = 3;
     const money = (amount: string) => ({ amount, currency: "ZMW" });
-    const getPreview = () => request(app).get("/api/budgets/recalculate/preview?months=1")
+    const getPreview = () => request(app).get("/api/budgets/recalculate/preview").query({ months })
       .set("Cookie", actors.get("member")!.cookie).set("X-Capital-Subject", actors.get("member")!.id).set("X-Capital-Household", a);
-    const postPreview = () => signed("/recalculate").send({ months: 1 });
-    const draft = (shown: BudgetRecalculationPreview, categoryId: string) => {
+    const postPreview = () => signed("/recalculate").send({ months });
+    const draft = (shown: BudgetRecalculationPreview, categoryId: string): BudgetRecalculationApplyInput => {
       const suggestion = shown.suggestions.find(row => row.categoryId === categoryId);
       if (!suggestion) throw new Error("Expected a synthetic budget estimate");
-      return { operationId: randomUUID(), months: 1, targetPeriod: shown.targetPeriod, suggestions: [suggestion] };
+      return { operationId: randomUUID(), months, targetPeriod: shown.targetPeriod, suggestions: [suggestion] };
     };
     const durableState = async () => ({ ...await state(), activity: await db.select().from(transactions)
       .where(inArray(transactions.householdId, [a, b])).orderBy(transactions.id) });
@@ -207,6 +209,8 @@ describe("FIN-07 explicitly confirmed signed budget suggestion apply", () => {
       const source = { householdId: a, accountId: ids.sharedAccount, ownerUserId: actors.get("member")!.id,
         name: "Synthetic closed-month activity", type: "expense" as const, currency: "ZMW" };
       await db.insert(transactions).values([
+        // November leaves the window as February enters it at Lusaka midnight.
+        { ...source, categoryId: crossingCategory, date: "2025-11-01", amount: "23.47" },
         { ...source, categoryId: crossingCategory, date: "2026-01-31", amount: "150.00" },
         { ...source, categoryId: crossingCategory, date: "2026-02-28", amount: "250.00" },
         { ...source, categoryId: crossingCategory, date: "2026-03-01", amount: "999.00" },
@@ -217,24 +221,34 @@ describe("FIN-07 explicitly confirmed signed budget suggestion apply", () => {
       const beforePreviews = await durableState();
       const before: BudgetRecalculationPreview = (await getPreview().expect(200)).body.data;
       expect((await postPreview().expect(200)).body.data).toEqual(before);
-      expect(before).toMatchObject({ targetPeriod: "2026-02", periods: ["2026-01"] });
+      expect(before).toMatchObject({ targetPeriod: "2026-02", periods: ["2025-11", "2025-12", "2026-01"] });
       const stale = draft(before, crossingCategory);
       expect(stale.suggestions).toEqual([{ categoryId: crossingCategory, categoryGroupId: null,
-        historicalTotal: money("150.00"), amount: money("150.00"),
+        historicalTotal: money("173.47"), amount: money("57.82"),
         currentBudget: { id: crossingBudget, amount: money("610.00"), periodId: february, periodVersion: 4 } }]);
       expect(await durableState()).toEqual(beforePreviews);
 
       // Commit a separate category before midnight, leaving the stale draft terms untouched.
       const committed = draft(before, replayCategory);
-      expect(committed.suggestions).toMatchObject([{ historicalTotal: money("91.00"), amount: money("91.00"), currentBudget: null }]);
+      expect(committed.suggestions).toMatchObject([{ historicalTotal: money("91.00"), amount: money("30.33"), currentBudget: null }]);
       const original = await signed("/recalculate/apply").send(committed).expect(200);
       expect(original.body).toEqual({ success: true, data: { operationId: committed.operationId, targetPeriod: "2026-02", appliedCount: 1 } });
       const prior = await durableState();
       const replayBudget = prior.budgets.find(row => row.categoryId === replayCategory);
-      expect(replayBudget).toBeDefined();
-      expect(prior.periods.filter(row => row.budgetId === replayBudget?.id)).toMatchObject([
-        { startDate: "2026-02-01", endDate: "2026-02-28", budgetAmount: "91.00" },
+      if (!replayBudget) throw new Error("Expected the confirmed February budget");
+      expect(replayBudget).toMatchObject({ amount: null, period: "monthly", currency: "ZMW" });
+      const replayPeriods = prior.periods.filter(row => row.budgetId === replayBudget.id);
+      expect(replayPeriods).toMatchObject([
+        { startDate: "2026-02-01", endDate: "2026-02-28", budgetAmount: "30.33", currency: "ZMW" },
       ]);
+      expect(prior.budgets.filter(row => row.id !== replayBudget.id)).toEqual(beforePreviews.budgets);
+      expect(prior.periods.filter(row => row.budgetId !== replayBudget.id)).toEqual(beforePreviews.periods);
+      expect(prior.accounts).toEqual(beforePreviews.accounts);
+      expect(prior.activity).toEqual(beforePreviews.activity);
+      expect(prior.audits.filter(row => row.id !== committed.operationId)).toEqual(beforePreviews.audits);
+      expect(prior.audits.find(row => row.id === committed.operationId)).toMatchObject({ householdId: a,
+        userId: actors.get("member")!.id, entityType: "budget", action: "UPDATE", details: { targetPeriod: "2026-02",
+          appliedCount: 1, changes: [{ budgetId: replayBudget.id, periodId: replayPeriods[0].id, before: null, amount: money("30.33") }] } });
 
       clock.mockReturnValue(new Date("2026-02-28T22:00:00Z"));
       const refusal = await signed("/recalculate/apply").send(stale).expect(409);
@@ -246,10 +260,10 @@ describe("FIN-07 explicitly confirmed signed budget suggestion apply", () => {
 
       const after: BudgetRecalculationPreview = (await getPreview().expect(200)).body.data;
       expect((await postPreview().expect(200)).body.data).toEqual(after);
-      expect(after).toMatchObject({ targetPeriod: "2026-03", periods: ["2026-02"] });
+      expect(after).toMatchObject({ targetPeriod: "2026-03", periods: ["2025-12", "2026-01", "2026-02"] });
       const fresh = draft(after, crossingCategory);
       expect(fresh.suggestions).toEqual([{ categoryId: crossingCategory, categoryGroupId: null,
-        historicalTotal: money("250.00"), amount: money("250.00"),
+        historicalTotal: money("400.00"), amount: money("133.33"),
         currentBudget: { id: crossingBudget, amount: money("755.00"), periodId: march, periodVersion: 7 } }]);
       expect(await durableState()).toEqual(prior);
       const applied = await signed("/recalculate/apply").send(fresh).expect(200);
@@ -260,11 +274,11 @@ describe("FIN-07 explicitly confirmed signed budget suggestion apply", () => {
       expect(final.activity).toEqual(prior.activity);
       expect(final.periods.filter(row => row.id !== march)).toEqual(prior.periods.filter(row => row.id !== march));
       expect(final.periods.find(row => row.id === march)).toMatchObject({ budgetId: crossingBudget, startDate: "2026-03-01",
-        endDate: "2026-03-31", budgetAmount: "250.00", currency: "ZMW", version: 8, spentAmount: "23.00", rolloverIn: "17.00" });
+        endDate: "2026-03-31", budgetAmount: "133.33", currency: "ZMW", version: 8, spentAmount: "23.00", rolloverIn: "17.00" });
       expect(final.audits.filter(row => row.id !== fresh.operationId)).toEqual(prior.audits);
       expect(final.audits.find(row => row.id === fresh.operationId)).toMatchObject({ householdId: a,
         userId: actors.get("member")!.id, entityType: "budget", action: "UPDATE", details: { targetPeriod: "2026-03",
-          appliedCount: 1, changes: [{ budgetId: crossingBudget, periodId: march, amount: money("250.00") }] } });
+          appliedCount: 1, changes: [{ budgetId: crossingBudget, periodId: march, amount: money("133.33") }] } });
     } finally {
       await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
     }
