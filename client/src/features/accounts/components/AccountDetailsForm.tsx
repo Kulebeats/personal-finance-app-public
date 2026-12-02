@@ -1,26 +1,17 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { BankLogo } from "@/components/BankLogo";
 import { OwnerSelector } from "@/components/OwnerSelector";
 import { getCurrencySymbol } from "@/lib/format";
 
 import {
   AccountType,
   getPlaceholderName,
-  MOBILE_MONEY_PROVIDERS,
-  SUPPORTED_CURRENCIES,
-  ZAMBIAN_BANKS,
 } from "./AccountModalData";
 import { CreditCardFields } from "./form/CreditCardFields";
 import { PropertyFields } from "./form/PropertyFields";
+import { AccountProviderFields } from "./form/AccountProviderFields";
+import { BankAccountTypeFields } from "./form/BankAccountTypeFields";
 
 /**
  * TODO-016/022: Props for all account form fields
@@ -108,68 +99,13 @@ export function AccountDetailsForm({
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-right-4 duration-300">
       <div className="grid gap-4 py-4">
-        {selectedType === "bank" && (
-          <div className="space-y-2">
-            <Label>Select Bank</Label>
-            <Select onValueChange={onSelectedBankChange} value={selectedBank}>
-              <SelectTrigger className="bg-background">
-                <SelectValue placeholder="Select your bank" />
-              </SelectTrigger>
-              <SelectContent className="max-h-[200px]">
-                {ZAMBIAN_BANKS.map((bank) => (
-                  <SelectItem key={bank} value={bank}>
-                    <div className="flex items-center gap-2">
-                      <BankLogo institution={bank} size="sm" />
-                      <span>{bank}</span>
-                    </div>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        )}
-
-        {selectedType === "mobile-money" && (
-          <div className="space-y-2">
-            <Label>Provider</Label>
-            <Select onValueChange={onSelectedBankChange} value={selectedBank}>
-              <SelectTrigger className="bg-background">
-                <SelectValue placeholder="Select provider" />
-              </SelectTrigger>
-              <SelectContent>
-                {MOBILE_MONEY_PROVIDERS.map((provider) => (
-                  <SelectItem key={provider} value={provider}>
-                    <div className="flex items-center gap-2">
-                      <BankLogo institution={provider} size="sm" />
-                      <span>{provider}</span>
-                    </div>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        )}
-
-        {selectedType === "investment" && (
-          <div className="space-y-2">
-            <Label>Investment Type</Label>
-            <Select
-              value={investmentType}
-              onValueChange={onInvestmentTypeChange}
-            >
-              <SelectTrigger className="bg-background">
-                <SelectValue placeholder="Select investment type" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="boz">BOZ Bonds</SelectItem>
-                <SelectItem value="stocks">Stocks</SelectItem>
-                <SelectItem value="retirement">Retirement Fund</SelectItem>
-                <SelectItem value="crypto">Crypto</SelectItem>
-                <SelectItem value="other">Other</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        )}
+        <AccountProviderFields
+          selectedType={selectedType}
+          selectedBank={selectedBank}
+          onSelectedBankChange={onSelectedBankChange}
+          investmentType={investmentType}
+          onInvestmentTypeChange={onInvestmentTypeChange}
+        />
 
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-2">
@@ -253,39 +189,12 @@ export function AccountDetailsForm({
         )}
 
         {selectedType === "bank" && (
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <Label htmlFor="type">Account Type</Label>
-              <Select
-                value={accountSubType}
-                onValueChange={onAccountSubTypeChange}
-              >
-                <SelectTrigger className="bg-background">
-                  <SelectValue placeholder="Select type" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="checking">Checking</SelectItem>
-                  <SelectItem value="savings">Savings</SelectItem>
-                  <SelectItem value="cd">CD</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="currency">Currency</Label>
-              <Select value={currency} onValueChange={onCurrencyChange}>
-                <SelectTrigger className="bg-background">
-                  <SelectValue placeholder="Select currency" />
-                </SelectTrigger>
-                <SelectContent>
-                  {SUPPORTED_CURRENCIES.map((item) => (
-                    <SelectItem key={item.code} value={item.code}>
-                      {item.symbol} - {item.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
+          <BankAccountTypeFields
+            accountSubType={accountSubType}
+            onAccountSubTypeChange={onAccountSubTypeChange}
+            currency={currency}
+            onCurrencyChange={onCurrencyChange}
+          />
         )}
 
         {selectedType === "investment" && (
