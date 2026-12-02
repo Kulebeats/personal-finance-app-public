@@ -5,46 +5,18 @@ import { prepareCameraFile } from "./camera-file";
 import { ProtectedImage } from "@/components/session/ProtectedImage";
 import { isProtectedMediaSource } from "@/lib/protected-media";
 import { useHouseholdAssetsAllowed } from "@/contexts/SessionContext";
-import { getInitials, getInitialsGradient } from "./profile-initials";
-import { Camera, Trash2, X, Loader2, Upload, Video } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { InitialsAvatar } from "./InitialsAvatar";
+import { ProfilePictureUploadTab } from "./ProfilePictureUploadTab";
+import { ProfilePictureCameraTab } from "./ProfilePictureCameraTab";
+import { Camera, X, Upload, Video } from "lucide-react";
 import { ConfirmActionDialog } from "@/components/ConfirmActionDialog";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useFormContext } from "react-hook-form";
 import {
   useProfile,
   useUploadProfilePicture,
   useDeleteProfilePicture,
 } from "@/hooks/use-settings";
-
-interface InitialsAvatarProps {
-  name: string;
-  size?: "sm" | "md" | "lg";
-  className?: string;
-}
-
-function InitialsAvatar({
-  name,
-  size = "md",
-  className = "",
-}: InitialsAvatarProps) {
-  const sizeClasses = {
-    sm: "w-[200px] h-[200px] text-7xl",
-    md: "w-40 h-40 text-5xl",
-    lg: "w-40 h-40 text-5xl",
-  };
-
-  const gradient = getInitialsGradient(name || "User");
-  const initials = getInitials(name || "User");
-
-  return (
-    <div
-      className={`${sizeClasses[size]} rounded-full bg-linear-to-br ${gradient} flex items-center justify-center text-white font-semibold shadow-lg ${className}`}
-    >
-      {initials}
-    </div>
-  );
-}
 
 export function ProfilePictureUpload() {
   const householdAssetsAllowed = useHouseholdAssetsAllowed();
@@ -247,143 +219,25 @@ export function ProfilePictureUpload() {
                 )}
               </TabsList>
 
-              {/* Upload Tab */}
-              <TabsContent value="upload" className="mt-0">
-                {/* Large Avatar Preview - 160px */}
-                <div className="p-8 flex justify-center bg-muted/20">
-                  {profilePictureUrl ? (
-                    <ProtectedImage
-                      src={profilePictureUrl}
-                      alt="Profile"
-                      className="w-40 h-40 rounded-full object-cover object-center border-4 border-background shadow-lg"
-                    />
-                  ) : (
-                    <InitialsAvatar
-                      name={userName}
-                      size="lg"
-                      className="border-4 border-background"
-                    />
-                  )}
-                </div>
+              <ProfilePictureUploadTab
+                profilePictureUrl={profilePictureUrl}
+                userName={userName}
+                isUploading={uploadPicture.isPending}
+                isDeleting={deletePicture.isPending}
+                onChooseFile={() => fileInputRef.current?.click()}
+                onRemove={() => setIsRemoveConfirmOpen(true)}
+              />
 
-                {/* Action Buttons */}
-                <div className="p-4 flex flex-col gap-3 border-t">
-                  <Button
-                    className="w-full"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={uploadPicture.isPending}
-                  >
-                    {uploadPicture.isPending ? (
-                      <>
-                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                        Uploading...
-                      </>
-                    ) : (
-                      <>
-                        <Upload className="w-4 h-4 mr-2" />
-                        {profilePictureUrl ? "Change Photo" : "Upload Photo"}
-                      </>
-                    )}
-                  </Button>
-
-                  {profilePictureUrl && (
-                    <Button
-                      variant="outline"
-                      className="w-full text-destructive hover:text-destructive hover:bg-destructive/10"
-                      onClick={() => setIsRemoveConfirmOpen(true)}
-                      disabled={deletePicture.isPending}
-                    >
-                      <Trash2 className="w-4 h-4 mr-2" />
-                      Remove Photo
-                    </Button>
-                  )}
-                </div>
-              </TabsContent>
-
-              {/* Camera Tab */}
-              <TabsContent value="camera" className="mt-0">
-                <div className="p-4 flex flex-col items-center bg-muted/20">
-                  {cameraError ? (
-                    <div className="w-full aspect-square max-w-[320px] rounded-lg bg-muted flex items-center justify-center text-center p-4">
-                      <p className="text-sm text-muted-foreground">
-                        {cameraError}
-                      </p>
-                    </div>
-                  ) : capturedImage ? (
-                    <div className="relative">
-                      <img
-                        src={capturedImage}
-                        alt="Captured"
-                        className="w-40 h-40 rounded-full object-cover object-center border-4 border-background shadow-lg"
-                      />
-                    </div>
-                  ) : (
-                    <div className="relative rounded-lg overflow-hidden">
-                      <Webcam
-                        ref={webcamRef}
-                        audio={false}
-                        screenshotFormat="image/jpeg"
-                        screenshotQuality={0.9}
-                        videoConstraints={{
-                          width: 640,
-                          height: 640,
-                          facingMode: "user",
-                        }}
-                        onUserMediaError={handleCameraError}
-                        className="w-full max-w-[320px] rounded-lg"
-                        mirrored
-                      />
-                      {/* Circular overlay guide */}
-                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                        <div className="w-48 h-48 rounded-full border-4 border-white/50 border-dashed" />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Camera Action Buttons */}
-                <div className="p-4 flex flex-col gap-3 border-t">
-                  {capturedImage ? (
-                    <>
-                      <Button
-                        className="w-full"
-                        onClick={uploadCapturedPhoto}
-                        disabled={uploadPicture.isPending}
-                      >
-                        {uploadPicture.isPending ? (
-                          <>
-                            <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                            Uploading...
-                          </>
-                        ) : (
-                          <>
-                            <Upload className="w-4 h-4 mr-2" />
-                            Use This Photo
-                          </>
-                        )}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        className="w-full"
-                        onClick={retakePhoto}
-                        disabled={uploadPicture.isPending}
-                      >
-                        <Camera className="w-4 h-4 mr-2" />
-                        Retake
-                      </Button>
-                    </>
-                  ) : (
-                    <Button
-                      className="w-full"
-                      onClick={capturePhoto}
-                      disabled={!!cameraError}
-                    >
-                      <Camera className="w-4 h-4 mr-2" />
-                      Take Photo
-                    </Button>
-                  )}
-                </div>
-              </TabsContent>
+              <ProfilePictureCameraTab
+                webcamRef={webcamRef}
+                cameraError={cameraError}
+                capturedImage={capturedImage}
+                isUploading={uploadPicture.isPending}
+                onCameraError={handleCameraError}
+                onCapture={capturePhoto}
+                onUseCaptured={uploadCapturedPhoto}
+                onRetake={retakePhoto}
+              />
             </Tabs>
             {/* Inside the card, whose stopPropagation keeps dialog clicks from closing the modal. */}
             <ConfirmActionDialog
