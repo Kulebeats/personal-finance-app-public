@@ -96,21 +96,29 @@ async function manualTradeState(fixture: CompletionFixture) {
     const household = [fixture.householdId];
     const accounts = (await client.query("select id, name, currency, balance::text from accounts where household_id=$1 order by id", household)).rows;
     const holdings = (await client.query("select * from holdings where household_id=$1 order by id", household)).rows;
-    const trades = (await client.query(
+    const trades = (await client.query<{ id: string; type: string }>(
       "select *, transaction_date::text as trade_date from investment_transactions where household_id=$1 order by id", household,
     )).rows;
-    const lots = (await client.query("select * from tax_lots where household_id=$1 order by id", household)).rows;
+    const lots = (await client.query<{ id: string }>("select * from tax_lots where household_id=$1 order by id", household)).rows;
     const disposals = (await client.query(
       "select *, disposed_date::text as sale_date from tax_lot_disposals where household_id=$1 order by id", household,
     )).rows;
     const receipts = (await client.query("select * from investment_manual_trade_receipts where household_id=$1 order by idempotency_key", household)).rows;
     const cash = (await client.query("select * from transactions where household_id=$1 order by id", household)).rows;
-    const audits = (await client.query(`select * from audit_logs where entity_type='investment_transaction'
+    const audits = (await client.query<{ entity_id: string | null }>(`select * from audit_logs where entity_type='investment_transaction'
       and (user_id=$1 or household_id=$2 or entity_id=any($3::uuid[])) order by id`,
       [fixture.userId, fixture.householdId, trades.map(row => row.id)],
     )).rows;
     return { accounts, holdings, trades, lots, disposals, receipts, cash, audits };
   });
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isTradeAcknowledgment(body: unknown): body is { success: true; data: { id: string } } {
+  if (typeof body !== "object" || body === null || !("success" in body) || body.success !== true || !("data" in body)) return false;
+  const { data } = body;
+  return typeof data === "object" && data !== null && "id" in data && typeof data.id === "string" && UUID.test(data.id);
 }
 
 testWithMutants("retries a committed manual sale after a lost acknowledgment and holding remount", {}, async (page) => {
@@ -177,7 +185,7 @@ testWithMutants("retries a committed manual sale after a lost acknowledgment and
   expect(before.disposals).toEqual([]);
   expect(before.cash).toEqual([]);
 
-  const accepted: Array<{ id: string }> = [];
+  const acknowledgments: Array<{ status: number; body: unknown }> = [];
   const attempts: unknown[] = [];
   await page.route(url => url.origin === ownedOrigin && url.pathname === TRADES_PATH, async route => {
     const request = route.request();
@@ -188,13 +196,21 @@ testWithMutants("retries a committed manual sale after a lost acknowledgment and
     let response;
     try { response = await route.fetch({ maxRedirects: 0 }); }
     catch { return route.abort("blockedbyclient"); }
-    if ([301, 302, 303, 307, 308].includes(response.status())) return route.abort("blockedbyclient");
-    recordAcceptedWrite(owner, request, response.status());
-    if (response.status() !== 201) return route.fulfill({ response });
+    const status = response.status();
+    if ([301, 302, 303, 307, 308].includes(status)) return route.abort("blockedbyclient");
+    if (status !== 201) {
+      recordAcceptedWrite(owner, request, status);
+      return route.fulfill({ response });
+    }
     // The real signed route committed. Only its successful response is lost.
-    const body = await response.json() as { data: { id: string } };
-    accepted.push(body.data);
-    return route.abort("failed");
+    const acknowledgment: { status: number; body: unknown } = { status, body: undefined };
+    acknowledgments.push(acknowledgment);
+    try {
+      recordAcceptedWrite(owner, request, status);
+      acknowledgment.body = await response.json().catch(() => undefined);
+    } finally {
+      await route.abort("failed");
+    }
   });
 
   const date = "2026-01-21";
@@ -208,11 +224,14 @@ testWithMutants("retries a committed manual sale after a lost acknowledgment and
   await dialog.getByRole("button", { name: "Record Sell", exact: true }).click();
   const retry = dialog.getByRole("button", { name: "Retry original trade", exact: true });
   await expect(retry).toBeVisible();
-  expect(accepted).toHaveLength(1);
+  expect(acknowledgments.map(acknowledgment => acknowledgment.status)).toEqual([201]);
+  const { body } = acknowledgments[0];
+  if (!isTradeAcknowledgment(body)) throw new Error("Accepted manual sale did not return a readable success envelope with a trade UUID");
+  const acceptedTrade = body.data;
   expect(attempts).toEqual([{
     accountId, holdingId, securityId, currency: "ZMW", type: "sell", transactionDate: date,
     quantity: "2", price: "5.25", fees: "0.30", amount: "10.20",
-    idempotencyKey: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
+    idempotencyKey: expect.stringMatching(UUID),
   }]);
   const original = attempts[0] as { idempotencyKey: string };
 
@@ -223,24 +242,24 @@ testWithMutants("retries a committed manual sale after a lost acknowledgment and
   expect(committed.holdings).toMatchObject([{ id: holdingId, quantity: "1.00000000", cost_basis: "4.25" }]);
   expect(committed.trades.filter(trade => trade.type !== "sell")).toEqual(before.trades);
   expect(committed.trades.filter(trade => trade.type === "sell")).toMatchObject([{
-    id: accepted[0].id, account_id: accountId, holding_id: holdingId, security_id: securityId,
+    id: acceptedTrade.id, account_id: accountId, holding_id: holdingId, security_id: securityId,
     trade_date: date, currency: "ZMW", quantity: "2.00000000", price: "5.2500", fees: "0.30", amount: "10.20",
   }]);
   expect(committed.lots).toMatchObject([{ id: before.lots[0].id, transaction_id: before.trades[0].id,
     holding_id: holdingId, quantity: "3.00000000", remaining_quantity: "1.00000000", cost_basis: "12.75" }]);
   expect(committed.disposals).toMatchObject([{ sale_date: date,
-    tax_lot_id: before.lots[0].id, holding_id: holdingId, transaction_id: accepted[0].id,
+    tax_lot_id: before.lots[0].id, holding_id: holdingId, transaction_id: acceptedTrade.id,
     quantity: "2.00000000", proceeds: "10.20", cost_basis: "8.50", realized_gain: "1.70",
   }]);
-  expect(committed.audits.filter(audit => audit.entity_id !== accepted[0].id)).toEqual(before.audits);
-  expect(committed.audits.filter(audit => audit.entity_id === accepted[0].id)).toMatchObject([{
+  expect(committed.audits.filter(audit => audit.entity_id !== acceptedTrade.id)).toEqual(before.audits);
+  expect(committed.audits.filter(audit => audit.entity_id === acceptedTrade.id)).toMatchObject([{
     household_id: fixture.householdId, user_id: fixture.userId, action: "CREATE", details: {
       newValue: { type: "sell", accountId, holdingId, securityId, currency: "ZMW", transactionDate: date,
         quantity: "2.00000000", price: "5.2500", fees: "0.30", feesDeclared: true, amount: "10.20" },
     },
   }]);
   expect(committed.receipts).toEqual([{
-    household_id: fixture.householdId, actor_user_id: fixture.userId, trade_id: accepted[0].id,
+    household_id: fixture.householdId, actor_user_id: fixture.userId, trade_id: acceptedTrade.id,
     idempotency_key: original.idempotencyKey, request_version: 1,
     request_digest: expect.stringMatching(/^[0-9a-f]{64}$/), result_digest: expect.stringMatching(/^[0-9a-f]{64}$/),
   }]);
@@ -267,7 +286,7 @@ testWithMutants("retries a committed manual sale after a lost acknowledgment and
     retry.click(),
   ]);
   expect(replay.status()).toBe(200);
-  expect((await replay.json()).data).toEqual(accepted[0]);
+  expect((await replay.json()).data).toEqual(acceptedTrade);
   expect(attempts).toEqual([original, original]);
   await expect(dialog).toBeHidden();
   expect(await manualTradeState(fixture)).toEqual(committed);
