@@ -1,22 +1,27 @@
 import { randomUUID } from "node:crypto";
+import { parse } from "csv-parse/sync";
 import { Client } from "pg";
 import request from "supertest";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray } from "drizzle-orm";
 import {
   accounts, budgets, categories, categoryGroups, dataExports, fxRates,
-  householdMembers, households, transactions, users,
+  householdMembers, households, netWorthSnapshots, recurringTransactions, transactions, users,
 } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
+import { snapshotWorker } from "../../../jobs/snapshotWorker";
+import { decodeCapturedWorth } from "../../../repositories/CapturedWorthProof";
 import {
   createFXRateRepository, createFXRateService, setGlobalFXService,
 } from "../../../core/calculations";
+import { CalculationError } from "../../../core/calculations/errors";
 import {
-  a, b, actors, resetAccountsAndMembership, roles, stop, type Role,
+  a, b, actors, ids, resetAccountsAndMembership, roles, stop, type Role,
 } from "../../tags/__tests__/completion-r04.tags.fixture";
 import type { ExportReportInput } from "../reports.validation";
+import { reportsExportService } from "../reports.export.service";
 
 const reportTypes = ["spending", "cashflow", "budget", "networth"] as const;
 type ReportType = (typeof reportTypes)[number];
@@ -265,6 +270,30 @@ describe("C3-13 signed non-transaction financial export capability", () => {
     }
   });
 
+  it("shares aggregate export metadata with owners and admins while keeping the creator's filters and count private", async () => {
+    const userId = actors.get("member")!.id;
+    const terms = { ...input("spending"), accountId: accountIds.get("member")!, search: "Synthetic own posted groceries" };
+    const created = await signed(request(app).post("/api/reports/exports")).send(terms).expect(200);
+    const id: unknown = created.body.data?.id;
+    if (typeof id !== "string") throw new Error("Fixture export did not return an ID");
+    observedExportIds.add(id);
+    expect(created.body.data).toMatchObject({ status: "completed", recordCount: 1, parameters: terms });
+
+    const artifact = {
+      id, userId, householdId: a, exportType: "spending", fileFormat: "csv",
+      fileUrl: `/api/reports/exports/${id}?download=true`,
+      dateRangeStart: first, dateRangeEnd: last, status: "completed", createdAt: created.body.data.createdAt,
+    };
+    for (const role of ["member", "owner", "admin"] as const) {
+      const expected = { ...artifact, recordCount: role === "member" ? 1 : null,
+        parameters: role === "member" ? created.body.data.parameters : null };
+      const detail = await signed(request(app).get(`/api/reports/exports/${id}`), role).expect(200);
+      expect(detail.body).toEqual({ success: true, data: expected });
+      const list = await signed(request(app).get("/api/reports/exports?status=completed"), role).expect(200);
+      expect(list.body).toEqual({ success: true, data: { exports: [expected] } });
+    }
+  }, 15_000);
+
   for (const reportType of reportTypes) {
     it.each(deniedRoles)(`denies %s ${reportType} creation in their own mine scope without publication effects`, async role => {
       const actorId = actors.get(role)!.id;
@@ -506,4 +535,467 @@ describe("C3-13 signed non-transaction financial export capability", () => {
       expect(added).toEqual([expect.objectContaining({ status: "failed", file_url: null, record_count: null })]);
     }
   });
+
+  describe("publication against the current aggregate audience", () => {
+    const category = "Synthetic export groceries";
+    const expense = "137.61";
+    const aggregateType = { spending: "amount", cashflow: "expenses", budget: "actual", networth: "netWorth" } as const;
+    const amounts = {
+      spending: { shared: "157.61", private: "20.00" },
+      cashflow: { shared: "157.61", private: "20.00" },
+      budget: { shared: "157.61", private: "20.00" },
+      networth: { shared: "1031.28", private: "180.00" },
+    } satisfies Record<ReportType, { shared: string; private: string }>;
+    const attempts = ["create", "download"] as const;
+    const cases = [
+      ...reportTypes.flatMap(reportType => attempts.map(action => ({ reportType, action, fromPrivate: false }))),
+      { reportType: "cashflow", action: "download", fromPrivate: true } as const,
+    ];
+    let expenseId: string;
+
+    const adminId = () => actors.get("admin")!.id;
+    const ownerId = () => actors.get("owner")!.id;
+    const reportInput = (reportType: ReportType): ExportReportInput => ({ ...input(reportType), scope: "household" });
+    const submit = (terms: ExportReportInput) => signed(request(app).post("/api/reports/exports"), "admin").send(terms);
+    const fetchCsv = (artifactId: string) =>
+      signed(request(app).get(`/api/reports/exports/${artifactId}?download=true`), "admin");
+
+    async function createArtifact(terms: ExportReportInput, recordCount = 1) {
+      const response = await submit(terms).expect(200);
+      const { id } = response.body.data;
+      expect(response.body.data).toMatchObject({
+        userId: adminId(), householdId: a, exportType: terms.reportType, status: "completed", recordCount,
+        fileUrl: `/api/reports/exports/${id}?download=true`,
+      });
+      expect(id).toMatch(/^[0-9a-f-]{36}$/);
+      observedExportIds.add(id);
+      return id as string;
+    }
+
+    async function postExpense(accountId: string, role: "owner" | "admin", amount: string, expenseCategoryId = categoryId) {
+      const response = await signed(request(app).post("/api/transactions"), role).send({
+        accountId, categoryId: expenseCategoryId, name: "Synthetic aggregate expense", date: "2026-10-15",
+        type: "expense", amount: { amount, currency: "ZMW" }, isPrivate: false, idempotencyKey: randomUUID(),
+      }).expect(201);
+      expect(response.body.data).toMatchObject({ accountId, amount: { amount, currency: "ZMW" }, isPrivate: false });
+      return response.body.data.id as string;
+    }
+
+    async function setOwnerAccountPrivacy(isPrivate: boolean) {
+      const saved = await signed(request(app).put(`/api/accounts/${ids.sharedAccount}`), "owner").send({ isPrivate }).expect(200);
+      expect(saved.body.data).toMatchObject({ id: ids.sharedAccount, ownerUserId: ownerId(), isPrivate });
+      const [current] = await db.select({ ownerUserId: accounts.ownerUserId, isPrivate: accounts.isPrivate })
+        .from(accounts).where(and(eq(accounts.id, ids.sharedAccount), eq(accounts.householdId, a)));
+      expect(current).toEqual({ ownerUserId: ownerId(), isPrivate });
+      await signed(request(app).get(`/api/accounts/${ids.sharedAccount}`), "admin").expect(isPrivate ? 404 : 200);
+    }
+
+    function assertAmount(content: string, reportType: ReportType, amount: string) {
+      const [heading, ...data] = content.trim().split(/\r?\n/);
+      expect(heading).toBe(headers[reportType]);
+      expect(data).toHaveLength(1);
+      // All fixture labels are comma-free. Compare the exact amount column.
+      const cells = data[0].split(",");
+      const row = Object.fromEntries(heading.split(",").map((key, index) => [key, cells[index]]));
+      expect(row[aggregateType[reportType]]).toBe(amount);
+      expect(row.currency).toBe("ZMW");
+      if (reportType === "cashflow") expect(row.dataType).toBe("actual");
+      if (reportType === "spending") expect(row.label).toBe(category);
+      if (reportType === "budget") expect(row.category).toBe(category);
+    }
+
+    async function afterAggregate(terms: ExportReportInput, startRequest: () => request.Test, change: () => Promise<void>) {
+      let captured: Awaited<ReturnType<typeof reportsExportService.generateExportFile>> | undefined;
+      let release!: () => void;
+      const latch = new Promise<void>(resolve => { release = resolve; });
+      const actual = reportsExportService.generateExportFile.bind(reportsExportService);
+      const spy = vi.spyOn(reportsExportService, "generateExportFile").mockImplementation(async (...args) => {
+        const result = await actual(...args);
+        const [householdId, userId, scope, requested] = args;
+        if (!captured && householdId === a && userId === adminId() && scope === "household"
+          && requested.reportType === terms.reportType && requested.startDate === terms.startDate && requested.endDate === terms.endDate) {
+          captured = result;
+          await latch;
+        }
+        return result;
+      });
+      const publication = startRequest().then(result => result);
+      const drained = Promise.allSettled([publication]);
+      let writer: Promise<void> | undefined;
+      try {
+        await expect.poll(() => captured, { timeout: 6000 }).toBeDefined();
+        // The real generation has finished. Wait for the ordinary write to
+        // commit before publication resumes. The timeout observes, never aborts.
+        let writeFinished = false;
+        writer = change();
+        void writer.then(() => { writeFinished = true; }, () => { writeFinished = true; });
+        await expect.poll(() => writeFinished, { timeout: 6000 }).toBe(true);
+        await writer;
+        release();
+        return { candidate: captured!, response: await publication };
+      } finally {
+        release();
+        await drained;
+        if (writer) await Promise.allSettled([writer]);
+        spy.mockRestore();
+      }
+    }
+
+    function assertConflict(response: request.Response, reportType: ReportType, amount: string) {
+      expect.soft(response.status).toBe(409);
+      const { error: responseError, ...body } = response.body ?? {};
+      const { timestamp: _timestamp, ...error } = responseError ?? {};
+      expect.soft({ ...body, error }).toEqual({
+        success: false, error: { code: "CONFLICT", message: expect.stringMatching(/retry|try again/i) },
+      });
+      expect.soft(response.headers["content-type"]).toContain("application/json");
+      expect.soft(response.headers["content-disposition"]).toBeUndefined();
+      expect.soft(response.text).not.toContain(headers[reportType]);
+      expect.soft(error.message ?? "").not.toContain(amount);
+      expect.soft(response.text).not.toContain(ids.sharedAccount);
+      expect.soft(response.text).not.toContain(category);
+    }
+
+    beforeEach(async () => {
+      // Keep a populated, always-visible control after the other account changes.
+      const own = await signed(request(app).post("/api/accounts"), "admin").send({
+        name: "Synthetic stable aggregate cash", type: "checking", currency: "ZMW", initialBalance: "200.00",
+      }).expect(201);
+      await postExpense(own.body.data.id, "admin", "20.00");
+      expenseId = await postExpense(ids.sharedAccount, "owner", expense);
+    });
+
+    afterEach(async () => { await db.delete(netWorthSnapshots).where(eq(netWorthSnapshots.householdId, a)); });
+
+    it.each(cases)("$reportType $action discards the candidate after an account audience change (starts private: $fromPrivate)", async ({
+      reportType, action, fromPrivate,
+    }) => {
+      if (fromPrivate) await setOwnerAccountPrivacy(true);
+      const terms = reportInput(reportType);
+      const artifactId = action === "download" ? await createArtifact(terms) : undefined;
+      const before = await exportState(adminId());
+      const { candidate, response } = await afterAggregate(terms, () => artifactId ? fetchCsv(artifactId) : submit(terms), async () => {
+        if (!artifactId) {
+          const { jobs } = await exportState(adminId());
+          expect(jobs).toEqual([expect.objectContaining({
+            export_type: reportType, status: "pending", file_url: null, record_count: null,
+          })]);
+        }
+        await setOwnerAccountPrivacy(!fromPrivate);
+      });
+      const beforeAmount = amounts[reportType][fromPrivate ? "private" : "shared"];
+      const freshAmount = amounts[reportType][fromPrivate ? "shared" : "private"];
+      assertAmount(candidate.content, reportType, beforeAmount);
+      assertConflict(response, reportType, beforeAmount);
+
+      const after = await exportState(adminId());
+      expect.soft(after.publicationAudits).toEqual(before.publicationAudits);
+      if (artifactId) {
+        expect.soft(after.jobs).toEqual(before.jobs);
+      } else {
+        expect.soft(after.jobs).toEqual([expect.objectContaining({
+          export_type: reportType, status: "failed", file_url: null, record_count: null,
+        })]);
+      }
+      const [grant] = await db.select({ role: householdMembers.role }).from(householdMembers).where(and(
+        eq(householdMembers.householdId, a), eq(householdMembers.userId, adminId()),
+      ));
+      expect(grant).toEqual({ role: "admin" });
+
+      const freshId = artifactId ?? await createArtifact(terms);
+      const fresh = await fetchCsv(freshId);
+      assertMemberCsv(fresh, reportType);
+      assertAmount(fresh.text, reportType, freshAmount);
+      const restored = await exportState(adminId());
+      const addedAudits = restored.publicationAudits.filter(row => !after.publicationAudits.some(old => old.id === row.id));
+      expect(addedAudits.map(row => row.action).sort()).toEqual(artifactId ? ["PROCESS"] : ["CREATE", "PROCESS"]);
+      for (const audit of addedAudits) {
+        expect(audit).toMatchObject({ entity_id: freshId, user_id: adminId(), details: { recordCount: 1 } });
+      }
+    }, 30_000);
+
+    it.each(attempts)("discards forecast CSV on %s when a signed rule pauses after rendering", async action => {
+      const terms = { ...reportInput("cashflow"), includeForecast: true, forecastMonths: 1 };
+      const name = `Synthetic forecast pause ${randomUUID()}`;
+      const activeExpense = "291.43";
+      const pausedExpense = "100.00";
+      const recordCount = 2;
+      const revisions = async () => {
+        const { rows } = await pool.query<{ id: string; revision: string }>(`SELECT id,
+          public.read_report_export_visibility_revision(id, false)::text AS revision
+          FROM public.households WHERE id = ANY($1::uuid[])`, [[a, b]]);
+        expect(rows).toHaveLength(2);
+        return Object.fromEntries(rows.map(({ id, revision }) => [id, revision]));
+      };
+      const assertForecast = (content: string, projectedExpenses: string) => {
+        const rows = parse(content, { columns: true, skip_empty_lines: true });
+        expect(rows).toMatchObject([
+          { periodStart: first, dataType: "actual", expenses: "157.61", currency: "ZMW" },
+          { periodStart: "2026-11-01", dataType: "forecast", expenses: projectedExpenses, currency: "ZMW" },
+        ]);
+      };
+      try {
+        const created = await signed(request(app).post("/api/recurring"), "owner").send({
+          accountId: ids.sharedAccount, name, type: "expense", frequency: "monthly",
+          amount: { amount: activeExpense, currency: "ZMW" }, nextDueDate: "2026-11-05", autoLinkEnabled: false,
+        }).expect(201);
+        const ruleId = created.body.data.id as string;
+        expect(ruleId).toMatch(/^[0-9a-f-]{36}$/);
+        const rulePath = `/api/recurring/${ruleId}`;
+        const rule = { id: ruleId, accountId: ids.sharedAccount, householdId: a, isActive: true,
+          amount: { amount: activeExpense, currency: "ZMW" }, nextDueDate: "2026-11-05" };
+        const readRule = async (isPaused: boolean) => {
+          const response = await signed(request(app).get(rulePath), "admin").expect(200);
+          expect(response.body.data).toMatchObject({ ...rule, isPaused });
+        };
+        expect(created.body.data).toMatchObject({ ...rule, isPaused: false });
+        await readRule(false);
+        const artifactId = await createArtifact(terms, recordCount);
+        const before = await exportState(adminId());
+        expect(before.jobs).toMatchObject([{ id: artifactId, status: "completed", record_count: recordCount }]);
+        const beforePause = await revisions();
+        const afterPause = { ...beforePause, [a]: String(BigInt(beforePause[a]) + 1n) };
+        const { candidate, response } = await afterAggregate(terms,
+          () => action === "create" ? submit(terms) : fetchCsv(artifactId), async () => {
+            const atBarrier = await exportState(adminId());
+            expect(atBarrier.publicationAudits).toEqual(before.publicationAudits);
+            expect(atBarrier.jobs.filter(job => job.id !== artifactId)).toMatchObject(action === "create" ? [{
+              status: "pending", file_url: null, record_count: null,
+            }] : []);
+            const paused = await signed(request(app).post(`${rulePath}/pause`), "owner").send({}).expect(200);
+            expect(paused.body.data).toMatchObject({ id: ruleId, isActive: true, isPaused: true });
+            await readRule(true);
+            expect(await revisions()).toEqual(afterPause);
+          });
+        expect(candidate.recordCount).toBe(recordCount);
+        assertForecast(candidate.content, activeExpense);
+        assertConflict(response, "cashflow", activeExpense);
+        expect.soft(response.text).not.toContain(activeExpense);
+
+        const after = await exportState(adminId());
+        expect.soft(after.publicationAudits).toEqual(before.publicationAudits);
+        expect.soft(after.jobs.filter(job => job.id === artifactId)).toEqual(before.jobs);
+        expect.soft(after.jobs.filter(job => job.id !== artifactId)).toMatchObject(action === "create" ? [{
+          status: "failed", export_type: "cashflow", file_url: null, record_count: null,
+        }] : []);
+
+        let freshId = artifactId;
+        if (action === "create") {
+          // Creation publishes metadata only. Also inspect the real CSV rendered by that retry.
+          const generation = vi.spyOn(reportsExportService, "generateExportFile");
+          try {
+            freshId = await createArtifact(terms, recordCount);
+            expect(generation).toHaveBeenCalledTimes(1);
+            const regenerated = await generation.mock.results[0].value;
+            expect(regenerated.recordCount).toBe(recordCount);
+            assertForecast(regenerated.content, pausedExpense);
+          } finally {
+            generation.mockRestore();
+          }
+        }
+        const fresh = await fetchCsv(freshId);
+        assertMemberCsv(fresh, "cashflow");
+        // With no active expense rule, the unchanged synthetic category budget supplies November's forecast.
+        assertForecast(fresh.text, pausedExpense);
+        const restored = await exportState(adminId());
+        if (action === "create") {
+          expect(restored.jobs.filter(job => job.id !== freshId)).toEqual(after.jobs);
+          expect(restored.jobs.filter(job => job.id === freshId)).toMatchObject([{
+            id: freshId, status: "completed", export_type: "cashflow", record_count: recordCount,
+            file_url: `/api/reports/exports/${freshId}?download=true`, parameters: terms,
+          }]);
+        } else {
+          expect(restored.jobs).toEqual(after.jobs);
+        }
+        const previousAuditIds = new Set(after.publicationAudits.map(row => row.id));
+        const addedAudits = restored.publicationAudits.filter(row => !previousAuditIds.has(row.id));
+        expect(restored.publicationAudits.filter(row => previousAuditIds.has(row.id))).toEqual(after.publicationAudits);
+        const auditSource = { entity_id: freshId, user_id: adminId(), household_id: a };
+        const process = { ...auditSource, action: "PROCESS", details: { exportType: "cashflow", recordCount } };
+        expect(addedAudits.sort((left, right) => left.action.localeCompare(right.action))).toMatchObject(action === "create"
+          ? [{ ...auditSource, action: "CREATE", details: { reportType: "cashflow", recordCount } }, process]
+          : [process]);
+        expect(await revisions()).toEqual(afterPause);
+      } finally {
+        await db.delete(recurringTransactions).where(and(eq(recurringTransactions.householdId, a), eq(recurringTransactions.name, name)));
+      }
+    }, 30_000);
+
+    it("discards a spending candidate after two committed changes restore the original visibility", async () => {
+      const terms = reportInput("spending");
+      const artifactId = await createArtifact(terms);
+      const before = await exportState(adminId());
+      const { candidate, response } = await afterAggregate(terms, () => fetchCsv(artifactId), async () => {
+        await setOwnerAccountPrivacy(true);
+        await setOwnerAccountPrivacy(false);
+      });
+      assertAmount(candidate.content, "spending", amounts.spending.shared);
+      assertConflict(response, "spending", amounts.spending.shared);
+      const after = await exportState(adminId());
+      expect.soft(after.jobs).toEqual(before.jobs);
+      expect.soft(after.publicationAudits).toEqual(before.publicationAudits);
+
+      const fresh = await fetchCsv(artifactId);
+      assertMemberCsv(fresh, "spending");
+      expect(fresh.text).toBe(candidate.content);
+      const restored = await exportState(adminId());
+      expect(restored.publicationAudits.filter(row => !after.publicationAudits.some(old => old.id === row.id)))
+        .toEqual([expect.objectContaining({
+          action: "PROCESS", entity_id: artifactId, details: expect.objectContaining({ recordCount: 1 }),
+        })]);
+    }, 30_000);
+
+    it.each(attempts)("checks the current audience before returning an aggregate source error on %s", async action => {
+      const terms = reportInput("budget");
+      const artifactId = action === "download" ? await createArtifact(terms) : undefined;
+      const before = await exportState(adminId());
+      const rate = { from: "USD", to: "ZMW", date: "2026-10-15" };
+      let audienceChanged = false;
+      const runWithSourceError = async (changeAudience: boolean) => {
+        const spy = vi.spyOn(reportsExportService, "generateExportFile").mockImplementationOnce(async () => {
+          if (changeAudience) {
+            await setOwnerAccountPrivacy(true);
+            audienceChanged = true;
+          }
+          throw new CalculationError("MISSING_FX_RATE", rate);
+        });
+        try {
+          return await (artifactId ? fetchCsv(artifactId) : submit(terms)).timeout({ deadline: 10_000 });
+        } finally {
+          spy.mockRestore();
+        }
+      };
+
+      const unchanged = await runWithSourceError(false);
+      expect(unchanged.status).toBe(422);
+      expect(unchanged.body).toMatchObject({ success: false, error: { code: "MISSING_FX_RATE", details: rate } });
+      expect(unchanged.headers["content-disposition"]).toBeUndefined();
+
+      const changed = await runWithSourceError(true);
+      expect(audienceChanged).toBe(true);
+      assertConflict(changed, "budget", expense);
+      expect(changed.body.error).not.toHaveProperty("details");
+      expect(changed.text).not.toContain(rate.from);
+      expect(changed.text).not.toContain(rate.date);
+      const after = await exportState(adminId());
+      expect(after.publicationAudits).toEqual(before.publicationAudits);
+      if (artifactId) {
+        expect(after.jobs).toEqual(before.jobs);
+      } else {
+        expect(after.jobs).toMatchObject(Array.from({ length: 2 }, () => ({
+          status: "failed", file_url: null, record_count: null,
+        })));
+      }
+    }, 30_000);
+
+    it("publishes a stable spending cut across an amount-only update", async () => {
+      const terms = reportInput("spending");
+      const artifactId = await createArtifact(terms);
+      const stable = await fetchCsv(artifactId);
+      assertMemberCsv(stable, "spending");
+      assertAmount(stable.text, "spending", "157.61");
+      const before = await exportState(adminId());
+      const { candidate, response } = await afterAggregate(terms, () => fetchCsv(artifactId), async () => {
+        const changed = await signed(request(app).put(`/api/transactions/${expenseId}`), "owner").send({
+          amount: { amount: "615.73", currency: "ZMW" },
+        }).expect(200);
+        expect(changed.body.data).toMatchObject({ id: expenseId, accountId: ids.sharedAccount, isPrivate: false,
+          amount: { amount: "615.73", currency: "ZMW" } });
+        const [stored] = await db.select({ amount: transactions.amount }).from(transactions).where(eq(transactions.id, expenseId));
+        expect(stored?.amount).toBe("615.73");
+      });
+      assertAmount(candidate.content, "spending", "157.61");
+      assertMemberCsv(response, "spending");
+      expect(response.text).toBe(candidate.content);
+      expect(response.text).toBe(stable.text);
+      const after = await exportState(adminId());
+      expect(after.jobs).toEqual(before.jobs);
+      expect(after.publicationAudits.filter(row => !before.publicationAudits.some(old => old.id === row.id)))
+        .toEqual([expect.objectContaining({ action: "PROCESS", entity_id: artifactId })]);
+      const fresh = await fetchCsv(artifactId);
+      assertMemberCsv(fresh, "spending");
+      assertAmount(fresh.text, "spending", "635.73");
+    }, 30_000);
+
+    it("audits the regenerated spending row count without changing the stored creation count", async () => {
+      const artifactId = await createArtifact(reportInput("spending"));
+      const before = await exportState(adminId());
+      expect(before.jobs).toMatchObject([{ id: artifactId, status: "completed", record_count: 1 }]);
+      expect(before.publicationAudits).toMatchObject([{
+        action: "CREATE", entity_id: artifactId, details: { recordCount: 1 },
+      }]);
+
+      const addedCategoryId = randomUUID();
+      const addedCategory = "Synthetic export books";
+      await db.insert(categories).values({
+        id: addedCategoryId, householdId: a, groupId, name: addedCategory, includeInBudget: true, displayOrder: 1,
+      });
+      await postExpense(ids.sharedAccount, "owner", "33.29", addedCategoryId);
+
+      const response = await fetchCsv(artifactId);
+      assertMemberCsv(response, "spending");
+      const [, ...rows] = response.text.trim().split(/\r?\n/);
+      expect(rows).toHaveLength(2);
+      expect(rows).toEqual(expect.arrayContaining([
+        expect.stringContaining(`category,${category},157.61,ZMW,`),
+        expect.stringContaining(`category,${addedCategory},33.29,ZMW,`),
+      ]));
+
+      const after = await exportState(adminId());
+      expect(after.jobs).toEqual(before.jobs);
+      expect(after.publicationAudits.filter(audit => audit.action === "CREATE")).toEqual(before.publicationAudits);
+      expect(after.publicationAudits.filter(audit => audit.action === "PROCESS")).toMatchObject([{
+        entity_id: artifactId, household_id: a, user_id: adminId(),
+        details: { exportType: "spending", recordCount: rows.length },
+      }]);
+    }, 30_000);
+
+    it("rechecks the stored net-worth audience when an owner adds a private account after generation", async () => {
+      // Make existing synthetic accounts globally visible for the stored-total
+      // branch, then let the real worker write a fully evidenced capture.
+      await db.update(accounts).set({ isPrivate: false }).where(and(eq(accounts.householdId, a),
+        inArray(accounts.id, [ids.privateAccount, ...accountIds.values()])));
+      const inventory = () => db.select({ id: accounts.id, isPrivate: accounts.isPrivate }).from(accounts)
+        .where(eq(accounts.householdId, a)).orderBy(accounts.id);
+      const allShared = await inventory();
+      expect(allShared.length).toBeGreaterThan(1);
+      expect(allShared.every(row => row.isPrivate === false)).toBe(true);
+      expect(await snapshotWorker.processHousehold(a)).toBe(true);
+      const captures = () => db.select().from(netWorthSnapshots).where(eq(netWorthSnapshots.householdId, a));
+      const captured = await captures();
+      expect(captured).toHaveLength(1);
+      const [snapshot] = captured;
+      const proof = decodeCapturedWorth(snapshot);
+      expect(proof?.facts.contributions.map(row => row.accountId).sort()).toEqual(allShared.map(row => row.id).sort());
+      const terms = { ...reportInput("networth"), startDate: snapshot.date, endDate: snapshot.date };
+      const artifactId = await createArtifact(terms);
+      const before = await exportState(adminId());
+      const { candidate, response } = await afterAggregate(terms, () => fetchCsv(artifactId), async () => {
+        const inserted = await signed(request(app).post("/api/accounts"), "owner").send({
+          name: "Synthetic later private cash", type: "checking", currency: "ZMW", initialBalance: "511.49", isPrivate: true,
+        }).expect(201);
+        const id = inserted.body.data.id as string;
+        expect(inserted.body.data).toMatchObject({ ownerUserId: ownerId(), isPrivate: true });
+        expect(await inventory()).toEqual([...allShared, { id, isPrivate: true }].sort((left, right) => left.id.localeCompare(right.id)));
+        await signed(request(app).get(`/api/accounts/${id}`), "admin").expect(404);
+      });
+      assertAmount(candidate.content, "networth", snapshot.netWorth);
+      expect(candidate.content).toContain(`${snapshot.date},${snapshot.netWorth},${snapshot.totalAssets},${snapshot.totalLiabilities},ZMW`);
+      assertConflict(response, "networth", snapshot.netWorth);
+      const after = await exportState(adminId());
+      expect.soft(after.jobs).toEqual(before.jobs);
+      expect.soft(after.publicationAudits).toEqual(before.publicationAudits);
+      expect(await captures()).toEqual(captured);
+
+      // A newer hidden account did not contribute to that historical capture.
+      // A new request may safely produce the same figures through projection.
+      const fresh = await fetchCsv(artifactId);
+      assertMemberCsv(fresh, "networth");
+      expect(fresh.text).toBe(candidate.content);
+      const restored = await exportState(adminId());
+      expect(restored.publicationAudits.filter(row => !after.publicationAudits.some(old => old.id === row.id)))
+        .toEqual([expect.objectContaining({ action: "PROCESS", entity_id: artifactId })]);
+    }, 30_000);
+  });
+
 });

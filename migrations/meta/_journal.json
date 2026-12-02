@@ -442,6 +442,13 @@
       "when": 1796179441058,
       "tag": "0065_investment_manual_trade_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1796193000877,
+      "tag": "0066_c313_report_export_visibility",
+      "breakpoints": true
     }
   ]
 }

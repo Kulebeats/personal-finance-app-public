@@ -66,22 +66,25 @@ const toIsoDateTime = (value?: Date | string | null) => {
 
 export const toExportItem = (
   row: typeof dataExports.$inferSelect,
-  requesterId?: string,
-): ReportsExportItem => ({
-  id: row.id,
-  userId: row.userId,
-  householdId: row.householdId,
-  exportType: row.exportType,
-  fileFormat: row.fileFormat,
-  fileUrl: row.fileUrl ?? undefined,
-  dateRangeStart: toIsoDate(row.dateRangeStart),
-  dateRangeEnd: toIsoDate(row.dateRangeEnd),
-  recordCount: row.exportType === "transactions" && requesterId !== undefined && requesterId !== row.userId ? null : row.recordCount ?? null,
-  // FIX REPORTS-EXPORT-002: Include stored parameters for reproducible downloads
-  parameters: row.exportType === "transactions" && requesterId !== undefined && requesterId !== row.userId ? null : row.parameters as Record<string, unknown> | null,
-  status: row.status || "pending",
-  createdAt: toIsoDateTime(row.createdAt),
-});
+  requesterId: string,
+): ReportsExportItem => {
+  const isCreator = requesterId === row.userId;
+  return {
+    id: row.id,
+    userId: row.userId,
+    householdId: row.householdId,
+    exportType: row.exportType,
+    fileFormat: row.fileFormat,
+    fileUrl: row.fileUrl ?? undefined,
+    dateRangeStart: toIsoDate(row.dateRangeStart),
+    dateRangeEnd: toIsoDate(row.dateRangeEnd),
+    recordCount: isCreator ? row.recordCount ?? null : null,
+    // The saved selectors and count reflect the creator's visibility.
+    parameters: isCreator ? row.parameters as Record<string, unknown> | null : null,
+    status: row.status || "pending",
+    createdAt: toIsoDateTime(row.createdAt),
+  };
+};
 
 export class ReportsExportService {
   async listExports(

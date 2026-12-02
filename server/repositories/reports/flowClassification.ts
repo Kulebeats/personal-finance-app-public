@@ -10,6 +10,8 @@
  *  - The repayment leg (the liability account receiving money) is reported on
  *    its own as debt paid.
  *  - Any other transfer counts only when the reader's includeTransfers is on.
+ *  - A recorded counterpart must belong to the transaction's household.
+ *    Historical legs without a counterpart keep their existing treatment.
  *
  * Callers pass their own column references, so this works for raw SQL with
  * aliases (`t.type`) and for Drizzle column objects alike.
@@ -20,20 +22,39 @@ import { accounts } from "@shared/schema";
 export interface FlowColumns {
   readonly type: SQL;
   readonly isTransferIn: SQL;
+  readonly householdId: SQL;
   readonly accountId: SQL;
   readonly transferAccountId: SQL;
 }
 
-const isLiabilityAccount = (accountId: SQL): SQL =>
-  sql`EXISTS (SELECT 1 FROM ${accounts} fla WHERE fla.id = ${accountId} AND fla.is_asset = FALSE)`;
+type TransferReference = Pick<FlowColumns, "type" | "householdId" | "transferAccountId">;
+
+function hasLocalCounterpart(c: TransferReference): SQL {
+  return sql`(${c.transferAccountId} IS NULL OR EXISTS (
+    SELECT 1 FROM ${accounts} counterpart
+    WHERE counterpart.id = ${c.transferAccountId} AND counterpart.household_id = ${c.householdId}
+  ))`;
+}
+
+/** Also used by preflights that read a broader set of transaction types. */
+export function flowTransferCounterpartFilter(c: TransferReference): SQL {
+  return sql`(${c.type} <> 'transfer' OR ${hasLocalCounterpart(c)})`;
+}
+
+function isLiabilityAccount(accountId: SQL, householdId: SQL): SQL {
+  return sql`EXISTS (
+    SELECT 1 FROM ${accounts} fla
+    WHERE fla.id = ${accountId} AND fla.household_id = ${householdId} AND fla.is_asset = FALSE
+  )`;
+}
 
 /** True when either side of a transfer is a liability account. */
 function isDebtMovement(c: FlowColumns): SQL {
-  return sql`(${c.type} = 'transfer' AND (${isLiabilityAccount(c.accountId)} OR ${isLiabilityAccount(c.transferAccountId)}))`;
+  return sql`(${isLiabilityAccount(c.accountId, c.householdId)} OR ${isLiabilityAccount(c.transferAccountId, c.householdId)})`;
 }
 
 function isPlainTransfer(c: FlowColumns, isIn: boolean): SQL {
-  return sql`(${c.type} = 'transfer' AND ${c.isTransferIn} = ${isIn} AND NOT ${isDebtMovement(c)})`;
+  return sql`(${c.type} = 'transfer' AND ${hasLocalCounterpart(c)} AND ${c.isTransferIn} = ${isIn} AND NOT ${isDebtMovement(c)})`;
 }
 
 /** Rows that count as income. */
@@ -48,12 +69,13 @@ export function flowExpense(c: FlowColumns, includeTransfers: boolean): SQL {
 
 /** The repayment leg: money arriving on a liability account by transfer. */
 export function flowDebtRepayment(c: FlowColumns): SQL {
-  return sql`(${c.type} = 'transfer' AND ${c.isTransferIn} = TRUE AND ${isLiabilityAccount(c.accountId)})`;
+  return sql`(${c.type} = 'transfer' AND ${hasLocalCounterpart(c)} AND ${c.isTransferIn} = TRUE
+    AND ${isLiabilityAccount(c.accountId, c.householdId)})`;
 }
 
 /** Rows a cash-flow reader must read: anything one of the buckets above can count. */
 export function flowRowFilter(c: FlowColumns, includeTransfers: boolean): SQL {
   return includeTransfers
-    ? sql`(${c.type} IN ('income', 'expense', 'transfer'))`
+    ? sql`(${c.type} IN ('income', 'expense', 'transfer') AND ${flowTransferCounterpartFilter(c)})`
     : sql`(${c.type} IN ('income', 'expense') OR ${flowDebtRepayment(c)})`;
 }

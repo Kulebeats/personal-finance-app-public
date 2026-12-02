@@ -15,7 +15,6 @@ import {
   transactions,
   accounts,
   households,
-  investmentTransactions,
 } from "@shared/schema";
 import { getLatestFxRates as getFxRatesFromCalc } from "../../core/calculations";
 import { CalculationError } from "../../core/calculations/errors";
@@ -171,8 +170,6 @@ export abstract class BaseReportRepository {
       includePending?: boolean;
       scope?: string;
       userId?: string;
-      /** Also check orphaned investment-income currencies (cashflow). */
-      includeInvestmentIncome?: boolean;
       /**
        * Set when the guarded aggregate has NO hide_transactions filter
        * (category averages, budget-comparison spending) so hidden-account
@@ -180,6 +177,8 @@ export abstract class BaseReportRepository {
        */
       includeHiddenAccounts?: boolean;
       transactionFilter?: ReturnType<typeof sql>;
+      /** A SELECT yielding currency and rate_date from the aggregate's entries before LIMIT. */
+      rateSources?: ReturnType<typeof sql>;
     }, tx?: TransactionType
   ): Promise<void> {
     const base = this.normalizeCurrency(baseCurrency) || "USD";
@@ -189,54 +188,34 @@ export abstract class BaseReportRepository {
       includePending = false,
       scope = "household",
       userId,
-      includeInvestmentIncome = false,
       includeHiddenAccounts = false,
     } = options;
     const userIdParam = userId ?? null;
 
-    const investmentSource = includeInvestmentIncome
-      ? sql`
-      UNION ALL
+    const rateSources = options.rateSources ?? sql`
       SELECT COALESCE(t.currency, a.currency) AS currency,
-             t.transaction_date AS rate_date
-      FROM ${investmentTransactions} t
+             t.date AS rate_date
+      FROM ${transactions} t
       JOIN ${accounts} a ON a.id = t.account_id
       WHERE t.household_id = ${householdId}::uuid
-        AND t.linked_transaction_id IS NULL
-        AND t.type IN ('dividend', 'interest', 'coupon')
-        AND t.transaction_date >= ${from}::date
-        AND t.transaction_date <= ${to}::date
-        AND a.deleted_at IS NULL
+        AND ${options.transactionFilter ?? sql`TRUE`}
+        AND t.deleted_at IS NULL
+        AND t.is_excluded_from_reports = FALSE
+        AND t.date >= ${from}::date
+        AND t.date <= ${to}::date
+        AND (${includePending}::boolean = TRUE OR t.is_pending = FALSE)
+        AND (${scope}::text = 'household' OR t.owner_user_id = ${userIdParam}::uuid)
+        AND (${userIdParam}::uuid IS NULL OR t.is_private = FALSE OR t.owner_user_id = ${userIdParam}::uuid)
         AND (${userIdParam}::uuid IS NULL OR a.is_private = FALSE OR a.owner_user_id = ${userIdParam}::uuid)
-        AND COALESCE(t.currency, a.currency) IS NOT NULL
-        AND COALESCE(t.currency, a.currency) != ${base}::text
-      GROUP BY 1, 2`
-      : sql``;
-
+        AND (${includeHiddenAccounts}::boolean = TRUE OR a.hide_transactions = FALSE OR a.hide_transactions IS NULL)
+    `;
     const result = await (tx ?? db).execute<{ currency: string; rate_date: string }>(sql`
       WITH report_currencies AS (
-        SELECT COALESCE(t.currency, a.currency) AS currency,
-               t.date AS rate_date
-        FROM ${transactions} t
-        JOIN ${accounts} a ON a.id = t.account_id
-        WHERE t.household_id = ${householdId}::uuid
-          AND ${options.transactionFilter ?? sql`TRUE`}
-          AND t.deleted_at IS NULL
-          AND t.is_excluded_from_reports = FALSE
-          AND t.date >= ${from}::date
-          AND t.date <= ${to}::date
-          AND (${includePending}::boolean = TRUE OR t.is_pending = FALSE)
-          AND (${scope}::text = 'household' OR t.owner_user_id = ${userIdParam}::uuid)
-          AND (${userIdParam}::uuid IS NULL OR t.is_private = FALSE OR t.owner_user_id = ${userIdParam}::uuid)
-          AND (${userIdParam}::uuid IS NULL OR a.is_private = FALSE OR a.owner_user_id = ${userIdParam}::uuid)
-          AND (${includeHiddenAccounts}::boolean = TRUE OR a.hide_transactions = FALSE OR a.hide_transactions IS NULL)
-          AND COALESCE(t.currency, a.currency) IS NOT NULL
-          AND COALESCE(t.currency, a.currency) != ${base}::text
-        GROUP BY 1, 2
-        ${investmentSource}
+        ${rateSources}
       ),
       distinct_needs AS (
         SELECT DISTINCT currency, rate_date FROM report_currencies
+        WHERE currency IS NOT NULL AND currency != ${base}::text
       )
       SELECT dn.currency, dn.rate_date::text AS rate_date
       FROM distinct_needs dn

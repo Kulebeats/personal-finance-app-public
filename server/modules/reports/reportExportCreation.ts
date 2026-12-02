@@ -10,6 +10,10 @@ import type { ReportsExportItem } from "@shared/reports";
 import type { ReportScope } from "./reports.types";
 import { withReportExportAuthority, type TransactionCsvSession } from "./reportExportAuthority";
 import { lockEmittedSources } from "./reportCsvPublication";
+import {
+  assertCurrentExportIntent, assertReportExportVisibility, captureAggregateResult,
+  readReportExportVisibilityRevision, ReportExportVisibilityConflict, type AggregateReportResult,
+} from "./reportExportVisibility";
 
 /** Every report type requires the current `financial.export` grant. A pending
  * job retains the failed-build lifecycle. Both reservation and completion
@@ -24,27 +28,34 @@ export async function createAuthorizedReportExport(actor: HouseholdContext, sess
   const assertScope = (role: string) => {
     if (scope === "household" && role !== "owner" && role !== "admin") throw new ForbiddenError("Report access unavailable");
   };
-  const record = await withReportExportAuthority(actor, session, async (tx, role) => {
+  const { record, revision } = await withReportExportAuthority(actor, session, async (tx, role) => {
     assertScope(role);
+    const revision = isTransactions ? null : await readReportExportVisibilityRevision(tx, actor.householdId);
     const [row] = await tx.insert(dataExports).values({ userId: actor.userId, householdId: actor.householdId,
       exportType: input.reportType, fileFormat: input.format, dateRangeStart: input.startDate, dateRangeEnd: input.endDate,
       parameters: { ...input, scope }, status: "pending" }).returning();
     if (!row) throw new Error("Failed to create export");
-    return row;
-  });
+    return { record: row, revision };
+  }, { aggregatePhase: isTransactions ? undefined : "reservation" });
   try {
-    // Non-transaction report repositories read through their own snapshot
-    // transactions, so they build between the two authority cuts rather than
-    // under the membership lock; completion re-checks the current grant.
-    const prebuilt = isTransactions ? undefined
-      : await reportsExportService.generateExportFile(actor.householdId, actor.userId, scope, input);
-    return await withReportExportAuthority(actor, session, async (tx, role) => {
+    // Aggregate repositories build in their own transactions between authority checks.
+    const candidate = revision === null ? null : await captureAggregateResult(
+      () => reportsExportService.generateExportFile(actor.householdId, actor.userId, scope, input),
+    );
+    const result = await withReportExportAuthority(actor, session, async (tx, role): Promise<AggregateReportResult<ReportsExportItem>> => {
       assertScope(role);
-      const [pending] = await tx.select({ id: dataExports.id }).from(dataExports).where(and(
+      const [current] = await tx.select().from(dataExports).where(and(
         eq(dataExports.id, record.id), eq(dataExports.householdId, actor.householdId), eq(dataExports.userId, actor.userId),
+        revision === null ? eq(dataExports.status, "pending") : undefined,
       )).for("update");
-      if (!pending) throw new ForbiddenError("Report access unavailable");
-      const generated = prebuilt ?? await reportsExportService.generateExportFile(actor.householdId, actor.userId, scope, input, tx);
+      if (!current) throw new ForbiddenError("Report access unavailable");
+      if (revision !== null) {
+        if (current.status !== "pending") throw new ReportExportVisibilityConflict();
+        assertCurrentExportIntent(record, current);
+        await assertReportExportVisibility(tx, actor.householdId, revision);
+      }
+      if (candidate && !candidate.ok) return candidate;
+      const generated = candidate ? candidate.value : await reportsExportService.generateExportFile(actor.householdId, actor.userId, scope, input, tx);
       if (isTransactions) await lockEmittedSources(tx, actor.householdId, generated.transactionIds ?? []);
       const recordCount = isTransactions ? generated.transactionIds?.length : generated.recordCount;
       if (recordCount === undefined) throw new Error("Missing export record count");
@@ -56,10 +67,15 @@ export async function createAuthorizedReportExport(actor: HouseholdContext, sess
         action: "CREATE", entityType: "data_export", entityId: record.id,
         details: { reportType: input.reportType, fileFormat: input.format, scope, dateRangeStart: input.startDate,
           dateRangeEnd: input.endDate, recordCount, fileName: generated.fileName }, ipAddress });
-      return toExportItem(completed, actor.userId);
-    });
+      return { ok: true, value: toExportItem(completed, actor.userId) };
+    }, { aggregatePhase: revision === null ? undefined : "publication" });
+    if (!result.ok) throw result.error;
+    return result.value;
   } catch (error) {
-    await db.update(dataExports).set({ status: "failed" }).where(and(eq(dataExports.id, record.id), eq(dataExports.status, "pending")));
+    await db.update(dataExports).set({ status: "failed" }).where(and(
+      eq(dataExports.id, record.id), eq(dataExports.householdId, actor.householdId),
+      eq(dataExports.userId, actor.userId), eq(dataExports.status, "pending"),
+    ));
     throw error;
   }
 }

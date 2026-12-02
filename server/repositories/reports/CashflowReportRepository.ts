@@ -19,12 +19,15 @@ import {
   transactionSplits,
   categories,
   accounts,
+  merchants,
+  holdings,
   investmentTransactions,
 } from "@shared/schema";
 import { Money } from "../../core/money";
 import { householdToday } from "../../services/householdCalendarToday";
 import { BaseReportRepository } from "./BaseReportRepository";
 import { bucketKeys, bucketLabel } from "./cashflowBuckets";
+import { monthsBetween } from "./netWorthGaps";
 import type {
   ReportsCashflowResponse,
   ReportsIncomeResponse,
@@ -59,6 +62,11 @@ export {
   cashflowBudgetComparisonRepository,
 } from "./CashflowBudgetComparisonRepository";
 
+const flowCols = {
+  type: sql`t.type`, isTransferIn: sql`t.is_transfer_in`, householdId: sql`t.household_id`,
+  accountId: sql`t.account_id`, transferAccountId: sql`t.transfer_account_id`,
+};
+
 // ISSUE-RPT-005 FIX: Define proper types for raw SQL query results
 interface CategoryMonthlyRow {
   category_id: string | null;
@@ -92,18 +100,6 @@ export class CashflowReportRepository extends BaseReportRepository {
     const currency = await this.getHouseholdCurrency(householdId);
     const merchantFilterId = merchantId ?? null;
 
-    // SCP-321: fail closed BEFORE aggregating — the SQL rate expression
-    // silently converts at 1 when a rate row is missing.
-    await this.assertFxRatesAvailable(householdId, currency, {
-      from,
-      to,
-      includePending,
-      scope,
-      userId,
-      // The orphaned investment-income query below also converts via FX.
-      includeInvestmentIncome: merchantFilterId === null,
-    });
-
     const truncInterval = interval === "week" ? "week" : interval;
     // NEW-15: `date` columns are already calendar days. Truncate them as naive
     // timestamps so the bucket never depends on the session or request zone
@@ -112,16 +108,71 @@ export class CashflowReportRepository extends BaseReportRepository {
     const periodExpr = sql`date_trunc(${truncInterval}::text, t.date::timestamp)::date`;
 
     const currencyExpr = sql`COALESCE(t.currency, a.currency, ${currency}::text)`;
-    const flowCols = { type: sql`t.type`, isTransferIn: sql`t.is_transfer_in`, accountId: sql`t.account_id`, transferAccountId: sql`t.transfer_account_id` };
+    const incomeFlow = flowIncome(flowCols, includeTransfers);
+    const expenseFlow = flowExpense(flowCols, includeTransfers);
+    const debtFlow = flowDebtRepayment(flowCols);
     const fxRateExpr = this.buildFxRateExpr(currencyExpr, currency, sql`t.date`, { householdId });
 
     const investmentPeriodExpr = sql`date_trunc(${truncInterval}::text, t.transaction_date::timestamp)::date`;
-    const investmentCurrencyExpr = sql`COALESCE(t.currency, a.currency, ${currency}::text)`;
     const investmentFxRateExpr = this.buildFxRateExpr(
-      investmentCurrencyExpr,
+      currencyExpr,
       currency,
       sql`t.transaction_date`, { householdId },
     );
+
+    const merchantFilter = merchantFilterId === null ? sql`` : sql`
+      AND EXISTS (
+        SELECT 1 FROM ${merchants} m
+        WHERE m.id = ${merchantFilterId}::uuid AND m.id = t.merchant_id AND m.household_id = t.household_id
+      )
+    `;
+    const cashEntries = sql`
+      FROM ${transactions} t
+      JOIN ${accounts} a ON a.id = t.account_id AND a.household_id = t.household_id
+      WHERE t.household_id = ${householdId}::uuid
+        AND t.deleted_at IS NULL
+        AND t.is_excluded_from_reports = FALSE
+        AND t.date >= ${from}::date
+        AND t.date <= ${to}::date
+        ${merchantFilter}
+        AND (${includePending}::boolean = TRUE OR t.is_pending = FALSE)
+        AND ${flowRowFilter(flowCols, includeTransfers)}
+        AND (${scope}::text = 'household' OR t.owner_user_id = ${userId}::uuid)
+        AND (t.is_private = FALSE OR t.owner_user_id = ${userId}::uuid)
+        AND (a.is_private = FALSE OR a.owner_user_id = ${userId}::uuid)
+        AND (a.hide_transactions = FALSE OR a.hide_transactions IS NULL)
+    `;
+    const orphanEntries = sql`
+      FROM ${investmentTransactions} t
+      JOIN ${accounts} a ON a.id = t.account_id AND a.household_id = t.household_id
+      WHERE t.household_id = ${householdId}::uuid
+        AND t.linked_transaction_id IS NULL
+        AND t.type IN ('dividend', 'interest', 'coupon')
+        AND t.transaction_date >= ${from}::date
+        AND t.transaction_date <= ${to}::date
+        AND a.deleted_at IS NULL
+        AND (a.is_private = FALSE OR a.owner_user_id = ${userId}::uuid)
+        AND (t.holding_id IS NULL OR EXISTS (
+          SELECT 1 FROM ${holdings} h
+          JOIN ${accounts} custody ON custody.id = h.account_id AND custody.household_id = h.household_id
+          WHERE h.id = t.holding_id AND h.household_id = t.household_id AND custody.deleted_at IS NULL
+            AND (custody.is_private = FALSE OR custody.owner_user_id = ${userId}::uuid)
+        ))
+    `;
+
+    const orphanRateSources = merchantFilterId === null ? sql`
+      UNION ALL
+      SELECT ${currencyExpr} AS currency, t.transaction_date AS rate_date
+      ${orphanEntries}
+    ` : sql``;
+    // A transfer that contributes zero to every CASE below does not use a rate.
+    const rateSources = sql`
+      SELECT ${currencyExpr} AS currency, t.date AS rate_date
+      ${cashEntries}
+      AND (${incomeFlow} OR ${expenseFlow} OR ${debtFlow})
+      ${orphanRateSources}
+    `;
+    await this.assertFxRatesAvailable(householdId, currency, { from, to, rateSources });
 
     const result = await db.execute<{
       period_start: string;
@@ -131,24 +182,11 @@ export class CashflowReportRepository extends BaseReportRepository {
     }>(sql`
       SELECT
         to_char(${periodExpr}, 'YYYY-MM-DD') AS period_start,
-        SUM(CASE WHEN ${flowIncome(flowCols, includeTransfers)} THEN t.amount::numeric * ${fxRateExpr} ELSE 0 END) AS income,
-        SUM(CASE WHEN ${flowExpense(flowCols, includeTransfers)} THEN t.amount::numeric * ${fxRateExpr} ELSE 0 END) AS expenses,
+        SUM(CASE WHEN ${incomeFlow} THEN t.amount::numeric * ${fxRateExpr} ELSE 0 END) AS income,
+        SUM(CASE WHEN ${expenseFlow} THEN t.amount::numeric * ${fxRateExpr} ELSE 0 END) AS expenses,
         -- NEW-06: debt = repayments only; card purchases are expenses above.
-        SUM(CASE WHEN ${flowDebtRepayment(flowCols)} THEN t.amount::numeric * ${fxRateExpr} ELSE 0 END) AS debt
-      FROM ${transactions} t
-      JOIN ${accounts} a ON a.id = t.account_id
-      WHERE t.household_id = ${householdId}::uuid
-        AND t.deleted_at IS NULL
-        AND t.is_excluded_from_reports = FALSE
-        AND t.date >= ${from}::date
-        AND t.date <= ${to}::date
-        AND (${merchantFilterId}::uuid IS NULL OR t.merchant_id = ${merchantFilterId}::uuid)
-        AND (${includePending}::boolean = TRUE OR t.is_pending = FALSE)
-        AND ${flowRowFilter(flowCols, includeTransfers)}
-        AND (${scope}::text = 'household' OR t.owner_user_id = ${userId}::uuid)
-        AND (t.is_private = FALSE OR t.owner_user_id = ${userId}::uuid)
-        AND (a.is_private = FALSE OR a.owner_user_id = ${userId}::uuid)
-        AND (a.hide_transactions = FALSE OR a.hide_transactions IS NULL)
+        SUM(CASE WHEN ${debtFlow} THEN t.amount::numeric * ${fxRateExpr} ELSE 0 END) AS debt
+      ${cashEntries}
       GROUP BY 1
       ORDER BY 1
     `);
@@ -167,15 +205,7 @@ export class CashflowReportRepository extends BaseReportRepository {
               SELECT
                 to_char(${investmentPeriodExpr}, 'YYYY-MM-DD') AS period_start,
                 SUM(t.amount::numeric * ${investmentFxRateExpr}) AS income
-              FROM ${investmentTransactions} t
-              JOIN ${accounts} a ON a.id = t.account_id
-              WHERE t.household_id = ${householdId}::uuid
-                AND t.linked_transaction_id IS NULL
-                AND t.type IN ('dividend', 'interest', 'coupon')
-                AND t.transaction_date >= ${from}::date
-                AND t.transaction_date <= ${to}::date
-                AND a.deleted_at IS NULL
-                AND (a.is_private = FALSE OR a.owner_user_id = ${userId}::uuid)
+              ${orphanEntries}
             GROUP BY 1
           `)
           ).rows || [];
@@ -257,26 +287,11 @@ export class CashflowReportRepository extends BaseReportRepository {
       }
     }
 
-    // Detect if mixed currencies are present
     const currencyCheckResult = await db.execute<{ has_foreign_currency: boolean }>(sql`
       SELECT EXISTS (
         SELECT 1
-        FROM ${transactions} t
-        JOIN ${accounts} a ON a.id = t.account_id
-        WHERE t.household_id = ${householdId}::uuid
-          AND t.deleted_at IS NULL
-          AND t.is_excluded_from_reports = FALSE
-          AND t.date >= ${from}::date
-          AND t.date <= ${to}::date
-          AND (${merchantFilterId}::uuid IS NULL OR t.merchant_id = ${merchantFilterId}::uuid)
-          AND (${includePending}::boolean = TRUE OR t.is_pending = FALSE)
-          AND ${flowRowFilter(flowCols, includeTransfers)}
-          AND (${scope}::text = 'household' OR t.owner_user_id = ${userId}::uuid)
-          AND (t.is_private = FALSE OR t.owner_user_id = ${userId}::uuid)
-          AND (a.is_private = FALSE OR a.owner_user_id = ${userId}::uuid)
-          AND (a.hide_transactions = FALSE OR a.hide_transactions IS NULL)
-          AND COALESCE(t.currency, a.currency) IS NOT NULL
-          AND COALESCE(t.currency, a.currency) != ${currency}::text
+        FROM (${rateSources}) rate_source
+        WHERE rate_source.currency != ${currency}::text
       ) as has_foreign_currency
     `);
 
@@ -598,37 +613,11 @@ export class CashflowReportRepository extends BaseReportRepository {
     const currencyExpr = this.buildCurrencyExpr(currency);
     const fxRateExpr = this.buildFxRateExpr(currencyExpr, currency, sql`t.date`, { householdId });
 
-    // SCP-321: fail closed before aggregating (query includes pending rows and hidden accounts).
-    await this.assertFxRatesAvailable(householdId, currency, {
-      from,
-      to,
-      includePending: true,
-      includeHiddenAccounts: true,
-      userId,
-    });
-
-    const startDate = new Date(from);
-    const endDate = new Date(to);
-    const monthsDiff =
-      (endDate.getFullYear() - startDate.getFullYear()) * 12 +
-      (endDate.getMonth() - startDate.getMonth()) +
-      1;
-    const monthCount = Math.max(monthsDiff, 1);
-
-    const result = await db.execute<{
-      category_id: string | null;
-      category_name: string | null;
-      type: string;
-      total: string | null;
-    }>(sql`
-      SELECT
-        c.id as category_id,
-        c.name as category_name,
-        t.type,
-        SUM(ABS(t.amount)::numeric * ${fxRateExpr}) as total
+    // Forecast history includes pending rows and hidden accounts the reader may see.
+    const historyEntries = sql`
       FROM ${transactions} t
-      LEFT JOIN ${categories} c ON c.id = t.category_id
-      LEFT JOIN ${accounts} a ON a.id = t.account_id
+      JOIN ${categories} c ON c.id = t.category_id AND c.household_id = t.household_id
+      JOIN ${accounts} a ON a.id = t.account_id AND a.household_id = t.household_id
       WHERE t.household_id = ${householdId}::uuid
         AND t.deleted_at IS NULL
         AND t.is_excluded_from_reports = FALSE
@@ -637,23 +626,45 @@ export class CashflowReportRepository extends BaseReportRepository {
         AND t.type IN ('income', 'expense')
         AND (t.is_private = FALSE OR t.owner_user_id = ${userId}::uuid)
         AND (a.is_private = FALSE OR a.owner_user_id = ${userId}::uuid)
+    `;
+    await this.assertFxRatesAvailable(householdId, currency, {
+      from,
+      to,
+      rateSources: sql`
+        SELECT ${currencyExpr} AS currency, t.date AS rate_date
+        ${historyEntries}
+      `,
+    });
+
+    const monthCount = Math.max(monthsBetween(from, to) + 1, 1);
+
+    const result = await db.execute<{
+      category_id: string;
+      category_name: string;
+      type: CategoryAverageInput["type"];
+      total: string | null;
+    }>(sql`
+      SELECT
+        c.id as category_id,
+        c.name as category_name,
+        t.type,
+        SUM(ABS(t.amount)::numeric * ${fxRateExpr}) as total
+      ${historyEntries}
       GROUP BY c.id, c.name, t.type
     `);
 
-    return (result.rows || [])
-      .filter((row) => row.category_id !== null)
-      .map((row) => {
-        const total = new Money(String(row.total || "0"), currency);
-        const monthlyAvg = total.divide(monthCount);
+    return (result.rows || []).map((row) => {
+      const total = new Money(String(row.total || "0"), currency);
+      const monthlyAvg = total.divide(monthCount);
 
-        return {
-          categoryId: row.category_id!,
-          categoryName: row.category_name || "Unknown",
-          type: row.type as "income" | "expense",
-          monthlyAverage: monthlyAvg.toString(),
-          currency,
-        };
-      });
+      return {
+        categoryId: row.category_id,
+        categoryName: row.category_name || "Unknown",
+        type: row.type,
+        monthlyAverage: monthlyAvg.toString(),
+        currency,
+      };
+    });
   }
 
   /**

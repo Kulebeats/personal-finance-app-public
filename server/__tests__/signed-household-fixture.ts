@@ -68,6 +68,11 @@ export async function createSignedHousehold(label: string, currency = "USD"): Pr
   };
 }
 
+/** Verify the fixture's password on its existing signed session. */
+export async function stepUpSignedHousehold(fixture: Pick<SignedHousehold, "app" | "headers">): Promise<void> {
+  await request(fixture.app).post("/api/settings/security/step-up").set(fixture.headers).send({ password: PASSWORD }).expect(200);
+}
+
 /** Insert a plain checking account owned by the fixture user. */
 export async function insertAccount(
   fixture: Pick<SignedHousehold, "householdId" | "userId" | "currency">,

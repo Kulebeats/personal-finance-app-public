@@ -7,8 +7,8 @@ import type { ReportsExportsQuery } from "./reports.validation";
 import { withReportExportAuthority, type TransactionCsvSession } from "./reportExportAuthority";
 
 /** Export metadata is selected with the current grant, never an earlier role.
- * Mixed lists retain other report DTOs; transaction source intent/count stays
- * private to its creator through the shared mapper.
+ * The shared mapper keeps each report's saved selectors and count private to
+ * its creator.
  */
 export function listAuthorizedExportMetadata(actor: HouseholdContext, session: TransactionCsvSession, query: ReportsExportsQuery) {
   return withReportExportAuthority(actor, session, (tx, role) => reportsExportService.listExports({
