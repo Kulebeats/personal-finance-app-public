@@ -1,12 +1,13 @@
 import { readVisibleHoldings, valueVisibleHoldings, type HoldingReadSession } from "./investmentHoldingRead";
 import { postInvestmentLotSale } from "./investmentLotSale";
 import { checkRecordedDisposals, recordPurchaseLot } from "./investmentTradeHistory";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "../../db";
 import {
   securities,
   holdings,
   accounts,
+  investmentManualTradeReceipts,
   investmentTransactions,
   fxRates,
   type InsertInvestmentTransaction,
@@ -30,9 +31,10 @@ import {
 import { portfolioValuationService } from "../../services/PortfolioValuationService";
 import { businessAuditService } from "../../services/BusinessAuditService";
 import { getLatestFxRates } from "../../core/calculations";
+import { CalculationError } from "../../core/calculations/errors";
 import { withTransaction } from "../../utils/withTransaction";
 import { Money, toMoneyDto } from "../../core/money";
-import { ConflictError, NotFoundError, UnauthorizedError, ValidationError } from "../../core/errors";
+import { ConflictError, HttpError, InternalError, NotFoundError, UnauthorizedError, ValidationError } from "../../core/errors";
 import type { HouseholdContext } from "../../middleware/householdGuard";
 import { listVisibleInvestmentTransactions } from "./investmentTransactionRead";
 import { isInvestmentIncome } from "../../core/money/investment-income";
@@ -53,6 +55,9 @@ import { readHouseholdSecurities, readVisibleSecurityPriceHistory } from "./inve
 import { insertCatalogueSecurity } from "./investmentSecurityCreate";
 import type { InvestmentReadSession } from "./investmentReadAuthority";
 import { convertInvestmentEventToZmw } from "./investmentDatedFx";
+import { bindManualTradeRequest, manualTradeResultDigest } from "./manualTradeRequest";
+import { ManualTradeInsufficientSharesError, replayManualTradeReceipt } from "./manualTradeReceipt";
+import { getPostgresError } from "../../utils/postgresError";
 
 export class InvestmentService {
   // =========================================================================
@@ -228,10 +233,55 @@ export class InvestmentService {
     caller: HouseholdContext,
     ipAddress?: string,
   ) {
+    if (data.idempotencyKey !== undefined) throw new UnauthorizedError("A signed session is required for a keyed trade");
+    return (await this.recordTransaction(data, caller, ipAddress)).transaction;
+  }
+
+  async createKeyedTransaction(
+    data: CreateInvestmentTransactionInput & { idempotencyKey: string },
+    caller: HouseholdContext,
+    session: InvestmentSourceSession,
+    ipAddress?: string,
+  ) {
+    if (!session?.snapshot || !session.sessionId) throw new UnauthorizedError("Authentication changed; sign in again");
+    const { terms, digest: requestDigest } = bindManualTradeRequest(data);
+    try {
+      return await this.recordTransaction(data, caller, ipAddress, {
+        idempotencyKey: data.idempotencyKey.toLowerCase(), wireKey: data.idempotencyKey,
+        requestVersion: terms.version, requestDigest, session,
+      });
+    } catch (error) {
+      if (error instanceof HttpError || error instanceof CalculationError) throw error;
+      const pg = getPostgresError(error);
+      if (pg?.code === "23505" && pg.constraint?.startsWith("investment_manual_trade_")) {
+        throw new ConflictError("The original manual trade receipt is unavailable");
+      }
+      // Query failures can carry trade terms or session identifiers as parameters.
+      throw new InternalError("Manual trade recording could not be confirmed; retry the original trade");
+    }
+  }
+
+  private async recordTransaction(
+    data: CreateInvestmentTransactionInput,
+    caller: HouseholdContext,
+    ipAddress?: string,
+    keyed?: { idempotencyKey: string; wireKey: string; requestVersion: 1; requestDigest: string; session: InvestmentSourceSession },
+  ) {
     const householdId = caller.householdId;
     // P0-1 & P0-2 FIX: Use transaction for atomicity, update holdings, validate overdraft
     return await withTransaction(async (tx) => {
-      const { actor, account, holding } = await lockInvestmentTransactionSources(tx, caller, data);
+      let identity = caller;
+      if (keyed) {
+        // Queue the exact receipt scope before holding any credential or custody locks.
+        const lockKey = `manual-investment-trade:${householdId.toLowerCase()}:${caller.userId.toLowerCase()}:${keyed.idempotencyKey}`;
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
+        // A shared credential blocks revocation and erasure while permitting
+        // the user FK key-share checks of independent audited financial writes.
+        identity = await lockInvestmentWriterIdentity(tx, caller, keyed.session, "share");
+        const replay = await replayManualTradeReceipt(tx, identity, keyed.idempotencyKey, keyed.requestDigest);
+        if (replay) return { transaction: replay, replayed: true };
+      }
+      const { actor, account, holding } = await lockInvestmentTransactionSources(tx, identity, data);
       const sourceCurrency = await resolveInvestmentTransactionCurrency(tx, data, householdId);
       // NEW-21: a foreign event stores the dated rate for its own date; a missing rate is a 422.
       const conversion = await convertInvestmentEventToZmw(tx, householdId, sourceCurrency, data.transactionDate, data.amount,
@@ -272,6 +322,7 @@ export class InvestmentService {
         const sellQuantity = new Money(String(data.quantity));
 
         if (currentQuantity.lt(sellQuantity)) {
+          if (keyed) throw new ManualTradeInsufficientSharesError(keyed.wireKey);
           throw new ConflictError(
             "Insufficient shares to sell"
           );
@@ -323,7 +374,13 @@ export class InvestmentService {
 
       await logInvestmentTransactionCreate(tx, transaction, data, sourceCurrency, { userId: actor.userId, ipAddress }, account.isPrivate ? null : actor.householdId,
         conversion?.source);
-      return transaction;
+      if (keyed) {
+        await tx.insert(investmentManualTradeReceipts).values({
+          householdId, actorUserId: actor.userId, idempotencyKey: keyed.idempotencyKey, requestVersion: keyed.requestVersion,
+          requestDigest: keyed.requestDigest, resultDigest: manualTradeResultDigest(transaction), tradeId: transaction.id,
+        });
+      }
+      return { transaction, replayed: false };
     });
   }
 

@@ -14,7 +14,8 @@ export interface InvestmentSourceSession { snapshot: User; sessionId: string; ge
 /** Match household erasure's anchor, then grant/identity -> holding -> account
  * -> instrument. Keep the source audience and units locked through history,
  * FIFO, quantity and audit writes; preflight HTTP checks confer no late grant. */
-export async function lockInvestmentWriterIdentity(tx: TransactionType, caller: HouseholdContext, session?: InvestmentSourceSession) {
+export async function lockInvestmentWriterIdentity(tx: TransactionType, caller: HouseholdContext, session?: InvestmentSourceSession,
+  credentialLock: "update" | "share" = "update") {
   if (!caller?.householdId || !caller.userId) throw new ForbiddenError("Financial write access required");
   if (session && (session.snapshot?.id !== caller.userId || !session.sessionId)) throw new UnauthorizedError("Authentication changed; sign in again");
   const [household] = await tx.select({ id: households.id }).from(households).where(eq(households.id, caller.householdId)).for("share");
@@ -26,7 +27,7 @@ export async function lockInvestmentWriterIdentity(tx: TransactionType, caller: 
   if (session) {
     // Membership -> current credential -> actual SID is the established
     // mutation order. A selected-device revoke need not change the user tuple.
-    const current = await lockCurrentSessionCredential(tx, session.snapshot, session.sessionId, session.generation);
+    const current = await lockCurrentSessionCredential(tx, session.snapshot, session.sessionId, session.generation, "authenticated", credentialLock);
     const persisted = await tx.execute(sql`select sid from "session" where sid = ${session.sessionId} and expire >= now()
       and sess->>'userId' = ${current.id} and coalesce(sess->>'securityGeneration', '0') = ${String(current.securityGeneration)} for share`);
     if (persisted.rows.length !== 1) throw new UnauthorizedError("Authentication changed; sign in again");

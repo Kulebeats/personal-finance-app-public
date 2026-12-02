@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -22,6 +22,8 @@ import {
 } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { useHouseholdDateDefault } from "@/lib/calendarZone";
+import { captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
+import { useManualTradeAttempt } from "../hooks/useManualTradeAttempt";
 
 import { calculateTradeSettlement, InvestmentBuySellForm } from "./InvestmentBuySellForm";
 import { InvestmentHoldingSummary } from "./InvestmentHoldingSummary";
@@ -35,11 +37,19 @@ interface RecordInvestmentTransactionModalProps {
   onSuccess?: () => void;
 }
 
-export function RecordInvestmentTransactionModal({
+export function RecordInvestmentTransactionModal(props: RecordInvestmentTransactionModalProps) {
+  const operation = captureOperationLifetime();
+  if (!operation?.active || !operation.expectations?.subject ||
+      operation.expectations.household !== props.holding.householdId) return null;
+  return <TradeDialog key={`${operation.id}:${props.holding.id}`} operation={operation} {...props} />;
+}
+
+function TradeDialog({
   holding,
   children,
   onSuccess,
-}: RecordInvestmentTransactionModalProps) {
+  operation,
+}: RecordInvestmentTransactionModalProps & { operation: OperationLifetime }) {
   const [open, setOpen] = useState(false);
   const [transactionType, setTransactionType] =
     useState<TransactionType>("buy");
@@ -55,8 +65,19 @@ export function RecordInvestmentTransactionModal({
   const [customWht, setCustomWht] = useState(false);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const incomeInFlight = useRef(false);
+  const mounted = useRef(true);
   const { formatCurrency } = useFormat();
-  const createInvestmentTransaction = useCreateInvestmentTransaction();
+  const createInvestmentTransaction = useCreateInvestmentTransaction(operation);
+  const attempt = useManualTradeAttempt(operation, holding.id, createInvestmentTransaction.mutateAsync);
+  const recovery = attempt.state?.phase === "recorded" ? null : attempt.state;
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useEffect(() => {
+    if (attempt.state?.phase === "recorded") setOpen(false);
+  }, [attempt.state]);
 
   const currentQuantity = parseMoneyString(holding.quantity);
   const currency = holding.security?.currency;
@@ -64,17 +85,19 @@ export function RecordInvestmentTransactionModal({
   const securitySymbol = holding.security?.symbol || "N/A";
   const securityName = holding.security?.name || "Unknown Security";
 
+  const resetDraft = () => {
+    setTransactionType("buy");
+    setQuantity("");
+    setFee("");
+    setPrice("");
+    resetDate();
+    setGrossAmount("");
+    setWhtRate("");
+    setCustomWht(false);
+  };
   const handleOpenChange = (nextOpen: boolean) => {
-    if (nextOpen) {
-      setTransactionType("buy");
-      setQuantity("");
-      setFee("");
-      setPrice("");
-      resetDate();
-      setGrossAmount("");
-      setWhtRate("");
-      setCustomWht(false);
-    }
+    if (!attempt.isCurrent()) return;
+    if (nextOpen && attempt.canStart() && !incomeInFlight.current) resetDraft();
     setOpen(nextOpen);
   };
 
@@ -87,44 +110,46 @@ export function RecordInvestmentTransactionModal({
     transactionType === "sell" ? qtyDecimal.lte(currentQuantity) : true;
   const newQuantityAfterSell = currentQuantity.minus(qtyDecimal).toFixed();
 
+  const acknowledge = () => {
+    if (!attempt.isCurrent() || !mounted.current) return;
+    setOpen(false);
+    onSuccess?.();
+  };
+  const retryTrade = async () => {
+    if (await attempt.retry()) acknowledge();
+  };
+  const startAnotherTrade = () => {
+    if (attempt.startAnother()) resetDraft();
+  };
+
   const handleSubmit = async () => {
-    if (!isFormValid() || !currency) return;
-    setIsSubmitting(true);
+    if (!attempt.canStart() || incomeInFlight.current || !isFormValid() || !currency) return;
     holdDate(); // sent with this request: a late zone must not move it
+    const terms = {
+      accountId: holding.accountId,
+      holdingId: holding.id,
+      securityId: holding.securityId,
+      transactionDate,
+      currency,
+    };
+    if (transactionType === "buy" || transactionType === "sell") {
+      if (trade && await attempt.submit({ ...terms, ...trade, type: transactionType })) acknowledge();
+      return;
+    }
 
+    if (!income) return;
+    incomeInFlight.current = true;
+    setIsSubmitting(true);
     try {
-      // P1-4 FIX: Define proper payload type instead of Record<string, any>
-      const basePayload = {
-        accountId: holding.accountId,
-        holdingId: holding.id,
-        securityId: holding.securityId,
-        type: transactionType,
-        transactionDate,
-        currency,
-      };
-
-      // P1-4 FIX: Convert numbers to strings for API payload
-      const payload =
-        transactionType === "buy" || transactionType === "sell"
-          ? trade && {
-              ...basePayload,
-              ...trade,
-            }
-          : income && {
-              ...basePayload,
-              amount: income.net.toFixed(2),
-              withholdingTax: income.withheld.toFixed(2),
-            };
-
-      if (!payload) return;
-      await createInvestmentTransaction.mutateAsync(payload);
-
-      setOpen(false);
-      onSuccess?.();
-    } catch (error) {
-      console.error("Failed to record transaction:", error);
+      await createInvestmentTransaction.mutateAsync({
+        ...terms, type: transactionType, amount: income.net.toFixed(2), withholdingTax: income.withheld.toFixed(2),
+      });
+      acknowledge();
+    } catch {
+      // The mutation reports the refusal and leaves the income draft open.
     } finally {
-      setIsSubmitting(false);
+      incomeInFlight.current = false;
+      if (mounted.current && attempt.isCurrent()) setIsSubmitting(false);
     }
   };
 
@@ -139,7 +164,7 @@ export function RecordInvestmentTransactionModal({
   };
 
   return (
-    <Dialog open={open} onOpenChange={handleOpenChange}>
+    <Dialog open={open && attempt.isCurrent()} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>{children}</DialogTrigger>
       <DialogContent className="sm:max-w-[480px]">
         <DialogHeader>
@@ -150,7 +175,19 @@ export function RecordInvestmentTransactionModal({
           <DialogDescription>Record a trade or income payment for this holding.</DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
+        {recovery ? (
+          <div role="status" className="space-y-2 text-sm">
+            <p>{recovery.phase === "sending" ? "Recording trade…" : "The result is unconfirmed. Retry sends the original terms."}</p>
+            <p>
+              {recovery.body.type === "buy" ? "Buy" : "Sell"} {recovery.body.quantity} shares at {recovery.body.currency} {recovery.body.price} on {recovery.body.transactionDate}.
+            </p>
+            <p>
+              Settlement {recovery.body.currency} {recovery.body.amount}
+              {recovery.body.fees === undefined ? "" : `, fee ${recovery.body.currency} ${recovery.body.fees}`}.
+            </p>
+            {recovery.phase === "unconfirmed" && <p>Check your holdings and portfolio before starting another trade.</p>}
+          </div>
+        ) : <div className="space-y-4">
           <InvestmentHoldingSummary
             securitySymbol={securitySymbol}
             securityName={securityName}
@@ -210,13 +247,16 @@ export function RecordInvestmentTransactionModal({
               currency={holding.security?.currency}
             />
           )}
-        </div>
+        </div>}
 
         <DialogFooter className="gap-2 sm:gap-0">
           <Button variant="outline" onClick={() => setOpen(false)}>
             Cancel
           </Button>
-          <Button
+          {recovery ? recovery.phase === "unconfirmed" && <>
+            <Button variant="outline" onClick={startAnotherTrade}>Start another trade</Button>
+            <Button onClick={retryTrade}>Retry original trade</Button>
+          </> : <Button
             onClick={handleSubmit}
             disabled={!isFormValid() || isSubmitting}
             className={cn(
@@ -230,7 +270,7 @@ export function RecordInvestmentTransactionModal({
           >
             {isSubmitting && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
             Record {transactionType.charAt(0).toUpperCase() + transactionType.slice(1)}
-          </Button>
+          </Button>}
         </DialogFooter>
       </DialogContent>
     </Dialog>

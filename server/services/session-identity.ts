@@ -17,8 +17,8 @@ export async function assertCurrentCredential(user: User): Promise<void> {
 }
 
 /** Lock and recheck the credential snapshot that actually passed verification. */
-export async function lockCredentialSnapshot(tx: TransactionType, snapshot: User): Promise<User> {
-  const [current] = await tx.select().from(users).where(eq(users.id, snapshot.id)).for("update");
+export async function lockCredentialSnapshot(tx: TransactionType, snapshot: User, lock: "update" | "share" = "update"): Promise<User> {
+  const [current] = await tx.select().from(users).where(eq(users.id, snapshot.id)).for(lock);
   if (!current || current.erasedAt || current.passwordHash.startsWith("!erased!") ||
       current.email !== snapshot.email || current.passwordHash !== snapshot.passwordHash || current.securityGeneration !== (snapshot.securityGeneration ?? 0)) {
     throw new UnauthorizedError("Authentication changed; sign in again");
@@ -26,9 +26,10 @@ export async function lockCredentialSnapshot(tx: TransactionType, snapshot: User
   return current;
 }
 
-/** Recheck an authenticated/pending mutation before any identity write. */
-export async function lockCurrentSessionCredential(tx: TransactionType, snapshot: User, sid: string, sessionGeneration: number | undefined, state: "authenticated" | "pendingMfa" = "authenticated"): Promise<User> {
-  const current = await lockCredentialSnapshot(tx, snapshot);
+/** Recheck the signed credential. Callers that write identity state need the default update lock. */
+export async function lockCurrentSessionCredential(tx: TransactionType, snapshot: User, sid: string, sessionGeneration: number | undefined,
+  state: "authenticated" | "pendingMfa" = "authenticated", credentialLock: "update" | "share" = "update"): Promise<User> {
+  const current = await lockCredentialSnapshot(tx, snapshot, credentialLock);
   if (current.securityGeneration !== (sessionGeneration ?? 0)) throw new UnauthorizedError("Authentication changed; sign in again");
   const [revoked] = await tx.select().from(sessionRevocations).where(eq(sessionRevocations.sessionIdHash, sessionIdentityHash(sid)));
   const userKey = state === "pendingMfa" ? "mfaPendingUserId" : "userId";

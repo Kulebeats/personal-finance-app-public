@@ -33,7 +33,7 @@ import { grzPrincipalSettlements } from "@shared/grz-principal-settlement-schema
 import { grzBondPrincipalBasis } from "@shared/grz-principal-basis-schema";
 import { anonymiseUser } from "./settings.account-deletion.identity";
 import { erasePersonalExports, pseudonymiseErasedIdentity, removeErasedExportFiles } from "./settings.account-deletion.traces";
-import { lockSipErasureHouseholds, lockSipErasureIdentity } from "./settings.account-deletion.sip";
+import { lockInvestmentErasureHouseholds, lockInvestmentErasureIdentity } from "./settings.account-deletion.sip";
 import { eraseActorAiTraces, scrubHouseholdAiAttempts } from "../ai/ai.erasure";
 import { abortActorInFlight } from "../ai/ai.inflight";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -388,7 +388,7 @@ async function settleHousehold(
  * ownership succeeds to the most-senior remaining member. A user with no
  * household (A-20: newly registered, or a member who left) is erased the same
  * way minus the household steps. The household row is locked with all
- * historical SIP anchors in UUID order before member/identity locks.
+ * historical investment households in UUID order before member/identity locks.
  * Single-household membership (Gap 1) and the fresh operational scope are
  * checked before any destructive write. Writes a durable erasure audit row.
  */
@@ -406,9 +406,9 @@ export async function eraseAccount(
   const exportIds: string[] = [];
 
   const result = await withTransaction(async (tx) => {
-    // 0. Acquire every current/historical SIP anchor before member/user locks.
+    // 0. Lock current and historical investment households before member/user locks.
     //    Keep the existing current-membership precondition (Gap 1).
-    const sipHouseholds = await lockSipErasureHouseholds(tx, ctx.userId, householdId);
+    const investmentHouseholds = await lockInvestmentErasureHouseholds(tx, ctx.userId, householdId);
     if (householdId) await assertSingleHousehold(tx, ctx.userId, householdId);
 
     // 1. Lock this household's member rows before the identity lock.
@@ -419,9 +419,9 @@ export async function eraseAccount(
     // order: household rows, then this lock, then the users row.
     if (!householdId) await lockUserMembership(tx, ctx.userId);
 
-    // Fence actor grant writers and reject any newly unbound household before
+    // Fence actor grant and retry writers and reject any newly unbound household before
     // membership deletion, financial deletion or collecting post-commit files.
-    const lockedEmail = await lockSipErasureIdentity(tx, ctx.userId, householdId, sipHouseholds);
+    const lockedEmail = await lockInvestmentErasureIdentity(tx, ctx.userId, householdId, investmentHouseholds);
     if (!householdId) await assertNoHousehold(tx, ctx.userId);
     exportIds.push(...(await erasePersonalExports(tx, ctx.userId)));
 

@@ -2977,6 +2977,25 @@ export const investmentHoldingDeletionReceipts = pgTable("investment_holding_del
   request: check("investment_holding_deletion_request_valid", sql`${table.requestVersion}=1 AND ${table.requestDigest} ~ '^[0-9a-f]{64}$' AND ${table.effectDigest} ~ '^[0-9a-f]{64}$'`),
 }));
 
+export const investmentManualTradeReceipts = pgTable("investment_manual_trade_receipts", {
+  householdId: uuid("household_id").notNull(),
+  actorUserId: uuid("actor_user_id").notNull(),
+  idempotencyKey: uuid("idempotency_key").notNull(),
+  requestVersion: smallint("request_version").notNull(),
+  requestDigest: varchar("request_digest", { length: 64 }).notNull(),
+  resultDigest: varchar("result_digest", { length: 64 }).notNull(),
+  // The retry fence survives a missing trade until the receipt is erased.
+  tradeId: uuid("trade_id").notNull(),
+}, table => ({
+  identity: primaryKey({ name: "investment_manual_trade_receipt_identity", columns: [table.householdId, table.actorUserId, table.idempotencyKey] }),
+  result: uniqueIndex("investment_manual_trade_result_identity").on(table.tradeId),
+  actorIdx: index("investment_manual_trade_receipt_actor_idx").on(table.actorUserId, table.householdId),
+  household: foreignKey({ name: "investment_manual_trade_receipt_household_fk", columns: [table.householdId], foreignColumns: [households.id] }).onDelete("cascade"),
+  actor: foreignKey({ name: "investment_manual_trade_receipt_actor_fk", columns: [table.actorUserId], foreignColumns: [users.id] }).onDelete("cascade"),
+  request: check("investment_manual_trade_receipt_valid", sql`${table.requestVersion}=1
+    AND ${table.requestDigest} ~ '^[0-9a-f]{64}$' AND ${table.resultDigest} ~ '^[0-9a-f]{64}$'`),
+}));
+
 // ============================================================================
 // INVESTMENT - SECURITY PRICES (Historical)
 // ============================================================================
