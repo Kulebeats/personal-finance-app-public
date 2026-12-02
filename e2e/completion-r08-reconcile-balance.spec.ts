@@ -81,6 +81,8 @@ testWithMutants("account detail previews a card statement and posts one reviewed
     await withFixtureClient(async client => {
       await client.query("BEGIN");
       try {
+        // Lock the user before the session rows, the order GuardedSessionStore.set() uses, so a late save cannot deadlock this cleanup.
+        await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [fixture.userId]);
         await client.query("DELETE FROM outbox_events WHERE household_id=$1 OR payload->>'userId'=$2", [fixture.householdId, fixture.userId]);
         await client.query("DELETE FROM audit_logs WHERE household_id=$1 OR user_id=$2", [fixture.householdId, fixture.userId]);
         await client.query("DELETE FROM security_audit_logs WHERE user_id=$1 OR target_user_id=$1", [fixture.userId]);
