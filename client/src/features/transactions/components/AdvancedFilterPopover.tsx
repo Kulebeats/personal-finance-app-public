@@ -5,19 +5,18 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Label } from "@/components/ui/label";
-import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Separator } from "@/components/ui/separator";
 import { Badge } from "@/components/ui/badge";
-import { Filter, X, Check } from "lucide-react";
+import { Filter } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { parseMoneyInputNumber } from "@/lib/money";
 import { useCategories } from "@/hooks/useCategories";
 import { useAccounts } from "@/hooks/useAccounts";
 import { useTags } from "@/hooks/useTags";
 import type { TransactionFilters } from "../types";
+import {
+  FilterCategoryContent,
+  type FilterCategory,
+} from "./AdvancedFilterPopover/components/FilterCategoryContent";
 
 interface AdvancedFilterPopoverProps {
   filters: TransactionFilters;
@@ -25,14 +24,6 @@ interface AdvancedFilterPopoverProps {
   onReset: () => void;
   activeCount: number;
 }
-
-type FilterCategory =
-  | "categories"
-  | "accounts"
-  | "tags"
-  | "amount"
-  | "type"
-  | "status";
 
 const CATEGORIES: { id: FilterCategory; label: string }[] = [
   { id: "categories", label: "Categories" },
@@ -87,241 +78,12 @@ export function AdvancedFilterPopover({
     setTempFilters((prev) => ({ ...prev, [key]: value }));
   };
 
-  const toggleSelection = (currentId: string | null, newId: string) => {
-    // Note: The current filter structure uses single IDs for account/category
-    // but the UI implies multi-select. For now we strictly follow the existing type
-    // which seems to support single selection (string | null).
-    // If we want multi-select, we'd need to update the types.
-    // Assuming single select based on types.ts: accountId: string | null.
-
-    // Update: If the user wants a powerful filter suitable for a popover,
-    // it usually implies multi-select. But checking types.ts, it is indeed single select.
-    // I will implement as single select with radio-like behavior for now to match types,
-    // or check if I can easily update types. Updates types is risky.
-    // I will treat it as a toggle: click selected -> deselect. Click unselected -> select.
-
-    // Correction: The screenshot shows checkboxes "Select all", "Salary", etc.
-    // This strongly implies multi-select.
-    // However, I cannot change the backend/types safely in this step.
-    // I will implement single-select logic that looks like the screenshot (checkboxes)
-    // but behaves as single select (or I logic it to allow one).
-    // OR, I check if I can support arrays in types.
-    // checking types.ts... it says `accountId: string | null`.
-    // I will stick to single select functionality but allow deselecting.
-
-    return currentId === newId ? null : newId;
-  };
-
   const toggleTagSelection = (tagId: string) => {
     const current = tempFilters.tagIds || [];
     const updated = current.includes(tagId)
       ? current.filter((id) => id !== tagId)
       : [...current, tagId];
     updateFilter("tagIds", updated);
-  };
-
-  const renderContent = () => {
-    switch (selectedCategory) {
-      case "categories":
-        return (
-          <div className="space-y-4">
-            <div className="space-y-2">
-              {categories.map((cat) => (
-                <div key={cat.id} className="flex items-center space-x-2">
-                  <Checkbox
-                    id={`cat-${cat.id}`}
-                    checked={tempFilters.categoryId === cat.id}
-                    onCheckedChange={() =>
-                      updateFilter(
-                        "categoryId",
-                        toggleSelection(tempFilters.categoryId, cat.id),
-                      )
-                    }
-                  />
-                  <Label
-                    htmlFor={`cat-${cat.id}`}
-                    className="text-sm font-normal"
-                  >
-                    {cat.name}
-                  </Label>
-                </div>
-              ))}
-              {categories.length === 0 && (
-                <div className="text-sm text-muted-foreground p-2">
-                  No categories found.
-                </div>
-              )}
-            </div>
-          </div>
-        );
-
-      case "accounts":
-        return (
-          <div className="space-y-4">
-            <div className="space-y-2">
-              {accounts.map((acc) => (
-                <div key={acc.id} className="flex items-center space-x-2">
-                  <Checkbox
-                    id={`acc-${acc.id}`}
-                    checked={tempFilters.accountId === acc.id}
-                    onCheckedChange={() =>
-                      updateFilter(
-                        "accountId",
-                        toggleSelection(tempFilters.accountId, acc.id),
-                      )
-                    }
-                  />
-                  <Label
-                    htmlFor={`acc-${acc.id}`}
-                    className="text-sm font-normal"
-                  >
-                    {acc.name}
-                  </Label>
-                </div>
-              ))}
-              {accounts.length === 0 && (
-                <div className="text-sm text-muted-foreground p-2">
-                  No accounts found.
-                </div>
-              )}
-            </div>
-          </div>
-        );
-
-      case "tags":
-        return (
-          <div className="space-y-4">
-            <div className="space-y-2">
-              {tags.map((tag) => (
-                <div key={tag.id} className="flex items-center space-x-2">
-                  <Checkbox
-                    id={`tag-${tag.id}`}
-                    checked={(tempFilters.tagIds || []).includes(tag.id)}
-                    onCheckedChange={() => toggleTagSelection(tag.id)}
-                  />
-                  <Label
-                    htmlFor={`tag-${tag.id}`}
-                    className="text-sm font-normal flex items-center gap-2"
-                  >
-                    {tag.color && (
-                      <span
-                        className="w-3 h-3 rounded-full"
-                        style={{ backgroundColor: tag.color }}
-                      />
-                    )}
-                    {tag.name}
-                  </Label>
-                </div>
-              ))}
-              {tags.length === 0 && (
-                <div className="text-sm text-muted-foreground p-2">
-                  No tags found. Create tags to filter by them.
-                </div>
-              )}
-            </div>
-          </div>
-        );
-
-      case "amount":
-        return (
-          <div className="space-y-4 p-1">
-            <div className="grid gap-2">
-              <Label>Min Amount</Label>
-              <Input
-                type="number"
-                value={tempFilters.amountMin ?? ""}
-                onChange={(e) =>
-                  updateFilter(
-                    "amountMin",
-                    parseMoneyInputNumber(e.target.value),
-                  )
-                }
-                placeholder="0.00"
-              />
-            </div>
-            <div className="grid gap-2">
-              <Label>Max Amount</Label>
-              <Input
-                type="number"
-                value={tempFilters.amountMax ?? ""}
-                onChange={(e) =>
-                  updateFilter(
-                    "amountMax",
-                    parseMoneyInputNumber(e.target.value),
-                  )
-                }
-                placeholder="No limit"
-              />
-            </div>
-          </div>
-        );
-
-      case "type":
-        return (
-          <div className="space-y-2">
-            {(
-              [
-                { id: "income", label: "Income" },
-                { id: "expense", label: "Expense" },
-                { id: "transfer", label: "Transfer" },
-              ] as const
-            ).map((type) => (
-              <div key={type.id} className="flex items-center space-x-2">
-                <Checkbox
-                  id={`type-${type.id}`}
-                  checked={tempFilters.type === type.id}
-                  onCheckedChange={() =>
-                    updateFilter(
-                      "type",
-                      tempFilters.type === type.id ? "all" : type.id,
-                    )
-                  }
-                />
-                <Label
-                  htmlFor={`type-${type.id}`}
-                  className="text-sm font-normal"
-                >
-                  {type.label}
-                </Label>
-              </div>
-            ))}
-          </div>
-        );
-
-      case "status":
-        return (
-          <div className="space-y-2">
-            {(
-              [
-                { id: "reviewed", label: "Reviewed" },
-                { id: "unreviewed", label: "Needs Review" },
-              ] as const
-            ).map((status) => (
-              <div key={status.id} className="flex items-center space-x-2">
-                <Checkbox
-                  id={`status-${status.id}`}
-                  checked={tempFilters.reviewed === status.id}
-                  onCheckedChange={() =>
-                    updateFilter(
-                      "reviewed",
-                      tempFilters.reviewed === status.id ? "all" : status.id,
-                    )
-                  }
-                />
-                <Label
-                  htmlFor={`status-${status.id}`}
-                  className="text-sm font-normal"
-                >
-                  {status.label}
-                </Label>
-              </div>
-            ))}
-          </div>
-        );
-
-      default:
-        return null;
-    }
   };
 
   return (
@@ -382,7 +144,17 @@ export function AdvancedFilterPopover({
             </div>
 
             {/* Content */}
-            <ScrollArea className="flex-1 p-4">{renderContent()}</ScrollArea>
+            <ScrollArea className="flex-1 p-4">
+              <FilterCategoryContent
+                selectedCategory={selectedCategory}
+                tempFilters={tempFilters}
+                updateFilter={updateFilter}
+                toggleTagSelection={toggleTagSelection}
+                categories={categories}
+                accounts={accounts}
+                tags={tags}
+              />
+            </ScrollArea>
           </div>
 
           <div className="flex items-center justify-between px-4 py-3 border-t bg-muted/10">
