@@ -4,8 +4,10 @@ import { Client } from "pg";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray } from "drizzle-orm";
+import type { BudgetRecalculationApplyInput } from "@shared/budget-recalculation-apply";
+import type { BudgetRecalculationPreview } from "@shared/budget-recalculation-preview";
 import {
-  accounts, budgets, categories, categoryGroups, dataExports, fxRates,
+  accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, dataExports, fxRates,
   householdMembers, households, netWorthSnapshots, recurringTransactions, transactions, users,
 } from "@shared/schema";
 import { db, pool } from "../../../db";
@@ -13,6 +15,7 @@ import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
 import { snapshotWorker } from "../../../jobs/snapshotWorker";
 import { decodeCapturedWorth } from "../../../repositories/CapturedWorthProof";
+import { calendarClock } from "../../../services/householdCalendarToday";
 import {
   createFXRateRepository, createFXRateService, setGlobalFXService,
 } from "../../../core/calculations";
@@ -572,9 +575,9 @@ describe("C3-13 signed non-transaction financial export capability", () => {
       return id as string;
     }
 
-    async function postExpense(accountId: string, role: "owner" | "admin", amount: string, expenseCategoryId = categoryId) {
+    async function postExpense(accountId: string, role: "owner" | "admin", amount: string, expenseCategoryId = categoryId, date = "2026-10-15") {
       const response = await signed(request(app).post("/api/transactions"), role).send({
-        accountId, categoryId: expenseCategoryId, name: "Synthetic aggregate expense", date: "2026-10-15",
+        accountId, categoryId: expenseCategoryId, name: "Synthetic aggregate expense", date,
         type: "expense", amount: { amount, currency: "ZMW" }, isPrivate: false, idempotencyKey: randomUUID(),
       }).expect(201);
       expect(response.body.data).toMatchObject({ accountId, amount: { amount, currency: "ZMW" }, isPrivate: false });
@@ -656,6 +659,14 @@ describe("C3-13 signed non-transaction financial export capability", () => {
       expect.soft(response.text).not.toContain(category);
     }
 
+    async function visibilityRevisions() {
+      const { rows } = await pool.query<{ id: string; revision: string }>(`SELECT id,
+        public.read_report_export_visibility_revision(id, false)::text AS revision
+        FROM public.households WHERE id = ANY($1::uuid[])`, [[a, b]]);
+      expect(rows).toHaveLength(2);
+      return Object.fromEntries(rows.map(({ id, revision }) => [id, revision]));
+    }
+
     beforeEach(async () => {
       // Keep a populated, always-visible control after the other account changes.
       const own = await signed(request(app).post("/api/accounts"), "admin").send({
@@ -720,13 +731,6 @@ describe("C3-13 signed non-transaction financial export capability", () => {
       const activeExpense = "291.43";
       const pausedExpense = "100.00";
       const recordCount = 2;
-      const revisions = async () => {
-        const { rows } = await pool.query<{ id: string; revision: string }>(`SELECT id,
-          public.read_report_export_visibility_revision(id, false)::text AS revision
-          FROM public.households WHERE id = ANY($1::uuid[])`, [[a, b]]);
-        expect(rows).toHaveLength(2);
-        return Object.fromEntries(rows.map(({ id, revision }) => [id, revision]));
-      };
       const assertForecast = (content: string, projectedExpenses: string) => {
         const rows = parse(content, { columns: true, skip_empty_lines: true });
         expect(rows).toMatchObject([
@@ -753,7 +757,7 @@ describe("C3-13 signed non-transaction financial export capability", () => {
         const artifactId = await createArtifact(terms, recordCount);
         const before = await exportState(adminId());
         expect(before.jobs).toMatchObject([{ id: artifactId, status: "completed", record_count: recordCount }]);
-        const beforePause = await revisions();
+        const beforePause = await visibilityRevisions();
         const afterPause = { ...beforePause, [a]: String(BigInt(beforePause[a]) + 1n) };
         const { candidate, response } = await afterAggregate(terms,
           () => action === "create" ? submit(terms) : fetchCsv(artifactId), async () => {
@@ -765,7 +769,7 @@ describe("C3-13 signed non-transaction financial export capability", () => {
             const paused = await signed(request(app).post(`${rulePath}/pause`), "owner").send({}).expect(200);
             expect(paused.body.data).toMatchObject({ id: ruleId, isActive: true, isPaused: true });
             await readRule(true);
-            expect(await revisions()).toEqual(afterPause);
+            expect(await visibilityRevisions()).toEqual(afterPause);
           });
         expect(candidate.recordCount).toBe(recordCount);
         assertForecast(candidate.content, activeExpense);
@@ -815,9 +819,106 @@ describe("C3-13 signed non-transaction financial export capability", () => {
         expect(addedAudits.sort((left, right) => left.action.localeCompare(right.action))).toMatchObject(action === "create"
           ? [{ ...auditSource, action: "CREATE", details: { reportType: "cashflow", recordCount } }, process]
           : [process]);
-        expect(await revisions()).toEqual(afterPause);
+        expect(await visibilityRevisions()).toEqual(afterPause);
       } finally {
         await db.delete(recurringTransactions).where(and(eq(recurringTransactions.householdId, a), eq(recurringTransactions.name, name)));
+      }
+    }, 30_000);
+
+    it("discards a rendered budget CSV when signed confirmation creates the first monthly limit", async () => {
+      const unplannedId = randomUUID();
+      const unplannedName = "Synthetic first monthly limit";
+      const confirmedLimit = "43.21";
+      const actual = "17.89";
+      const months: BudgetRecalculationApplyInput["months"] = 3;
+      const recordCount = 2;
+      const [household] = await db.select({ timeZone: households.timeZone }).from(households).where(eq(households.id, a));
+      const terms = reportInput("budget");
+      const budgetRows = (content: string) => parse(content, { columns: true, skip_empty_lines: true }) as Record<string, string>[];
+      try {
+        await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
+        await db.insert(categories).values({ id: unplannedId, householdId: a, groupId,
+          name: unplannedName, includeInBudget: true, displayOrder: 2 });
+        // July and September total ZMW 129.63 across three closed months, including a zero August.
+        await postExpense(ids.sharedAccount, "owner", "86.42", unplannedId, "2026-07-01");
+        await postExpense(ids.sharedAccount, "owner", confirmedLimit, unplannedId, "2026-09-30");
+        await postExpense(ids.sharedAccount, "owner", actual, unplannedId);
+
+        // Lusaka is already in October while the UTC date is still in September.
+        const clock = vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2026-09-30T22:00:00Z"));
+        try {
+          const preview = await signed(request(app).get("/api/budgets/recalculate/preview"), "owner").query({ months }).expect(200);
+          const shown: BudgetRecalculationPreview = preview.body.data;
+          expect(shown).toMatchObject({ mode: "preview", targetPeriod: "2026-10", periods: ["2026-07", "2026-08", "2026-09"] });
+          const suggestion = shown.suggestions.find(row => row.categoryId === unplannedId);
+          if (!suggestion) throw new Error("Expected a suggestion for the activity-bearing category");
+          const amount = { amount: confirmedLimit, currency: "ZMW" };
+          expect(suggestion).toEqual({ categoryId: unplannedId, categoryGroupId: null,
+            historicalTotal: { amount: "129.63", currency: "ZMW" }, amount, currentBudget: null });
+          const operationId = randomUUID();
+          const confirmation: BudgetRecalculationApplyInput = { operationId, months, targetPeriod: shown.targetPeriod, suggestions: [suggestion] };
+          const artifactId = await createArtifact(terms, recordCount);
+          const before = await exportState(adminId());
+          expect(before.budgets.filter(row => row.categoryId === unplannedId)).toEqual([]);
+          const previousRevisions = await visibilityRevisions();
+          const appliedRevisions = { ...previousRevisions, [a]: String(BigInt(previousRevisions[a]) + 1n) };
+
+          const { candidate, response } = await afterAggregate(terms, () => fetchCsv(artifactId), async () => {
+            const applied = await signed(request(app).post("/api/budgets/recalculate/apply"), "owner").send(confirmation).expect(200);
+            expect(applied.body).toEqual({ success: true, data: { operationId, targetPeriod: "2026-10", appliedCount: 1 } });
+            expect(await visibilityRevisions()).toEqual(appliedRevisions);
+          });
+          expect(candidate.recordCount).toBe(recordCount);
+          const staleRows = budgetRows(candidate.content);
+          expect(staleRows).toHaveLength(recordCount);
+          expect(staleRows.find(row => row.category === unplannedName)).toMatchObject({
+            budgeted: "0.00", actual, status: "unbudgeted", currency: "ZMW",
+          });
+          expect(staleRows.find(row => row.category === category)).toMatchObject({
+            budgeted: "100.00", actual: amounts.budget.shared, currency: "ZMW",
+          });
+          assertConflict(response, "budget", actual);
+          expect.soft(response.text).not.toContain(unplannedName);
+
+          const after = await exportState(adminId());
+          expect(after.jobs).toEqual(before.jobs);
+          expect(after.publicationAudits).toEqual(before.publicationAudits);
+          expect(after.accounts).toEqual(before.accounts);
+          expect(after.transactions).toEqual(before.transactions);
+          expect(after.budgets.filter(row => row.categoryId !== unplannedId)).toEqual(before.budgets);
+          const created = after.budgets.filter(row => row.categoryId === unplannedId);
+          expect(created).toMatchObject([{ amount: null, period: "monthly", currency: "ZMW" }]);
+          const [budget] = created;
+          const periods = await db.select().from(budgetPeriods).where(eq(budgetPeriods.budgetId, budget.id));
+          expect(periods).toMatchObject([{ startDate: first, endDate: last, budgetAmount: confirmedLimit, currency: "ZMW" }]);
+          const [receipt] = await db.select().from(auditLogs).where(eq(auditLogs.id, operationId));
+          expect(receipt).toMatchObject({ householdId: a, userId: ownerId(), action: "UPDATE", entityType: "budget",
+            details: { targetPeriod: "2026-10", appliedCount: 1, changes: [{ budgetId: budget.id, periodId: periods[0].id, amount }] } });
+
+          const fresh = await fetchCsv(artifactId);
+          assertMemberCsv(fresh, "budget");
+          const freshRows = budgetRows(fresh.text);
+          expect(freshRows).toHaveLength(recordCount);
+          expect(freshRows.find(row => row.category === unplannedName)).toMatchObject({
+            budgeted: confirmedLimit, actual, status: "under", currency: "ZMW",
+          });
+          expect(freshRows.find(row => row.category === category)).toEqual(staleRows.find(row => row.category === category));
+          const restored = await exportState(adminId());
+          expect(restored.jobs).toEqual(before.jobs);
+          const auditIds = new Set(after.publicationAudits.map(row => row.id));
+          expect(restored.publicationAudits.filter(row => auditIds.has(row.id))).toEqual(after.publicationAudits);
+          expect(restored.publicationAudits.filter(row => !auditIds.has(row.id))).toMatchObject([{
+            action: "PROCESS", entity_id: artifactId, user_id: adminId(), household_id: a,
+            details: { exportType: "budget", recordCount },
+          }]);
+          expect(await visibilityRevisions()).toEqual(appliedRevisions);
+        } finally {
+          clock.mockRestore();
+        }
+      } finally {
+        await db.update(households).set({ timeZone: household.timeZone }).where(eq(households.id, a));
+        await db.delete(transactions).where(and(eq(transactions.householdId, a), eq(transactions.categoryId, unplannedId)));
+        await db.delete(categories).where(and(eq(categories.householdId, a), eq(categories.id, unplannedId)));
       }
     }, 30_000);
 
