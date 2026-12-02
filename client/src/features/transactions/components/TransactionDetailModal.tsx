@@ -5,47 +5,24 @@
  * Fixed: Tags now use IDs instead of names for proper API integration.
  */
 
-import { useState, useEffect, useId, useMemo } from "react";
+import { useState, useEffect, useId } from "react";
 import { Link, useLocation } from "wouter";
-import {
-  X,
-  Check,
-  ArrowRight,
-  Tag,
-  Copy,
-  Scissors,
-  Repeat,
-  Pencil,
-} from "lucide-react";
+import { Repeat } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-  SelectGroup,
-  SelectLabel,
-} from "@/components/ui/select";
-import { cn } from "@/lib/utils";
 import { format, parseISO } from "date-fns";
-import { useCategories, type Category } from "@/hooks/useCategories";
-import {
-  useTransactionTags,
-  useAddTagsToTransaction,
-  useRemoveTagFromTransaction,
-  useCreateTag,
-  useTags,
-} from "@/hooks/useTags";
+import { useCategories } from "@/hooks/useCategories";
 import { useReviewTransaction } from "@/hooks/useTransactions";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
 import { useDuplicateTransaction } from "../hooks/useDuplicateTransaction";
-import { toast } from "sonner";
+import { useTransactionTagEditor } from "../hooks/useTransactionTagEditor";
 import type { TransactionWithDetails } from "../types";
 import { TransactionAmountHeader } from "./TransactionAmountHeader";
+import { TransactionDetailHeader } from "./TransactionDetailHeader";
+import { TransactionDetailCategory } from "./TransactionDetailCategory";
+import { TransactionDetailTags } from "./TransactionDetailTags";
 
 // Import directly from the sibling module (not the feature barrel) to avoid
 // a circular import back into this file via features/transactions/index.ts.
@@ -85,14 +62,8 @@ export function TransactionDetailModal({
   const { data: categoriesData } = useCategories();
   const categories = categoriesData?.categories || [];
 
-  // Tag hooks - use IDs, not names (T-07 fix)
-  const { data: allTags = [] } = useTags();
-  const { data: transactionTags = [] } = useTransactionTags(
-    transaction?.id ?? "",
-  );
-  const addTagMutation = useAddTagsToTransaction();
-  const removeTagMutation = useRemoveTagFromTransaction();
-  const createTagMutation = useCreateTag();
+  // Tags: by ID, not name (T-07); see useTransactionTagEditor
+  const tagEditor = useTransactionTagEditor(transaction?.id ?? "");
 
   // Review hook - use dedicated /review endpoint instead of general update
   const reviewMutation = useReviewTransaction();
@@ -104,13 +75,6 @@ export function TransactionDetailModal({
   const modalRef = useFocusTrap<HTMLDivElement>(!!transaction);
 
   const [categoryId, setCategoryId] = useState(transaction?.categoryId || "");
-  const [newTag, setNewTag] = useState("");
-
-  // Get tag IDs that are already on this transaction
-  const currentTagIds = useMemo(
-    () => new Set(transactionTags.map((t) => t.id)),
-    [transactionTags],
-  );
 
   // Reset state when transaction changes
   useEffect(() => {
@@ -122,65 +86,9 @@ export function TransactionDetailModal({
   const displayName = transaction.merchantName || transaction.name || "Unknown";
   const selectedRuleCategory = categories.find((category) => category.id === categoryId);
 
-  // Group categories
-  const groupedCategories = categories.reduce(
-    (acc, cat) => {
-      const group = cat.groupName || "Other";
-      if (!acc[group]) acc[group] = [];
-      acc[group].push(cat);
-      return acc;
-    },
-    {} as Record<string, Category[]>,
-  );
-
   const handleCategoryChange = (newCategoryId: string) => {
     setCategoryId(newCategoryId);
     onUpdate(transaction.id, { categoryId: newCategoryId });
-  };
-
-  // T-07: Handle adding tags using tag IDs, not names
-  const handleAddTag = async (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" && newTag.trim()) {
-      e.preventDefault();
-      const tagName = newTag.trim();
-
-      // Find existing tag by name
-      const existingTag = allTags.find(
-        (t) => t.name.toLowerCase() === tagName.toLowerCase(),
-      );
-
-      if (existingTag) {
-        // Add existing tag by ID
-        if (!currentTagIds.has(existingTag.id)) {
-          addTagMutation.mutate({
-            transactionId: transaction.id,
-            tagIds: [existingTag.id],
-          });
-        }
-      } else {
-        // Create new tag first, then add it
-        createTagMutation.mutate(
-          { name: tagName },
-          {
-            onSuccess: (createdTag) => {
-              addTagMutation.mutate({
-                transactionId: transaction.id,
-                tagIds: [createdTag.id],
-              });
-            },
-          },
-        );
-      }
-      setNewTag("");
-    }
-  };
-
-  // T-07: Handle removing tags using tag ID, not name
-  const handleRemoveTag = (tagId: string) => {
-    removeTagMutation.mutate({
-      transactionId: transaction.id,
-      tagId,
-    });
   };
 
   // Audit v2 P2: "View transactions" was a dead button. Route via R8's URL
@@ -210,72 +118,15 @@ export function TransactionDetailModal({
           Review and update this transaction, or create a rule using its merchant and category.
         </p>
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b bg-muted/10">
-          <div className="flex items-center gap-1">
-            {onEdit && (transaction.type === "income" || transaction.type === "expense") && (
-              <button aria-label="Edit transaction" onClick={() => onEdit(transaction)}
-                className="p-2 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground">
-                <Pencil className="w-4 h-4" />
-              </button>
-            )}
-            <button
-              aria-label={
-                transaction.reviewedAt
-                  ? "Mark as Unreviewed"
-                  : "Mark as Reviewed"
-              }
-              className="p-2 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground disabled:opacity-50"
-              onClick={() =>
-                reviewMutation.mutate({
-                  id: transaction.id,
-                  reviewed: !transaction.reviewedAt,
-                })
-              }
-              disabled={reviewMutation.isPending}
-            >
-              <Check
-                className={cn(
-                  "w-4 h-4",
-                  transaction.reviewedAt && "text-green-500",
-                )}
-              />
-            </button>
-            <button
-              aria-label="Mark as Recurring"
-              className="p-2 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground disabled:opacity-50"
-              onClick={() => onOpenRecurring(transaction)}
-              disabled={transaction.isRecurring}
-            >
-              <ArrowRight className="w-4 h-4" />
-            </button>
-            {copy.canDuplicate && (
-              <button
-                aria-label={copy.pending ? "Retry pending copy" : "Duplicate Transaction"}
-                className="p-2 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground disabled:opacity-50"
-                onClick={() => void copy.submit()}
-                disabled={!copy.ready || copy.busy || (copy.needsDate && !copy.date)}
-              >
-                <Copy className="w-4 h-4" />
-              </button>
-            )}
-            {onOpenSplit && (
-              <button
-                aria-label="Split Transaction"
-                className="p-2 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground"
-                onClick={() => onOpenSplit(transaction)}
-              >
-                <Scissors className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-          <button
-            aria-label="Close"
-            onClick={onClose}
-            className="p-2 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+        <TransactionDetailHeader
+          transaction={transaction}
+          reviewMutation={reviewMutation}
+          copy={copy}
+          onClose={onClose}
+          onOpenRecurring={onOpenRecurring}
+          onOpenSplit={onOpenSplit}
+          onEdit={onEdit}
+        />
 
         {/* Content */}
         <div className="p-6 overflow-y-auto flex-1">
@@ -338,72 +189,14 @@ export function TransactionDetailModal({
             )}
 
             {/* Category */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <Label>Category</Label>
-                {/* Audit v2 P2: no route drills into a single budget by
-                    category (see BudgetStatusWidget/DashboardBudgetWidget)
-                    - link to the Budget page, which lists every category's
-                    budget. */}
-                <Link
-                  href="/budget"
-                  className="text-xs text-primary hover:underline"
-                >
-                  View budget
-                </Link>
-              </div>
-              <Select value={categoryId} onValueChange={handleCategoryChange}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Select category" />
-                </SelectTrigger>
-                <SelectContent className="max-h-[300px]">
-                  {Object.entries(groupedCategories).map(([group, cats]) => (
-                    <SelectGroup key={group}>
-                      <SelectLabel>{group}</SelectLabel>
-                      {cats.map((cat) => (
-                        <SelectItem key={cat.id} value={cat.id}>
-                          {cat.name}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            <TransactionDetailCategory
+              categories={categories}
+              categoryId={categoryId}
+              onCategoryChange={handleCategoryChange}
+            />
 
             {/* Tags - T-07: Use tag objects with IDs instead of names */}
-            <div className="space-y-2">
-              <Label>Tags</Label>
-              <div className="flex flex-wrap gap-2 p-3 border rounded-md min-h-[50px]">
-                {transactionTags.map((tag) => (
-                  <div
-                    key={tag.id}
-                    className="bg-muted px-2 py-1 rounded text-sm flex items-center gap-1"
-                  >
-                    <Tag className="w-3 h-3" />
-                    {tag.name}
-                    <button
-                      aria-label={`Remove tag ${tag.name}`}
-                      onClick={() => handleRemoveTag(tag.id)}
-                      className="ml-1 hover:text-destructive p-1"
-                      disabled={removeTagMutation.isPending}
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                ))}
-                <Input
-                  value={newTag}
-                  onChange={(e) => setNewTag(e.target.value)}
-                  onKeyDown={handleAddTag}
-                  placeholder="Add tag..."
-                  className="flex-1 min-w-[100px] h-7 border-0 shadow-none"
-                  disabled={
-                    addTagMutation.isPending || createTagMutation.isPending
-                  }
-                />
-              </div>
-            </div>
+            <TransactionDetailTags editor={tagEditor} />
 
             {/* Notes */}
             <div className="space-y-2">
