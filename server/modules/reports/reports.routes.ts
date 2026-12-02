@@ -46,10 +46,7 @@ router.get("/savings-rate", reportsCashflowController.getSavingsRate);
 // =========================================================================
 // Spending Reports
 // =========================================================================
-router.get(
-  "/spending/breakdown",
-  reportsSpendingController.getSpendingBreakdown,
-);
+router.get("/spending/breakdown", reportsSpendingController.getSpendingBreakdown);
 router.get("/spending/trend", reportsSpendingController.getSpendingTrend);
 
 // =========================================================================
@@ -61,34 +58,20 @@ router.get("/net-worth/changes", reportsNetWorthController.getNetWorthChanges);
 // =========================================================================
 // Analytics & Visualization (Expensive operations - stricter rate limit)
 // =========================================================================
-router.get(
-  "/sankey",
-  expensiveAnalyticsLimiter,
-  reportsAnalyticsController.getSankey,
-);
+router.get("/sankey", expensiveAnalyticsLimiter, reportsAnalyticsController.getSankey);
 router.get("/ratios", reportsAnalyticsController.getFinancialRatios);
 router.get("/financial-ratios", reportsAnalyticsController.getFinancialRatios);
 router.get("/debt", reportsAnalyticsController.getDebtAnalysis);
 // FIX PERF-REPORTS-001: Apply expensive limiter to forecast endpoint
-router.get(
-  "/forecast",
-  expensiveAnalyticsLimiter,
-  reportsAnalyticsController.getForecast,
-);
+router.get("/forecast", expensiveAnalyticsLimiter, reportsAnalyticsController.getForecast);
 
 // =========================================================================
 // Drilldowns & Custom Charts
 // =========================================================================
 router.get("/transactions", reportsCustomController.getTransactions);
-router.get(
-  "/expenses/classification",
-  reportsSpendingController.getExpenseClassification,
-);
+router.get("/expenses/classification", reportsSpendingController.getExpenseClassification);
 router.get("/goals/progress", reportsCustomController.getGoalsProgress);
-router.get(
-  "/spending/subcategory",
-  reportsSpendingController.getSubcategoryBreakdown,
-);
+router.get("/spending/subcategory", reportsSpendingController.getSubcategoryBreakdown);
 // AH-09 / R04.3: both verbs run the same custom chart, so both need
 // financial.export; PERF-REPORTS-001 keeps the expensive limiter on them.
 const canRunCustomChart = requireCapability("financial.export");
