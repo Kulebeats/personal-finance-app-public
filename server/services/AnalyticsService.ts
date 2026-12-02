@@ -368,8 +368,13 @@ export class AnalyticsService {
     userId: string,
     query: { year?: number; scope?: string },
   ) {
-    const progress = await analyticsReportRepository.getGoalsProgress(householdId, { ...query, userId });
-    return { ...progress, generatedAt: new Date().toISOString() };
+    // Live progress still uses the required analytics binding checks.
+    return analyticsCache.getOrCompute(
+      "goalsProgress",
+      householdId,
+      { ...query, userId, shape: "viewer-paydown-progress" },
+      () => analyticsReportRepository.getGoalsProgress(householdId, { ...query, userId }),
+    );
   }
 
   /**

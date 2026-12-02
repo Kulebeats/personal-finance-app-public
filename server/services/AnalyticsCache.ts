@@ -85,7 +85,7 @@ export class AnalyticsCache {
     // A calculation started before a ledger or visibility change can finish after cache invalidation.
     // Read balance-sensitive reports live, including ratios whose FX rates change at household midnight.
     const liveRead = endpoint === "netWorth" || endpoint === "netWorthChanges" || endpoint === "financialRatios"
-      || endpoint === "debtAnalysis" || endpoint === "budgetComparison"
+      || endpoint === "debtAnalysis" || endpoint === "budgetComparison" || endpoint === "goalsProgress"
       || (endpoint === "cashflow" && params.includeForecast === true);
     if (!backend || liveRead) {
       const result = await compute();

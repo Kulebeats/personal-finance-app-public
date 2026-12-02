@@ -5,6 +5,7 @@ vi.mock("../../config/redis", () => ({ redis: null, productionRedis: null }));
 import { AnalyticsCache } from "../AnalyticsCache";
 
 const liveReads = [
+  { endpoint: "goalsProgress", params: { userId: "member" } },
   { endpoint: "netWorth", params: { userId: "member" } },
   { endpoint: "netWorthChanges", params: { userId: "member" } },
   { endpoint: "financialRatios", params: { userId: "member" } },
