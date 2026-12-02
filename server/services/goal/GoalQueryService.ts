@@ -27,6 +27,7 @@ import { isHouseholdRole } from "../../core/authz/capabilities";
 import { visibleAccountPredicate } from "../../core/authz/transaction-visibility";
 import { visibleGoalActivitySources } from "../../core/authz/goal-activity-visibility";
 import { visibleGoalProgressSources } from "../../core/authz/goal-progress-visibility";
+import { ForbiddenError } from "../../core/errors";
 import { NotFoundError } from "../../utils/errorHandler";
 import {
   readGoalsWithVisibility,
@@ -94,13 +95,21 @@ export class GoalQueryService extends GoalBaseService {
 
   async getGoalProgressForReport(householdId: string, userId: string | undefined, scope: string) {
     return withGoalReadSnapshot(async (tx) => {
-      const [membership] = userId ? await tx.select({ role: householdMembers.role })
-        .from(householdMembers)
-        .where(and(eq(householdMembers.householdId, householdId), eq(householdMembers.userId, userId)))
-        .limit(1) : [];
-      const reader: GoalReader = userId && membership && isHouseholdRole(membership.role)
-        ? { householdId, userId, role: membership.role }
-        : { householdId };
+      let reader: GoalReader = { householdId };
+      if (userId !== undefined) {
+        const [membership] = userId ? await tx.select({ role: householdMembers.role })
+          .from(householdMembers)
+          .where(and(eq(householdMembers.householdId, householdId), eq(householdMembers.userId, userId)))
+          .limit(1) : [];
+        const role = membership?.role;
+        if (!isHouseholdRole(role)) {
+          throw new ForbiddenError("Access denied. You are not a member of this household.");
+        }
+        if (scope !== "mine" && role !== "owner" && role !== "admin") {
+          throw new ForbiddenError("Household scope requires admin or owner role");
+        }
+        reader = { householdId, userId, role };
+      }
       const projections = await this.readGoalProjections(reader, { createdBy: scope === "mine" ? userId : undefined }, tx);
       const viewerGoals = projections.map(({ viewer }) => viewer);
       const usesCalendar = viewerGoals.some((goal) =>
