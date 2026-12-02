@@ -368,17 +368,12 @@ export class AnalyticsService {
     userId: string,
     query: { year?: number; scope?: string },
   ) {
+    // Live progress still uses the required analytics binding checks.
     return analyticsCache.getOrCompute(
       "goalsProgress",
       householdId,
-      // Retire reports with the old payoff percentage, units and monthly requirement.
-      // Keep the viewer in the key and use the existing endpoint invalidation.
       { ...query, userId, shape: "viewer-paydown-progress" },
-      () =>
-        analyticsReportRepository.getGoalsProgress(householdId, {
-          ...query,
-          userId,
-        }),
+      () => analyticsReportRepository.getGoalsProgress(householdId, { ...query, userId }),
     );
   }
 

@@ -4,6 +4,7 @@ import {
   goalAccountAssignments,
   goalActivityLog,
   goals,
+  householdMembers,
   households,
   type Goal,
 } from "@shared/schema";
@@ -22,14 +23,23 @@ import {
 import { debtPayoffCalculator } from "../DebtPayoffCalculator";
 import { GoalBaseService } from "./GoalBaseService";
 import type { HouseholdContext } from "../../middleware/householdGuard";
+import { isHouseholdRole } from "../../core/authz/capabilities";
 import { visibleAccountPredicate } from "../../core/authz/transaction-visibility";
 import { visibleGoalActivitySources } from "../../core/authz/goal-activity-visibility";
 import { visibleGoalProgressSources } from "../../core/authz/goal-progress-visibility";
+import { ForbiddenError } from "../../core/errors";
 import { NotFoundError } from "../../utils/errorHandler";
-import { readGoalsWithVisibility, type ViewerGoal } from "./GoalViewerProgress";
+import {
+  readGoalsWithVisibility,
+  withGoalReadSnapshot,
+  type GoalReader,
+  type GoalRowFilter,
+  type ViewerGoal,
+} from "./GoalViewerProgress";
 import { calendarDaysForMonths, wholeCalendarMonthsBetween } from "./goalCalendarDays";
 import { householdToday } from "../householdCalendarToday";
 import { householdGoalTotals } from "./goalSummaryTotals";
+import type { TransactionType } from "../../utils/withTransaction";
 
 type GoalListOptions = NonNullable<Parameters<GoalBaseService["getGoals"]>[1]>;
 
@@ -68,33 +78,80 @@ function projectedInterestFor(goal: Goal): Money {
 }
 
 export class GoalQueryService extends GoalBaseService {
+  private async readGoalProjections(reader: GoalReader, filter: GoalRowFilter, tx: TransactionType) {
+    const rows = await readGoalsWithVisibility(reader, filter, tx);
+    const projections: Array<{ viewer: ViewerGoal<Goal>; valued: Goal | null }> = [];
+    for (const { goal, visibility } of rows) {
+      projections.push(await this.valueGoalForViewer(goal, visibility, tx));
+    }
+    return projections;
+  }
+
+  private async readGoalProjection(id: string, actor: HouseholdContext, tx: TransactionType) {
+    const [projection] = await this.readGoalProjections(actor, { goalId: id }, tx);
+    if (!projection) throw new NotFoundError("Goal not found");
+    return projection;
+  }
+
+  async getGoalProgressForReport(householdId: string, userId: string | undefined, scope: string) {
+    return withGoalReadSnapshot(async (tx) => {
+      let reader: GoalReader = { householdId };
+      if (userId !== undefined) {
+        const [membership] = userId ? await tx.select({ role: householdMembers.role })
+          .from(householdMembers)
+          .where(and(eq(householdMembers.householdId, householdId), eq(householdMembers.userId, userId)))
+          .limit(1) : [];
+        const role = membership?.role;
+        if (!isHouseholdRole(role)) {
+          throw new ForbiddenError("Access denied. You are not a member of this household.");
+        }
+        if (scope !== "mine" && role !== "owner" && role !== "admin") {
+          throw new ForbiddenError("Household scope requires admin or owner role");
+        }
+        reader = { householdId, userId, role };
+      }
+      const projections = await this.readGoalProjections(reader, { createdBy: scope === "mine" ? userId : undefined }, tx);
+      const viewerGoals = projections.map(({ viewer }) => viewer);
+      const usesCalendar = viewerGoals.some((goal) =>
+        goal.type !== "pay_down" && goal.targetDate && goal.progressAvailability === "available");
+      return {
+        goals: viewerGoals,
+        today: usesCalendar ? await householdToday(tx, householdId) : null,
+      };
+    });
+  }
+
   /**
    * One goal as this viewer may see it, the row and the verdict from one read.
    * Every response that carries a goal, writes included, returns this (#235 M1).
    */
   async getViewerGoal(id: string, actor: HouseholdContext): Promise<ViewerGoal<Goal>> {
-    const [row] = await readGoalsWithVisibility(actor, { goalId: id });
-    if (!row) throw new NotFoundError("Goal not found");
-    return (await this.valueGoalForViewer(row.goal, row.visibility)).viewer;
+    return withGoalReadSnapshot(async (tx) => (await this.readGoalProjection(id, actor, tx)).viewer);
   }
 
   /** List for one viewer: hidden progress sources withhold the progress (FIN-01). */
   async getGoalsForViewer(actor: HouseholdContext, options: GoalListOptions = {}) {
-    const rows = await readGoalsWithVisibility(actor, { type: options.type, includeArchived: options.includeArchived });
-    const viewerGoals = await Promise.all(rows.map(async ({ goal, visibility }) =>
-      (await this.valueGoalForViewer(goal, visibility)).viewer));
-    return viewerGoals.filter((goal) => matchesViewerFilters(goal, options));
+    const projections = await withGoalReadSnapshot((tx) =>
+      this.readGoalProjections(actor, { type: options.type, includeArchived: options.includeArchived }, tx));
+    return projections.map(({ viewer }) => viewer).filter((goal) => matchesViewerFilters(goal, options));
   }
 
   async getGoalWithProgress(id: string, actor: HouseholdContext) {
-    const [row] = await readGoalsWithVisibility(actor, { goalId: id });
-    if (!row) throw new NotFoundError("Goal not found");
-    const { viewer: viewerGoal, valued: goal } = await this.valueGoalForViewer(row.goal, row.visibility);
+    const { viewerGoal, goal, assignments } = await withGoalReadSnapshot(async (tx) => {
+      const { viewer, valued } = await this.readGoalProjection(id, actor, tx);
+      const assignments = await tx
+        .select({ assignment: goalAccountAssignments, account: accounts })
+        .from(goalAccountAssignments)
+        .innerJoin(goals, eq(goalAccountAssignments.goalId, goals.id))
+        .innerJoin(accounts, eq(goalAccountAssignments.accountId, accounts.id))
+        .where(and(eq(goals.id, viewer.id), eq(goals.householdId, actor.householdId), visibleAccountPredicate(actor)));
+      return { viewerGoal: viewer, goal: valued, assignments };
+    });
     const timezone = await this.getUserTimezone(actor.userId);
     const today = this.getTodayInTimezone(timezone);
 
     const { remaining, percentComplete } = goal ? remainingAndPercent(goal) : { remaining: null, percentComplete: null };
-    const targetDate = row.goal.targetDate;
+    const targetDate = viewerGoal.targetDate;
 
     let daysLeft: number | null = null;
     if (targetDate) {
@@ -104,17 +161,6 @@ export class GoalQueryService extends GoalBaseService {
         Math.ceil((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
       );
     }
-
-    const assignments = await db
-      .select({ assignment: goalAccountAssignments, account: accounts })
-      .from(goalAccountAssignments)
-      .innerJoin(goals, eq(goalAccountAssignments.goalId, goals.id))
-      .innerJoin(accounts, eq(goalAccountAssignments.accountId, accounts.id))
-      .where(and(
-        eq(goals.id, row.goal.id),
-        eq(goals.householdId, actor.householdId),
-        visibleAccountPredicate(actor),
-      ));
 
     return {
       ...viewerGoal,
@@ -131,25 +177,23 @@ export class GoalQueryService extends GoalBaseService {
   }
 
   async getProjection(id: string, actor: HouseholdContext) {
-    const [row] = await readGoalsWithVisibility(actor, { goalId: id });
-    if (!row) throw new NotFoundError("Goal not found");
-    const { valued: goal } = await this.valueGoalForViewer(row.goal, row.visibility);
-    // Hidden sources, or a price or rate the valuation needs is missing: no forecast number.
-    if (!goal) {
-      return { availability: "unavailable" as const, monthlyProjection: null, projectedCompletionDate: null,
-        status: null, monthsRemaining: null };
-    }
-    // NEW-15: calendar months from the household's calendar date, in Money.
-    const today = await householdToday(db, actor.householdId);
-    const monthlyProjection = calculateMonthlyProjection(goal, today);
-
-    return {
-      availability: "available" as const,
-      monthlyProjection: monthlyProjection ? toMoneyDto(monthlyProjection, goal.currency) : null,
-      projectedCompletionDate: calculateProjectedCompletion(goal, today, monthlyProjection),
-      status: calculateStatus(goal, undefined, today),
-      monthsRemaining: goal.targetDate ? wholeCalendarMonthsBetween(today, goal.targetDate) : null,
-    };
+    return withGoalReadSnapshot(async (tx) => {
+      const { valued: goal } = await this.readGoalProjection(id, actor, tx);
+      if (!goal) {
+        return { availability: "unavailable" as const, monthlyProjection: null, projectedCompletionDate: null,
+          status: null, monthsRemaining: null };
+      }
+      // NEW-15: calendar months from the household's calendar date, in Money.
+      const today = await householdToday(tx, actor.householdId);
+      const monthlyProjection = calculateMonthlyProjection(goal, today);
+      return {
+        availability: "available" as const,
+        monthlyProjection: monthlyProjection ? toMoneyDto(monthlyProjection, goal.currency) : null,
+        projectedCompletionDate: calculateProjectedCompletion(goal, today, monthlyProjection),
+        status: calculateStatus(goal, undefined, today),
+        monthsRemaining: goal.targetDate ? wholeCalendarMonthsBetween(today, goal.targetDate) : null,
+      };
+    });
   }
 
   async getSummary(actor: HouseholdContext) {
@@ -157,11 +201,10 @@ export class GoalQueryService extends GoalBaseService {
     // Totals, statuses and milestones aggregate progress, so a goal whose
     // sources are hidden from this viewer contributes only to the counts.
     // Rows and verdicts come from one read (one snapshot).
-    const rows = await readGoalsWithVisibility(actor, { includeArchived: false });
     // A-04 / A-30: only goals whose progress is shown are valued, and only they reach the totals.
-    const valued = await Promise.all(rows.map(({ goal, visibility }) => this.valueGoalForViewer(goal, visibility)));
+    const valued = await withGoalReadSnapshot((tx) => this.readGoalProjections(actor, { includeArchived: false }, tx));
     const goalsList = valued.flatMap(({ valued: goal }) => (goal ? [goal] : []));
-    const countByType = (type: Goal["type"]) => rows.filter(({ goal }) => goal.type === type).length;
+    const countByType = (type: Goal["type"]) => valued.filter(({ viewer }) => viewer.type === type).length;
     // NEW-35: summary money is MoneyDto in the household currency.
     const [household] = await db.select({ currency: households.currency }).from(households)
       .where(eq(households.id, householdId)).limit(1);

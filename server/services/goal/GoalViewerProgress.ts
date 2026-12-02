@@ -157,6 +157,14 @@ export interface GoalRowFilter {
   goalId?: string;
   type?: Goal["type"];
   includeArchived?: boolean;
+  createdBy?: string;
+}
+
+export type GoalReader = HouseholdContext | { householdId: string };
+
+/** Keep the verdict and later holdings reads on the same custody and price snapshot. */
+export function withGoalReadSnapshot<T>(read: (tx: TransactionType) => Promise<T>): Promise<T> {
+  return db.transaction(read, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
 /**
@@ -166,15 +174,20 @@ export interface GoalRowFilter {
  * here: they run on the redacted goal, so they never select on hidden values.
  */
 export async function readGoalsWithVisibility(
-  actor: HouseholdContext,
+  reader: GoalReader,
   filter: GoalRowFilter,
+  executor: typeof db | TransactionType = db,
 ): Promise<Array<{ goal: Goal; visibility: GoalSourceVisibility }>> {
-  const conditions = [eq(goals.householdId, actor.householdId)];
+  const conditions = [eq(goals.householdId, reader.householdId)];
   if (filter.goalId) conditions.push(eq(goals.id, filter.goalId));
   if (filter.type) conditions.push(eq(goals.type, filter.type));
   if (!filter.goalId && !filter.includeArchived) conditions.push(eq(goals.isArchived, false));
-  const rows = await db
-    .select({ goal: goals, ...verdictColumns(actor) })
+  if (filter.createdBy) conditions.push(eq(goals.createdBy, filter.createdBy));
+  const visibility = "role" in reader ? verdictColumns(reader) : {
+    progressVisible: sql<boolean>`false`, linkedAccountVisible: sql<boolean>`false`, debtAccountVisible: sql<boolean>`false`,
+  };
+  const rows = await executor
+    .select({ goal: goals, ...visibility })
     .from(goals)
     .where(and(...conditions))
     .orderBy(goals.createdAt);

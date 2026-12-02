@@ -1,11 +1,14 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
+import type { Goal } from "@shared/schema";
 
 // Mock db before imports
 vi.mock("../../../db", () => {
   const mockDb = {
     select: vi.fn(),
     execute: vi.fn(),
+    transaction: vi.fn(),
   };
+  mockDb.transaction.mockImplementation((read) => read(mockDb));
   return { db: mockDb };
 });
 
@@ -36,6 +39,7 @@ import { SpendingReportRepository } from "../SpendingReportRepository";
 import { CashflowReportRepository } from "../CashflowReportRepository";
 import { NetWorthReportRepository } from "../NetWorthReportRepository";
 import { CalculationError } from "../../../core/calculations/errors";
+import { calendarClock } from "../../../services/householdCalendarToday";
 
 const money = (value: number, currency: string = "USD") => ({
   amount: value.toFixed(2),
@@ -164,43 +168,87 @@ describe("AnalyticsReportRepository", () => {
   });
 
   describe("getGoalsProgress", () => {
-    it("returns goals with progress calculations", async () => {
-      vi.spyOn(repository, "getHouseholdCurrency" as any).mockResolvedValue(
-        "USD"
-      );
+    const goalRow = (
+      goal: Pick<Goal, "id" | "name" | "targetAmount" | "currentAmount" | "status" | "targetDate">,
+      progressVisible: boolean,
+    ) => ({
+      goal: { type: "save_up", currency: "USD", progressSource: "contributions", originalBalance: null, ...goal },
+      progressVisible, linkedAccountVisible: progressVisible, debtAccountVisible: progressVisible,
+    });
 
-      (db.select as any).mockReturnValueOnce(
-        createSelectResult([
-          {
+    it("returns goals with progress calculations", async () => {
+      vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2026-01-01T01:00:00.000Z"));
+      vi.mocked(db.select)
+        .mockReturnValueOnce(createSelectResult([{ role: "admin" }]))
+        .mockReturnValueOnce(createSelectResult([
+          goalRow({
             id: "goal-1",
             name: "Emergency Fund",
-            type: "save_up",
             targetAmount: "10000",
             currentAmount: "5000",
-            targetDate: "2024-12-31",
+            targetDate: "2026-02-01",
             status: "on_track",
-            progressVisible: true,
-          },
-          {
+          }, true),
+          goalRow({
             id: "goal-2",
             name: "Vacation",
-            type: "save_up",
             targetAmount: "3000",
             currentAmount: "3000",
             targetDate: "2024-06-01",
             status: "completed",
-            progressVisible: true,
-          },
-        ])
-      );
+          }, true),
+        ]))
+        .mockReturnValueOnce(createSelectResult([{ timeZone: "America/Los_Angeles" }]));
 
-      const result = await repository.getGoalsProgress("household-1", {});
+      const result = await repository.getGoalsProgress("household-1", { scope: "household", userId: "user-1" });
 
+      expect(db.transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "repeatable read", accessMode: "read only" });
       expect(result.goals).toHaveLength(2);
       expect(result.goals[0].progress).toBe(50);
+      expect(result.goals[0].monthlyRequired).toEqual(money(2500));
       expect(result.goals[1].progress).toBe(100);
       expect(result.summary.completedCount).toBe(1);
       expect(result.summary.onTrackCount).toBe(2); // Both on_track and completed
+    });
+
+    it("allows a current member to read progress in mine scope", async () => {
+      vi.mocked(db.select)
+        .mockReturnValueOnce(createSelectResult([{ role: "member" }]))
+        .mockReturnValueOnce(createSelectResult([goalRow({
+          id: "goal-1", name: "Emergency Fund", targetAmount: "10000", currentAmount: "5000", targetDate: null, status: "on_track",
+        }, true)]));
+
+      const result = await repository.getGoalsProgress("household-1", { scope: "mine", userId: "user-1" });
+
+      expect(result.goals).toMatchObject([{ id: "goal-1", progress: 50, progressAvailability: "available" }]);
+    });
+
+    it.each([
+      { label: "a current member requesting household scope", scope: "household", membership: [{ role: "member" }],
+        message: "Household scope requires admin or owner role" },
+      { label: "a viewer without a current membership", scope: "mine", membership: [],
+        message: "Access denied. You are not a member of this household." },
+      { label: "a viewer with an unsupported current role", scope: "mine", membership: [{ role: "unknown" }],
+        message: "Access denied. You are not a member of this household." },
+    ])("refuses $label before reading goals", async ({ scope, membership, message }) => {
+      vi.mocked(db.select).mockReturnValueOnce(createSelectResult(membership));
+
+      await expect(repository.getGoalsProgress("household-1", { scope, userId: "user-1" }))
+        .rejects.toMatchObject({ name: "ForbiddenError", statusCode: 403, code: "FORBIDDEN", message });
+      expect(db.select).toHaveBeenCalledTimes(1);
+    });
+
+    it("lists goals with withheld progress when no viewer is supplied", async () => {
+      vi.mocked(db.select).mockReturnValueOnce(createSelectResult([goalRow({
+        id: "goal-1", name: "Emergency Fund", targetAmount: "10000", currentAmount: "5000", targetDate: null, status: "on_track",
+      }, false)]));
+
+      const result = await repository.getGoalsProgress("household-1", {});
+
+      expect(result.goals).toMatchObject([{
+        id: "goal-1", targetAmount: money(10000), currentAmount: null, progress: null, onTrack: null, progressAvailability: "unavailable",
+      }]);
+      expect(result.summary).toEqual({ totalGoals: 1, onTrackCount: 0, behindCount: 0, completedCount: 0 });
     });
   });
 
