@@ -13,18 +13,8 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import { AlertCircle, Loader2, Trash2, Archive } from "lucide-react";
+import { AlertCircle, Loader2 } from "lucide-react";
 import {
   useUpdateAccount,
   useUpdateAccountSettings,
@@ -33,28 +23,15 @@ import {
 } from "@/hooks";
 import type { Account, UpdateAccountInput } from "@/lib/api";
 import { parseMoneyString } from "@/lib/money";
-import { PropertyFields } from "./form/PropertyFields";
+import { AccountBasicInfoFields } from "./form/AccountBasicInfoFields";
+import { AccountVisibilityFields } from "./form/AccountVisibilityFields";
+import { AccountActionsSection } from "./form/AccountActionsSection";
 
 interface EditAccountModalProps {
   account: Account;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
-
-const accountTypes = [
-  { value: "checking", label: "Checking" },
-  { value: "savings", label: "Savings" },
-  { value: "credit", label: "Credit Card" },
-  { value: "cash", label: "Cash" },
-  { value: "mobile_money", label: "Mobile Money" },
-  { value: "investment", label: "Investment" },
-  { value: "loan", label: "Loan" },
-  { value: "mortgage", label: "Mortgage" },
-  { value: "other_liability", label: "Other Liability" },
-  { value: "real_estate", label: "Real Estate" },
-  { value: "vehicle", label: "Vehicle" },
-  { value: "other", label: "Other" },
-];
 
 export function EditAccountModal({
   account,
@@ -223,157 +200,45 @@ export function EditAccountModal({
 
         <div className="space-y-6 py-4">
           {/* Basic Info */}
-          <div className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="name">Account Name</Label>
-              <Input
-                id="name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Account name"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="type">Account Type</Label>
-              <Select value={type} onValueChange={(value) => setType(value as Account["type"])}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Select type" />
-                </SelectTrigger>
-                <SelectContent>
-                  {accountTypes.map((t) => (
-                    <SelectItem key={t.value} value={t.value}>
-                      {t.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="institution">Institution</Label>
-              <Input
-                id="institution"
-                value={institution}
-                onChange={(e) => setInstitution(e.target.value)}
-                placeholder="Bank or institution name"
-              />
-            </div>
-
-            {(type === "real_estate" || type === "vehicle") && (
-              <PropertyFields
-                estimatedValue={estimatedValue}
-                onEstimatedValueChange={setEstimatedValue}
-                purchaseDate={purchaseDate}
-                onPurchaseDateChange={setPurchaseDate}
-                address={address}
-                onAddressChange={setAddress}
-                showAddress={type === "real_estate"}
-              />
-            )}
-          </div>
+          <AccountBasicInfoFields
+            name={name}
+            onNameChange={setName}
+            type={type}
+            onTypeChange={setType}
+            institution={institution}
+            onInstitutionChange={setInstitution}
+            estimatedValue={estimatedValue}
+            onEstimatedValueChange={setEstimatedValue}
+            purchaseDate={purchaseDate}
+            onPurchaseDateChange={setPurchaseDate}
+            address={address}
+            onAddressChange={setAddress}
+          />
 
           <Separator />
 
           {/* Visibility Settings */}
-          <div className="space-y-4">
-            <h4 className="text-sm font-medium">Visibility</h4>
-
-            <div className="flex items-center justify-between">
-              <div className="space-y-0.5">
-                <Label htmlFor="hide-account">Hide account</Label>
-                <p className="text-xs text-muted-foreground">
-                  Hide this account from the accounts list
-                </p>
-              </div>
-              <Switch
-                id="hide-account"
-                checked={isHidden}
-                onCheckedChange={setIsHidden}
-              />
-            </div>
-
-            <div className="flex items-center justify-between">
-              <div className="space-y-0.5">
-                <Label htmlFor="exclude-net-worth">
-                  Exclude from net worth
-                </Label>
-                <p className="text-xs text-muted-foreground">
-                  Don't include this account in net worth calculations
-                </p>
-              </div>
-              <Switch
-                id="exclude-net-worth"
-                checked={excludeFromNetWorth}
-                onCheckedChange={setExcludeFromNetWorth}
-              />
-            </div>
-
-            <div className="flex items-center justify-between">
-              <div className="space-y-0.5">
-                <Label htmlFor="hide-transactions">Hide transactions</Label>
-                <p className="text-xs text-muted-foreground">
-                  Hide from cash flow and budget calculations
-                </p>
-              </div>
-              <Switch
-                id="hide-transactions"
-                checked={hideTransactions}
-                onCheckedChange={setHideTransactions}
-              />
-            </div>
-          </div>
+          <AccountVisibilityFields
+            isHidden={isHidden}
+            onIsHiddenChange={setIsHidden}
+            excludeFromNetWorth={excludeFromNetWorth}
+            onExcludeFromNetWorthChange={setExcludeFromNetWorth}
+            hideTransactions={hideTransactions}
+            onHideTransactionsChange={setHideTransactions}
+          />
 
           <Separator />
 
           {/* Actions */}
-          <div className="space-y-3">
-            <h4 className="text-sm font-medium">Actions</h4>
-
-            <Button
-              variant="outline"
-              className="w-full justify-start"
-              onClick={handleArchive}
-              disabled={isSaving}
-            >
-              <Archive className="mr-2 h-4 w-4" />
-              {account.isArchived ? "Restore account" : "Archive account"}
-            </Button>
-
-            {showDeleteConfirm ? (
-              <div className="flex gap-2">
-                <Button
-                  variant="destructive"
-                  className="flex-1"
-                  onClick={handleDelete}
-                  disabled={isSaving}
-                >
-                  {deleteAccount.isPending ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    "Confirm Delete"
-                  )}
-                </Button>
-                <Button
-                  variant="outline"
-                  onClick={() => setShowDeleteConfirm(false)}
-                  disabled={isSaving}
-                >
-                  Cancel
-                </Button>
-              </div>
-            ) : (
-              <Button
-                variant="outline"
-                className="w-full justify-start text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-900/30"
-                onClick={() => setShowDeleteConfirm(true)}
-                disabled={isSaving}
-              >
-                <Trash2 className="mr-2 h-4 w-4" />
-                Delete account
-              </Button>
-            )}
-          </div>
+          <AccountActionsSection
+            isArchived={account.isArchived}
+            isSaving={isSaving}
+            isDeleting={deleteAccount.isPending}
+            showDeleteConfirm={showDeleteConfirm}
+            onShowDeleteConfirmChange={setShowDeleteConfirm}
+            onArchive={handleArchive}
+            onDelete={handleDelete}
+          />
         </div>
 
         <DialogFooter>
