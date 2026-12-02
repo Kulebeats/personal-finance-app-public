@@ -1,6 +1,7 @@
 import { db } from "../../db";
 import { sql, and, eq, isNull, inArray, or } from "drizzle-orm";
-import { accounts, goals } from "@shared/schema";
+import { accounts } from "@shared/schema";
+import type { ReportsGoalsProgressResponse } from "@shared/reports";
 import { Money } from "../../core/money";
 import { CalculationError } from "../../core/calculations/errors";
 import {
@@ -13,11 +14,12 @@ import {
 import { LIABILITY_ACCOUNT_TYPES, LIQUID_ACCOUNT_TYPES, type AccountType } from "./constants";
 import { owedDebt } from "../../core/money/wealth-totals";
 import { buildFxRateExpr } from "./fxRateExpr";
-import { visibleGoalProgressSources } from "../../core/authz/goal-progress-visibility";
-import { isHouseholdRole } from "../../core/authz/capabilities";
-import { householdRepository } from "../HouseholdRepository";
 import type { CashflowReportRepository } from "./CashflowReportRepository";
 import { householdToday } from "../../services/householdCalendarToday";
+import { GoalQueryService } from "../../services/goal/GoalQueryService";
+import { monthsBetween } from "./netWorthGaps";
+
+const goalQueryService = new GoalQueryService();
 
 export type AnalyticsRatiosContext = {
   getHouseholdCurrency: (householdId: string) => Promise<string>;
@@ -282,17 +284,6 @@ export async function getDebtAnalysis(
   };
 }
 
-/**
- * The reader's verdict on each goal's progress, read with the goal itself
- * (FIN-01). No reader, or one who is no longer a member, sees no progress.
- */
-async function goalProgressVerdict(householdId: string, userId: string | undefined) {
-  const membership = userId ? await householdRepository.findMember(householdId, userId) : undefined;
-  if (!userId || !membership || !isHouseholdRole(membership.role)) return sql<boolean>`false`;
-  const reader = { householdId, userId, role: membership.role };
-  return sql<boolean>`coalesce((${visibleGoalProgressSources(reader)}), false)`;
-}
-
 function payDownProgress(original: Money, outstanding: Money): number {
   if (!original.amount.isFinite() || original.isNegativeOrZero() || !outstanding.amount.isFinite() || outstanding.gte(original)) {
     return 0;
@@ -302,48 +293,24 @@ function payDownProgress(original: Money, outstanding: Money): number {
 }
 
 export async function getGoalsProgress(
-  ctx: AnalyticsRatiosContext,
   householdId: string,
   query: { year?: number; scope?: string; userId?: string }
-) {
+): Promise<ReportsGoalsProgressResponse> {
   const { scope = "household", userId } = query;
-  const currency = await ctx.getHouseholdCurrency(householdId);
+  const { goals: viewerGoals, today } = await goalQueryService.getGoalProgressForReport(householdId, userId, scope);
 
-  const goalsResult = await db
-    .select({
-      id: goals.id,
-      name: goals.name,
-      type: goals.type,
-      targetAmount: goals.targetAmount,
-      currentAmount: goals.currentAmount,
-      originalBalance: goals.originalBalance,
-      currency: goals.currency,
-      targetDate: goals.targetDate,
-      status: goals.status,
-      progressVisible: await goalProgressVerdict(householdId, userId),
-    })
-    .from(goals)
-    .where(
-      and(
-        eq(goals.householdId, householdId),
-        eq(goals.isArchived, false),
-        scope === "mine" && userId ? eq(goals.createdBy, userId) : sql`1=1`
-      )
-    );
-
-  const goalsList = goalsResult.map((g) => {
-    const type = g.type as "save_up" | "pay_down" | "investment";
-    if (g.progressVisible !== true) {
+  const goalsList = viewerGoals.map((g) => {
+    const { type, currency: unit } = g;
+    if (g.progressAvailability === "unavailable") {
       // Nothing derived from hidden progress: no amount, percent, status or
       // requirement, and no debt target (it is the private debt's balance).
       return {
         id: g.id, name: g.name, type,
-        targetAmount: type === "pay_down" ? null : toMoneyDtoSafe(moneyFromValue(g.targetAmount, currency), currency),
+        targetAmount: g.targetAmount === null ? null : toMoneyDtoSafe(moneyFromValue(g.targetAmount, unit), unit),
         currentAmount: null, progress: null, projectedCompletion: null, onTrack: null, monthlyRequired: null,
         progressAvailability: "unavailable" as const,
       };
     }
-    const unit = type === "pay_down" ? g.currency : currency;
     const target = moneyFromValue(g.targetAmount, unit);
     const current = moneyFromValue(g.currentAmount, unit);
     const progress = type === "pay_down"
@@ -351,13 +318,9 @@ export async function getGoalsProgress(
       : percentOf(current, target);
 
     let monthlyRequired: Money | null = null;
-    if (type !== "pay_down" && g.targetDate && target.gt(current)) {
+    if (type !== "pay_down" && today && g.targetDate && target.gt(current)) {
       const remaining = target.subtract(current);
-      const targetDate = new Date(g.targetDate);
-      const now = new Date();
-      const monthsRemaining =
-        (targetDate.getFullYear() - now.getFullYear()) * 12 +
-        (targetDate.getMonth() - now.getMonth());
+      const monthsRemaining = monthsBetween(today, g.targetDate);
       if (monthsRemaining > 0) {
         monthlyRequired = remaining.divide(monthsRemaining);
       }

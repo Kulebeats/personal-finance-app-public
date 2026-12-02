@@ -1,12 +1,13 @@
 ﻿import { and, eq, inArray } from "drizzle-orm";
 import {
+  fxRates,
   goalAccountAssignments,
   holdings,
   securities,
   type Goal,
 } from "@shared/schema";
 import { db } from "../../db";
-import { getLatestFxRates } from "../../core/calculations";
+import { readLatestFxRates } from "../../core/calculations/currency/latest-rates-query";
 import { Money } from "../../core/money";
 import { goalRepository } from "../../repositories/GoalRepository";
 import { userRepository } from "../../repositories/UserRepository";
@@ -86,14 +87,14 @@ export class GoalBaseService {
     return new Date(`${today}T00:00:00Z`);
   }
 
-  protected async applyInvestmentHoldingsProgress(goal: Goal): Promise<Goal> {
+  protected async applyInvestmentHoldingsProgress(goal: Goal, tx?: TransactionType): Promise<Goal> {
     if (goal.type !== "investment" || goal.progressSource !== "holdings") {
       return goal;
     }
 
-    const holdingsTotal = await this.calculateHoldingsValue(goal);
+    const holdingsTotal = await this.calculateHoldingsValue(goal, tx);
     // NEW-15: the forecast counts from the household's calendar date.
-    const update = buildGoalBalanceUpdate(goal, holdingsTotal, await householdToday(db, goal.householdId));
+    const update = buildGoalBalanceUpdate(goal, holdingsTotal, await householdToday(tx ?? db, goal.householdId));
 
     return {
       ...goal,
@@ -117,10 +118,11 @@ export class GoalBaseService {
   protected async valueGoalForViewer(
     goal: Goal,
     visibility: GoalSourceVisibility,
+    tx: TransactionType,
   ): Promise<{ viewer: ViewerGoal<Goal>; valued: Goal | null }> {
     if (!visibility.progressVisible) return { viewer: toViewerGoal(goal, visibility), valued: null };
     try {
-      const valued = await this.applyInvestmentHoldingsProgress(goal);
+      const valued = await this.applyInvestmentHoldingsProgress(goal, tx);
       return { viewer: toViewerGoal(valued, visibility), valued };
     } catch (error) {
       if (!isHouseholdSecurityPriceUnavailable(error) && !isMissingFxRate(error)) throw error;
@@ -191,7 +193,7 @@ export class GoalBaseService {
     for (const { holding, priceEvidence } of results) {
       assertHouseholdSecurityPriceAvailable(priceEvidence, holding.quantity);
     }
-    const fxRatesByCurrency = await getLatestFxRates(currencies, baseCurrency, goal.householdId);
+    const fxRatesByCurrency = await readLatestFxRates(executor, fxRates, currencies, baseCurrency, goal.householdId);
 
     let totalValue = Money.zero(baseCurrency);
     for (const { holding, security } of results) {

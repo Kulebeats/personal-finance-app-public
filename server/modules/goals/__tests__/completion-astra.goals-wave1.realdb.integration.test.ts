@@ -18,6 +18,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { and, eq, inArray } from "drizzle-orm";
+import type { ReportsGoalsProgressResponse } from "@shared/reports";
 import {
   accounts, auditLogs, fxRates, goalActivityLog, goalTransfers, goals, holdings, householdFxRateOverrides, householdMembers, households,
   merchants, outboxEvents, securities, transactions, users,
@@ -43,7 +44,7 @@ const userIds: string[] = [];
 const securityIds: string[] = [];
 let app: Awaited<ReturnType<typeof getTestApp>>;
 
-async function addMember(householdId: string, role: "owner" | "member"): Promise<Member> {
+async function addMember(householdId: string, role: "owner" | "admin" | "member"): Promise<Member> {
   const id = randomUUID();
   const email = `astra-wave1-${id}@example.invalid`;
   userIds.push(id);
@@ -70,7 +71,8 @@ const as = (household: Household, who: Member) => ({
 });
 
 /** An owner's investment account holding 10 shares of a security, and a holdings goal on it. */
-async function holdingsGoal(household: Household, security: { currency: string; currentPrice: string | null }, isPrivate: boolean) {
+async function holdingsGoal(household: Household, security: { currency: string; currentPrice: string | null }, isPrivate: boolean,
+  goalCurrency = "ZMW") {
   const accountId = randomUUID();
   const securityId = randomUUID();
   const goalId = randomUUID();
@@ -81,7 +83,7 @@ async function holdingsGoal(household: Household, security: { currency: string; 
     type: "stock", ...security });
   await db.insert(holdings).values({ householdId: household.id, accountId, securityId, quantity: "10", costBasis: "0" });
   await db.insert(goals).values({ id: goalId, householdId: household.id, name: "Synthetic holdings goal", type: "investment",
-    goalType: "retirement", currency: "ZMW", targetAmount: "10000.00", currentAmount: "250.00", progressSource: "holdings",
+    goalType: "retirement", currency: goalCurrency, targetAmount: "10000.00", currentAmount: "250.00", progressSource: "holdings",
     linkedAccountId: accountId });
   return { accountId, goalId };
 }
@@ -165,6 +167,54 @@ describe("A-30: a holding with no price is unavailable progress, never zero", ()
     await owner.post("/api/transactions").send({ accountId, type: "income", name: "Synthetic cash in",
       date: utcDay(0), amount: { amount: "5.00", currency: "ZMW" } }).expect(201);
     expect(await storedAmount(goalId)).toBe("250.00");
+  });
+
+  it("reports the same valued and unavailable holdings progress as signed goal detail", async () => {
+    const household = await newHousehold("A-30 report holdings");
+    const admin = await addMember(household.id, "admin");
+    const { goalId: valued, accountId: valuedAccount } = await holdingsGoal(household,
+      { currency: "USD", currentPrice: "100.0000" }, false, "USD");
+    const { goalId: unpriced } = await holdingsGoal(household, { currency: "ZMW", currentPrice: null }, false);
+    const { goalId: privateCustody } = await holdingsGoal(household, { currency: "ZMW", currentPrice: "50.0000" }, true);
+    const viewer = as(household, admin);
+    const detail = async (goalId: string) => (await viewer.get(`/api/goals/${goalId}`).expect(200)).body.data;
+    const targetAmount = { amount: "10000.00", currency: "ZMW" };
+    const valuedTarget = { amount: "10000.00", currency: "USD" };
+    const currentAmount = { amount: "1000.00", currency: "USD" };
+    expect(await detail(valued)).toMatchObject({ targetAmount: valuedTarget, currentAmount, percentComplete: 10,
+      progressAvailability: "available" });
+    for (const goalId of [unpriced, privateCustody]) {
+      expect(await detail(goalId)).toMatchObject({ targetAmount, currentAmount: null, percentComplete: null,
+        progressAvailability: "unavailable" });
+    }
+    const owner = as(household, household.owner);
+    const ownerDetail = await owner.get(`/api/goals/${privateCustody}`).expect(200);
+    expect(ownerDetail.body.data).toMatchObject({ currentAmount: { amount: "500.00", currency: "ZMW" },
+      progressAvailability: "available" });
+    expect(await storedAmount(valued)).toBe("250.00");
+    expect(await storedAmount(unpriced)).toBe("250.00");
+
+    const progressByGoal = async (reader: ReturnType<typeof as>) => {
+      const report: ReportsGoalsProgressResponse = (await reader.get("/api/reports/goals/progress?scope=household")
+        .expect(200)).body.data;
+      return new Map(report.goals.map(goal => [goal.id, goal]));
+    };
+    const byId = await progressByGoal(viewer);
+    const unavailable = { currentAmount: null, progress: null, onTrack: null, projectedCompletion: null, monthlyRequired: null,
+      progressAvailability: "unavailable" };
+    for (const [goalId, label] of [[unpriced, "unpriced holdings"], [privateCustody, "private custody"]] as const) {
+      expect.soft(byId.get(goalId), label).toMatchObject({ targetAmount, ...unavailable });
+    }
+    expect.soft(byId.get(valued), "valued holdings").toMatchObject({ targetAmount: valuedTarget, currentAmount, progress: 10,
+      progressAvailability: "available" });
+    expect.soft(await storedAmount(valued), "stored progress for valued holdings").toBe("250.00");
+    expect.soft(await storedAmount(unpriced), "stored progress for unpriced holdings").toBe("250.00");
+
+    await owner.put(`/api/accounts/${valuedAccount}`).send({ isPrivate: true }).expect(200);
+    expect((await progressByGoal(viewer)).get(valued)).toMatchObject({ targetAmount: valuedTarget, ...unavailable });
+    expect((await progressByGoal(owner)).get(valued)).toMatchObject({ targetAmount: valuedTarget, currentAmount, progress: 10,
+      progressAvailability: "available" });
+    expect(await storedAmount(valued)).toBe("250.00");
   });
 });
 

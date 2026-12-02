@@ -64,14 +64,7 @@ export class AnalyticsReportRepository extends BaseReportRepository {
     householdId: string,
     query: { year?: number; scope?: string; userId?: string }
   ) {
-    return getGoalsProgress(
-      {
-        getHouseholdCurrency: (id) => this.getHouseholdCurrency(id),
-        cashflow: this.cashflow,
-      },
-      householdId,
-      query
-    );
+    return getGoalsProgress(householdId, query);
   }
 
   async getForecast(
