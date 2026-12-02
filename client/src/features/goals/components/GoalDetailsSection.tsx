@@ -32,7 +32,7 @@ function formatDate(value?: string | null) {
 
 interface GoalDetailsSectionProps {
   goal: Goal;
-  formatCurrency: (amount: number) => string;
+  formatCurrency: (amount: number, currency?: string) => string;
   onEdit: () => void;
   onClose: () => void;
   percentComplete: number;
@@ -45,7 +45,7 @@ interface GoalDetailsSectionProps {
 
 export function GoalDetailsSection({
   goal,
-  formatCurrency,
+  formatCurrency: format,
   onEdit,
   onClose,
   percentComplete,
@@ -57,6 +57,8 @@ export function GoalDetailsSection({
 }: GoalDetailsSectionProps) {
   const archiveGoal = useArchiveGoal();
   const completeGoal = useCompleteGoal();
+  const formatCurrency = (amount: number) => format(amount, goal.currency);
+  const isProgressHidden = isGoalProgressHidden(goal);
 
   return (
     <Card className="p-5 space-y-4">
@@ -67,7 +69,7 @@ export function GoalDetailsSection({
             {goal.description || goal.goalType || "Goal"}
           </p>
         </div>
-        <GoalStatusBadge status={goal.status} />
+        {!isProgressHidden && <GoalStatusBadge status={goal.status} />}
       </div>
 
       {goal.customImageUrl ? (
@@ -152,10 +154,12 @@ export function GoalDetailsSection({
         </div>
       </div>
 
-      {isGoalProgressHidden(goal) ? (
+      {isProgressHidden ? (
         <div className="space-y-1">
           <GoalProgressHidden />
-          <div className="text-xs text-muted-foreground">Target: {formatCurrency(targetAmount)}</div>
+          {goal.targetAmount != null && (
+            <div className="text-xs text-muted-foreground">Target: {formatCurrency(targetAmount)}</div>
+          )}
         </div>
       ) : (
       <div className="space-y-2">
@@ -179,7 +183,7 @@ export function GoalDetailsSection({
 
       <div className="text-xs text-muted-foreground flex items-center justify-between">
         <span>
-          {isGoalProgressHidden(goal)
+          {isProgressHidden
             ? null
             : goal.type === "pay_down"
             ? `Remaining debt: ${formatCurrency(remainingAmount)}`
@@ -190,7 +194,7 @@ export function GoalDetailsSection({
         ) : null}
       </div>
 
-      {goal.type === "save_up" && goal.monthlyProjection ? (
+      {!isProgressHidden && goal.type === "save_up" && goal.monthlyProjection ? (
         <div className="text-xs text-muted-foreground">
           Monthly projection:{" "}
           {formatCurrency(parseAmount(goal.monthlyProjection))}

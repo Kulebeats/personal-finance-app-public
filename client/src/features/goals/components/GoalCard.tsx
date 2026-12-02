@@ -46,7 +46,8 @@ interface GoalCardProps {
 }
 
 export function GoalCard({ goal, onClick, compact = false }: GoalCardProps) {
-  const { formatCurrency } = useFormatters();
+  const { formatCurrency: format } = useFormatters();
+  const formatCurrency = (amount: number) => format(amount, goal.currency);
 
   const currentAmount = parseMoney(goal.currentAmount);
   const targetAmount = parseMoney(goal.targetAmount);
@@ -110,10 +111,15 @@ export function GoalCard({ goal, onClick, compact = false }: GoalCardProps) {
         <div className="flex-1 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium text-sm truncate">{goal.name}</span>
-            <GoalStatusBadge status={goal.status} size="sm" />
+            {!isProgressHidden && <GoalStatusBadge status={goal.status} size="sm" />}
           </div>
           {isProgressHidden ? (
-            <GoalProgressHidden className="mt-1" />
+            <>
+              <GoalProgressHidden className="mt-1" />
+              {goal.targetAmount != null && (
+                <p className="text-xs text-muted-foreground">Target: {formatCurrency(targetAmount)}</p>
+              )}
+            </>
           ) : (
             <>
               <div className="flex items-center justify-between mt-1">
@@ -179,7 +185,7 @@ export function GoalCard({ goal, onClick, compact = false }: GoalCardProps) {
               </div>
             </div>
           </div>
-          <GoalStatusBadge status={goal.status} />
+          {!isProgressHidden && <GoalStatusBadge status={goal.status} />}
         </div>
 
         {isProgressHidden ? (
@@ -209,7 +215,9 @@ export function GoalCard({ goal, onClick, compact = false }: GoalCardProps) {
           </div>
           <div className="text-right">
             <span className="text-muted-foreground">Target</span>
-            <p className="font-semibold text-sm">{formatCurrency(effectiveTarget)}</p>
+            <p className="font-semibold text-sm">
+              {goal.targetAmount == null ? "—" : formatCurrency(isProgressHidden ? targetAmount : effectiveTarget)}
+            </p>
           </div>
         </div>
 
@@ -229,7 +237,7 @@ export function GoalCard({ goal, onClick, compact = false }: GoalCardProps) {
           </div>
         )}
 
-        {goal.monthlyProjection && !isPayDown && (
+        {!isProgressHidden && goal.monthlyProjection && !isPayDown && (
           <div className="text-xs text-muted-foreground">
             Need{" "}
             <span className="font-medium text-foreground">

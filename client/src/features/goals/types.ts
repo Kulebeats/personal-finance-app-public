@@ -42,8 +42,8 @@ export interface Goal {
   icon?: string | null;
   color?: string | null;
   customImageUrl?: string | null;
-  targetAmount: string;
-  currentAmount: string;
+  targetAmount: string | null;
+  currentAmount: string | null;
   currency: string;
   targetDate?: string | null;
   startDate: string;
@@ -55,7 +55,7 @@ export interface Goal {
   progressSource?: "contributions" | "holdings" | null;
   type: GoalType;
   goalType?: string | null;
-  status: GoalStatus;
+  status: GoalStatus | null;
   /** "unavailable" when a progress source is another member's private item; the server then withholds progress. */
   progressAvailability?: "available" | "unavailable";
   spendingReducesProgress?: boolean | null;
@@ -69,7 +69,7 @@ export interface Goal {
   priority?: number | null;
   notes?: string | null;
   createdBy?: string | null;
-  isCompleted: boolean;
+  isCompleted: boolean | null;
   completedAt?: string | null;
   isArchived: boolean;
   archivedAt?: string | null;
@@ -78,8 +78,8 @@ export interface Goal {
 }
 
 export interface GoalWithProgress extends Goal {
-  percentComplete: number;
-  remaining: number;
+  percentComplete: number | null;
+  remaining: number | null;
   daysLeft?: number | null;
   assignments?: GoalAccountAssignment[];
 }

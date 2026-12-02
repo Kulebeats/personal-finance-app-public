@@ -110,8 +110,8 @@ export type Category = {
 export type Goal = {
   id: string;
   name: string;
-  targetAmount: number;
-  currentAmount: number;
+  targetAmount: number | null;
+  currentAmount: number | null;
   targetDate?: string;
   description?: string;
   createdAt: string;
@@ -632,8 +632,8 @@ export function useGoals() {
       (g): Goal => ({
         id: g.id,
         name: g.name,
-        targetAmount: toMoneyNumber(g.targetAmount),
-        currentAmount: toMoneyNumber(g.currentAmount),
+        targetAmount: g.targetAmount === null ? null : toMoneyNumber(g.targetAmount),
+        currentAmount: g.currentAmount === null ? null : toMoneyNumber(g.currentAmount),
         targetDate: g.targetDate || undefined,
         description: g.description || undefined,
         createdAt: g.createdAt,

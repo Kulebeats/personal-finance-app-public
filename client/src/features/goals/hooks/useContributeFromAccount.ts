@@ -5,7 +5,8 @@
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiCall, type ApiError } from "@/lib/api";
-import { goalKeys, type Goal } from "@/hooks/useGoals";
+import { goalKeys } from "@/hooks/useGoals";
+import { normalizeGoalResult, type GoalWire } from "../goalMoney";
 import { transactionKeys } from "@/hooks/useTransactions";
 import { accountKeys } from "@/hooks/useAccounts";
 import { invalidateReportsForChange } from "@/hooks/use-reports";
@@ -26,7 +27,7 @@ export interface AccountContributionInput {
 
 interface AccountContributionResponse {
   success: boolean;
-  data: { transactionId: string; replayed: boolean; goal: Goal };
+  data: { transactionId: string; replayed: boolean; goal: GoalWire };
 }
 
 /** The server's over-fund refusal: a 409 that a confirmation can answer. */
@@ -43,7 +44,7 @@ export function useContributeFromAccount(goalId: string) {
         method: "POST",
         body: JSON.stringify(input),
       });
-      return res.data;
+      return normalizeGoalResult(res.data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: goalKeys.all });

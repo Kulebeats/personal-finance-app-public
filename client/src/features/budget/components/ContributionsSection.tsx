@@ -20,12 +20,9 @@ export function ContributionsSection({ goals }: ContributionsSectionProps) {
 
   const today = new Date();
 
-  const computeMonthlyTarget = (goal: Goal) => {
-    const current = parseMoney(goal.currentAmount);
-    const target = parseMoney(goal.targetAmount);
-    const remaining = Math.max(0, target - current);
-    if (!goal.targetDate || remaining === 0) return 0;
-    const targetDate = new Date(goal.targetDate);
+  const computeMonthlyTarget = (date: string | null | undefined, remaining: number) => {
+    if (!date || remaining === 0) return 0;
+    const targetDate = new Date(date);
     const monthsLeft =
       (targetDate.getFullYear() - today.getFullYear()) * 12 +
       (targetDate.getMonth() - today.getMonth()) +
@@ -48,10 +45,13 @@ export function ContributionsSection({ goals }: ContributionsSectionProps) {
       {/* Goals List */}
       <div className="divide-y divide-border/40">
         {goals.map((goal) => {
-          const current = parseMoney(goal.currentAmount);
-          const target = parseMoney(goal.targetAmount);
-          const remaining = Math.max(0, target - current);
-          const monthlyTarget = computeMonthlyTarget(goal);
+          const formatGoalAmount = (amount: number) => formatCurrency(amount, goal.currency);
+          const current = goal.progressAvailability !== "unavailable" && goal.currentAmount != null
+            ? parseMoney(goal.currentAmount)
+            : null;
+          const target = goal.targetAmount != null ? parseMoney(goal.targetAmount) : null;
+          const remaining = current !== null && target !== null ? Math.max(0, target - current) : null;
+          const monthlyTarget = remaining === null ? null : computeMonthlyTarget(goal.targetDate, remaining);
 
           return (
             <div
@@ -65,13 +65,17 @@ export function ContributionsSection({ goals }: ContributionsSectionProps) {
                 <div>
                   <div className="font-medium text-foreground">{goal.name}</div>
                   <div className="text-xs text-muted-foreground">
-                    {formatCurrency(current)} of {formatCurrency(target)}
+                    {current !== null && target !== null
+                      ? `${formatGoalAmount(current)} of ${formatGoalAmount(target)}`
+                      : target !== null
+                        ? `Progress unavailable · Target: ${formatGoalAmount(target)}`
+                        : "Progress unavailable"}
                   </div>
                 </div>
               </div>
               <div className="col-span-3 text-right text-muted-foreground">
-                {monthlyTarget > 0
-                  ? formatCurrency(Math.round(monthlyTarget))
+                {monthlyTarget !== null && monthlyTarget > 0
+                  ? formatGoalAmount(Math.round(monthlyTarget))
                   : "—"}
               </div>
               <div className="col-span-2 text-right text-muted-foreground">
@@ -83,7 +87,7 @@ export function ContributionsSection({ goals }: ContributionsSectionProps) {
                   : "No date"}
               </div>
               <div className="col-span-2 text-right font-medium text-foreground">
-                {formatCurrency(Math.round(remaining))}
+                {remaining === null ? "—" : formatGoalAmount(Math.round(remaining))}
               </div>
             </div>
           );

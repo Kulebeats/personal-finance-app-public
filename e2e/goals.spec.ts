@@ -18,13 +18,18 @@
  * markup that isn't there) and none of it matched the shipped UI.
  */
 
+import { randomUUID } from "node:crypto";
+import type { BrowserContext, Locator, Response } from "@playwright/test";
 import { test, expect, type Page } from "./protected-test";
+import { createCompletionFixture, type CompletionFixture } from "../server/testing/fixtures/completion-fixtures";
+import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { login } from "./utils/login";
 import { selectRadixOption } from "./utils/locators";
 import { readBack, submitForData, type SubmitStep } from "./utils/submit";
 import { testWithMutants } from "./utils/mutants";
 import { responseValue, shownText } from "./utils/observe";
 import { moneyValue, renderedMoney } from "./utils/money-value";
+import { ledgerRequest } from "./utils/write-ledger";
 
 /** The wizard's create write; its corrupt mutant saves a different target amount. */
 const CREATE_GOAL: SubmitStep = { name: "goal", method: "POST", path: "/api/goals", corruptField: "targetAmount" };
@@ -183,4 +188,191 @@ test.describe("Goals", () => {
       page.getByRole("dialog", { name: /transfer.*contribute/i }),
     ).toBeVisible();
   });
+});
+
+const nativeTarget = { amount: "864.50", currency: "USD" };
+const privateContribution = { amount: "172.90", currency: "USD" };
+const goalStatus = /^(On track|Behind|At risk|Completed)$/;
+
+async function signInGoalViewer(page: Page, email: string, password: string) {
+  await page.goto("/login");
+  await page.getByLabel(/email/i).fill(email, { timeout: 30_000 });
+  await page.getByPlaceholder(/enter your password/i).fill(password);
+  await page.getByRole("button", { name: /sign in/i }).click();
+  await expect(page).toHaveURL("/");
+}
+
+async function drainGoalViewer(context: BrowserContext) {
+  // Close pages under the guard, then let any in-flight login handler finish.
+  for (const viewerPage of context.pages()) await viewerPage.close();
+  await context.unrouteAll({ behavior: "wait" });
+}
+
+async function fundGoalFromPrivateAccount(page: Page, owner: CompletionFixture, goalId: string, accountId: string) {
+  const csrf = await page.request.get("/api/csrf-token");
+  expect(csrf.status()).toBe(200);
+  const { csrfToken } = await csrf.json() as { csrfToken: string };
+  const headers = {
+    "x-csrf-token": csrfToken,
+    "x-capital-subject": owner.userId,
+    "x-capital-household": owner.householdId,
+  };
+  const request = ledgerRequest(page.request);
+  const income = await request.post("/api/transactions", { headers, data: {
+    accountId, type: "income", name: "Synthetic private savings",
+    date: new Date().toISOString().slice(0, 10), amount: privateContribution,
+  } });
+  expect(income.status()).toBe(201);
+  const { data: { id: transactionId } } = await income.json() as { data: { id: string } };
+  const link = await request.post(`/api/goals/${goalId}/transactions`, {
+    headers, data: { transactionId, linkType: "contribution" },
+  });
+  expect(link.status()).toBe(201);
+  expect(await link.json()).toMatchObject({
+    success: true, data: { link: { transactionId, goalId, linkType: "contribution" } },
+  });
+}
+
+const goalRead = (page: Page, path: string) => page.waitForResponse(response => {
+  const { pathname, search } = new URL(response.url());
+  return response.request().method() === "GET" && pathname + search === path;
+});
+
+async function signedGoalData<T>(response: Response, userId: string, householdId: string): Promise<T> {
+  expect(response.status()).toBe(200);
+  expect(response.request().headers()["x-capital-subject"]).toBe(userId);
+  expect(response.request().headers()["x-capital-household"]).toBe(householdId);
+  const body = await response.json() as { success: boolean; data: T };
+  expect(body.success).toBe(true);
+  return body.data;
+}
+
+async function expectGoalProgress(surface: Locator, progress: { amount: string; percent: number } | null) {
+  const unavailable = surface.getByText("Progress unavailable", { exact: true });
+  if (progress === null) {
+    await expect(unavailable).toBeVisible();
+    // The target is the only number in this undated goal's progress display.
+    await expect(surface).toHaveText(/^[^\d%]*864\.50[^\d%]*$/);
+    await expect(surface.getByText(goalStatus)).toHaveCount(0);
+  } else {
+    await expect(surface.getByText(`$${progress.amount}`, { exact: true })).toBeVisible();
+    // The list hides its percentage on narrow screens.
+    await expect(surface.getByText(`${progress.percent}%`, { exact: true })).toHaveCount(1);
+    await expect(surface.getByText(goalStatus)).toBeVisible();
+    await expect(unavailable).toHaveCount(0);
+  }
+}
+
+test("shared save-up goal keeps its native target when private funding hides progress", async ({ page, browser }) => {
+  const peerId = randomUUID();
+  const peerEmail = `goal-peer-${peerId}@example.invalid`;
+  const accountId = randomUUID();
+  const funded = { id: randomUUID(), name: "Synthetic shared savings" };
+  const unfunded = { id: randomUUID(), name: "Synthetic unfunded savings" };
+  const owner = await createCompletionFixture();
+  let peerContext: BrowserContext | undefined;
+
+  try {
+    await withFixtureClient(async client => {
+      await client.query("BEGIN");
+      try {
+        await client.query(`INSERT INTO users (id, username, email, password_hash, timezone, email_verified)
+          SELECT $1, $2, $3, password_hash, timezone, true FROM users WHERE id = $4`,
+        [peerId, `goal-peer-${peerId}`, peerEmail, owner.userId]);
+        await client.query("INSERT INTO household_members (household_id, user_id, role) VALUES ($1, $2, 'member')",
+          [owner.householdId, peerId]);
+        await client.query("INSERT INTO user_display_settings (user_id) VALUES ($1)", [peerId]);
+        await client.query(`INSERT INTO accounts (id, household_id, owner_user_id, name, type, currency, is_private)
+          VALUES ($1, $2, $3, 'Synthetic private cash', 'checking', $4, true)`,
+        [accountId, owner.householdId, owner.userId, nativeTarget.currency]);
+        await client.query(`INSERT INTO goals (id, name, household_id, created_by, type, goal_type, target_amount, currency)
+          VALUES ($1, $2, $5, $6, 'save_up', 'vacation', $7, $8), ($3, $4, $5, $6, 'save_up', 'vacation', $7, $8)`,
+        [funded.id, funded.name, unfunded.id, unfunded.name, owner.householdId, owner.userId, nativeTarget.amount, nativeTarget.currency]);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      }
+    });
+
+    await signInGoalViewer(page, owner.email, owner.password);
+    await fundGoalFromPrivateAccount(page, owner, funded.id, accountId);
+    peerContext = await browser.newContext({ baseURL: test.info().project.use.baseURL });
+    const peerPage = await peerContext.newPage();
+    await signInGoalViewer(peerPage, peerEmail, owner.password);
+
+    for (const viewer of [
+      { page, id: owner.userId, goals: [{ ...funded, progress: { amount: privateContribution.amount, percent: 20 } }] },
+      { page: peerPage, id: peerId, goals: [{ ...funded, progress: null }, { ...unfunded, progress: { amount: "0.00", percent: 0 } }] },
+    ]) {
+      const [listResponse] = await Promise.all([
+        goalRead(viewer.page, "/api/goals?includeCompleted=true"),
+        viewer.page.goto("/goals"),
+      ]);
+      const listed = await signedGoalData<Array<{ id: string; percentComplete?: number | null }>>(
+        listResponse, viewer.id, owner.householdId,
+      );
+
+      for (const { id, name, progress } of viewer.goals) {
+        const expected = {
+          id, name, type: "save_up", currency: nativeTarget.currency, targetAmount: nativeTarget,
+          progressAvailability: progress === null ? "unavailable" : "available",
+          currentAmount: progress === null ? null : { amount: progress.amount, currency: nativeTarget.currency },
+          status: progress === null ? null : expect.stringMatching(/^(on_track|behind|at_risk)$/),
+        };
+        const entry = listed.find(goal => goal.id === id);
+        expect(entry).toMatchObject(expected);
+        if (progress === null) expect(entry?.percentComplete ?? null).toBeNull();
+        const row = goalRow(viewer.page, name);
+        await expect(row.getByText(`${progress === null ? "Target:" : "of"} $${nativeTarget.amount}`, { exact: true })).toBeVisible();
+        await expectGoalProgress(row, progress);
+
+        const [detailResponse] = await Promise.all([goalRead(viewer.page, `/api/goals/${id}`), row.click()]);
+        expect(await signedGoalData(detailResponse, viewer.id, owner.householdId)).toMatchObject({
+          ...expected, percentComplete: progress?.percent ?? null,
+        });
+        const dialog = viewer.page.getByRole("dialog", { name: "Goal details", exact: true });
+        await expect(dialog.getByRole("heading", { name, exact: true })).toBeVisible();
+        await expect(dialog.getByText(`${progress === null ? "Target: " : ""}$${nativeTarget.amount}`, { exact: true })).toBeVisible();
+        await expectGoalProgress(dialog, progress);
+        if (progress) await expect(dialog.getByText(`${progress.percent}%`, { exact: true })).toBeVisible();
+        await dialog.getByRole("button", { name: "Close", exact: true }).click();
+        await expect(dialog).toBeHidden();
+      }
+    }
+  } finally {
+    try {
+      try {
+        await drainGoalViewer(page.context());
+      } finally {
+        if (peerContext) {
+          try {
+            await drainGoalViewer(peerContext);
+          } finally {
+            await peerContext.close();
+          }
+        }
+      }
+    } finally {
+      // The new household owns the goals, private account, transaction and links.
+      await withFixtureClient(async client => {
+        const actorIds = [owner.userId, peerId];
+        await client.query("BEGIN");
+        try {
+          // Session saves lock the user before writing the session row.
+          await client.query("SELECT id FROM users WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE", [actorIds]);
+          await client.query(`DELETE FROM security_audit_logs
+            WHERE user_id = ANY($1::uuid[]) OR target_user_id = ANY($1::uuid[])`, [actorIds]);
+          await client.query(`DELETE FROM "session"
+            WHERE sess->>'userId' = ANY($1::text[]) OR sess->>'mfaPendingUserId' = ANY($1::text[])`, [actorIds]);
+          await client.query("DELETE FROM households WHERE id = $1", [owner.householdId]);
+          await client.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [actorIds]);
+          await client.query("COMMIT");
+        } catch (error) {
+          await client.query("ROLLBACK");
+          throw error;
+        }
+      });
+    }
+  }
 });
