@@ -73,7 +73,7 @@ router.get(
 
 // M2 FIX: Removed duplicate /fx-historical route
 // This route is now handled by modular investments router at:
-// server/modules/investments/investments.routes.ts:87
+// server/modules/investments/investments.routes.ts:60
 // Path: /api/investments/analytics/fx-historical
 
 // GET /api/investments/analytics/performance
