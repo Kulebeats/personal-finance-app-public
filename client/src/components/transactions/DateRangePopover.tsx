@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { CalendarIcon, X } from "lucide-react";
-import { format, subDays, startOfMonth, endOfMonth, subMonths, startOfYear, endOfYear, subYears } from "date-fns";
+import { format } from "date-fns";
 
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
@@ -12,6 +12,7 @@ import {
 import { cn } from "@/lib/utils";
 import { calendarTodayAsLocalDate } from "@/lib/calendarZone";
 import { NONE_PICKED, useDraftRangeValidation, type PickedFields } from "./useDraftRangeValidation";
+import { presets, type Preset } from "./dateRangePresets";
 
 export interface DateRange {
   startDate: Date | undefined;
@@ -23,73 +24,6 @@ interface DateRangePopoverProps {
   onChange: (value: DateRange) => void;
   className?: string;
 }
-
-type PresetKey = "last7" | "last14" | "last30" | "thisMonth" | "lastMonth" | "thisYear" | "lastYear";
-
-interface Preset {
-  key: PresetKey;
-  label: string;
-  getRange: () => DateRange;
-}
-
-// NEW-15: presets count from today in the calendar zone.
-const lastDays = (days: number): DateRange => ({ startDate: subDays(calendarTodayAsLocalDate(), days), endDate: calendarTodayAsLocalDate() });
-
-const presets: Preset[] = [
-  {
-    key: "last7",
-    label: "Last 7 days",
-    getRange: () => lastDays(7),
-  },
-  {
-    key: "last14",
-    label: "Last 14 days",
-    getRange: () => lastDays(14),
-  },
-  {
-    key: "last30",
-    label: "Last 30 days",
-    getRange: () => lastDays(30),
-  },
-  {
-    key: "thisMonth",
-    label: "This month",
-    getRange: () => ({
-      startDate: startOfMonth(calendarTodayAsLocalDate()),
-      endDate: endOfMonth(calendarTodayAsLocalDate()),
-    }),
-  },
-  {
-    key: "lastMonth",
-    label: "Last month",
-    getRange: () => {
-      const lastMonth = subMonths(calendarTodayAsLocalDate(), 1);
-      return {
-        startDate: startOfMonth(lastMonth),
-        endDate: endOfMonth(lastMonth),
-      };
-    },
-  },
-  {
-    key: "thisYear",
-    label: "This year",
-    getRange: () => ({
-      startDate: startOfYear(calendarTodayAsLocalDate()),
-      endDate: endOfYear(calendarTodayAsLocalDate()),
-    }),
-  },
-  {
-    key: "lastYear",
-    label: "Last year",
-    getRange: () => {
-      const lastYear = subYears(calendarTodayAsLocalDate(), 1);
-      return {
-        startDate: startOfYear(lastYear),
-        endDate: endOfYear(lastYear),
-      };
-    },
-  },
-];
 
 export function DateRangePopover({ value, onChange, className }: DateRangePopoverProps) {
   const [open, setOpen] = useState(false);
