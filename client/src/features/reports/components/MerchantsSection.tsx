@@ -5,31 +5,16 @@
  */
 
 import { Card } from "@/components/ui/card";
-import {
-  BarChart,
-  Bar,
-  PieChart,
-  Pie,
-  Cell,
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-} from "recharts";
-import {
-  ChartContainer,
-  ChartTooltip,
-  ChartTooltipContent,
-  type ChartConfig,
-} from "@/components/ui/chart";
+import { type ChartConfig } from "@/components/ui/chart";
 import { Loader2 } from "lucide-react";
 import { toMoneyNumber, type MoneyValue } from "@/lib/money";
 import { PRIMARY_CHART_COLOR } from "../utils/chartTheme";
-import { formatCurrency, formatAxisValue } from "../utils/reportFormatters";
+import { formatCurrency } from "../utils/reportFormatters";
 import { CHART_COLORS } from "../constants";
 import { MerchantsFilters } from "./MerchantsFilters";
 import { MerchantsTables } from "./MerchantsTables";
+import { MerchantsChartsRow } from "./MerchantsSection/components/MerchantsChartsRow";
+import { MerchantTrendChart } from "./MerchantsSection/components/MerchantTrendChart";
 import type {
   MerchantFilters,
   MerchantItem,
@@ -152,163 +137,25 @@ export function MerchantsSection({
           </div>
 
           {/* Charts Row */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Bar Chart */}
-            <div className="lg:col-span-2 h-[280px]">
-              <ChartContainer
-                config={barChartConfig}
-                className="w-full h-full"
-              >
-                <BarChart
-                  data={barData}
-                  margin={{ top: 10, right: 20, bottom: 60, left: 60 }}
-                >
-                  <CartesianGrid vertical={false} />
-                  <XAxis
-                    dataKey="merchant"
-                    tickLine={false}
-                    axisLine={false}
-                    angle={-35}
-                    textAnchor="end"
-                    height={60}
-                  />
-                  <YAxis
-                    tickLine={false}
-                    axisLine={false}
-                    tickFormatter={(value) => formatAxisValue(Number(value))}
-                  />
-                  <ChartTooltip
-                    content={
-                      <ChartTooltipContent
-                        formatter={(value) => formatCurrency(Number(value), currency)}
-                      />
-                    }
-                  />
-                  <Bar dataKey="spend" fill={PRIMARY_CHART_COLOR} radius={4} />
-                </BarChart>
-              </ChartContainer>
-            </div>
-
-            {/* Category Pie */}
-            <div className="rounded-lg border p-3 flex flex-col">
-              <p className="text-xs font-semibold uppercase text-muted-foreground">
-                Spend by merchant category
-              </p>
-              <div className="flex-1 min-h-[220px]">
-                {isCategoryLoading ? (
-                  <div className="flex items-center justify-center h-full text-sm text-muted-foreground">
-                    Loading...
-                  </div>
-                ) : pieData.length > 0 ? (
-                  <ChartContainer
-                    config={pieChartConfig}
-                    className="mx-auto w-full h-full"
-                  >
-                    <PieChart>
-                      <Pie
-                        data={pieData}
-                        dataKey="value"
-                        nameKey="id"
-                        innerRadius={45}
-                        outerRadius={75}
-                        paddingAngle={2}
-                        strokeWidth={2}
-                      >
-                        {pieData.map((d) => (
-                          <Cell key={d.id} fill={d.color} />
-                        ))}
-                      </Pie>
-                      <ChartTooltip
-                        content={
-                          <ChartTooltipContent
-                            nameKey="id"
-                            formatter={(value) =>
-                              formatCurrency(Number(value), currency)
-                            }
-                          />
-                        }
-                      />
-                    </PieChart>
-                  </ChartContainer>
-                ) : (
-                  <div className="flex items-center justify-center h-full text-sm text-muted-foreground">
-                    No category data.
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
+          <MerchantsChartsRow
+            barData={barData}
+            barChartConfig={barChartConfig}
+            pieData={pieData}
+            pieChartConfig={pieChartConfig}
+            isCategoryLoading={isCategoryLoading}
+            currency={currency}
+          />
 
           {/* Trend Chart */}
-          <div className="rounded-lg border p-4">
-            <div className="flex items-center justify-between mb-3">
-              <div>
-                <p className="text-xs font-semibold uppercase text-muted-foreground">
-                  Merchant spend trend
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  {selectedMerchantLabel || "Select a merchant"}
-                </p>
-              </div>
-              <span className="text-xs text-muted-foreground">Monthly</span>
-            </div>
-            <div className="h-[240px]">
-              {!selectedMerchantId ? (
-                <div className="flex items-center justify-center h-full text-sm text-muted-foreground">
-                  Pick a merchant to view a trend.
-                </div>
-              ) : isTrendLoading ? (
-                <div className="flex items-center justify-center h-full text-sm text-muted-foreground">
-                  Loading...
-                </div>
-              ) : trendData.length > 0 ? (
-                <ChartContainer
-                  config={trendChartConfig}
-                  className="w-full h-full"
-                >
-                  <LineChart
-                    data={trendRows}
-                    margin={{ top: 20, right: 20, bottom: 50, left: 50 }}
-                  >
-                    <CartesianGrid vertical={false} />
-                    <XAxis
-                      dataKey="x"
-                      tickLine={false}
-                      axisLine={false}
-                      angle={-30}
-                      textAnchor="end"
-                      height={50}
-                    />
-                    <YAxis
-                      tickLine={false}
-                      axisLine={false}
-                      tickFormatter={(value) => formatAxisValue(Number(value))}
-                    />
-                    <ChartTooltip
-                      content={
-                        <ChartTooltipContent
-                          formatter={(value) => formatCurrency(Number(value), currency)}
-                        />
-                      }
-                    />
-                    {trendData.map((series) => (
-                      <Line
-                        key={series.id}
-                        dataKey={series.id}
-                        stroke={PRIMARY_CHART_COLOR}
-                        strokeWidth={2}
-                        dot={{ r: 3 }}
-                      />
-                    ))}
-                  </LineChart>
-                </ChartContainer>
-              ) : (
-                <div className="flex items-center justify-center h-full text-sm text-muted-foreground">
-                  No trend data for this range.
-                </div>
-              )}
-            </div>
-          </div>
+          <MerchantTrendChart
+            trendData={trendData}
+            trendRows={trendRows}
+            trendChartConfig={trendChartConfig}
+            selectedMerchantId={selectedMerchantId}
+            selectedMerchantLabel={selectedMerchantLabel}
+            isTrendLoading={isTrendLoading}
+            currency={currency}
+          />
 
           <MerchantsTables
             items={items}

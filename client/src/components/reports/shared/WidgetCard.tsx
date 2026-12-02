@@ -16,10 +16,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  BarChart3,
-  LineChart,
-  PieChart,
-  AreaChart,
   MoreVertical,
   Settings2,
   Maximize2,
@@ -33,24 +29,13 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { chartTypeIcons, chartTypeLabels, type ChartType } from "./widgetChartTypes";
+
+export type { ChartType } from "./widgetChartTypes";
 
 // ============================================================================
 // TYPES
 // ============================================================================
-
-export type ChartType =
-  | "bar"
-  | "line"
-  | "area"
-  | "donut"
-  | "pie"
-  | "sankey"
-  | "cards"
-  | "progressBars"
-  | "combo"
-  | "stacked_bar"
-  | "horizontal_bar"
-  | "treemap";
 
 export type WidgetCardProps = {
   title: string;
@@ -76,40 +61,6 @@ export type WidgetCardProps = {
 
   // Info/Help text
   helpText?: string;
-};
-
-// ============================================================================
-// CHART TYPE ICONS
-// ============================================================================
-
-const chartTypeIcons: Record<ChartType, React.ElementType> = {
-  bar: BarChart3,
-  line: LineChart,
-  area: AreaChart,
-  donut: PieChart,
-  pie: PieChart,
-  sankey: AreaChart,
-  cards: BarChart3,
-  progressBars: BarChart3,
-  combo: AreaChart,
-  stacked_bar: BarChart3,
-  horizontal_bar: BarChart3,
-  treemap: PieChart,
-};
-
-const chartTypeLabels: Record<ChartType, string> = {
-  bar: "Bar Chart",
-  line: "Line Chart",
-  area: "Area Chart",
-  donut: "Donut Chart",
-  pie: "Pie Chart",
-  sankey: "Sankey Diagram",
-  cards: "Summary Cards",
-  progressBars: "Progress Bars",
-  combo: "Combo Chart",
-  stacked_bar: "Stacked Bar",
-  horizontal_bar: "Horizontal Bar",
-  treemap: "Treemap",
 };
 
 // ============================================================================

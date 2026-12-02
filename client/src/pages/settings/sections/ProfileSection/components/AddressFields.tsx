@@ -27,26 +27,9 @@ import { Check, ChevronsUpDown, MapPin } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { searchCities, capitalizeCityName } from "@/data/cities";
 import { getCountryMetadata } from "@/utils/countryMetadata";
+import { ZAMBIAN_PROVINCES } from "./zambianProvinces";
 
 import { UpdateProfileData } from "@/hooks/use-settings";
-
-// Simple mapping for Zambian provinces
-const ZAMBIAN_PROVINCES: Record<string, string> = {
-  Lusaka: "Lusaka",
-  Kitwe: "Copperbelt",
-  Ndola: "Copperbelt",
-  Chingola: "Copperbelt",
-  Mufulira: "Copperbelt",
-  Luanshya: "Copperbelt",
-  Kabwe: "Central",
-  Livingstone: "Southern",
-  Kasama: "Northern",
-  Chipata: "Eastern",
-  Solwezi: "North-Western",
-  Mongu: "Western",
-  Mansa: "Luapula",
-  Chinsali: "Muchinga",
-};
 
 export function AddressFields() {
   const {

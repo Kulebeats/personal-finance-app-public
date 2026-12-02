@@ -17,15 +17,15 @@ import {
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
-import { Upload, FileText, AlertCircle, Loader2, X } from "lucide-react";
+import { Loader2, AlertCircle } from "lucide-react";
 import { useImportTransactions } from "@/hooks";
-import { cn } from "@/lib/utils";
 import { parseTransactionCsv } from "./parseTransactionCsv";
 import { DateFormatSelect } from "../import/DateFormatSelect";
 import { ImportDatePreview } from "../import/ImportDatePreview";
 import type { ImportDateFormat } from "@shared/import-date";
 import { IMPORT_REVIEW_REQUIRED, type ApiError, type TransactionImportReviewItem } from "@/lib/api";
 import { ImportDuplicateDecisions, importDecisions } from "./ImportDuplicateDecisions";
+import { TransactionsCsvDropZone, TransactionsCsvFormatInfo } from "./ImportTransactionsModal/components/TransactionsCsvDropZone";
 
 interface ImportTransactionsModalProps {
   accountId: string;
@@ -177,64 +177,16 @@ export function ImportTransactionsModal({
             clearReview();
           }} />
           {/* File Upload Zone */}
-          <div
-            className={cn(
-              "border-2 border-dashed rounded-lg p-8 text-center transition-colors",
-              isDragging
-                ? "border-primary bg-primary/5"
-                : "border-muted-foreground/25 hover:border-muted-foreground/50",
-              file && parsedData.length > 0 && !displayedError && "border-emerald-500 bg-emerald-50"
-            )}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setIsDragging(true);
-            }}
-            onDragLeave={() => setIsDragging(false)}
-            onDrop={handleDrop}
-          >
-            {file ? (
-              <div className="space-y-2">
-                <FileText className="w-10 h-10 mx-auto text-emerald-600" />
-                <p className="font-medium text-foreground">{file.name}</p>
-                <p className="text-sm text-muted-foreground">
-                  {parsedData.length} transactions found
-                </p>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => replaceFile(null)}
-                >
-                  <X className="w-4 h-4 mr-1" />
-                  Remove
-                </Button>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <Upload className="w-10 h-10 mx-auto text-muted-foreground" />
-                <p className="font-medium text-foreground">Upload a CSV File</p>
-                <p className="text-sm text-muted-foreground">
-                  Drag and drop or click to browse
-                </p>
-                <input
-                  type="file"
-                  accept=".csv"
-                  className="hidden"
-                  id="csv-upload"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleFileSelect(f);
-                  }}
-                />
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => document.getElementById("csv-upload")?.click()}
-                >
-                  Browse Files
-                </Button>
-              </div>
-            )}
-          </div>
+          <TransactionsCsvDropZone
+            file={file}
+            parsedData={parsedData}
+            displayedError={displayedError}
+            isDragging={isDragging}
+            setIsDragging={setIsDragging}
+            handleDrop={handleDrop}
+            replaceFile={replaceFile}
+            handleFileSelect={handleFileSelect}
+          />
 
           {/* Parse Error */}
           {displayedError && (
@@ -283,17 +235,7 @@ export function ImportTransactionsModal({
           </div>
 
           {/* CSV Format Info */}
-          <div className="p-3 bg-muted/30 rounded-md">
-            <p className="text-xs font-medium text-muted-foreground mb-1">
-              Required CSV format (8 columns):
-            </p>
-            <p className="text-xs text-muted-foreground">
-              Date, Merchant, Category, Account, Original Statement, Notes, Amount, Tags
-            </p>
-            <p className="text-xs text-muted-foreground mt-1">
-              Use negative amounts (-58.12) for expenses, positive for income
-            </p>
-          </div>
+          <TransactionsCsvFormatInfo />
         </div>
 
         <DialogFooter>

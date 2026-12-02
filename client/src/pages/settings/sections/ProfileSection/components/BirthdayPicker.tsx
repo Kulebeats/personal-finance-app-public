@@ -6,18 +6,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import { Info } from "lucide-react";
-import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { getDaysInMonth } from "date-fns";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
+import { BirthdayLabel } from "./BirthdayPicker/components/BirthdayLabel";
+import { BIRTHDAY_MONTHS, calculateAge } from "./BirthdayPicker/birthday-date";
 
 interface BirthdayPickerProps {
   date: Date | null;
@@ -52,20 +46,7 @@ export function BirthdayPicker({
   // No minimum year - allow any reasonable year (100+ years back is plenty)
   const minYear = currentYear - 120;
 
-  const months = [
-    { value: "1", label: "January" },
-    { value: "2", label: "February" },
-    { value: "3", label: "March" },
-    { value: "4", label: "April" },
-    { value: "5", label: "May" },
-    { value: "6", label: "June" },
-    { value: "7", label: "July" },
-    { value: "8", label: "August" },
-    { value: "9", label: "September" },
-    { value: "10", label: "October" },
-    { value: "11", label: "November" },
-    { value: "12", label: "December" },
-  ];
+  const months = BIRTHDAY_MONTHS;
 
   const years = Array.from({ length: maxYear - minYear + 1 }, (_, i) =>
     (maxYear - i).toString(),
@@ -88,20 +69,6 @@ export function BirthdayPicker({
       setYearState(date.getFullYear().toString());
     }
   }, [date]);
-
-  // Calculate age from a date
-  const calculateAge = (birthDate: Date): number => {
-    const today = new Date();
-    let age = today.getFullYear() - birthDate.getFullYear();
-    const monthDiff = today.getMonth() - birthDate.getMonth();
-    if (
-      monthDiff < 0 ||
-      (monthDiff === 0 && today.getDate() < birthDate.getDate())
-    ) {
-      age--;
-    }
-    return age;
-  };
 
   // Handle changes
   const handleDateChange = (type: "day" | "month" | "year", value: string) => {
@@ -163,33 +130,7 @@ export function BirthdayPicker({
 
   return (
     <div className="space-y-2 group">
-      <div className="flex items-center gap-1.5 mb-1.5 relative w-fit">
-        <Label className="text-xs font-semibold text-muted-foreground uppercase">
-          Date of Birth
-        </Label>
-        {tooltip && (
-          <TooltipProvider>
-            <Tooltip delayDuration={300}>
-              <TooltipTrigger asChild>
-                <div
-                  className="inline-flex items-center justify-center text-muted-foreground/50 hover:text-blue-500 transition-colors cursor-help opacity-0 group-hover:opacity-100 focus-within:opacity-100 max-md:h-11 max-md:w-11 max-md:opacity-100"
-                  role="button"
-                  tabIndex={0}
-                  aria-label="More information"
-                >
-                  <Info className="w-3.5 h-3.5" />
-                </div>
-              </TooltipTrigger>
-              <TooltipContent
-                side="right"
-                className="max-w-[300px] bg-popover text-popover-foreground border-border"
-              >
-                <div className="text-sm">{tooltip}</div>
-              </TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
-        )}
-      </div>
+      <BirthdayLabel tooltip={tooltip} />
 
       <div className="grid grid-cols-3 gap-2">
         {/* Month */}

@@ -4,7 +4,7 @@ import {
   useEffect,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { Bell, Check, ExternalLink, Circle } from "lucide-react";
+import { Bell, Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,7 +15,7 @@ import {
   type Notification,
 } from "@/hooks/useNotifications";
 import { useLocation } from "wouter";
-import { formatDistanceToNow } from "date-fns";
+import { NotificationItemContent } from "./NotificationItemContent";
 
 /**
  * NotificationBell
@@ -236,48 +236,10 @@ export function NotificationBell() {
                       role="menuitem"
                       disabled={loadingNotificationId === notification.id}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex-1 min-w-0 flex items-start gap-2">
-                          {!notification.isRead && (
-                            <Circle
-                              className="h-2 w-2 mt-1.5 fill-blue-500 text-blue-500 shrink-0"
-                              aria-label="Unread"
-                            />
-                          )}
-                          <div className="flex-1 min-w-0">
-                            <p
-                              className={cn(
-                                "text-sm truncate",
-                                !notification.isRead && "font-semibold"
-                              )}
-                            >
-                              {notification.title}
-                            </p>
-                            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 line-clamp-2">
-                              {notification.body}
-                            </p>
-                            <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
-                              {formatDistanceToNow(
-                                new Date(notification.createdAt),
-                                {
-                                  addSuffix: true,
-                                }
-                              )}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {loadingNotificationId === notification.id && (
-                            <>
-                              <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" aria-hidden="true" />
-                              <span className="sr-only">Marking as read</span>
-                            </>
-                          )}
-                          {notification.actionUrl && (
-                            <ExternalLink className="h-4 w-4 text-gray-400" aria-hidden="true" />
-                          )}
-                        </div>
-                      </div>
+                      <NotificationItemContent
+                        notification={notification}
+                        isMarkingRead={loadingNotificationId === notification.id}
+                      />
                     </button>
                   </li>
                 ))}

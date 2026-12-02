@@ -27,8 +27,6 @@ import savedViewsRoutes from "../saved-views/saved-views.routes";
 
 const router = Router();
 
-// Apply rate limiting to all settings routes
-
 // All settings require authentication
 router.use(requireAuth);
 
@@ -53,11 +51,7 @@ router.post(
   pictureUploadMiddleware,
   settingsPictureController.uploadProfilePicture,
 );
-router.delete(
-  "/profile/picture",
-  householdGuard,
-  settingsPictureController.deleteProfilePicture,
-);
+router.delete("/profile/picture", householdGuard, settingsPictureController.deleteProfilePicture);
 
 // Banner: householdGuard because files are stored household-scoped
 // (uploads/banners/{householdId}/...) for the /uploads ownership check.
@@ -68,11 +62,7 @@ router.post(
   bannerUploadMiddleware,
   settingsBannerController.uploadBanner,
 );
-router.delete(
-  "/profile/banner",
-  householdGuard,
-  settingsBannerController.deleteBanner,
-);
+router.delete("/profile/banner", householdGuard, settingsBannerController.deleteBanner);
 
 // =========================================================================
 // Password & Sessions
@@ -86,11 +76,7 @@ router.delete(
 // =========================================================================
 // Account Management
 // =========================================================================
-router.post(
-  "/account/delete",
-  requireStepUp("DESTRUCTIVE"),
-  settingsController.deleteAccount,
-);
+router.post("/account/delete", requireStepUp("DESTRUCTIVE"), settingsController.deleteAccount);
 
 // =========================================================================
 // Household Preferences (require household context)
