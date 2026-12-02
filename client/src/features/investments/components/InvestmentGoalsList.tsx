@@ -5,8 +5,7 @@ import {
   CardTitle,
   CardDescription,
 } from "@/components/ui/card";
-import { useQuery } from "@tanstack/react-query";
-import { apiRequest } from "@/lib/queryClient";
+import { useGoals } from "@/hooks/useGoals";
 import { useFormat } from "@/hooks/use-format";
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
@@ -14,35 +13,14 @@ import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
 import { GoalCreationWizard } from "@/features/goals/components/GoalCreationWizard";
-import {
-  calculateMoneyProgressPercent,
-  toMoneyNumber,
-} from "@/lib/money";
-
-// Determine type from schema or manually
-type Goal = {
-  id: string;
-  name: string;
-  currentAmount: string | number;
-  targetAmount: string | number;
-  targetDate: string | null;
-  status: string;
-  type: string;
-};
+import { calculateMoneyProgressPercent } from "@/lib/money";
+import { parseMoney } from "@/lib/utils";
 
 export function InvestmentGoalsList() {
   const { formatCurrency } = useFormat();
   const [showWizard, setShowWizard] = useState(false);
 
-  const { data: goals, isLoading } = useQuery({
-    queryKey: ["goals", "investment"],
-    queryFn: async () => {
-      const res = await apiRequest("GET", "/api/goals?type=investment");
-      return (await res.json()) as { data: Goal[] };
-    },
-  });
-
-  const investmentGoals = goals?.data || [];
+  const { data: investmentGoals = [], isLoading } = useGoals({ type: "investment" });
 
   if (isLoading) {
     return <div>Loading goals...</div>;
@@ -73,15 +51,11 @@ export function InvestmentGoalsList() {
         ) : (
           <div className="space-y-6">
             {investmentGoals.map((goal) => {
-              const current = toMoneyNumber(goal.currentAmount);
-              const target = toMoneyNumber(goal.targetAmount);
-              const percent = Math.min(
-                100,
-                calculateMoneyProgressPercent(
-                  goal.currentAmount,
-                  goal.targetAmount
-                )
-              );
+              const showProgress = goal.progressAvailability !== "unavailable" &&
+                goal.currentAmount !== null && goal.targetAmount !== null;
+              const percent = showProgress
+                ? Math.min(100, calculateMoneyProgressPercent(goal.currentAmount, goal.targetAmount))
+                : null;
 
               return (
                 <div key={goal.id} className="space-y-2">
@@ -89,20 +63,21 @@ export function InvestmentGoalsList() {
                     <h3 className="font-medium">{goal.name}</h3>
                     <div className="flex items-center gap-2">
                       <span className="text-sm text-muted-foreground">
-                        {formatCurrency(current)} / {formatCurrency(target)}
+                        {showProgress ? formatCurrency(parseMoney(goal.currentAmount), goal.currency) : "—"} /{" "}
+                        {goal.targetAmount === null ? "—" : formatCurrency(parseMoney(goal.targetAmount), goal.currency)}
                       </span>
-                      <Badge
+                      {showProgress && goal.status && <Badge
                         variant={
                           goal.status === "on_track" ? "default" : "secondary"
                         }
                       >
                         {goal.status.replace("_", " ")}
-                      </Badge>
+                      </Badge>}
                     </div>
                   </div>
-                  <Progress value={percent} className="h-2" />
+                  {percent !== null && <Progress value={percent} className="h-2" />}
                   <div className="flex justify-between text-xs text-muted-foreground">
-                    <span>{percent.toFixed(1)}% Funded</span>
+                    <span>{percent === null ? "Progress unavailable" : `${percent.toFixed(1)}% Funded`}</span>
                     {goal.targetDate && (
                       <span>
                         Target: {new Date(goal.targetDate).toLocaleDateString()}

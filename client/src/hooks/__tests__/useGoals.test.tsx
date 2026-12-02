@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { clearCsrfToken } from "@/lib/csrf";
+import { buildInvestmentDraft, buildPayDownDraft, buildSaveUpDraft } from "@/features/goals/components/GoalEditModalData";
 import {
   goalKeys,
   useAddContribution,
@@ -52,6 +53,7 @@ const mockFetchResponse = (data: unknown, ok = true): Response =>
 
 describe("useGoals hooks", () => {
   const goalId = "11111111-1111-1111-1111-111111111111";
+  const usd = (amount: string) => ({ amount, currency: "USD" });
 
   beforeEach(() => {
     toastSpy.mockReset();
@@ -92,11 +94,39 @@ describe("useGoals hooks", () => {
     );
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data).toMatchObject([{ targetAmount: "500.00", currentAmount: "100.00", currency: "ZMW" }]);
 
     expect(mockFetch).toHaveBeenCalledWith(
       "/api/goals?includeArchived=true&type=save_up",
       expect.objectContaining({ credentials: "include" })
     );
+  });
+
+  it("normalizes native debt payments and keeps an unavailable balance separate from zero", async () => {
+    const debt = {
+      id: goalId, type: "pay_down", currency: "USD", status: null, isCompleted: null,
+      progressAvailability: "unavailable", targetAmount: null, currentAmount: null, originalBalance: null,
+      debtAccountId: null, linkedAccountId: null, monthlyProjection: null, minimumPayment: usd("0.00"),
+    };
+    const pricedDebt = {
+      ...debt, id: "debt-with-visible-amounts", debtAccountId: "debt-account", status: "on_track", isCompleted: false,
+      progressAvailability: "available", targetAmount: usd("500.00"), currentAmount: usd("0.00"),
+      originalBalance: usd("500.00"), monthlyPayment: usd("25.75"), oneTimePayment: usd("12.34"),
+    };
+    endpointFetch.mockResolvedValue(mockFetchResponse({ success: true, data: [debt, pricedDebt] }));
+    const { wrapper } = createWrapper();
+    const { result } = renderHook(() => useGoals(), { wrapper });
+
+    await waitFor(() => expect(result.current.data).toMatchObject([
+      { ...debt, minimumPayment: "0.00" },
+      { ...pricedDebt, targetAmount: "500.00", currentAmount: "0.00", originalBalance: "500.00",
+        minimumPayment: "0.00", monthlyPayment: "25.75", oneTimePayment: "12.34" },
+    ]));
+    const [hidden, priced] = result.current.data!;
+    expect(buildPayDownDraft(hidden)).toMatchObject({ debtAccountId: "", minimumPayment: "0.00", monthlyPayment: "" });
+    expect(buildPayDownDraft(priced)).toMatchObject({
+      debtAccountId: "debt-account", minimumPayment: "0.00", monthlyPayment: "25.75", oneTimePayment: "12.34",
+    });
   });
 
   it("fetches goals summary", async () => {
@@ -149,9 +179,10 @@ describe("useGoals hooks", () => {
           name: "Emergency Fund",
           type: "save_up",
           goalType: "emergency_fund",
-          targetAmount: "500.00",
-          currentAmount: "100.00",
-          currency: "ZMW",
+          targetAmount: usd("500.00"),
+          currentAmount: usd("100.00"),
+          currency: "USD",
+          monthlyProjection: usd("20.50"),
           percentComplete: 20,
           remaining: 400,
           isCompleted: false,
@@ -166,6 +197,11 @@ describe("useGoals hooks", () => {
     const { result } = renderHook(() => useGoal(goalId), { wrapper });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    const goal = result.current.data!;
+    expect(goal).toMatchObject({ targetAmount: "500.00", currentAmount: "100.00", monthlyProjection: "20.50",
+      currency: "USD", percentComplete: 20, remaining: 400 });
+    expect(buildSaveUpDraft(goal).targetAmount).toBe("500.00");
+    expect(buildInvestmentDraft({ ...goal, type: "investment" }).targetAmount).toBe("500.00");
     expect(mockFetch).toHaveBeenCalledWith(
       `/api/goals/${goalId}`,
       expect.objectContaining({ credentials: "include" })
@@ -465,9 +501,9 @@ describe("useGoals hooks", () => {
           id: goalId,
           name: "Updated Goal",
           type: "save_up",
-          targetAmount: "150.00",
-          currentAmount: "10.00",
-          currency: "ZMW",
+          targetAmount: usd("150.00"),
+          currentAmount: usd("10.00"),
+          currency: "USD",
           status: "on_track",
           isCompleted: false,
           isArchived: false,
@@ -483,14 +519,17 @@ describe("useGoals hooks", () => {
     await act(async () => {
       await result.current.mutateAsync({
         id: goalId,
-        data: { name: "Updated Goal" },
+        data: { name: "Updated Goal", targetAmount: usd("150.00") },
       });
     });
 
     expect(mockFetch).toHaveBeenCalledWith(
       `/api/goals/${goalId}`,
-      expect.objectContaining({ method: "PUT" })
+      expect.objectContaining({ method: "PUT", body: JSON.stringify({ name: "Updated Goal", targetAmount: usd("150.00") }) })
     );
+    await waitFor(() => expect(result.current.data).toMatchObject({
+      id: goalId, currency: "USD", targetAmount: "150.00", currentAmount: "10.00", status: "on_track",
+    }));
     expect(invalidateSpy).toHaveBeenCalledWith(
       expect.objectContaining({ queryKey: goalKeys.detail(goalId) })
     );
@@ -500,6 +539,23 @@ describe("useGoals hooks", () => {
     expect(toastSpy).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Goal updated" })
     );
+  });
+
+  it("preserves the hidden-goal edit refusal without publishing a mutation result", async () => {
+    const message = "This goal's progress includes sources you cannot see, so you cannot add to it or edit it.";
+    endpointFetch.mockResolvedValue(new Response(JSON.stringify({
+      success: false, error: { code: "CONFLICT", message },
+    }), { status: 409 }));
+    const { wrapper, queryClient } = createWrapper();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    const { result } = renderHook(() => useUpdateGoal(), { wrapper });
+
+    await act(async () => {
+      await expect(result.current.mutateAsync({ id: goalId, data: { name: "Edited name" } }))
+        .rejects.toMatchObject({ status: 409, message });
+    });
+    expect(result.current.data).toBeUndefined();
+    expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
   it("deletes a goal and invalidates list cache", async () => {
@@ -716,7 +772,7 @@ describe("useGoals hooks", () => {
     mockFetch.mockResolvedValue(
       mockFetchResponse({
         success: true,
-        data: { success: true, goal: { id: goalId } },
+        data: { message: "Transaction unlinked" },
       })
     );
 
@@ -729,6 +785,7 @@ describe("useGoals hooks", () => {
     await act(async () => {
       await result.current.mutateAsync({ goalId, transactionId: "tx-1" });
     });
+    await waitFor(() => expect(result.current.data).toEqual({ message: "Transaction unlinked" }));
 
     expect(mockFetch).toHaveBeenCalledWith(
       `/api/goals/${goalId}/transactions/tx-1`,
@@ -758,8 +815,9 @@ describe("useGoals hooks", () => {
             amount: "10.00",
             createdAt: "2026-01-20",
           },
-          fromGoal: { id: "goal-1", name: "From Goal" },
-          toGoal: { id: "goal-2", name: "To Goal" },
+          fromGoal: { id: "goal-1", name: "From Goal", currency: "USD", currentAmount: usd("0.00"), targetAmount: usd("100.00") },
+          toGoal: { id: "goal-2", name: "To Goal", currency: "USD", currentAmount: null, targetAmount: usd("100.00"),
+            status: null, progressAvailability: "unavailable", linkedAccountId: null },
         },
       })
     );
@@ -772,9 +830,15 @@ describe("useGoals hooks", () => {
       await result.current.mutateAsync({
         fromGoalId: "goal-1",
         toGoalId: "goal-2",
-        amount: { amount: "10.00", currency: "ZMW" },
+        amount: usd("10.00"),
       });
     });
+    await waitFor(() => expect(result.current.data).toMatchObject({
+      transfer: { id: "transfer-1", amount: "10.00" },
+      fromGoal: { id: "goal-1", currency: "USD", currentAmount: "0.00", targetAmount: "100.00" },
+      toGoal: { id: "goal-2", currency: "USD", currentAmount: null, targetAmount: "100.00", linkedAccountId: null,
+        status: null, progressAvailability: "unavailable" },
+    }));
 
     expect(mockFetch).toHaveBeenCalledWith(
       "/api/goals/transfers",

@@ -1,6 +1,7 @@
 import { render, screen, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
 import { GoalCard } from "../components/GoalCard";
+import { GoalListItem } from "../components/GoalListItem";
 import type { Goal } from "../types";
 
 // Mock useFormatters
@@ -99,6 +100,20 @@ describe("GoalCard", () => {
     expect(screen.getByText("$4000")).toBeInTheDocument(); // Current amount is debt remaining
   });
 
+  it.each([false, true])("retains the visible target when current progress is missing (compact: %s)", compact => {
+    const { rerender } = render(<GoalCard goal={{ ...mockSaveUpGoal, currentAmount: null, progressAvailability: "available" }} compact={compact} />);
+    expect(screen.getByText("Progress unavailable")).toBeVisible();
+    expect(screen.getByText(compact ? "Target: $1000" : "$1000")).toBeVisible();
+    expect(screen.queryByText("$0")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("progress-bar")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("status-badge")).not.toBeInTheDocument();
+
+    rerender(<GoalCard goal={{ ...mockSaveUpGoal, currentAmount: "0.00", progressAvailability: "available" }} compact={compact} />);
+    expect(screen.queryByText("Progress unavailable")).not.toBeInTheDocument();
+    expect(screen.getByText("0%")).toBeInTheDocument();
+    expect(screen.getByTestId("status-badge")).toHaveTextContent("on_track");
+  });
+
   it("calls onClick handler when clicked", () => {
     const handleClick = vi.fn();
     const { container } = render(
@@ -112,5 +127,21 @@ describe("GoalCard", () => {
     } else {
       throw new Error("Card container not found");
     }
+  });
+});
+
+describe("GoalListItem", () => {
+  it("keeps the target and only shows status when zero progress is available", () => {
+    const goal = { ...mockSaveUpGoal, currentAmount: "0.00", progressAvailability: "available" as const };
+    const { rerender } = render(<GoalListItem goal={goal} />);
+    expect(screen.getByText("$0")).toBeInTheDocument();
+    expect(screen.getByTestId("status-badge")).toHaveTextContent("on_track");
+
+    rerender(<GoalListItem goal={{ ...goal, currentAmount: null }} />);
+    expect(screen.getByText("Progress unavailable")).toBeVisible();
+    expect(screen.getByText("Target: $1000")).toBeVisible();
+    expect(screen.queryByText("$0")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("progress-bar")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("status-badge")).not.toBeInTheDocument();
   });
 });

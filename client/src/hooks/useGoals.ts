@@ -8,6 +8,9 @@ import { userErrorMessage } from "@/lib/errorCopy";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import type { MoneyDto } from "@shared/money";
+import { normalizeGoal, normalizeGoalResult, type GoalWire } from "@/features/goals/goalMoney";
+import type { GoalWithProgress } from "@/features/goals/types";
+export type { Goal, GoalWithProgress } from "@/features/goals/types";
 
 export type GoalType = "save_up" | "pay_down" | "investment";
 export type GoalStatus = "on_track" | "behind" | "at_risk" | "completed";
@@ -42,49 +45,6 @@ export type InvestmentGoalType =
   | "property"
   | "other";
 
-export interface Goal {
-  id: string;
-  householdId: string;
-  name: string;
-  description?: string | null;
-  icon?: string | null;
-  color?: string | null;
-  customImageUrl?: string | null;
-  targetAmount: string;
-  currentAmount: string;
-  currency: string;
-  targetDate?: string | null;
-  startDate: string;
-  projectedCompletionDate?: string | null;
-  monthlyProjection?: string | null;
-  linkedAccountId?: string | null;
-  expectedReturn?: string | null;
-  inflationRate?: string | null;
-  progressSource?: "contributions" | "holdings" | null;
-  type: GoalType;
-  goalType?: string | null;
-  status: GoalStatus;
-  /** "unavailable" when a progress source is another member's private item; the server then withholds progress. */
-  progressAvailability?: "available" | "unavailable";
-  spendingReducesProgress?: boolean | null;
-  debtAccountId?: string | null;
-  originalBalance?: string | null;
-  interestRate?: string | null;
-  minimumPayment?: string | null;
-  monthlyPayment?: string | null;
-  oneTimePayment?: string | null;
-  payoffMethod?: PayoffMethod | null;
-  priority?: number | null;
-  notes?: string | null;
-  createdBy?: string | null;
-  isCompleted: boolean;
-  completedAt?: string | null;
-  isArchived: boolean;
-  archivedAt?: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
 export interface GoalAccountAssignment {
   id: string;
   goalId: string;
@@ -104,13 +64,6 @@ export interface GoalAccountAssignmentWithGoal extends GoalAccountAssignment {
   goalName?: string | null;
   goalType?: GoalType | null;
   goalCurrency?: string | null;
-}
-
-export interface GoalWithProgress extends Goal {
-  percentComplete: number;
-  remaining: number;
-  daysLeft?: number | null;
-  assignments?: GoalAccountAssignment[];
 }
 
 export interface GoalContribution {
@@ -441,10 +394,10 @@ export function useGoals(params?: {
       if (params?.type) query.set("type", params.type);
       if (params?.status) query.set("status", params.status);
       const queryStr = query.toString();
-      const res = await apiCall<ApiResponse<Goal[]>>(
+      const res = await apiCall<ApiResponse<GoalWire[]>>(
         `/goals${queryStr ? `?${queryStr}` : ""}`
       );
-      return res.data;
+      return res.data.map(normalizeGoal);
     },
     staleTime: 30_000,
   });
@@ -454,8 +407,8 @@ export function useGoal(id: string) {
   return useQuery({
     queryKey: goalKeys.detail(id),
     queryFn: async () => {
-      const res = await apiCall<ApiResponse<GoalWithProgress>>(`/goals/${id}`);
-      return res.data;
+      const res = await apiCall<ApiResponse<GoalWire<GoalWithProgress>>>(`/goals/${id}`);
+      return normalizeGoal(res.data);
     },
     enabled: !!id,
   });
@@ -662,11 +615,11 @@ export function useCreateGoal() {
 
   return useMutation({
     mutationFn: async (data: CreateGoalInput) => {
-      const res = await apiCall<ApiResponse<Goal>>("/goals", {
+      const res = await apiCall<ApiResponse<GoalWire>>("/goals", {
         method: "POST",
         body: JSON.stringify(data),
       });
-      return res.data;
+      return normalizeGoal(res.data);
     },
     onSuccess: (goal) => {
       queryClient.invalidateQueries({ queryKey: goalKeys.all });
@@ -691,11 +644,11 @@ export function useUpdateGoal() {
 
   return useMutation({
     mutationFn: async ({ id, data }: { id: string; data: UpdateGoalInput }) => {
-      const res = await apiCall<ApiResponse<Goal>>(`/goals/${id}`, {
+      const res = await apiCall<ApiResponse<GoalWire>>(`/goals/${id}`, {
         method: "PUT",
         body: JSON.stringify(data),
       });
-      return res.data;
+      return normalizeGoal(res.data);
     },
     onSuccess: (goal) => {
       queryClient.invalidateQueries({ queryKey: goalKeys.detail(goal.id) });
@@ -726,7 +679,7 @@ export function useBulkUpdateGoalPriority() {
     ): Promise<void> => {
       await Promise.all(
         updates.map((update) =>
-          apiCall<ApiResponse<Goal>>(`/goals/${update.id}`, {
+          apiCall<ApiResponse<GoalWire>>(`/goals/${update.id}`, {
             method: "PUT",
             body: JSON.stringify({ priority: update.priority }),
           })
@@ -763,12 +716,12 @@ export function useAddContribution() {
       data: AddContributionInput;
     }) => {
       const res = await apiCall<
-        ApiResponse<{ goal: Goal; contribution: GoalContribution }>
+        ApiResponse<{ goal: GoalWire; contribution: GoalContribution }>
       >(`/goals/${id}/contribute`, {
         method: "POST",
         body: JSON.stringify(data),
       });
-      return res.data;
+      return normalizeGoalResult(res.data);
     },
     onSuccess: (result, { id }) => {
       queryClient.invalidateQueries({ queryKey: goalKeys.detail(id) });
@@ -798,12 +751,12 @@ export function useAssignAccount(goalId: string) {
   return useMutation({
     mutationFn: async (data: AssignAccountInput) => {
       const res = await apiCall<
-        ApiResponse<{ assignment: GoalAccountAssignment; goal: Goal }>
+        ApiResponse<{ assignment: GoalAccountAssignment; goal: GoalWire }>
       >(`/goals/${goalId}/assign-account`, {
         method: "POST",
         body: JSON.stringify(data),
       });
-      return res.data;
+      return normalizeGoalResult(res.data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: goalKeys.assignments(goalId) });
@@ -834,12 +787,12 @@ export function useUpdateAssignment(goalId: string, accountId: string) {
   return useMutation({
     mutationFn: async (data: Partial<AssignAccountInput>) => {
       const res = await apiCall<
-        ApiResponse<{ assignment: GoalAccountAssignment; goal: Goal }>
+        ApiResponse<{ assignment: GoalAccountAssignment; goal: GoalWire }>
       >(`/goals/${goalId}/accounts/${accountId}`, {
         method: "PUT",
         body: JSON.stringify(data),
       });
-      return res.data;
+      return normalizeGoalResult(res.data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: goalKeys.assignments(goalId) });
@@ -869,11 +822,11 @@ export function useRemoveAssignment(goalId: string, accountId: string) {
 
   return useMutation({
     mutationFn: async () => {
-      const res = await apiCall<ApiResponse<{ success: boolean; goal: Goal }>>(
+      const res = await apiCall<ApiResponse<{ success: boolean; goal: GoalWire }>>(
         `/goals/${goalId}/accounts/${accountId}`,
         { method: "DELETE" }
       );
-      return res.data;
+      return normalizeGoalResult(res.data);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: goalKeys.assignments(goalId) });
@@ -910,12 +863,12 @@ export function useAssignAccountForGoal() {
       data: AssignAccountInput;
     }) => {
       const res = await apiCall<
-        ApiResponse<{ assignment: GoalAccountAssignment; goal: Goal }>
+        ApiResponse<{ assignment: GoalAccountAssignment; goal: GoalWire }>
       >(`/goals/${goalId}/assign-account`, {
         method: "POST",
         body: JSON.stringify(data),
       });
-      return res.data;
+      return normalizeGoalResult(res.data);
     },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({
@@ -958,12 +911,12 @@ export function useUpdateAssignmentForGoal() {
       data: Partial<AssignAccountInput>;
     }) => {
       const res = await apiCall<
-        ApiResponse<{ assignment: GoalAccountAssignment; goal: Goal }>
+        ApiResponse<{ assignment: GoalAccountAssignment; goal: GoalWire }>
       >(`/goals/${goalId}/accounts/${accountId}`, {
         method: "PUT",
         body: JSON.stringify(data),
       });
-      return res.data;
+      return normalizeGoalResult(res.data);
     },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({
@@ -1003,11 +956,11 @@ export function useRemoveAssignmentForGoal() {
       goalId: string;
       accountId: string;
     }) => {
-      const res = await apiCall<ApiResponse<{ success: boolean; goal: Goal }>>(
+      const res = await apiCall<ApiResponse<{ success: boolean; goal: GoalWire }>>(
         `/goals/${goalId}/accounts/${accountId}`,
         { method: "DELETE" }
       );
-      return res.data;
+      return normalizeGoalResult(res.data);
     },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({
@@ -1042,12 +995,13 @@ export function useTransferBetweenGoals() {
   return useMutation({
     mutationFn: async (data: GoalTransferInput) => {
       const res = await apiCall<
-        ApiResponse<{ transfer: GoalTransfer; fromGoal: Goal; toGoal: Goal }>
+        ApiResponse<{ transfer: GoalTransfer; fromGoal: GoalWire; toGoal: GoalWire }>
       >("/goals/transfers", {
         method: "POST",
         body: JSON.stringify(data),
       });
-      return res.data;
+      const { fromGoal, toGoal } = res.data;
+      return { ...res.data, fromGoal: normalizeGoal(fromGoal), toGoal: normalizeGoal(toGoal) };
     },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: goalKeys.transfers() });
@@ -1090,12 +1044,12 @@ export function useLinkTransaction(goalId: string) {
   return useMutation({
     mutationFn: async (data: LinkTransactionInput) => {
       const res = await apiCall<
-        ApiResponse<{ link: TransactionGoalLink; goal: Goal }>
+        ApiResponse<{ link: TransactionGoalLink; goal: GoalWire }>
       >(`/goals/${goalId}/transactions`, {
         method: "POST",
         body: JSON.stringify(data),
       });
-      return res.data;
+      return normalizeGoalResult(res.data);
     },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({
@@ -1133,11 +1087,11 @@ export function useUnlinkTransaction(goalId: string) {
 
   return useMutation({
     mutationFn: async (transactionId: string) => {
-      const res = await apiCall<ApiResponse<{ success: boolean; goal: Goal }>>(
+      const res = await apiCall<ApiResponse<{ message: string } | { success: boolean; goal: GoalWire }>>(
         `/goals/${goalId}/transactions/${transactionId}`,
         { method: "DELETE" }
       );
-      return res.data;
+      return "goal" in res.data ? normalizeGoalResult(res.data) : res.data;
     },
     onSuccess: (_, transactionId) => {
       queryClient.invalidateQueries({
@@ -1179,11 +1133,11 @@ export function useUnlinkTransactionFromGoal() {
       goalId: string;
       transactionId: string;
     }) => {
-      const res = await apiCall<ApiResponse<{ success: boolean; goal: Goal }>>(
+      const res = await apiCall<ApiResponse<{ message: string } | { success: boolean; goal: GoalWire }>>(
         `/goals/${goalId}/transactions/${transactionId}`,
         { method: "DELETE" }
       );
-      return res.data;
+      return "goal" in res.data ? normalizeGoalResult(res.data) : res.data;
     },
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({
@@ -1221,10 +1175,10 @@ export function useCompleteGoal() {
 
   return useMutation({
     mutationFn: async (id: string) => {
-      const res = await apiCall<ApiResponse<Goal>>(`/goals/${id}/complete`, {
+      const res = await apiCall<ApiResponse<GoalWire>>(`/goals/${id}/complete`, {
         method: "POST",
       });
-      return res.data;
+      return normalizeGoal(res.data);
     },
     onSuccess: (goal) => {
       queryClient.invalidateQueries({ queryKey: goalKeys.all });
@@ -1250,11 +1204,11 @@ export function useArchiveGoal() {
 
   return useMutation({
     mutationFn: async ({ id, archive }: { id: string; archive: boolean }) => {
-      const res = await apiCall<ApiResponse<Goal>>(
+      const res = await apiCall<ApiResponse<GoalWire>>(
         `/goals/${id}/${archive ? "archive" : "unarchive"}`,
         { method: "POST" }
       );
-      return res.data;
+      return normalizeGoal(res.data);
     },
     onSuccess: (goal, { archive }) => {
       queryClient.invalidateQueries({ queryKey: goalKeys.all });

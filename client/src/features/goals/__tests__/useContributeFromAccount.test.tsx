@@ -21,10 +21,13 @@ const input = {
 
 describe("useContributeFromAccount", () => {
   it("sends the expense and its link as one request, with the contribution's key", async () => {
-    apiCall.mockResolvedValueOnce({ success: true, data: { transactionId: "txn-1", replayed: false, goal: {} } });
+    apiCall.mockResolvedValueOnce({ success: true, data: { transactionId: "txn-1", replayed: false,
+      goal: { id: "goal-1", currency: "USD", currentAmount: { amount: "10.00", currency: "USD" }, targetAmount: "100.00" } } });
     const { result } = renderHook(() => useContributeFromAccount("goal-1"), { wrapper });
     await act(async () => {
-      await result.current.mutateAsync({ ...input, confirmOverfund: true });
+      const contribution = await result.current.mutateAsync({ ...input, confirmOverfund: true });
+      expect(contribution).toMatchObject({ transactionId: "txn-1", replayed: false,
+        goal: { id: "goal-1", currency: "USD", currentAmount: "10.00", targetAmount: "100.00" } });
     });
     expect(apiCall).toHaveBeenCalledTimes(1);
     expect(apiCall).toHaveBeenCalledWith("/goals/goal-1/contributions/from-account", {

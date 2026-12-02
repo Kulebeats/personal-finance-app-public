@@ -48,7 +48,8 @@ interface GoalListItemProps {
 }
 
 export function GoalListItem({ goal, onClick }: GoalListItemProps) {
-  const { formatCurrency } = useFormatters();
+  const { formatCurrency: format } = useFormatters();
+  const formatCurrency = (amount: number) => format(amount, goal.currency);
 
   const currentAmount = parseMoney(goal.currentAmount);
   const targetAmount = parseMoney(goal.targetAmount);
@@ -66,6 +67,7 @@ export function GoalListItem({ goal, onClick }: GoalListItemProps) {
     : Math.round((currentAmount / targetAmount) * 100);
 
   const displayProgress = Math.min(100, Math.max(0, progress));
+  const isProgressHidden = isGoalProgressHidden(goal);
 
   const IconComponent = GOAL_TYPE_ICONS[goal.goalType ?? "other"] ?? Target;
 
@@ -144,7 +146,7 @@ export function GoalListItem({ goal, onClick }: GoalListItemProps) {
           <h3 className="font-semibold text-base text-foreground truncate">
             {goal.name}
           </h3>
-          <GoalStatusBadge status={goal.status} />
+          {!isProgressHidden && <GoalStatusBadge status={goal.status} />}
         </div>
         <div className="flex items-center gap-3 text-sm text-muted-foreground">
           {isPayDown ? (
@@ -164,12 +166,11 @@ export function GoalListItem({ goal, onClick }: GoalListItemProps) {
             </>
           )}
         </div>
+        {isProgressHidden && <GoalProgressHidden />}
       </div>
 
       {/* Progress Section (Desktop: Wide, Mobile: Condensed) */}
-      {isGoalProgressHidden(goal) ? (
-        <GoalProgressHidden className="hidden sm:block w-1/3 max-w-[240px] px-4" />
-      ) : (
+      {!isProgressHidden && (
       <div className="hidden sm:block w-1/3 max-w-[240px] px-4 space-y-2">
         <div className="flex justify-between text-xs font-medium">
           <span
@@ -199,10 +200,10 @@ export function GoalListItem({ goal, onClick }: GoalListItemProps) {
       {/* Amounts */}
       <div className="text-right shrink-0">
         <div className="font-bold text-lg text-foreground tracking-tight">
-          {isGoalProgressHidden(goal) ? "—" : formatCurrency(currentAmount)}
+          {isProgressHidden ? "—" : formatCurrency(currentAmount)}
         </div>
         <div className="text-xs text-muted-foreground font-medium">
-          of {formatCurrency(targetAmount)}
+          {goal.targetAmount != null && `${isProgressHidden ? "Target: " : "of "}${formatCurrency(targetAmount)}`}
         </div>
       </div>
 

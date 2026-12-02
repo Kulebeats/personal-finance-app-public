@@ -1,7 +1,6 @@
 /**
- * FIN-01: when the server withholds a goal's progress (another member's
- * private source), the goal detail shows "Progress hidden" and the target,
- * never a 0% bar or a zero amount.
+ * Missing and withheld amounts leave progress unavailable while any visible
+ * target remains readable.
  */
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -41,7 +40,7 @@ function renderSection(goal: Goal) {
   return render(
     <GoalDetailsSection
       goal={goal}
-      formatCurrency={(amount) => `K${amount.toFixed(2)}`}
+      formatCurrency={(amount, currency) => `${currency === "USD" ? "$" : "K"}${amount.toFixed(2)}`}
       onEdit={vi.fn()}
       onClose={vi.fn()}
       percentComplete={0}
@@ -54,12 +53,14 @@ function renderSection(goal: Goal) {
 }
 
 describe("GoalDetailsSection with withheld progress", () => {
-  it("shows 'Progress hidden' and the target instead of a zero progress", () => {
+  it("shows the visible target when the goal's progress is unavailable", () => {
     renderSection({ ...baseGoal, progressAvailability: "unavailable" });
 
-    expect(screen.getByText(/Progress hidden/)).toBeInTheDocument();
+    expect(screen.getByText("Progress unavailable")).toBeInTheDocument();
     expect(screen.getByText("Target: K50000.00")).toBeInTheDocument();
     expect(screen.queryByTestId("progress-bar")).not.toBeInTheDocument();
+    expect(screen.queryByText("On track")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit goal" })).toBeEnabled();
     expect(screen.queryByText("0%")).not.toBeInTheDocument();
     expect(screen.queryByText("K0.00")).not.toBeInTheDocument();
     expect(screen.queryByText(/Remaining/)).not.toBeInTheDocument();
@@ -68,9 +69,38 @@ describe("GoalDetailsSection with withheld progress", () => {
   it("still shows the progress bar and amounts when progress is available", () => {
     renderSection({ ...baseGoal, progressAvailability: "available" });
 
-    expect(screen.queryByText(/Progress hidden/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Progress unavailable")).not.toBeInTheDocument();
     expect(screen.getByTestId("progress-bar")).toBeInTheDocument();
     expect(screen.getByText("0%")).toBeInTheDocument();
+    expect(screen.getByText("On track")).toBeVisible();
     expect(screen.getByText("Remaining: K50000.00")).toBeInTheDocument();
+  });
+
+  it("formats a visible target in the goal currency", () => {
+    renderSection({ ...baseGoal, currency: "USD", progressAvailability: "unavailable" });
+    expect(screen.getByText("Target: $50000.00")).toBeInTheDocument();
+  });
+
+  it("does not display the target or progress of a redacted debt goal", () => {
+    renderSection({ ...baseGoal, type: "pay_down", progressAvailability: "unavailable",
+      targetAmount: null, currentAmount: null, debtAccountId: null, status: null, isCompleted: null });
+    expect(screen.getByText("Progress unavailable")).toBeInTheDocument();
+    expect(screen.queryByText(/Target:/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("progress-bar")).not.toBeInTheDocument();
+  });
+
+  it.each(["currentAmount", "targetAmount"] as const)("treats a null %s as unavailable even with an available flag", field => {
+    renderSection({ ...baseGoal, currency: "USD", progressAvailability: "available", [field]: null, monthlyProjection: "99.00" });
+
+    expect(screen.getByText("Progress unavailable")).toBeInTheDocument();
+    if (field === "currentAmount") {
+      expect(screen.getByText("Target: $50000.00")).toBeVisible();
+    } else {
+      expect(screen.queryByText(/Target:/)).not.toBeInTheDocument();
+    }
+    expect(screen.queryByTestId("progress-bar")).not.toBeInTheDocument();
+    expect(screen.queryByText("0%")).not.toBeInTheDocument();
+    expect(screen.queryByText("On track")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Remaining|Monthly projection/)).not.toBeInTheDocument();
   });
 });
