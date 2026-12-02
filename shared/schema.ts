@@ -8,6 +8,7 @@ import {
   timestamp,
   boolean,
   integer,
+  bigint,
   smallint,
   decimal,
   date,
@@ -702,6 +703,28 @@ export const households = pgTable("households", {
     "chk_household_currency_length",
     sql`currency IS NULL OR LENGTH(currency) = 3`,
   ),
+}));
+
+export const reportExportVisibilityRevisions = pgTable("report_export_visibility_revisions", {
+  householdId: uuid("household_id").primaryKey(),
+  revision: bigint("revision", { mode: "bigint" }).notNull().default(sql`0`),
+}, table => ({
+  nonnegative: check("report_export_visibility_revision_nonnegative", sql`${table.revision} >= 0`),
+  household: foreignKey({
+    name: "report_export_visibility_revision_household_fk",
+    columns: [table.householdId],
+    foreignColumns: [households.id],
+  }).onDelete("cascade"),
+}));
+
+export const reportExportVisibilityPending = pgTable("report_export_visibility_pending", {
+  xactId: text("xact_id").notNull(),
+  householdId: uuid("household_id").notNull(),
+}, table => ({
+  identity: primaryKey({
+    name: "report_export_visibility_pending_identity",
+    columns: [table.xactId, table.householdId],
+  }),
 }));
 
 export const householdMembers = pgTable("household_members", {

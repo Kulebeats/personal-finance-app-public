@@ -90,23 +90,12 @@ export class SpendingReportRepository extends BaseReportRepository {
     } = query;
 
     const merchantFilterId = merchantId ?? null;
-    const categoryGroupFilterId =
-      groupBy === "categoryGroup" || groupBy === "category"
-        ? categoryGroupId ?? null
-        : null;
+    const categoryGroupFilterId = categoryGroupId ?? null;
+    const groupUsesCategory = groupBy === "categoryGroup" || groupBy === "category";
+    const groupUsesMerchant = groupBy === "merchant" || groupBy === "merchantCategory";
 
     // Get household currency
     const currency = await this.getHouseholdCurrency(householdId);
-
-    // SCP-321: fail closed BEFORE aggregating — the SQL rate expression
-    // converts at 1 on a missing row. A-24: only the type this breakdown reads.
-    await this.assertFxRatesAvailable(householdId, currency, {
-      from,
-      to,
-      includePending,
-      scope, userId,
-      transactionFilter: sql`t.type::text = ${type}::text`,
-    });
 
     const currencyExpr = sql`COALESCE(et.currency, a.currency, ${currency}::text)`;
     const fxRateExpr = this.buildFxRateExpr(
@@ -144,38 +133,39 @@ export class SpendingReportRepository extends BaseReportRepository {
         ? sql`tg.color`
         : sql`NULL`;
 
-    const joinClause =
+    const merchantJoin = groupUsesMerchant || merchantFilterId !== null
+      ? sql`LEFT JOIN ${merchants} m ON m.id = et.merchant_id AND m.household_id = et.household_id`
+      : sql``;
+    const merchantFilter = merchantFilterId === null
+      ? sql``
+      : sql`AND m.id = ${merchantFilterId}::uuid`;
+
+    // Expand only scoped tag links. With no scoped match the outer join
+    // supplies one untagged row for each effective transaction entry.
+    const groupingJoins =
       groupBy === "tag"
         ? sql`
-            LEFT JOIN ${transactionTags} tt ON tt.transaction_id = et.id
-            LEFT JOIN ${tags} tg ON tg.id = tt.tag_id
+            LEFT JOIN LATERAL (
+              SELECT tag.id, tag.name, tag.color
+              FROM ${transactionTags} tt
+              JOIN ${tags} tag ON tag.id = tt.tag_id AND tag.household_id = et.household_id
+              WHERE tt.transaction_id = et.id
+            ) tg ON TRUE
           `
-        : groupBy === "merchant"
+        : groupUsesCategory
         ? sql`
-            LEFT JOIN ${merchants} m ON m.id = et.merchant_id
-          `
-        : groupBy === "merchantCategory"
-        ? sql`
-            LEFT JOIN ${merchants} m ON m.id = et.merchant_id
-          `
-        : sql`
             LEFT JOIN ${categories} c ON c.id = et.category_id AND c.household_id = et.household_id
             LEFT JOIN ${categoryGroups} cg ON cg.id = c.group_id AND cg.household_id = et.household_id
-          `;
+          `
+        : sql``;
 
     const categoryGroupFilterClause =
-      groupBy === "categoryGroup" || groupBy === "category"
+      groupUsesCategory
         ? sql`AND (et.category_id IS NULL OR c.id IS NOT NULL) AND (c.group_id IS NULL OR cg.id IS NOT NULL)
               AND (${categoryGroupFilterId}::uuid IS NULL OR cg.id = ${categoryGroupFilterId}::uuid)`
         : sql``;
 
-    const result = await db.execute<{
-      entity_id: string;
-      label: string;
-      value: string;
-      color: string | null;
-      grand_total: string | null;
-    }>(sql`
+    const effectiveTransactions = sql`
       WITH effective_transactions AS (
         SELECT
           t.id,
@@ -195,21 +185,18 @@ export class SpendingReportRepository extends BaseReportRepository {
         LEFT JOIN ${transactionSplits} s ON s.transaction_id = t.id
         WHERE t.deleted_at IS NULL
       )
-      , grouped AS (
-      SELECT
-        ${selectEntityId} AS entity_id,
-        ${selectLabel} AS label,
-        SUM(et.amount * ${fxRateExpr}) AS value,
-        ${selectColor} AS color
+    `;
+    const scopedEntries = sql`
       FROM effective_transactions et
-      ${joinClause}
-      JOIN ${accounts} a ON a.id = et.account_id
+      JOIN ${accounts} a ON a.id = et.account_id AND a.household_id = et.household_id
+      ${merchantJoin}
+      ${groupingJoins}
       WHERE et.household_id = ${householdId}::uuid
         AND et.type::text = ${type}::text
         AND et.is_excluded_from_reports = FALSE
         AND et.date >= ${from}::date
         AND et.date <= ${to}::date
-        AND (${merchantFilterId}::uuid IS NULL OR et.merchant_id = ${merchantFilterId}::uuid)
+        ${merchantFilter}
         ${categoryGroupFilterClause}
         AND (${includePending}::boolean = TRUE OR et.is_pending = FALSE)
         AND (${includeTransfers}::boolean = TRUE OR et.type::text != 'transfer')
@@ -217,9 +204,35 @@ export class SpendingReportRepository extends BaseReportRepository {
         AND (a.is_private = FALSE OR a.owner_user_id = ${userId}::uuid)
         AND (et.is_private = FALSE OR et.owner_user_id = ${userId}::uuid)
         AND (a.hide_transactions = FALSE OR a.hide_transactions IS NULL)
-      GROUP BY 1, 2, 4
+    `;
+
+    await this.assertFxRatesAvailable(householdId, currency, {
+      from,
+      to,
+      rateSources: sql`
+        ${effectiveTransactions}
+        SELECT ${currencyExpr} AS currency, et.date AS rate_date
+        ${scopedEntries}
+      `,
+    });
+
+    const result = await db.execute<{
+      entity_id: string;
+      label: string;
+      value: string;
+      color: string | null;
+      grand_total: string | null;
+    }>(sql`
+      ${effectiveTransactions}, grouped AS (
+        SELECT
+          ${selectEntityId} AS entity_id,
+          ${selectLabel} AS label,
+          SUM(et.amount * ${fxRateExpr}) AS value,
+          ${selectColor} AS color
+        ${scopedEntries}
+        GROUP BY 1, 2, 4
       )
-      -- Codex B2: the rows and the total over every group share one snapshot.
+      -- The displayed rows and the total over every group share one snapshot.
       SELECT grouped.*, SUM(value) OVER () AS grand_total
       FROM grouped
       ORDER BY value DESC, 1

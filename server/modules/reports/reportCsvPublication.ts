@@ -9,6 +9,10 @@ import { exportReportSchema, type ExportReportInput } from "./reports.validation
 import type { ReportScope } from "./reports.types";
 import { withReportExportAuthority, type TransactionCsvSession } from "./reportExportAuthority";
 import { transactionCsvColumns } from "./transactionCsvData";
+import {
+  assertCurrentExportIntent, assertReportExportVisibility, captureAggregateResult,
+  readReportExportVisibilityRevision, ReportExportVisibilityConflict,
+} from "./reportExportVisibility";
 
 /** Lock the emitted sources after reading the candidate. Repeatable-read row
  * locks reject a source changed since that cut; the caller retries from fresh
@@ -38,7 +42,7 @@ export async function lockEmittedSources(tx: TransactionType, householdId: strin
 }
 
 type StoredExport = typeof dataExports.$inferSelect;
-type GeneratedCsv = { content: string; fileName: string; transactionIds?: string[] };
+type GeneratedCsv = Awaited<ReturnType<typeof reportsExportService.generateExportFile>>;
 
 class ReportCsvArtifactError extends HttpError {
   readonly statusCode = 400;
@@ -72,26 +76,29 @@ function logProcess(tx: TransactionType, actor: HouseholdContext, record: Stored
   return businessAuditService.log({ tx, userId: actor.userId, householdId: isTransactions ? null : actor.householdId,
     action: "PROCESS", entityType: "data_export", entityId: record.id,
     details: { exportType: record.exportType, fileFormat: record.fileFormat,
-      recordCount: isTransactions ? generated.transactionIds?.length ?? 0 : record.recordCount,
+      recordCount: isTransactions ? generated.transactionIds?.length ?? 0 : generated.recordCount,
       dateRangeStart: record.dateRangeStart, dateRangeEnd: record.dateRangeEnd, fileName: generated.fileName }, ipAddress });
 }
 
 /** Select and lock only an export visible under the current grant. */
-async function lockPublishableExport(tx: TransactionType, actor: HouseholdContext, role: string, exportId: string) {
+async function lockVisibleExport(tx: TransactionType, actor: HouseholdContext, role: string, exportId: string) {
   const householdAllowed = role === "owner" || role === "admin";
   const conditions = [eq(dataExports.id, exportId), eq(dataExports.householdId, actor.householdId)];
   if (!householdAllowed) conditions.push(eq(dataExports.userId, actor.userId));
   const [record] = await tx.select().from(dataExports).where(and(...conditions)).for("share");
   if (!record) throw new NotFoundError("Export not found");
+  return { record, householdAllowed };
+}
+
+function assertPublishableExport(record: StoredExport): void {
   if (!record.dateRangeStart || !record.dateRangeEnd) throw new ReportCsvArtifactError("INVALID_EXPORT", "Missing date range");
   if (record.fileFormat !== "csv") throw new ReportCsvArtifactError("UNSUPPORTED_FORMAT", "CSV only for now");
   if (record.status !== "completed") throw new ValidationError("Export is not completed");
-  return { record, householdAllowed };
 }
 
 type DownloadPlan =
   | { published: { content: string; fileName: string } }
-  | { record: StoredExport; scope: ReportScope; input: ExportReportInput };
+  | { record: StoredExport; scope: ReportScope; input: ExportReportInput; revision: string };
 
 /** Every report type is published under the current `financial.export` grant,
  * and only after its mandatory PROCESS audit has committed: a failed audit or
@@ -99,21 +106,25 @@ type DownloadPlan =
  * the audit share one authority cut. The other report repositories read
  * through their own snapshot transactions, so they run between two authority
  * cuts rather than under the membership lock (a membership writer must not
- * wait on a report read); the second cut re-checks the grant, the export's
- * visibility and its household scope, and writes the audit in the same
- * transaction.
+ * wait on a report read). The second cut rechecks the current grant and stored
+ * intent, and holds the captured visibility revision through audit commit.
  */
 export async function generateAuthorizedReportCsv(actor: HouseholdContext, exportId: string, session: TransactionCsvSession, ipAddress?: string) {
   const plan = await withReportExportAuthority(actor, session, async (tx, role): Promise<DownloadPlan> => {
-    const { record, householdAllowed } = await lockPublishableExport(tx, actor, role, exportId);
-    if (record.exportType !== "transactions") return { record, ...storedExportInput(record, householdAllowed) };
+    const { record, householdAllowed } = await lockVisibleExport(tx, actor, role, exportId);
+    assertPublishableExport(record);
+    if (record.exportType !== "transactions") {
+      const terms = storedExportInput(record, householdAllowed);
+      const revision = await readReportExportVisibilityRevision(tx, actor.householdId);
+      return { record, ...terms, revision };
+    }
     let generated: GeneratedCsv;
     if (record.userId !== actor.userId) {
       // A shared household grants no authority over another signer's saved
       // selection intent. No existing job has explicit shared provenance.
       // Do not evaluate (or validate/echo) its selectors against the caller's
       // cash: even a matching subset would reveal the creator's private query.
-      generated = { content: transactionCsvColumns.join(",") + "\n", fileName: "transactions.csv", transactionIds: [] };
+      generated = { content: transactionCsvColumns.join(",") + "\n", fileName: "transactions.csv", recordCount: 0, transactionIds: [] };
     } else {
       const { scope, input } = storedExportInput(record, householdAllowed);
       generated = await reportsExportService.generateExportFile(actor.householdId, actor.userId, scope, input, tx);
@@ -123,11 +134,21 @@ export async function generateAuthorizedReportCsv(actor: HouseholdContext, expor
     return { published: { content: generated.content, fileName: generated.fileName } };
   });
   if ("published" in plan) return plan.published;
-  const generated = await reportsExportService.generateExportFile(actor.householdId, actor.userId, plan.scope, plan.input);
+  const candidate = await captureAggregateResult(
+    () => reportsExportService.generateExportFile(actor.householdId, actor.userId, plan.scope, plan.input),
+  );
   await withReportExportAuthority(actor, session, async (tx, role) => {
-    const { record, householdAllowed } = await lockPublishableExport(tx, actor, role, exportId);
+    const { record, householdAllowed } = await lockVisibleExport(tx, actor, role, exportId);
     if (plan.scope === "household" && !householdAllowed) throw new ForbiddenError("Report access unavailable");
-    await logProcess(tx, actor, record, generated, ipAddress);
-  });
-  return { content: generated.content, fileName: generated.fileName };
+    // Validate the locked intent against the admitted one before interpreting
+    // any changed parameters or releasing a report result or source error.
+    if (record.status !== "completed") throw new ReportExportVisibilityConflict();
+    assertCurrentExportIntent(plan.record, record);
+    const { scope: currentScope } = storedExportInput(record, householdAllowed);
+    if (currentScope !== plan.scope) throw new ReportExportVisibilityConflict();
+    await assertReportExportVisibility(tx, actor.householdId, plan.revision);
+    if (candidate.ok) await logProcess(tx, actor, record, candidate.value, ipAddress);
+  }, { aggregatePhase: "publication" });
+  if (!candidate.ok) throw candidate.error;
+  return { content: candidate.value.content, fileName: candidate.value.fileName };
 }

@@ -3,7 +3,7 @@ import { transactions, accounts } from "@shared/schema";
 import { Money } from "../../core/money";
 import { moneyFromValue } from "./moneyUtils";
 import { toCents } from "./footing";
-import { flowExpense, flowIncome } from "./flowClassification";
+import { flowExpense, flowIncome, flowTransferCounterpartFilter } from "./flowClassification";
 
 export interface SankeyFilters {
   householdId: string;
@@ -93,8 +93,16 @@ export function buildSankeyBaseConditions(filters: SankeyFilters) {
 // repayment) is never income or expense, even with includeTransfers on.
 const sankeyFlowCols = {
   type: sql`${transactions.type}`, isTransferIn: sql`${transactions.isTransferIn}`,
+  householdId: sql`${transactions.householdId}`,
   accountId: sql`${transactions.accountId}`, transferAccountId: sql`${transactions.transferAccountId}`,
 };
+
+/** The FX preflight reads transactions under the raw SQL alias `t`. */
+export const sankeyFxTransactionFilter = flowTransferCounterpartFilter({
+  type: sql`t.type`,
+  householdId: sql`t.household_id`,
+  transferAccountId: sql`t.transfer_account_id`,
+});
 
 export function getIncomeTypeCondition(includeTransfers: boolean) {
   return flowIncome(sankeyFlowCols, includeTransfers);

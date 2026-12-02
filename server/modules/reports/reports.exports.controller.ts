@@ -14,13 +14,16 @@ import { generateAuthorizedReportCsv } from "./reportCsvPublication";
 import { HttpError, NotFoundError, UnauthorizedError } from "../../core/errors";
 import { createAuthorizedReportExport } from "./reportExportCreation";
 import { listAuthorizedExportMetadata, readAuthorizedExportMetadata } from "./reportExportMetadata";
+import { ReportExportVisibilityConflict } from "./reportExportVisibility";
 
 const exportSession = (req: Request) => {
   if (!req.user || req.session?.userId !== req.user.id) throw new UnauthorizedError("Authentication required");
   return { snapshot: structuredClone(req.user), sessionId: req.sessionID, generation: req.session.securityGeneration };
 };
 const exportError = (res: Response, error: unknown, context: string) => {
-  if (error instanceof UnauthorizedError) return res.status(error.statusCode).json(error.toJSON());
+  if (error instanceof UnauthorizedError || error instanceof ReportExportVisibilityConflict) {
+    return res.status(error.statusCode).json(error.toJSON());
+  }
   if (error instanceof HttpError && (error instanceof NotFoundError || error.code === "INVALID_EXPORT" || error.code === "UNSUPPORTED_FORMAT")) {
     return res.status(error.statusCode).json({ success: false, error: { code: error.code, message: error.message } });
   }

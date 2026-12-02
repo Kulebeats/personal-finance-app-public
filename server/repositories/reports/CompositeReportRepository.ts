@@ -23,6 +23,7 @@ import {
   buildIncomeToExpenseGroups,
   buildAccountToExpenseGroups,
   buildIncomeToCategories,
+  sankeyFxTransactionFilter,
   type SankeyFilters,
   type SankeyNode,
   type SankeyLink,
@@ -408,34 +409,28 @@ export class CompositeReportRepository extends BaseReportRepository {
     query: QueryWithUser<ReportsSankeyQuery>
   ): Promise<ReportsSankeyResponse> {
     const {
-      from,
-      to,
       mode = "income_to_expense_groups",
       maxNodes = 10,
       includeSavingsNode = true,
-      scope = "household",
-      includePending = false,
-      includeTransfers = false,
-      userId,
     } = query;
 
     const baseCurrency = await this.getHouseholdCurrency(householdId);
-
-    // SCP-321: fail closed — the builders' rate expression falls back to 1.
-    await this.assertFxRatesAvailable(householdId, baseCurrency, {
-      from, to, includePending, scope, userId,
-    });
-
     const filters: SankeyFilters = {
       householdId,
-      from,
-      to,
+      from: query.from,
+      to: query.to,
       baseCurrency,
-      scope,
-      userId,
-      includePending,
-      includeTransfers,
+      scope: query.scope ?? "household",
+      userId: query.userId,
+      includePending: query.includePending ?? false,
+      includeTransfers: query.includeTransfers ?? false,
     };
+
+    // SCP-321: report missing rates before the builders convert eligible rows.
+    await this.assertFxRatesAvailable(householdId, baseCurrency, {
+      ...filters,
+      transactionFilter: sankeyFxTransactionFilter,
+    });
 
     let result: {
       nodes: SankeyNode[];
@@ -464,7 +459,7 @@ export class CompositeReportRepository extends BaseReportRepository {
     }
 
     return {
-      range: { from, to, baseCurrency },
+      range: { from: filters.from, to: filters.to, baseCurrency },
       mode,
       totals: {
         income: toMoneyDto(result.totalIncome, baseCurrency),
