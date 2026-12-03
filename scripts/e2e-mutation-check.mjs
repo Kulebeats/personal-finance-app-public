@@ -95,6 +95,8 @@ const SPECS = [
     m('a partial Goal Detail assignment saves only the entered amount', 'partial-assignment', 'POST', /^\/api\/goals\/[0-9a-f-]+\/assign-account$/, 'partialAmount', 'accountId')] },
   { spec: 'e2e/completion-fin17-summary-refresh.spec.ts', config: COMPLETION, mutants: [
     m('the transaction summary refreshes after a transaction is added', 'transaction', 'POST', TRANSACTIONS, 'amount')] },
+  { spec: 'e2e/completion-new28-transaction-owner.spec.ts', config: COMPLETION, mutants: [
+    m('a Shared expense persists with no owner and reaches a cached household member on remount', 'shared-transaction', 'POST', TRANSACTIONS, 'amount', 'accountId')] },
   { spec: 'e2e/completion-r02.spec.ts', config: COMPLETION, mutants: [
     m('verified household-free entry creates a household before financial mounting', 'household', 'POST', '/api/household', 'name')] },
   { spec: 'e2e/completion-r02-defaults.spec.ts', config: COMPLETION, mutants: [
