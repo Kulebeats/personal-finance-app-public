@@ -36,6 +36,15 @@ async function state(receiptId: string, accountId: string) {
   };
 }
 
+// Audit and outbox rows that name the receipt: the LINK row has it as entity_id, the
+// transaction-create audit carries it in details (metadata is spread there).
+async function receiptTrail(receiptId: string) {
+  return {
+    audits: (await pool.query("SELECT id FROM audit_logs WHERE entity_id=$1 OR details::text LIKE '%' || $1 || '%'", [receiptId])).rows,
+    outbox: (await pool.query("SELECT id FROM outbox_events WHERE aggregate_id=$1 OR payload::text LIKE '%' || $1 || '%'", [receiptId])).rows,
+  };
+}
+
 describe("NEW-18 receipt create-transaction (real Postgres)", () => {
   beforeAll(async () => {
     fx = await createSignedHousehold("new18-receipt");
@@ -97,5 +106,27 @@ describe("NEW-18 receipt create-transaction (real Postgres)", () => {
     expect(await state(receiptId, accountId)).toEqual(before);
     expect(before.balance).toBe("100.00");
     expect(before.postings).toEqual([]);
+  });
+
+  it("refuses a zero amount with 400 from the conversion normaliser and writes nothing", async () => {
+    const accountId = await insertAccount(fx);
+    const receiptId = await insertReceipt();
+    const before = await state(receiptId, accountId);
+
+    // "0.00" passes the route's format regex; receiptRequestHash refuses it before any write.
+    const res = await convert(receiptId, accountId, "0.00");
+
+    expect(res.status).toBe(400);
+    expect(res.body.success).toBe(false);
+    expect(res.body.error.code).toBe("VALIDATION_ERROR");
+    expect(res.body.error.message).toBe("Receipt amount must be positive");
+    expect(res.body.error.fields).toEqual([]);
+    const after = await state(receiptId, accountId);
+    expect(after).toEqual(before);
+    expect(after.balance).toBe("100.00");
+    expect(after.postings).toEqual([]);
+    expect(after.receipt).toEqual({ match_status: "pending", matched_transaction_id: null });
+    expect(after.conversions).toEqual([]);
+    expect(await receiptTrail(receiptId)).toEqual({ audits: [], outbox: [] });
   });
 });
