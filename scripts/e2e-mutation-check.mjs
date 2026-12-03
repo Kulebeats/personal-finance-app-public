@@ -85,7 +85,8 @@ const SPECS = [
   { spec: 'e2e/goals.spec.ts', config: SMOKE, mutants: [
     m('creates a save-up goal through the wizard and shows it in the list', 'goal', 'POST', '/api/goals', 'targetAmount')] },
   { spec: 'e2e/recurring.spec.ts', config: SMOKE, mutants: [
-    m('Add Recurring submits a weekly rule that the list, the API and the database read back', 'recurring-create', 'POST', '/api/recurring/transaction', 'amount')] },
+    m('Add Recurring submits a weekly rule that the list, the API and the database read back', 'recurring-create', 'POST', '/api/recurring/transaction', 'amount'),
+    m('Add Recurring submits a monthly rule whose next due date the API and the database read back', 'recurring-create-monthly', 'POST', '/api/recurring/transaction', 'amount')] },
   { spec: 'e2e/auth.spec.ts', config: SMOKE, mutants: [
     m('Remember Me signs in with the 30-day session lifetime', 'remember-me', 'POST', '/api/auth/login', 'rememberMe')] },
   { spec: 'e2e/completion-ah13-shared-views.spec.ts', config: COMPLETION, mutants: [

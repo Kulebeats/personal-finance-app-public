@@ -23,19 +23,26 @@ const RULE_NAME = "Synthetic water bill";
 const ACCOUNT_NAME = "Synthetic bills account";
 /** The Add Recurring form's one write: the rule and its first transaction together (NEW-10). */
 const CREATE_RULE: SubmitStep = { name: "recurring-create", method: "POST", path: "/api/recurring/transaction", corruptField: "amount" };
+/** The same write from the monthly case (NEW-10, R14); its own name gives its mutant a title of its own. */
+const CREATE_MONTHLY_RULE: SubmitStep = { ...CREATE_RULE, name: "recurring-create-monthly" };
 /** Typed as a user would; no digits, since the form drops numeric tokens from merchant names. */
 const TYPED_NAME = "Raven water delivery";
 /** What the form's merchant cleaner saves: each word capitalised. */
 const CREATED_NAME = "Raven Water Delivery";
 
 interface CreatedRule { id: string; name: string; frequency: string; amount: unknown; nextDueDate: string }
-interface StoredSchedule { start_date: string; next_due_date: string; days_to_next: number; transaction_date: string }
+interface StoredSchedule { start_date: string; next_due_date: string; days_to_next: number; month_after_start: string; transaction_date: string }
 
-/** NEW-10: the rule's stored schedule and the date of the transaction it was created with. */
+/**
+ * NEW-10: the rule's stored schedule and the date of the transaction it was created with.
+ * `month_after_start` is the same day a month after the start, clamped to that month's last day
+ * (Postgres date + interval '1 month'), which is where a monthly rule's next due date falls.
+ */
 async function storedSchedule(ruleId: string, householdId: string): Promise<StoredSchedule[]> {
   const { rows } = await withFixtureClient((client) => client.query<StoredSchedule>(
     `SELECT r.start_date::text AS start_date, r.next_due_date::text AS next_due_date,
-            (r.next_due_date - r.start_date)::int AS days_to_next, t.date::date::text AS transaction_date
+            (r.next_due_date - r.start_date)::int AS days_to_next,
+            (r.start_date + interval '1 month')::date::text AS month_after_start, t.date::date::text AS transaction_date
        FROM recurring_transactions r JOIN transactions t ON t.recurring_transaction_id = r.id
       WHERE r.id = $1 AND r.household_id = $2`, [ruleId, householdId]));
   return rows;
@@ -177,6 +184,50 @@ test.describe("Recurring create form", () => {
     expect(schedule).toMatchObject({ days_to_next: 14, start_date: schedule.transaction_date });
     expect(readBody.data.nextDueDate.slice(0, 10)).toBe(schedule.next_due_date);
     expect(await accountRows()).toEqual([{ transactions: 1, rules: 1, balance: "458.75" }]);
+  });
+
+  // NEW-10 / R14: the monthly case through the form. Mutation-checked by scripts/e2e-mutation-check.mjs
+  // under its own step name (a corrupt amount must turn the read-back red).
+  testWithMutants("Add Recurring submits a monthly rule whose next due date the API and the database read back", { corrupt: [CREATE_MONTHLY_RULE] }, async (page) => {
+    const { fixture, accountId } = await householdWithAccount();
+    await openRecurring(page, fixture);
+    const dialog = await fillRecurringExpense(page, TYPED_NAME, "52.75");
+    // Monthly is the form's default; choose it explicitly, as the case under test.
+    await selectRadixOption(page, dialog.getByRole("combobox", { name: "Frequency", exact: true }), /^Monthly$/);
+    const created = await submitForData<{ recurringRule: CreatedRule }>(page, CREATE_MONTHLY_RULE,
+      () => dialog.getByRole("button", { name: "Add Transaction", exact: true }).click());
+    await expect(dialog).toBeHidden();
+    const rule = created.recurringRule;
+    expect(rule).toMatchObject({ name: CREATED_NAME, frequency: "monthly" });
+    expect(rule.nextDueDate, "the 201 carries no next due date").toMatch(/^\d{4}-\d{2}-\d{2}/);
+
+    await page.reload();
+    await page.getByLabel("List view").click();
+    const row = page.getByTestId("recurring-rule-row").filter({ hasText: CREATED_NAME });
+    await expect(row).toHaveCount(1);
+    await expect(row.getByText("Monthly", { exact: true })).toBeVisible();
+    const readRule = await page.request.get(`/api/recurring/${rule.id}`);
+    expect(readRule.status()).toBe(200);
+    const readBody = (await readRule.json()) as { data: CreatedRule };
+    expect(readBody.data).toMatchObject({ id: rule.id, name: CREATED_NAME, frequency: "monthly" });
+    await readBack(CREATE_MONTHLY_RULE, moneyValue("52.75", "ZMW"), {
+      created: async () => responseValue(rule.amount, "amount"),
+      api: async () => responseValue(readBody.data.amount, "amount"),
+      db: () => storedMoney(`SELECT r.amount::text AS amount, h.new_state->>'currency' AS currency
+          FROM recurring_transactions r JOIN recurring_transaction_history h
+            ON h.recurring_transaction_id = r.id AND h.action = 'denomination_confirmed_v1'
+         WHERE r.id = $1 AND r.household_id = $2`, [rule.id, fixture.householdId]),
+    });
+    const { rows } = await withFixtureClient((client) => client.query(
+      `SELECT account_id, frequency::text AS frequency FROM recurring_transactions
+        WHERE id = $1 AND household_id = $2`, [rule.id, fixture.householdId]));
+    expect(rows).toEqual([{ account_id: accountId, frequency: "monthly" }]);
+    // NEW-10: the schedule starts on the transaction's date and the next one is due a month later
+    // (same day, clamped to the month's end), as the create response and the API both say.
+    const [schedule] = await storedSchedule(rule.id, fixture.householdId);
+    expect(schedule).toMatchObject({ start_date: schedule.transaction_date, next_due_date: schedule.month_after_start });
+    expect(rule.nextDueDate.slice(0, 10)).toBe(schedule.next_due_date);
+    expect(readBody.data.nextDueDate.slice(0, 10)).toBe(schedule.next_due_date);
   });
 });
 
