@@ -240,6 +240,241 @@ jobs:
           node scripts/create-test-target.mjs "$TEST_TARGET_MANIFEST"
           npm run db:test:setup
 
+      - name: C3-34 signed clock evidence
+        if: >-
+          ${{ github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              contains(github.event.pull_request.labels.*.name, 'c334-clock-acceptance') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail() {
+            printf '::error::C3-34 %s\n' "$1" >&2
+            exit "${2:-1}"
+          }
+
+          checkout=$(git rev-parse --show-toplevel 2>/dev/null) || fail 'cannot locate the checkout'
+          cd -- "$checkout" 2>/dev/null || fail 'cannot enter the checkout'
+          head=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || fail 'cannot resolve the checkout'
+          [[ "$head" == "${GITHUB_SHA:-}" ]] || fail 'checkout does not match the Verify ref'
+          [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]] ||
+            fail 'missing GitHub run identity'
+          base_run_id="ci${GITHUB_RUN_ID}a${GITHUB_RUN_ATTEMPT}"
+          [[ "$base_run_id" == "${TEST_RUN_ID:-}" ]] || fail 'run identity does not match Verify'
+
+          session_suite=server/routes/__tests__/completion-c3.session-normal-expiry.realdb.integration.test.ts
+          notice_suite=server/routes/__tests__/completion-c334.notice-email-clock.realdb.integration.test.ts
+          session_blob=1527a9a39f989681f8464e9ac32f0b3c13c3f023
+          notice_blob=bb059fab3f31297bb0b3ab1b1983ec47689f9a03
+          verify_fixture() {
+            local suite=$1 blob=$2 entry actual
+            entry=$(git ls-tree --full-tree "$head" -- "$suite" 2>/dev/null) ||
+              fail "cannot read the tracked fixture $suite"
+            [[ "$entry" == "100644 blob $blob"$'\t'"$suite" ]] ||
+              fail "tracked fixture does not match the reviewed blob and mode for $suite"
+            [[ -f "$suite" && ! -L "$suite" ]] || fail "invalid working fixture $suite"
+            actual=$(git hash-object --no-filters -- "$suite" 2>/dev/null) || fail "cannot hash fixture $suite"
+            [[ "$actual" == "$blob" ]] || fail "working fixture bytes do not match the reviewed blob for $suite"
+          }
+
+          verify_fixture "$session_suite" "$session_blob"
+          verify_fixture "$notice_suite" "$notice_blob"
+          umask 077
+          evidence=$(mktemp -d "${RUNNER_TEMP:?}/c334-clocks.XXXXXX")
+          trap 'rm -f -- "$evidence"/*.log "$evidence"/*.json; rmdir -- "$evidence"' EXIT
+
+          operate_target() {
+            PFA_TEST_MODE=database node --input-type=module - "$@" <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import pg from 'pg';
+          import { parseConnection, prepareTestEnvironment, verifyDatabaseTarget } from './server/testing/test-target.mjs';
+
+          const [phase, databaseZone, bootstrapLog, evidenceFile] = process.argv.slice(2);
+          const { target } = prepareTestEnvironment();
+          const admin = parseConnection(process.env.TEST_DATABASE_ADMIN_URL, 'TEST_DATABASE_ADMIN_URL');
+          assert.deepEqual([target.host, target.port], ['127.0.0.1', 55432]);
+          assert.match(target.runId, /^ci[0-9]+a[0-9]+c34[1-4][sn]$/);
+          assert.equal(target.database, 'pfa_ci_c334_' + target.runId + '_test');
+          assert.deepEqual([admin.host, admin.port, admin.database], [target.host, target.port, 'postgres']);
+          const client = new pg.Client(admin);
+          try {
+            await client.connect();
+            const { rows } = await client.query(
+              'SELECT current_database() AS database, host(inet_server_addr()) AS host, inet_server_port() AS port, '
+              + "current_setting('server_version_num') AS version"
+            );
+            assert.equal(rows.length, 1);
+            const { database, host, port, version } = rows[0];
+            assert.deepEqual([database, host, port], ['postgres', target.host, target.port]);
+            assert.match(version, /^18[0-9]{4}$/);
+            if (phase === 'absent') {
+              const existing = await client.query('SELECT 1 FROM pg_database WHERE datname = $1', [target.database]);
+              assert.equal(existing.rowCount, 0);
+            } else {
+              assert.equal(phase, 'configure');
+              const receipts = readFileSync(bootstrapLog, 'utf8').split(/\r?\n/)
+                .filter(line => line.startsWith('{"status":"migrated",'));
+              assert.equal(receipts.length, 1);
+              const receipt = JSON.parse(receipts[0]);
+              assert.deepEqual([receipt.created, receipt.database, receipt.host, receipt.port, receipt.runId],
+                [true, target.database, target.host, target.port, target.runId]);
+              assert.ok(Number.isSafeInteger(receipt.migrations) && receipt.migrations > 0);
+              await verifyDatabaseTarget();
+              assert.ok(['UTC', 'Africa/Lusaka'].includes(databaseZone));
+              // The manifest validates the SQL identifier. The zone comes from the fixed matrix.
+              await client.query('ALTER DATABASE "' + target.database + '" SET timezone TO \'' + databaseZone + '\'');
+              const descriptor = { host: target.host, port: target.port, database: target.database, runId: target.runId,
+                markerVerified: true, migrations: receipt.migrations };
+              writeFileSync(evidenceFile, JSON.stringify({ c334Target: descriptor }) + '\n', { flag: 'wx' });
+            }
+          } finally {
+            await client.end();
+          }
+          NODE
+          }
+
+          verify_report() {
+            node --input-type=commonjs - "$@" <<'NODE'
+          const { readFileSync } = require('node:fs');
+          const [testFile, markerKey, countText, workerZone, databaseZone, jan, jul, reportFile, logFile] =
+            process.argv.slice(2);
+          const count = Number(countText);
+          const fail = reason => {
+            console.error('::error::C3-34 ' + reason);
+            process.exit(1);
+          };
+
+          let report, lines;
+          try {
+            report = JSON.parse(readFileSync(reportFile, 'utf8'));
+            lines = readFileSync(logFile, 'utf8').split(/\r?\n/);
+          } catch {
+            fail('could not read the report and private console output');
+          }
+          const observations = (key, count) => {
+            const records = lines.filter(line => line.startsWith('{"' + key + '"'));
+            if (records.length !== count) fail('unexpected count for ' + key);
+            return records.map(line => {
+              let record;
+              try {
+                record = JSON.parse(line)?.[key];
+              } catch {
+                fail('could not decode ' + key);
+              }
+              if (!record || typeof record !== 'object' || Array.isArray(record)) fail('invalid ' + key);
+              return record;
+            });
+          };
+          const epochFields = (key, record, fields) => Object.fromEntries(fields.map(field => {
+            const value = record[field];
+            if (!Number.isSafeInteger(value) || value <= 0) fail('invalid epoch in ' + key);
+            return [field, value];
+          }));
+          const result = report?.testResults?.[0];
+          const tests = result?.assertionResults;
+          if (report?.success !== true || report.numTotalTests !== count || report.numPassedTests !== count ||
+              report.numFailedTests !== 0 || report.numPendingTests !== 0 || report.numTodoTests !== 0 ||
+              !Array.isArray(report.testResults) || report.testResults.length !== 1 ||
+              result?.status !== 'passed' || result.name !== testFile ||
+              !Array.isArray(tests) || tests.length !== count || tests.some(test => test?.status !== 'passed')) {
+            fail('expected the exact fixture and all signed cases passed with zero skips');
+          }
+          const expectedTitles = markerKey === 'c334SessionClocks' ? [
+            'persists the real login set and signed identity get/touch on one clock',
+            'rejects an expired real signed session and prunes it with the real clock',
+            'characterizes the inherited ceil-second get/prune edge with real rows and a controlled library clock',
+          ] : [
+            'compares a signed notice deferral and eligible delivery to the persisted database clock',
+            'reads a normally issued email change deadline on the same clock and consumes the actual token',
+          ];
+          const reportedTitles = new Set(tests.map(test => test.title));
+          if (reportedTitles.size !== expectedTitles.length || expectedTitles.some(title => !reportedTitles.has(title))) {
+            fail('reported case titles did not match the reviewed fixture');
+          }
+          const marker = observations(markerKey, 1)[0];
+          const offsets = [Number(jan), Number(jul)];
+          const inherited = marker?.inherited;
+          const application = marker?.application;
+          if (marker?.nodeZone !== workerZone || !Array.isArray(marker.offsets) || marker.offsets.length !== 2 ||
+              marker.offsets.some((offset, i) => offset !== offsets[i]) ||
+              !Array.isArray(inherited) || inherited.length !== 1 ||
+              inherited[0]?.setting !== databaseZone || inherited[0]?.source !== 'database' ||
+              !Array.isArray(application) || application.length !== 1 || application[0]?.setting !== 'UTC') {
+            fail('worker clock, database-level default or UTC app pool did not match the matrix');
+          }
+          let timing;
+          if (markerKey === 'c334SessionClocks') {
+            const key = 'sessionNormalExpiry';
+            const expiries = observations(key, 4).map(record => {
+              if (!['set', 'touch'].includes(record.writer) || record.nodeZone !== workerZone || record.databaseZone !== 'UTC') {
+                fail('invalid writer or zone in ' + key);
+              }
+              // The fixture checks the persisted deadline decoded in UTC. Retain that epoch instead of raw database text.
+              const epochs = epochFields(key, record, ['nativeExpiryMs', 'consumerExpiryMs']);
+              if (epochs.nativeExpiryMs !== epochs.consumerExpiryMs) fail('stored deadline differs from writer deadline');
+              return { writer: record.writer, nodeZone: workerZone, databaseZone: 'UTC', ...epochs };
+            });
+            if (expiries.filter(record => record.writer === 'set').length !== 2) fail('expected two set and two touch observations');
+            const roundingKey = 'c334SessionRounding';
+            const rounding = epochFields(roundingKey, observations(roundingKey, 1)[0], ['libraryNowMs', 'insideExpiryMs', 'cutoffMs']);
+            timing = [...expiries.map(record => ({ [key]: record })), { [roundingKey]: rounding }];
+          } else {
+            const noticeKey = 'c334NoticeTiming';
+            const emailKey = 'c334EmailTiming';
+            const notice = epochFields(noticeKey, observations(noticeKey, 1)[0],
+              ['quietStartMs', 'persistedReleaseMs', 'checkedAtMs', 'dispatchStartMs', 'dispatchCompletionMs']);
+            const email = epochFields(emailKey, observations(emailKey, 1)[0], ['issuanceMs', 'expiryMs', 'consumedMs']);
+            timing = [{ [noticeKey]: notice }, { [emailKey]: email }];
+          }
+          console.log(JSON.stringify({ [markerKey]: {
+            workerZone, offsets, databaseZone, databaseSource: 'database', appZone: 'UTC',
+          } }));
+          for (const record of timing) console.log(JSON.stringify(record));
+          console.log(JSON.stringify({ c334CaseTitles: expectedTitles }));
+          console.log('C3-34 ' + count + ' passed, 0 skipped');
+          NODE
+          }
+
+          run_fixture() (
+            local fixture=$1 suite=$2 blob=$3 marker=$4 expected=$5
+            local stem="$evidence/$row-$fixture" status
+            verify_fixture "$suite" "$blob"
+            unset TEST_TARGET PGOPTIONS PGTZ
+            export TEST_RUN_ID="${base_run_id}c34${row}${fixture:0:1}"
+            export TEST_DATABASE_URL="postgres://ci:ci@127.0.0.1:55432/pfa_ci_c334_${TEST_RUN_ID}_test"
+            export TEST_TARGET_MANIFEST="$stem-manifest.json"
+            export TZ="$worker"
+            export "PFA_C334_${fixture^^}_TEST_ZONE=$worker" "PFA_C334_${fixture^^}_DB_ZONE=$database"
+
+            printf 'C3-34 row %s %s checkout %s fixture %s target %s\n' "$row" "$fixture" "$head" "$blob" "$TEST_RUN_ID"
+            node scripts/create-test-target.mjs "$TEST_TARGET_MANIFEST" >"$stem-setup.log" 2>&1 ||
+              fail 'could not declare the fixture target'
+            operate_target absent >"$stem-operator.log" 2>&1 || fail 'fixture target is not confirmed absent on the approved endpoint'
+            npm run db:test:setup >"$stem-bootstrap.log" 2>&1 || fail 'could not bootstrap the fresh fixture target'
+            operate_target configure "$database" "$stem-bootstrap.log" "$stem-target.json" >>"$stem-operator.log" 2>&1 ||
+              fail 'could not confirm the new target marker and set its database default'
+            cat -- "$stem-target.json" 2>/dev/null || fail 'could not read the verified target receipt'
+
+            # The protected launcher and signed beforeAll hooks check identity and clocks before route writes.
+            NO_COLOR=1 npm run test:server:run -- "$checkout/$suite" --reporter=verbose --reporter=json \
+              --outputFile.json="$stem-report.json" >"$stem-tests.log" 2>&1 || {
+                status=$?
+                fail "signed fixture exited $status in row $row ($fixture)" "$status"
+              }
+            verify_report "$checkout/$suite" "$marker" "$expected" "$worker" "$database" "$january" "$july" \
+              "$stem-report.json" "$stem-tests.log"
+          )
+
+          for cell in '1 UTC UTC 0 0' '2 UTC Africa/Lusaka 0 0' \
+                      '3 Africa/Lusaka Africa/Lusaka -120 -120' '4 America/Los_Angeles Africa/Lusaka 480 420'; do
+            read -r row worker database january july <<< "$cell"
+            run_fixture session "$session_suite" "$session_blob" c334SessionClocks 3
+            run_fixture notice "$notice_suite" "$notice_blob" c334NoticeTokenClocks 2
+          done
+          printf 'C3-34 complete: 20 passed, 0 skipped across eight fresh targets\n'
+
+
       - name: Server tests (real Postgres, coverage-gated)
         # --coverage is what arms vitest's coverage.thresholds; without it the
         # thresholds in server/vitest.config.ts are dead config. The thresholds
