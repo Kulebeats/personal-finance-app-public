@@ -1,13 +1,18 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
-import { accounts, holdings, householdMembers, households, recurringInvestments, securities, securityPrices, users } from "@shared/schema";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
+import {
+  accounts, holdings, householdMembers, households, outboxEvents, recurringExecutionLog,
+  recurringInvestments, securities, securityPrices, users,
+} from "@shared/schema";
 import { db, pool } from "../../db";
 import { hashPassword } from "../../auth";
 import { getTestApp } from "../../__tests__/fixtures";
 import { businessAuditService } from "../../services/BusinessAuditService";
+import { calendarClock } from "../../services/householdCalendarToday";
 import { processDueInvestments } from "../../services/investment/processDueInvestments";
+import * as sipOccurrenceMaterialization from "../../services/investment/sipOccurrenceMaterialization";
 import { eraseAccount } from "../../modules/settings/settings.account-deletion.service";
 import { createSignedPlan, globalPriceState, metadata, setOtherRole, signed as signedPrice } from "./completion-c3-06.price-confirmation.fixture";
 import {
@@ -393,6 +398,60 @@ describe("C3-06 signed final-statement occurrence confirmation", () => {
   it("records each dated actual fill separately with explicit fees and no plan or cash mutation", async () => {
     const { plan } = await createPendingOccurrence(app, fixture);
     await expectRecorded(plan.id, confirmationInput(fixture));
+  });
+
+  it("skips a rewound due cursor with a confirmed occurrence and preserves the signed result", async () => {
+    const dueDate = fixture.today;
+    vi.spyOn(calendarClock, "now").mockReturnValue(new Date(`${dueDate}T12:00:00Z`));
+    const { plan, listed } = await createPendingOccurrence(app, fixture);
+    expect(listed.body.data).toEqual([pending(plan.id)]);
+    const { response, after: recorded } = await expectRecorded(plan.id, confirmationInput(fixture));
+    expect(recorded.plans).toHaveLength(1);
+    const [advanced] = recorded.plans;
+    expect(advanced.currentAuthorizationId).toBe(plan.currentAuthorizationId);
+    expect(advanced.nextExecutionDate > dueDate).toBe(true);
+    expect(recorded.fences).toMatchObject([{ plan_id: plan.id, terminal: true }]);
+    expect(recorded.occurrences).toMatchObject([{ plan_id: plan.id, state: "closed", occurrence_revision: 1 }]);
+
+    const snapshot = async () => ({
+      financial: await confirmationSnapshot(fixture),
+      executionLogs: await db.select().from(recurringExecutionLog)
+        .where(eq(recurringExecutionLog.recurringInvestmentId, plan.id)).orderBy(recurringExecutionLog.id),
+      outbox: await db.select().from(outboxEvents).where(or(
+        inArray(outboxEvents.householdId, [fixture.homeHouseholdId, fixture.otherHouseholdId]),
+        inArray(outboxEvents.aggregateId, [plan.id, ...recorded.purchases.map(purchase => purchase.id)]),
+        inArray(sql<string>`${outboxEvents.payload}->>'userId'`, [fixture.home.id, fixture.peer.id, fixture.other.id]),
+      )).orderBy(outboxEvents.id),
+    });
+
+    // Rewind only this fixture's committed cursor. Keep the original mandate and fence.
+    const rewound = await db.update(recurringInvestments).set({ nextExecutionDate: dueDate })
+      .where(and(
+        eq(recurringInvestments.id, plan.id), eq(recurringInvestments.householdId, fixture.homeHouseholdId),
+        eq(recurringInvestments.nextExecutionDate, advanced.nextExecutionDate),
+      )).returning();
+    expect(rewound).toEqual([{ ...advanced, nextExecutionDate: dueDate }]);
+    const before = await snapshot();
+    expect(before.financial).toEqual({ ...recorded, plans: rewound });
+
+    // Observe the real materialization result for this plan, regardless of other due plans.
+    const materialize = vi.spyOn(sipOccurrenceMaterialization, "materializeSipOccurrence");
+    await processDueInvestments();
+    const targetCallIndices = materialize.mock.calls.flatMap(([, authority], index) =>
+      authority.plan.id === plan.id ? [index] : [],
+    );
+    expect(targetCallIndices).toHaveLength(1);
+    const [callIndex] = targetCallIndices;
+    const [, authority, scheduledDate, nextExecutionDate] = materialize.mock.calls[callIndex];
+    expect(authority.plan).toEqual(rewound[0]);
+    expect(authority.grant).toMatchObject({ id: plan.currentAuthorizationId, authorUserId: fixture.home.id });
+    expect(scheduledDate).toBe(dueDate);
+    expect(nextExecutionDate).toBe(advanced.nextExecutionDate);
+    await expect(materialize.mock.results[callIndex].value).resolves.toBe(false);
+    expect(await snapshot()).toEqual(before);
+    expect((await signed("home", "get", occurrencesPath(plan.id)).expect(200)).body).toEqual({
+      success: true, data: [response.body.data.occurrence], pagination: { hasMore: false, nextBefore: null },
+    });
   });
 
   it("dates a newly opened holding from the earliest actual fill without reordering confirmation intent", async () => {

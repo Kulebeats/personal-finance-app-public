@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { sql, type SQL } from "drizzle-orm";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { pool } from "../../../db";
@@ -205,35 +206,63 @@ describe("C3-06 additive occurrence and completed-fill storage guards", () => {
   });
 });
 
-async function probeRejectedConfirmation(input: ConfirmationInput, statement: SQL, expectedMessage: string) {
+const rowDependencyChecks = {
+  c306_audit_dependency: {
+    defer: sql`SET CONSTRAINTS public.c306_audit_dependency DEFERRED`,
+    flush: sql`SET CONSTRAINTS public.c306_audit_dependency IMMEDIATE`,
+  },
+  c306_lot_dependency: {
+    defer: sql`SET CONSTRAINTS public.c306_lot_dependency DEFERRED`,
+    flush: sql`SET CONSTRAINTS public.c306_lot_dependency IMMEDIATE`,
+  },
+};
+
+function refusalDiagnostic(error: unknown, expectedMessage: string) {
+  for (let depth = 0; depth < 5 && error && typeof error === "object"; depth++) {
+    const { code, message, cause } = error as { code?: unknown; message?: unknown; cause?: unknown };
+    if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) {
+      return { code, matchesMessage: message === expectedMessage };
+    }
+    error = cause;
+  }
+  return { code: null, matchesMessage: false };
+}
+
+async function probeRejectedConfirmation(input: ConfirmationInput, statement: SQL, expectedMessage: string,
+  dependency?: keyof typeof rowDependencyChecks) {
   const before = await confirmationSnapshot(fixture);
   const runTransaction = transactions.withTransaction;
-  const causes: unknown[] = [];
+  const named = dependency && rowDependencyChecks[dependency];
+  const observed: { affectedRows: number | null; refusal?: ReturnType<typeof refusalDiagnostic> & { stage: string } } = {
+    affectedRows: null,
+  };
   const probe = vi.spyOn(transactions, "withTransaction").mockImplementationOnce(
     <T>(operation: (tx: TransactionType) => Promise<T>) => runTransaction(async tx => {
-      await operation(tx);
-      await tx.execute(sql`SET CONSTRAINTS ALL IMMEDIATE`);
-      const closure = await tx.execute(sql`
-        SELECT c.outcome,c.fill_count,o.state,f.terminal
-        FROM public.investment_sip_confirmations c
-        JOIN public.investment_sip_occurrences o USING (plan_id,original_due_date)
-        JOIN public.investment_sip_occurrence_fences f USING (plan_id,original_due_date)
-        WHERE c.plan_id=${planId}::uuid AND c.operation_id=${input.operationId}::uuid
-      `);
-      expect(closure.rows).toEqual([
-        { outcome: input.outcome, fill_count: input.fills.length, state: "closed", terminal: true },
-      ]);
-      await tx.execute(sql`SET CONSTRAINTS ALL DEFERRED`);
+      let stage = "closure setup";
       try {
-        await tx.execute(statement);
+        await operation(tx);
         await tx.execute(sql`SET CONSTRAINTS ALL IMMEDIATE`);
+        const closure = await tx.execute(sql`
+          SELECT c.outcome,c.fill_count,o.state,f.terminal
+          FROM public.investment_sip_confirmations c
+          JOIN public.investment_sip_occurrences o USING (plan_id,original_due_date)
+          JOIN public.investment_sip_occurrence_fences f USING (plan_id,original_due_date)
+          WHERE c.plan_id=${planId}::uuid AND c.operation_id=${input.operationId}::uuid
+            AND c.original_due_date=${fixture.today}::date AND c.household_id=${fixture.homeHouseholdId}::uuid
+        `);
+        expect(isDeepStrictEqual(closure.rows, [
+          { outcome: input.outcome, fill_count: input.fills.length, state: "closed", terminal: true },
+        ]), "valid terminal closure before the probe").toBe(true);
+        await tx.execute(named?.defer ?? sql`SET CONSTRAINTS ALL DEFERRED`);
+        stage = "statement";
+        observed.affectedRows = (await tx.execute(statement)).rowCount;
+        if (named && observed.affectedRows !== 1) throw new Error("C3-06 row probe requires exactly one witness");
+        stage = "constraint flush";
+        await tx.execute(named?.flush ?? sql`SET CONSTRAINTS ALL IMMEDIATE`);
       } catch (error) {
-        let cause: unknown = error;
-        for (let depth = 0; depth < 5 && cause && typeof cause === "object"; depth++) {
-          causes.push(cause);
-          cause = (cause as { cause?: unknown }).cause;
-        }
-        throw error;
+        // Keep SQLSTATE and the exact-message match, without passing row or bind data onward.
+        observed.refusal = { stage, ...refusalDiagnostic(error, expectedMessage) };
+        throw new Error("C3-06 constraint probe rolled back");
       }
       // Even when testing an earlier migration, a missing guard cannot commit the probe.
       return tx.rollback();
@@ -245,8 +274,14 @@ async function probeRejectedConfirmation(input: ConfirmationInput, statement: SQ
   } finally {
     probe.mockRestore();
   }
-  expect(await confirmationSnapshot(fixture)).toEqual(before);
-  expect(causes).toContainEqual(expect.objectContaining({ code: "23514", message: expectedMessage }));
+  expect(isDeepStrictEqual(await confirmationSnapshot(fixture), before), "fixture state after rollback").toBe(true);
+  if (dependency) {
+    expect(observed.affectedRows, `${dependency} witness rows deleted`).toBe(1);
+    expect(observed.refusal, dependency).toEqual({ stage: "constraint flush", code: "23514", matchesMessage: true });
+  } else {
+    expect(observed.refusal).toMatchObject({ code: "23514", matchesMessage: true });
+    expect(observed.refusal?.stage).not.toBe("closure setup");
+  }
 }
 
 function inputFor(outcome: "filled" | "unfilled"): ConfirmationInput {
@@ -298,6 +333,32 @@ describe("C3-06 confirmation storage after early constraint checks", () => {
       UPDATE public.accounts SET household_id=${fixture.otherHouseholdId}::uuid
       WHERE id=${fixture.homeAccountId}::uuid AND household_id=${fixture.homeHouseholdId}::uuid
     `, "Actual confirmation requires one complete atomic closure");
+  });
+
+  it("refuses one unfilled closure audit row deletion at the named deferred check", async () => {
+    const input = inputFor("unfilled");
+    await probeRejectedConfirmation(input, sql`
+      DELETE FROM public.audit_logs a USING public.investment_sip_confirmations c
+      WHERE c.plan_id=${planId}::uuid AND c.original_due_date=${fixture.today}::date
+        AND c.household_id=${fixture.homeHouseholdId}::uuid AND c.operation_id=${input.operationId}::uuid
+        AND c.outcome='unfilled'
+        AND a.entity_type='investment_sip_confirmation' AND a.entity_id=c.id
+        AND a.user_id=c.actor_user_id AND a.household_id IS NULL AND a.action='CREATE'
+    `, "Actual confirmation requires one complete atomic closure", "c306_audit_dependency");
+  });
+
+  it("refuses one filled purchase FIFO lot row deletion at the named deferred check", async () => {
+    const input = inputFor("filled");
+    await probeRejectedConfirmation(input, sql`
+      DELETE FROM public.tax_lots l USING public.investment_sip_confirmations c,
+        public.investment_sip_confirmed_fills f, public.investment_transactions p
+      WHERE c.plan_id=${planId}::uuid AND c.original_due_date=${fixture.today}::date
+        AND c.household_id=${fixture.homeHouseholdId}::uuid AND c.operation_id=${input.operationId}::uuid
+        AND c.outcome='filled'
+        AND f.confirmation_id=c.id AND f.fill_index=0 AND p.id=f.purchase_id
+        AND p.household_id=c.household_id AND p.type='buy'
+        AND l.transaction_id=p.id AND l.holding_id=p.holding_id AND l.household_id=p.household_id
+    `, "Actual confirmation requires one complete atomic closure", "c306_lot_dependency");
   });
 
   it("blocks truncating the mandatory audit of an unfilled closure", async () => {
