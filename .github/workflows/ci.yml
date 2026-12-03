@@ -240,6 +240,92 @@ jobs:
           node scripts/create-test-target.mjs "$TEST_TARGET_MANIFEST"
           npm run db:test:setup
 
+      - name: R09 CSV dates (signed, two worker zones)
+        if: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'r09-zone-acceptance') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          suite=routes/__tests__/completion-r09.csv-dates.realdb.integration.test.ts
+          source_path="server/$suite"
+          expected_blob=40d384725ff5d9dd2f0a6742bbd2cc84aafae973
+          source_failure() {
+            printf '::error file=%s::R09 %s\n' "$source_path" "$1" >&2
+            exit 1
+          }
+
+          checkout=$(git rev-parse --show-toplevel 2>/dev/null) || source_failure 'cannot locate the checked-out source'
+          cd -- "$checkout" 2>/dev/null || source_failure 'cannot enter the checked-out source'
+          head=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || source_failure 'cannot resolve the checked-out commit'
+          [[ "$head" == "${GITHUB_SHA:-}" ]] || source_failure 'checkout does not match the Verify ref'
+          entry=$(git ls-tree --full-tree "$head" -- "$source_path" 2>/dev/null) || source_failure 'cannot read the tracked fixture'
+          [[ "$entry" == "100644 blob $expected_blob"$'\t'"$source_path" ]] || source_failure 'tracked fixture does not match the reviewed blob and mode'
+          test_file="$checkout/$source_path"
+
+          umask 077
+          evidence=$(mktemp -d "${RUNNER_TEMP:?}/r09-zones.XXXXXX")
+          trap 'rm -f -- "$evidence"/*.log "$evidence"/*.json; rmdir -- "$evidence"' EXIT
+
+          for zone in America/Los_Angeles Pacific/Kiritimati; do
+            [[ -f "$test_file" && ! -L "$test_file" ]] || source_failure 'working fixture is not a regular file'
+            actual_blob=$(git hash-object --no-filters -- "$test_file" 2>/dev/null) || source_failure 'cannot hash the working fixture'
+            [[ "$actual_blob" == "$expected_blob" ]] || source_failure 'working fixture bytes do not match the reviewed blob'
+            printf 'R09 %s checkout %s fixture %s\n' "$zone" "$head" "$expected_blob"
+
+            report="$evidence/${zone##*/}.json"
+            log="$evidence/${zone##*/}.log"
+            TZ="$zone" PFA_R09_EXPECTED_WORKER_TZ="$zone" NO_COLOR=1 \
+              npm run test:server:run -- "$test_file" --reporter=verbose --reporter=json --outputFile.json="$report" \
+                >"$log" 2>&1 || {
+              status=$?
+              printf '::error file=%s::R09 signed tests failed in %s (exit %d)\n' "$source_path" "$zone" "$status" >&2
+              exit "$status"
+            }
+
+            # The reporter and console files are private and discarded. Emit only validated evidence.
+            node --input-type=commonjs - "$zone" "$suite" "$report" "$log" <<'NODE'
+          const { readFileSync } = require('node:fs');
+          const [zone, suite, reportFile, logFile] = process.argv.slice(2);
+          const fail = reason => {
+            console.error('::error::R09 ' + zone + ' ' + reason);
+            process.exit(1);
+          };
+
+          let report;
+          try {
+            report = JSON.parse(readFileSync(reportFile, 'utf8'));
+          } catch {
+            fail('has no readable Vitest report');
+          }
+          const moduleResult = report?.testResults?.[0];
+          const tests = moduleResult?.assertionResults;
+          if (report?.success !== true || report.numTotalTests !== 35 || report.numPassedTests !== 35 ||
+              report.numFailedTests !== 0 || report.numPendingTests !== 0 || report.numTodoTests !== 0 ||
+              report.testResults?.length !== 1 || moduleResult?.status !== 'passed' ||
+              typeof moduleResult.name !== 'string' || !moduleResult.name.replaceAll('\\', '/').endsWith('/' + suite) ||
+              !Array.isArray(tests) || tests.length !== 35 || tests.some(test => test?.status !== 'passed')) {
+            fail('did not prove 35 passed and zero skipped in the exact R09 suite');
+          }
+
+          let marker;
+          try {
+            const lines = readFileSync(logFile, 'utf8').match(/^\[R09_WORKER_ZONE\] .+$/gm) ?? [];
+            if (lines.length !== 1) fail('did not emit exactly one worker zone marker');
+            marker = JSON.parse(lines[0].slice('[R09_WORKER_ZONE] '.length));
+          } catch {
+            fail('has an unreadable worker zone marker');
+          }
+          const [january, july] = zone === 'America/Los_Angeles' ? [480, 420] : [-840, -840];
+          if (marker?.configuredTimeZone !== zone || marker.timeZone !== zone || marker.januaryOffsetMinutes !== january ||
+              marker.julyOffsetMinutes !== july || !Number.isSafeInteger(marker.workerPid) || marker.workerPid <= 0) {
+            fail('did not prove the expected worker zone, offsets and PID');
+          }
+          console.log('[R09_WORKER_ZONE] ' + JSON.stringify({
+            configuredTimeZone: zone, timeZone: zone, januaryOffsetMinutes: january, julyOffsetMinutes: july, workerPid: marker.workerPid,
+          }));
+          console.log('R09 ' + zone + ' 35 passed, 0 skipped');
+          NODE
+          done
+
       - name: Server tests (real Postgres, coverage-gated)
         # --coverage is what arms vitest's coverage.thresholds; without it the
         # thresholds in server/vitest.config.ts are dead config. The thresholds
