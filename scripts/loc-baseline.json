@@ -1,9 +1,5 @@
 {
   "_comment": "Debt register for CLAUDE.md Rule 2 LOC limits. Every entry is a file that should eventually be split. New violations fail the build; baselined files may shrink but never grow. Regenerate with: node scripts/check-loc-limits.mjs --update",
-  "generatedAt": "2026-12-02",
-  "files": {
-    "server/modules/reports/reports.routes.ts": 106,
-    "server/modules/reports/reports.validation.ts": 520,
-    "server/repositories/reports/CashflowReportRepository.ts": 688
-  }
+  "generatedAt": "2026-12-03",
+  "files": {}
 }
