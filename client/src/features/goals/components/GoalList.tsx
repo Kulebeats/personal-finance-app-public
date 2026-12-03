@@ -4,12 +4,14 @@ import { Button } from "@/components/ui/button";
 import { Target, CreditCard } from "lucide-react";
 import { GoalListItem } from "./GoalListItem";
 import { AvailableFundsDashboard } from "./AvailableFundsDashboard";
-import { type Goal, useGoalsSummary } from "@/hooks/useGoals";
+import type { Goal } from "@/hooks/useGoals";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { useGoalsData } from "../hooks/useGoalsData";
+import { formatCurrency as formatCurrencyValue } from "@/lib/format";
 import { parseMoney } from "@/lib/utils";
-import { toMoneyNumber } from "@/lib/money";
+import { parseMoneyString, type MoneyDto } from "@/lib/money";
 import { EmptyState } from "@/components/ui/empty-state";
+import { isGoalProgressHidden } from "./GoalProgressHidden";
 
 interface GoalListProps {
   onGoalClick: (id: string) => void;
@@ -18,15 +20,44 @@ interface GoalListProps {
   onOpenAccounts: () => void;
 }
 
+function formatGoalMoney({ amount, currency }: MoneyDto, numberFormat: string) {
+  return formatCurrencyValue(amount as `${number}`, currency, numberFormat);
+}
+
+function GoalMonthlyTotals({ goals, field }: {
+  goals: readonly Goal[];
+  field: "monthlyProjection" | "monthlyPayment";
+}) {
+  const { formatCurrency, numberFormat } = useFormatters();
+  if (goals.some(isGoalProgressHidden)) {
+    // Keep the legacy monthly display until partially visible cohorts have a policy.
+    const total = goals.reduce((sum, goal) => sum + parseMoney(goal[field] || "0"), 0);
+    return <>{formatCurrency(total)}</>;
+  }
+
+  const totals = new Map<string, ReturnType<typeof parseMoneyString>>();
+  for (const goal of goals) {
+    const amount = goal[field];
+    if (amount == null) continue;
+    const previous = totals.get(goal.currency) ?? 0;
+    totals.set(goal.currency, parseMoneyString(amount).plus(previous));
+  }
+
+  if (totals.size === 0) return <>{formatCurrency(0)}</>;
+
+  return Array.from(totals, ([currency, total]) => (
+    <div key={currency}>{formatGoalMoney({ amount: total.toFixed(2), currency }, numberFormat)}</div>
+  ));
+}
+
 export function GoalList({
   onGoalClick,
   onNewGoal,
   onOpenTransfer,
   onOpenAccounts,
 }: GoalListProps) {
-  const { saveUpGoals, payDownGoals, summary, isSummaryLoading } =
-    useGoalsData();
-  const { formatCurrency } = useFormatters();
+  const { saveUpGoals, payDownGoals, summary } = useGoalsData();
+  const { numberFormat } = useFormatters();
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
@@ -45,7 +76,7 @@ export function GoalList({
                   Total Saved
                 </div>
                 <div className="text-2xl font-bold text-emerald-900 dark:text-emerald-100">
-                  {summary ? formatCurrency(toMoneyNumber(summary.saveUp.totalSaved)) : "..."}
+                  {summary ? formatGoalMoney(summary.saveUp.totalSaved, numberFormat) : "..."}
                 </div>
               </Card>
               <Card className="p-4 bg-blue-50/50 border-blue-100 dark:bg-blue-950/20 dark:border-blue-900/50">
@@ -53,12 +84,7 @@ export function GoalList({
                   Monthly Projection
                 </div>
                 <div className="text-2xl font-bold text-blue-900 dark:text-blue-100">
-                  {formatCurrency(
-                    saveUpGoals.reduce(
-                      (sum, g) => sum + parseMoney(g.monthlyProjection || "0"),
-                      0,
-                    ),
-                  )}
+                  <GoalMonthlyTotals goals={saveUpGoals} field="monthlyProjection" />
                 </div>
               </Card>
             </div>
@@ -97,7 +123,7 @@ export function GoalList({
                   Total Debt
                 </div>
                 <div className="text-2xl font-bold text-orange-900 dark:text-orange-100">
-                  {summary ? formatCurrency(toMoneyNumber(summary.payDown.totalDebt)) : "..."}
+                  {summary ? formatGoalMoney(summary.payDown.totalDebt, numberFormat) : "..."}
                 </div>
               </Card>
               <Card className="p-4 bg-slate-50/50 border-slate-100 dark:bg-slate-950/20 dark:border-slate-800/50">
@@ -105,12 +131,7 @@ export function GoalList({
                   Monthly Payments
                 </div>
                 <div className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-                  {formatCurrency(
-                    payDownGoals.reduce(
-                      (sum, g) => sum + parseMoney(g.monthlyPayment || "0"),
-                      0,
-                    ),
-                  )}
+                  <GoalMonthlyTotals goals={payDownGoals} field="monthlyPayment" />
                 </div>
               </Card>
             </div>

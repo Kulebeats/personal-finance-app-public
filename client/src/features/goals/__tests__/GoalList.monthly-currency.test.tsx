@@ -165,14 +165,19 @@ describe.each([
     const client = renderGoals("ZMW", "USD");
     const panel = await visibleGoalPanel(tab, firstGoal, secondGoal);
     expectMonthlyInputs(client, "ZMW", "USD");
-    expectNoVisibleAmount(monthlyCard(panel, card), /^(?:(?:K|\$|ZMW|USD)\s*30\.75|30\.75\s*(?:K|\$|ZMW|USD))$/);
+    const content = monthlyCard(panel, card);
+    expectNoVisibleAmount(content, /^(?:(?:K|\$|ZMW|USD)\s*30\.75|30\.75\s*(?:K|\$|ZMW|USD))$/);
+    expect(content.getByText("K10.25", { exact: true })).toBeVisible();
+    expect(content.getByText("$20.50", { exact: true })).toBeVisible();
   });
 
   it("does not label two native USD amounts as K30.75 with ZMW display settings", async () => {
     const client = renderGoals("USD", "USD");
     const panel = await visibleGoalPanel(tab, firstGoal, secondGoal);
     expectMonthlyInputs(client, "USD", "USD");
-    expectNoVisibleAmount(monthlyCard(panel, card), "K30.75");
+    const content = monthlyCard(panel, card);
+    expectNoVisibleAmount(content, "K30.75");
+    expect(content.getByText("$30.75", { exact: true })).toBeVisible();
   });
 });
 
