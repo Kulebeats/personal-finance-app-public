@@ -308,7 +308,9 @@ const PRIMARY_PAGES: PrimaryPage[] = [
     control("button", /^Filters/, async (page, target) => {
       await target.click();
       await expect(page.getByRole("tablist", { name: "Filter categories", exact: true })).toBeVisible();
-      await page.keyboard.press("Escape");
+      const layerId = await target.getAttribute("aria-controls");
+      expect(layerId, "the expanded control names the layer it opened (aria-controls)").toBeTruthy();
+      await escapeFrom(page, page.locator(`[id="${layerId}"]`));
       await expect(page.getByRole("tablist", { name: "Filter categories", exact: true })).toHaveCount(0);
     }),
     control("button", "Filter presets", expands),
