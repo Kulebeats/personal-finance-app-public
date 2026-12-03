@@ -294,7 +294,12 @@ export function useUpdateTransaction() {
       queryClient.invalidateQueries({ queryKey: ["budgets"] });
       queryClient.invalidateQueries({ queryKey: ["categories"] });
       invalidateReportsForChange(queryClient, "transaction");
-      await queryClient.invalidateQueries(transactionReads);
+      // Only the infinite feed should delay the rest of the edit form.
+      void queryClient.invalidateQueries({
+        ...transactionReads,
+        predicate: ({ queryKey }) => queryKey[1] !== "infinite",
+      });
+      await queryClient.invalidateQueries({ queryKey: [...transactionKeys.all, "infinite"] });
       if (!isCurrentTransactionEdit(operation)) return;
       toast({
         title: "Transaction updated",
