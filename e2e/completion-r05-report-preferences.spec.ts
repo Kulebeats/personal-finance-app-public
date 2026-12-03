@@ -95,6 +95,16 @@ async function storedPreferences(fixture: CompletionFixture): Promise<ReportWidg
   });
 }
 
+/**
+ * A flag as read-back text, only when it is a real boolean: responseValue alone
+ * would read the string "false" as false. A wrong boolean still reaches the
+ * read-back's comparison; any other value fails the read.
+ */
+function booleanValue(value: unknown, field: string): string {
+  if (typeof value !== "boolean") throw new Error(`${field} is ${JSON.stringify(value)}, not a boolean`);
+  return responseValue(value, field);
+}
+
 async function openGallery(page: Page) {
   await page.getByRole("button", { name: "Customize report settings", exact: true }).click();
   await page.getByRole("menuitem", { name: "Edit Dashboard Widgets", exact: true }).click();
@@ -290,8 +300,8 @@ testWithMutants("browser-injected report save HTTP 503 retains the layout draft 
   expect(retried.status()).toBe(200);
   // Read-back of the retried draft, before the request-body check below, which a corrupted flag would also fail.
   await readBack(RETRY_SAVE, "false", {
-    db: async () => responseValue((await storedPreferences(fixture))?.optionalWidgets.monthlyTrends?.enabled, "monthlyTrends.enabled"),
-    api: async () => responseValue((await freshPreferences(page)).optionalWidgets.monthlyTrends?.enabled, "monthlyTrends.enabled"),
+    db: async () => booleanValue((await storedPreferences(fixture))?.optionalWidgets.monthlyTrends?.enabled, "monthlyTrends.enabled"),
+    api: async () => booleanValue((await freshPreferences(page)).optionalWidgets.monthlyTrends?.enabled, "monthlyTrends.enabled"),
   });
   expect(Boolean(retried.request().headers()["x-csrf-token"])).toBe(true);
   expect((await retried.json()).success).toBe(true);
