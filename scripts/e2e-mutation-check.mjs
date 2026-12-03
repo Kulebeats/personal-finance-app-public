@@ -111,6 +111,9 @@ const SPECS = [
   { spec: 'e2e/completion-r08-split-save.spec.ts', config: COMPLETION, mutants: [
     m('split save retains the recorded cash balance impact after reopen and reload', 'cash expense', 'POST', TRANSACTIONS, 'amount', 'accountId'),
     m('split save retains the recorded credit balance impact after reopen and reload', 'credit expense', 'POST', TRANSACTIONS, 'amount', 'accountId')] },
+  { spec: 'e2e/completion-r09-csv-dates.spec.ts', config: COMPLETION, mutants: [
+    m('R09: Account Detail blocks an impossible later date and posts the changed format', 'r09-account-csv-import', 'POST', /^\/api\/accounts\/[0-9a-f-]+\/transactions\/import$/, 'transactions.1.amount'),
+    m('R09: the wizard blocks an impossible later date and posts the reviewed format and raw Notes alias', 'r09-global-csv-import', 'POST', '/api/import/execute', 'rows.1.Amount', 'targetAccountId')] },
   { spec: 'e2e/completion-r10-budget-preview.spec.ts', config: COMPLETION, mutants: [
     m('confirmed suggestion creates a limit only for the selected month', 'budget-apply', 'POST', '/api/budgets/recalculate/apply', 'operationId')] },
   { spec: 'e2e/completion-r20.spec.ts', config: COMPLETION, mutants: [
