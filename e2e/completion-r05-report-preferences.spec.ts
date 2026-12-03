@@ -40,6 +40,12 @@ const ONBOARDING_CHOICE: SubmitStep = { name: "onboarding-choice", method: "PATC
   corruptField: "optionalWidgets.categoryBreakdown.enabled" };
 const ONBOARDING_CORE: SubmitStep = { name: "onboarding-core", method: "PATCH", path: preferencesPath,
   corruptField: "coreWidgets.summaryCards.enabled" };
+/**
+ * The layout editor's "Retry Save" after the injected 503 (QA-01): it persists
+ * the drafted Monthly Trends flag. Its corrupt mutant saves it as true instead of false.
+ */
+const RETRY_SAVE: SubmitStep = { name: "retry-save", method: "PATCH", path: preferencesPath,
+  corruptField: "optionalWidgets.monthlyTrends.enabled" };
 
 async function signIn(page: Page, fixture: CompletionFixture) {
   await page.goto("/login");
@@ -221,7 +227,7 @@ testWithMutants("report setup, customization and reset survive fresh login and s
   }
 });
 
-testWithMutants("browser-injected report save HTTP 503 retains the layout draft and retries against the real server", { corrupt: [ONBOARDING_SKIP] }, async (page) => {
+testWithMutants("browser-injected report save HTTP 503 retains the layout draft and retries against the real server", { corrupt: [ONBOARDING_SKIP, RETRY_SAVE] }, async (page) => {
   const fixture = await createCompletionFixture();
   await signIn(page, fixture);
   await openReports(page);
@@ -279,11 +285,16 @@ testWithMutants("browser-injected report save HTTP 503 retains the layout draft 
     expect(intercepted).toBe(1);
   }
 
-  const retryPatch = await acceptedWrite(page, preferencesPath, "PATCH", async () => {
-    await editor.getByRole("button", { name: "Retry Save", exact: true }).click();
+  const retried = await submitStep(page, RETRY_SAVE,
+    () => editor.getByRole("button", { name: "Retry Save", exact: true }).click());
+  expect(retried.status()).toBe(200);
+  // Read-back of the retried draft, before the request-body check below, which a corrupted flag would also fail.
+  await readBack(RETRY_SAVE, "false", {
+    db: async () => responseValue((await storedPreferences(fixture))?.optionalWidgets.monthlyTrends?.enabled, "monthlyTrends.enabled"),
+    api: async () => responseValue((await freshPreferences(page)).optionalWidgets.monthlyTrends?.enabled, "monthlyTrends.enabled"),
   });
-  expect(retryPatch).toEqual({ optionalWidgets: { monthlyTrends: { enabled: false } } });
+  expect(Boolean(retried.request().headers()["x-csrf-token"])).toBe(true);
+  expect((await retried.json()).success).toBe(true);
+  expect(retried.request().postDataJSON()).toEqual({ optionalWidgets: { monthlyTrends: { enabled: false } } });
   await expect(editor).toBeHidden();
-  expect((await freshPreferences(page)).optionalWidgets.monthlyTrends.enabled).toBe(false);
-  expect((await storedPreferences(fixture))?.optionalWidgets.monthlyTrends.enabled).toBe(false);
 });

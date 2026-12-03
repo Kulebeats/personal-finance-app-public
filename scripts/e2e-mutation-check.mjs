@@ -121,7 +121,8 @@ const SPECS = [
     m('report setup, customization and reset survive fresh login and stay within the user', 'onboarding-choice', 'PATCH', REPORT_WIDGETS, 'optionalWidgets.categoryBreakdown.enabled'),
     m('report setup, customization and reset survive fresh login and stay within the user', 'onboarding-core', 'PATCH', REPORT_WIDGETS, 'coreWidgets.summaryCards.enabled'),
     m('report setup, customization and reset survive fresh login and stay within the user', 'hide-category', 'PATCH', REPORT_WIDGETS, 'optionalWidgets.categoryBreakdown.enabled'),
-    m('browser-injected report save HTTP 503 retains the layout draft and retries against the real server', 'onboarding-skip', 'PATCH', REPORT_WIDGETS, 'hasCompletedWidgetSetup')] },
+    m('browser-injected report save HTTP 503 retains the layout draft and retries against the real server', 'onboarding-skip', 'PATCH', REPORT_WIDGETS, 'hasCompletedWidgetSetup'),
+    m('browser-injected report save HTTP 503 retains the layout draft and retries against the real server', 'retry-save', 'PATCH', REPORT_WIDGETS, 'optionalWidgets.monthlyTrends.enabled')] },
   { spec: 'e2e/completion-imp01-import-wizard.spec.ts', config: COMPLETION, mutants: [
     m('IMP-01: templates download with their headers, and a synthetic .xlsx imports through the wizard', 'import-execute', 'POST', '/api/import/execute', 'rows.1.Amount')] },
   { spec: 'e2e/completion-ops012-thandi-local.spec.ts', config: COMPLETION, mutants: [
