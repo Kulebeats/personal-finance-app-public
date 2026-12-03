@@ -56,6 +56,8 @@ const TRANSACTIONS = '/api/transactions';
 const ACCOUNTS = '/api/accounts';
 const REPORT_WIDGETS = '/api/settings/report-widgets';
 const SPECS = [
+  { spec: 'e2e/completion-c306-erasure-history.spec.ts', config: COMPLETION, mutants: [
+    m('a remaining member opens closed SIP purchase history in a fresh session after erasure', 'sip-erasure-reference', 'POST', /^\/api\/investments\/recurring\/[^/]+\/occurrences\/[^/]+\/confirm$/, 'brokerReference')] },
   { spec: 'e2e/completion-r12-holdings-currency.spec.ts', config: COMPLETION, mutants: [
     m('switches actual holding and portfolio values between ZMW and USD without changing financial records', 'zmw-opening', 'POST', '/api/investments/holdings', 'quantity')] },
   { spec: 'e2e/completion-r13-bond-entry.spec.ts', config: COMPLETION, mutants: [
@@ -67,6 +69,8 @@ const SPECS = [
     m('refuses removal of a genuinely fully sold holding and retains its booked financial history', 'holding-opening', 'POST', '/api/investments/holdings', 'quantity')] },
   { spec: 'e2e/completion-r13-sip-plan.spec.ts', config: COMPLETION, mutants: [
     m('records a native USD SIP under ZMW display, confirms its signed terms and reloads it inactive', 'sip-plan', 'POST', '/api/investments/recurring', 'amount')] },
+  { spec: 'e2e/completion-c306-actual-fills.spec.ts', config: COMPLETION, mutants: [
+    m('records two final-statement SIP fills, retries the original confirmation and reloads the closure', 'sip-final-statement', 'POST', /^\/api\/investments\/recurring\/[^/]+\/occurrences\/[^/]+\/confirm$/, 'fills.1.fees')] },
   { spec: 'e2e/journey-first-household.spec.ts', config: COMPLETION, mutants: [
     m('first household: sign-up to report through the real UI @phone', 'transaction', 'POST', TRANSACTIONS, 'amount'),
     m('first household: sign-up to report through the real UI @phone', 'budget', 'POST', '/api/budgets', 'amount')] },
