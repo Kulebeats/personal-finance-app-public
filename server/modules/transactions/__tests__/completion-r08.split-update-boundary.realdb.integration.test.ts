@@ -366,6 +366,18 @@ describe("R08 split replacement boundary controls over signed HTTP and SQL", () 
     await request(app).post("/api/settings/security/step-up").set("Cookie", cookie)
       .set("X-Capital-Subject", userId).set("X-Capital-Household", householdId).send({ password }).expect(200);
 
+    const readVisibility = async (reader: Pick<typeof db, "execute">) => {
+      const { rows: [visibility] } = await reader.execute<{
+        revision: string | null; pending: number; pending_in_current_xact: number;
+      }>(sql`
+        SELECT public.read_report_export_visibility_revision(${householdId}::uuid, false)::text AS revision,
+               count(*)::int AS pending,
+               count(*) FILTER (WHERE p.xact_id = pg_catalog.pg_current_xact_id_if_assigned()::text)::int AS pending_in_current_xact
+        FROM public.report_export_visibility_pending p
+        WHERE p.household_id = ${householdId}::uuid
+      `);
+      return visibility;
+    };
     const read = async (reader: Pick<typeof db, "select">, legIds: string[]) => ({
       accounts: await reader.select().from(accounts).where(inArray(accounts.id, accountIds)).orderBy(accounts.id),
       legs: await reader.select().from(transactions).where(or(
@@ -390,8 +402,14 @@ describe("R08 split replacement boundary controls over signed HTTP and SQL", () 
     expect(before.accounts.find(row => row.id === accountId)).toMatchObject({ isPrivate: false, balance: "1000.00" });
     expect(before.accounts.find(row => row.id === destinationId)).toMatchObject({ ownerUserId: userId, isPrivate: true, balance: "0.00" });
     expect(before).toMatchObject({ legs: [], audits: [], events: [], receipts: [] });
+    const beforeVisibility = await readVisibility(db);
+    expect(beforeVisibility.revision).toMatch(/^\d+$/);
+    expect(beforeVisibility).toMatchObject({ pending: 0, pending_in_current_xact: 0 });
 
-    const reached: Array<{ outflowId: string; inflowId: string; state: Awaited<ReturnType<typeof read>> }> = [];
+    const reached: Array<{
+      outflowId: string; inflowId: string; state: Awaited<ReturnType<typeof read>>;
+      visibility: Awaited<ReturnType<typeof readVisibility>>;
+    }> = [];
     const logCreate = businessAuditService.logCreate.bind(businessAuditService);
     const fault = vi.spyOn(businessAuditService, "logCreate").mockImplementation(async params => {
       await logCreate(params);
@@ -400,7 +418,9 @@ describe("R08 split replacement boundary controls over signed HTTP and SQL", () 
         value?.fromAccountId !== accountId || value.toAccountId !== destinationId) return;
       if (!params.tx || !value.inflowTransactionId) throw new Error("Signed transfer audit omitted its transaction or inflow identity");
       const outflowId = params.entityId, inflowId = value.inflowTransactionId;
-      reached.push({ outflowId, inflowId, state: await read(params.tx, [outflowId, inflowId]) });
+      reached.push({
+        outflowId, inflowId, state: await read(params.tx, [outflowId, inflowId]), visibility: await readVisibility(params.tx),
+      });
       throw new Error("Synthetic failure after private-account transfer audit insert");
     });
     try {
@@ -409,7 +429,7 @@ describe("R08 split replacement boundary controls over signed HTTP and SQL", () 
         .send({ fromAccountId: accountId, toAccountId: destinationId, idempotencyKey, date: "2026-01-10",
           name: "Synthetic private-account transfer rollback", amount: { amount: "126.37", currency } }).expect(500);
       expect(reached).toHaveLength(1);
-      const [{ outflowId, inflowId, state: staged }] = reached;
+      const [{ outflowId, inflowId, state: staged, visibility: stagedVisibility }] = reached;
       const group = staged.legs.find(row => row.id === outflowId)?.transferTransactionId;
       expect(group).toMatch(/^[0-9a-f-]{36}$/);
       expect(staged.legs).toHaveLength(2);
@@ -425,7 +445,11 @@ describe("R08 split replacement boundary controls over signed HTTP and SQL", () 
         details: { isTransfer: true, newValue: { fromAccountId: accountId, toAccountId: destinationId, inflowTransactionId: inflowId } } }]);
       expect(staged.receipts).toMatchObject([{ actorUserId: userId, operation: "transfer", transactionId: outflowId,
         transferInflowId: inflowId, transferGroupId: group, idempotencyKey }]);
+      expect(stagedVisibility).toEqual({
+        revision: beforeVisibility.revision, pending: 1, pending_in_current_xact: 1,
+      });
       expect(await read(db, [outflowId, inflowId])).toEqual(before);
+      expect(await readVisibility(db)).toEqual(beforeVisibility);
     } finally {
       fault.mockRestore();
     }
