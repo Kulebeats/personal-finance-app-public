@@ -35,7 +35,7 @@ export default defineConfig({
   ],
   webServer: {
     command: "node --import tsx server/testing/browser-server.ts",
-    env: { ...process.env, NODE_ENV: "test", TZ: "UTC" },
+    env: { NODE_ENV: "test", TZ: "UTC" },
     url: `${origin}/__test/identity`, reuseExistingServer: false, timeout: 120_000,
   },
 });

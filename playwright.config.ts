@@ -49,7 +49,6 @@ export default defineConfig({
   webServer: {
     command: "node --import tsx server/testing/browser-server.ts",
     env: {
-      ...process.env,
       NODE_ENV: "test",
       SMTP_HOST: "",
       SMTP_PORT: "",

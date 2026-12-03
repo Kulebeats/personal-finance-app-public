@@ -31,7 +31,7 @@ export default defineConfig({
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {
     command: "node --import tsx server/testing/browser-server.ts",
-    env: { ...process.env, NODE_ENV: "test", TZ: "UTC", PFA_BROWSER_PROFILE: "production", TEST_BROWSER_CLIENT: "built" },
+    env: { NODE_ENV: "test", TZ: "UTC", PFA_BROWSER_PROFILE: "production", TEST_BROWSER_CLIENT: "built" },
     url: `${origin}/__test/identity`, reuseExistingServer: false, timeout: 120_000,
   },
 });
