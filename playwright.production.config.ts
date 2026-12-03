@@ -1,6 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
+import { productionBrowserReporter } from "./e2e/utils/production-mfa-artifacts";
 import { prepareTestEnvironment } from "./server/testing/test-target.mjs";
 
+const reporter = productionBrowserReporter();
 const environment = prepareTestEnvironment();
 if (environment.mode !== "database" || !environment.target?.server) {
   throw new Error("Production-mode browser tests require an explicit disposable database and owned server");
@@ -25,7 +27,7 @@ export default defineConfig({
   testDir: "./e2e",
   testMatch: ["production-*.spec.ts"],
   workers: 1, retries: 0,
-  timeout: 90_000, forbidOnly: true, reporter: process.env.PW_REPORTER ?? "line",
+  timeout: 90_000, forbidOnly: true, reporter,
   use: { baseURL: origin, serviceWorkers: "block", timezoneId: "Africa/Lusaka", actionTimeout: 15_000,
     trace: "off", screenshot: "only-on-failure" },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],

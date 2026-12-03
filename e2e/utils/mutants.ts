@@ -1,4 +1,4 @@
-import type { APIRequestContext, Browser, Page } from "@playwright/test";
+import type { APIRequestContext, Browser, Page, TestInfo } from "@playwright/test";
 import { test } from "../protected-test";
 import type { SubmitStep } from "./submit";
 import { isMutationRun, mutationEvidence, rewrittenRequest, setCorruptStep } from "./read-back";
@@ -45,16 +45,22 @@ const pathText = (path: string | RegExp): string => (typeof path === "string" ? 
  */
 export type MutantBody = (page: Page, request: APIRequestContext, browser: Browser) => Promise<void>;
 
-export function testWithMutants(title: string, plan: MutantPlan, body: MutantBody): void {
+type DefineMutantTest = (title: string, body: (
+  fixtures: { page: Page; request: APIRequestContext; browser: Browser }, testInfo: TestInfo,
+) => Promise<void>) => void;
+
+export function testWithMutants(
+  title: string, plan: MutantPlan, body: MutantBody, defineTest: DefineMutantTest = test,
+): void {
   if (!isMutationRun()) {
-    test(title, async ({ page, request, browser }, testInfo) => {
+    defineTest(title, async ({ page, request, browser }, testInfo) => {
       if (plan.timeoutMs) testInfo.setTimeout(plan.timeoutMs);
       await body(page, request, browser);
     });
     return;
   }
   for (const step of plan.corrupt ?? []) {
-    test(`mutant: corrupt ${step.name} submit`, async ({ page, request, browser }, testInfo) => {
+    defineTest(`mutant: corrupt ${step.name} submit`, async ({ page, request, browser }, testInfo) => {
       if (plan.timeoutMs) testInfo.setTimeout(plan.timeoutMs);
       testInfo.annotations.push({ type: MUTATION_TARGET, description: JSON.stringify({
         journey: title, step: step.name, method: step.method, path: pathText(step.path), field: step.corruptField ?? null,

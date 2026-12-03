@@ -16,11 +16,22 @@
  * between steps (`moveTo`) instead of spending one bucket past its limit.
  */
 import type { Browser, BrowserContext, Page, Response } from "@playwright/test";
-import { test, expect } from "./protected-test";
+import { test as protectedTest, expect } from "./protected-test";
 import { createCompletionFixture, type CompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { contextFrom, expectProductionProfile } from "./utils/production-profile";
-import { mailedCodes, nextCode, setMailOutage } from "./utils/mailbox";
+import { mailedCodes, nextCode as readNextCode, setMailOutage } from "./utils/mailbox";
+import { protectProductionMfaArtifacts } from "./utils/production-mfa-artifacts";
+
+// The added worker fixture isolates the snapshot flag from other specs. It
+// finishes after test artifact teardown, including errors and test timeouts.
+const test = protectedTest.extend<{}, { mfaArtifactPolicy: void }>({
+  mfaArtifactPolicy: [async ({}, use, workerInfo) => {
+    protectProductionMfaArtifacts(workerInfo.config.reporter);
+    await use();
+  }, { scope: "worker", auto: true }],
+});
+test.use({ screenshot: "off", trace: "off", video: "off" });
 
 const MFA = "/api/settings/security/mfa";
 const BACKUP_CODE_COUNT = 8;
@@ -57,7 +68,8 @@ async function finalAnswer(page: Page, path: string, click: () => Promise<void>)
 async function fillPasswordAndSignIn(page: Page, fixture: CompletionFixture): Promise<Response> {
   await page.goto("/login");
   await page.getByLabel(/email/i).fill(fixture.email);
-  await page.getByPlaceholder(/enter your password/i).fill(fixture.password);
+  await privateMfaInteraction("enter the sign-in password", () =>
+    page.getByPlaceholder(/enter your password/i).fill(fixture.password));
   const [response] = await Promise.all([page.waitForResponse(isCall("/api/auth/login")),
     page.getByRole("button", { name: /sign in/i }).click()]);
   expect(response.status()).toBe(200);
@@ -74,7 +86,8 @@ async function signInPage(browser: Browser, octet: number, fixture: CompletionFi
 /** On the MFA step of sign-in: enter a code (or a backup code) and return the verify answer. */
 async function verifySignIn(page: Page, code: string, isBackup: boolean): Promise<Response> {
   if (isBackup) await page.getByRole("button", { name: "Use a backup code", exact: true }).click();
-  await page.getByLabel(isBackup ? "Backup Code" : "Verification Code").fill(code);
+  await privateMfaInteraction("enter the sign-in code", () =>
+    page.getByLabel(isBackup ? "Backup Code" : "Verification Code").fill(code));
   const [response] = await Promise.all([page.waitForResponse(isCall("/api/auth/mfa/verify")),
     page.getByRole("button", { name: "Verify Code", exact: true }).click()]);
   return response;
@@ -102,7 +115,8 @@ async function askForEnrolmentCode(page: Page, fixture: CompletionFixture, withS
     await enrolment.getByRole("button", { name: "Send code", exact: true }).click();
     if (!withStepUp) return;
     const stepUp = page.getByRole("dialog", { name: "Confirm it's you", exact: true });
-    await stepUp.getByLabel("Password", { exact: true }).fill(fixture.password);
+    await privateMfaInteraction("enter the enrolment step-up password", () =>
+      stepUp.getByLabel("Password", { exact: true }).fill(fixture.password));
     await stepUp.getByRole("button", { name: "Confirm", exact: true }).click();
   });
 }
@@ -110,10 +124,15 @@ async function askForEnrolmentCode(page: Page, fixture: CompletionFixture, withS
 /** Enters the mailed enrolment code and saves the backup codes; returns them as shown. */
 async function confirmEnrolment(page: Page, code: string): Promise<string[]> {
   const enrolment = enrolmentDialog(page);
-  await enrolment.getByLabel("6-digit code from your email", { exact: true }).fill(code);
+  await privateMfaInteraction("enter the mailed enrolment code", () =>
+    enrolment.getByLabel("6-digit code from your email", { exact: true }).fill(code));
   const confirmed = await finalAnswer(page, `${MFA}/enable/confirm`,
     () => enrolment.getByRole("button", { name: "Turn on", exact: true }).click());
   expect(confirmed.status()).toBe(200);
+  return privateMfaInteraction("acknowledge the original backup codes", () => acknowledgeBackupCodes(page));
+}
+
+async function acknowledgeBackupCodes(page: Page): Promise<string[]> {
   const backup = page.getByRole("dialog", { name: "Save your backup codes", exact: true });
   await expect(backup.getByRole("listitem")).toHaveCount(BACKUP_CODE_COUNT);
   const codes = (await backup.getByRole("listitem").allTextContents()).map((text) => text.trim());
@@ -138,9 +157,9 @@ test("enrol with a mailed code, sign in with a backup code once, then turn it of
   expect(await mfaRow(fixture.userId)).toEqual(OFF);
   await moveTo(enrolling.context, 95); // .90 has spent 4: status, enable 401, step-up, enable.
   const backupCodes = await confirmEnrolment(enrolling.page, await nextCode(request, fixture.email, "settings", 0));
-  expect(backupCodes).toHaveLength(BACKUP_CODE_COUNT);
+  expect(backupCodes.length).toBe(BACKUP_CODE_COUNT);
   expect(new Set(backupCodes).size).toBe(BACKUP_CODE_COUNT);
-  backupCodes.forEach((code) => expect(code).toMatch(/^[0-9A-F]{8}$/));
+  expect(backupCodes.every(code => /^[0-9A-F]{8}$/.test(code)), "all backup codes have the expected format").toBe(true);
   const on: MfaRow = { ...OFF, mfa_enabled: true, mfa_method: "email", backup_codes: BACKUP_CODE_COUNT, backup_issued: true, enabled_audits: 1 };
   expect(await mfaRow(fixture.userId)).toEqual(on);
   await expect(enrolling.page.getByText(`${BACKUP_CODE_COUNT} backup codes left`, { exact: true })).toBeVisible();
@@ -175,13 +194,17 @@ test("enrol with a mailed code, sign in with a backup code once, then turn it of
   const disable = second.page.getByRole("dialog", { name: "Turn off two-step verification", exact: true });
   const sent = await finalAnswer(second.page, `${MFA}/code`, () => disable.getByRole("button", { name: "Send code", exact: true }).click());
   expect(sent.status()).toBe(200);
-  await disable.getByLabel("6-digit code from your email", { exact: true }).fill(await nextCode(request, fixture.email, "settings", 3));
-  await disable.getByLabel("Current password", { exact: true }).fill(fixture.password);
+  const disableCode = await nextCode(request, fixture.email, "settings", 3);
+  await privateMfaInteraction("enter the credentials for disabling two-step verification", async () => {
+    await disable.getByLabel("6-digit code from your email", { exact: true }).fill(disableCode);
+    await disable.getByLabel("Current password", { exact: true }).fill(fixture.password);
+  });
   await moveTo(second.context, 96); // .92 has spent 2 here: status, code.
   const turnedOff = await finalAnswer(second.page, `${MFA}/disable`, async () => {
     await disable.getByRole("button", { name: "Turn off", exact: true }).click();
     const stepUp = second.page.getByRole("dialog", { name: "Confirm it's you", exact: true });
-    await stepUp.getByLabel("Password", { exact: true }).fill(fixture.password);
+    await privateMfaInteraction("enter the disable step-up password", () =>
+      stepUp.getByLabel("Password", { exact: true }).fill(fixture.password));
     await stepUp.getByRole("button", { name: "Confirm", exact: true }).click();
   });
   expect(turnedOff.status()).toBe(200);
@@ -199,14 +222,17 @@ test("a mail outage during enrolment leaves MFA off and the dialog ready to retr
   try {
     const refused = await askForEnrolmentCode(page, fixture, true);
     expect(refused.status()).toBe(503);
-    expect(await refused.json()).toMatchObject({ error: { code: "SERVICE_UNAVAILABLE" } });
+    const outcome = await privateMfaInteraction("read the enrolment outage response", () => refused.json()) as
+      { error?: { code?: unknown } } | null;
+    expect(outcome?.error?.code === "SERVICE_UNAVAILABLE", "enrolment reports the mail outage").toBe(true);
     const enrolment = enrolmentDialog(page);
     await expect(enrolment.getByRole("alert")).toContainText("Please try again later.");
     await expect(enrolment.getByRole("button", { name: "Send code", exact: true })).toBeEnabled();
     await expect(enrolment.getByRole("button", { name: "Turn on", exact: true })).toBeDisabled();
     // Not half-enrolled: off, no method, no backup codes, nothing audited, nothing mailed.
     expect(await mfaRow(fixture.userId)).toEqual(OFF);
-    expect(await mailedCodes(request, fixture.email)).toEqual([]);
+    const mailedCount = await privateMfaInteraction("count enrolment mail", async () => (await mailedCodes(request, fixture.email)).length);
+    expect(mailedCount).toBe(0);
   } finally {
     await setMailOutage(request, false);
   }
@@ -220,6 +246,146 @@ test("a mail outage during enrolment leaves MFA off and the dialog ready to retr
   await context.close();
 });
 
+type BackupRotationRow = { remaining: number; issued_at: string | null; regenerations: number; code_cleared: boolean };
+
+async function backupRotationRow(userId: string): Promise<BackupRotationRow> {
+  const { rows } = await withFixtureClient((client) => client.query<BackupRotationRow>(`
+    SELECT COALESCE(jsonb_array_length(mfa_backup_codes), 0)::int AS remaining,
+      mfa_backup_codes_generated_at::text AS issued_at,
+      (SELECT count(*)::int FROM security_audit_logs
+        WHERE user_id = $1 AND event_type = 'MFA_BACKUP_CODES_REGENERATED') AS regenerations,
+      mfa_code IS NULL AND mfa_code_expiry IS NULL AS code_cleared
+    FROM users WHERE id = $1`, [userId]));
+  expect(rows).toHaveLength(1);
+  return rows[0];
+}
+
+// Playwright input errors can include the value sent to fill(). Discard the
+// original error rather than attaching a credential to a test failure.
+async function privateMfaInteraction<T>(description: string, action: () => Promise<T>): Promise<T> {
+  try {
+    return await action();
+  } catch {
+    throw new Error(`MFA browser interaction failed: ${description}`);
+  }
+}
+
+function nextCode(...args: Parameters<typeof readNextCode>): Promise<string> {
+  return privateMfaInteraction("read the next code from the mail sink", () => readNextCode(...args));
+}
+
+async function withMfaSignIn<T>(
+  browser: Browser, octet: number, fixture: CompletionFixture,
+  action: (page: Page, context: BrowserContext) => Promise<T>,
+): Promise<T> {
+  const context = await contextFrom(browser, octet);
+  try {
+    const page = await context.newPage();
+    await privateMfaInteraction("sign in with a password", () => fillPasswordAndSignIn(page, fixture));
+    return await action(page, context);
+  } finally {
+    for (const page of context.pages()) await page.close();
+    await context.unrouteAll({ behavior: "wait" });
+    await context.close();
+  }
+}
+
+test.describe("backup code regeneration", () => {
+  test("regenerates backup codes after fresh step-up and replaces the one-use login set", async ({ browser, request }) => {
+    const fixture = await createCompletionFixture();
+    const oldCodes = await withMfaSignIn(browser, 110, fixture, async (page, context) => {
+      await openEnrolment(page);
+      const sent = await privateMfaInteraction("send the enrolment email with step-up", () => askForEnrolmentCode(page, fixture, true));
+      expect(sent.status()).toBe(200);
+      await moveTo(context, 111);
+      const code = await nextCode(request, fixture.email, "settings", 0);
+      return privateMfaInteraction("enrol and acknowledge the original backup codes", () => confirmEnrolment(page, code));
+    });
+    const original = await backupRotationRow(fixture.userId);
+    expect(original).toMatchObject({ remaining: BACKUP_CODE_COUNT, regenerations: 0, code_cleared: true });
+    expect(original.issued_at).not.toBeNull();
+
+    const regeneratePath = `${MFA}/backup-codes/regenerate`;
+    const newCodes = await withMfaSignIn(browser, 112, fixture, async (page, context) => {
+      const loginCode = await nextCode(request, fixture.email, "login", 1);
+      const signedIn = await privateMfaInteraction("verify sign-in with its mailed code", () => verifySignIn(page, loginCode, false));
+      expect(signedIn.status()).toBe(200);
+      await expect(page).toHaveURL("/");
+      await moveTo(context, 113);
+      await page.goto("/settings/security");
+      await expect(page.getByText(`${BACKUP_CODE_COUNT} backup codes left`, { exact: true })).toBeVisible();
+      await page.getByRole("button", { name: "Create new backup codes", exact: true }).click();
+      const regenerate = page.getByRole("dialog", { name: "Create new backup codes", exact: true });
+      const sent = await finalAnswer(page, `${MFA}/code`, () => regenerate.getByRole("button", { name: "Send code", exact: true }).click());
+      expect(sent.status()).toBe(200);
+      const settingsCode = await nextCode(request, fixture.email, "settings", 2);
+      const pending = await backupRotationRow(fixture.userId);
+      expect(pending).toEqual({ ...original, code_cleared: false });
+      await privateMfaInteraction("enter the mailed regeneration code", () =>
+        regenerate.getByLabel("6-digit code from your email", { exact: true }).fill(settingsCode));
+      await moveTo(context, 114); // Start a fresh strictLimiter bucket before challenge, grant, retry and status.
+      const [challenge] = await Promise.all([
+        page.waitForResponse(isCall(regeneratePath)),
+        regenerate.getByRole("button", { name: "Create new codes", exact: true }).click(),
+      ]);
+      expect(challenge.status()).toBe(401);
+      const refusal = await privateMfaInteraction("read the SETTINGS challenge", () => challenge.json()) as
+        { error?: { code?: unknown } } | null;
+      expect(refusal?.error?.code === "STEP_UP_REQUIRED", "regeneration first asks for a fresh SETTINGS grant").toBe(true);
+      expect(await backupRotationRow(fixture.userId)).toEqual(pending);
+
+      const stepUp = page.getByRole("dialog", { name: "Confirm it's you", exact: true });
+      await privateMfaInteraction("enter the password for a fresh SETTINGS grant", () =>
+        stepUp.getByLabel("Password", { exact: true }).fill(fixture.password));
+      const [grant, regenerated] = await Promise.all([
+        page.waitForResponse(isCall("/api/settings/security/step-up")),
+        page.waitForResponse(isCall(regeneratePath)),
+        stepUp.getByRole("button", { name: "Confirm", exact: true }).click(),
+      ]);
+      expect(grant.status()).toBe(200);
+      expect(regenerated.status()).toBe(200);
+      expect(regenerated.headers()["cache-control"]).toBe("no-store");
+      const codes = await privateMfaInteraction("acknowledge the replacement backup codes", () => acknowledgeBackupCodes(page));
+      await moveTo(context, 115);
+      await page.reload();
+      await expect(page.getByText(`${BACKUP_CODE_COUNT} backup codes left`, { exact: true })).toBeVisible();
+      expect(await page.getByRole("list", { name: "Backup codes" }).count()).toBe(0);
+      return codes;
+    });
+
+    expect(oldCodes.length).toBe(BACKUP_CODE_COUNT);
+    expect(newCodes.length).toBe(BACKUP_CODE_COUNT);
+    expect(new Set(newCodes).size).toBe(BACKUP_CODE_COUNT);
+    expect(newCodes.every(code => /^[0-9A-F]{8}$/.test(code) && !oldCodes.includes(code)),
+      "every replacement is well-formed and distinct from the original set").toBe(true);
+    const rotated = await backupRotationRow(fixture.userId);
+    expect(rotated).toMatchObject({ remaining: BACKUP_CODE_COUNT, regenerations: 1, code_cleared: true });
+    expect(rotated.issued_at).not.toBeNull();
+    expect(rotated.issued_at).not.toBe(original.issued_at);
+
+    async function expectBackupRefused(octet: number, code: string, remaining: number): Promise<void> {
+      await withMfaSignIn(browser, octet, fixture, async (page) => {
+        const refused = await privateMfaInteraction("submit a backup code that should be refused", () => verifySignIn(page, code, true));
+        expect(refused.status()).toBe(401);
+        expect((await page.request.get("/api/accounts")).status()).toBe(401);
+        expect(await backupRotationRow(fixture.userId)).toMatchObject({ remaining, regenerations: 1, issued_at: rotated.issued_at });
+      });
+    }
+
+    await expectBackupRefused(116, oldCodes[0], BACKUP_CODE_COUNT);
+    await withMfaSignIn(browser, 117, fixture, async (page) => {
+      const accepted = await privateMfaInteraction("sign in with a replacement backup code", () => verifySignIn(page, newCodes[0], true));
+      expect(accepted.status()).toBe(200);
+      await expect(page).toHaveURL("/");
+      expect((await page.request.get("/api/accounts")).status()).toBe(200);
+      expect(await backupRotationRow(fixture.userId)).toMatchObject({ remaining: BACKUP_CODE_COUNT - 1, regenerations: 1, issued_at: rotated.issued_at });
+      await page.goto("/settings/security");
+      await expect(page.getByText(`${BACKUP_CODE_COUNT - 1} backup codes left`, { exact: true })).toBeVisible();
+    });
+    await expectBackupRefused(118, newCodes[0], BACKUP_CODE_COUNT - 1);
+  });
+});
+
 test("a mail outage at sign-in says no code was sent, and a resend recovers once mail is back", async ({ browser, request }) => {
   const fixture = await createCompletionFixture();
   await withFixtureClient((client) => client.query(
@@ -229,7 +395,10 @@ test("a mail outage at sign-in says no code was sent, and a resend recovers once
   await setMailOutage(request, true);
   try {
     const login = await fillPasswordAndSignIn(page, fixture);
-    expect(await login.json()).toMatchObject({ data: { requiresMfa: true, codeSent: false } });
+    const outcome = await privateMfaInteraction("read the sign-in outage response", () => login.json()) as
+      { data?: { requiresMfa?: unknown; codeSent?: unknown } } | null;
+    expect(outcome?.data?.requiresMfa === true, "sign-in still requires MFA").toBe(true);
+    expect(outcome?.data?.codeSent === false, "sign-in reports that no code was sent").toBe(true);
     await expect(page.getByRole("alert").filter({ hasText: "We couldn't send a code to" })).toBeVisible();
     await expect(page.getByText(/Enter the 6-digit code sent to/)).toHaveCount(0);
     // The password alone grants nothing, before any resend regenerates the session.
@@ -241,7 +410,8 @@ test("a mail outage at sign-in says no code was sent, and a resend recovers once
     await expect(toast(page, "We can't send email right now. Try again later.")).toBeVisible();
     await expect(page.getByRole("alert").filter({ hasText: "We couldn't send a code to" })).toBeVisible();
     expect((await page.request.get("/api/accounts")).status()).toBe(401);
-    expect(await mailedCodes(request, fixture.email)).toEqual([]);
+    const mailedCount = await privateMfaInteraction("count sign-in mail", async () => (await mailedCodes(request, fixture.email)).length);
+    expect(mailedCount).toBe(0);
   } finally {
     await setMailOutage(request, false);
   }

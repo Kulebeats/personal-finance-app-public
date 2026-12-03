@@ -91,6 +91,8 @@ const SPECS = [
     m('Remember Me signs in with the 30-day session lifetime', 'remember-me', 'POST', '/api/auth/login', 'rememberMe')] },
   { spec: 'e2e/completion-ah13-shared-views.spec.ts', config: COMPLETION, mutants: [
     m('an owner saves a shared view that persists and applies to Transactions', 'shared-view', 'POST', '/api/settings/saved-views', 'name')] },
+  { spec: 'e2e/completion-fin09-partial-assignment.spec.ts', config: COMPLETION, mutants: [
+    m('a partial Goal Detail assignment saves only the entered amount', 'partial-assignment', 'POST', /^\/api\/goals\/[0-9a-f-]+\/assign-account$/, 'partialAmount', 'accountId')] },
   { spec: 'e2e/completion-fin17-summary-refresh.spec.ts', config: COMPLETION, mutants: [
     m('the transaction summary refreshes after a transaction is added', 'transaction', 'POST', TRANSACTIONS, 'amount')] },
   { spec: 'e2e/completion-r02.spec.ts', config: COMPLETION, mutants: [
@@ -143,6 +145,8 @@ const SPECS = [
     m('e-mail verification works from a fresh browser that never held the registering session', 'register', 'POST', '/api/auth/register', 'fullName')] },
   { spec: 'e2e/production-mail-links.spec.ts', config: PRODUCTION, mutants: [
     m('the mailed verification link verifies the account from a fresh browser, once', 'register', 'POST', '/api/auth/register', 'fullName')] },
+  { spec: 'e2e/production-r03-invite-delivered.spec.ts', config: PRODUCTION, mutants: [
+    m('the SMTP-delivered invitation joins its intended recipient from a fresh browser', 'invite-role', 'POST', '/api/household/invite', 'role')] },
 ];
 
 const R05_REPORTS = 'e2e/completion-r05-report-preferences.spec.ts';
@@ -216,11 +220,12 @@ const NOT_MUTATED = {
   'e2e/completion-ux-reports-layout.spec.ts': { reason: 'layout only, once the Reports onboarding is dismissed', writes: [LOGIN_FORM, REPORTS_SKIP] },
   'e2e/completion-ux01-public-pages.spec.ts': { reason: 'public pages, no writes', writes: [] },
   'e2e/production-limits.spec.ts': { reason: 'limiter refusals (429); the writes it counts are not accepted', writes: [LOGIN_FORM] },
-  'e2e/production-mfa.spec.ts': { reason: 'its writes carry only a mailed code, a backup code or the password, and a changed one is refused (the refusals are asserted)', writes: [
+  'e2e/production-mfa.spec.ts': { reason: 'its writes carry credentials, an MFA action selector, or no fields; a changed credential or a code for a different action cannot authorize the operation', writes: [
     LOGIN_FORM, STEP_UP,
     w('POST', '/api/settings/security/mfa/enable', {}),
     w('POST', '/api/settings/security/mfa/enable/confirm', { code: REFUSED_IF_CHANGED }),
-    w('POST', '/api/settings/security/mfa/code', { purpose: 'selects which action the mailed code is for; a code for another purpose is refused by the disable that follows' }),
+    w('POST', '/api/settings/security/mfa/code', { purpose: 'binds the mailed code to disable or regenerate; either operation refuses a code issued for the other purpose' }),
+    w('POST', '/api/settings/security/mfa/backup-codes/regenerate', { code: REFUSED_IF_CHANGED }),
     w('POST', '/api/settings/security/mfa/disable', { password: REFUSED_IF_CHANGED, code: REFUSED_IF_CHANGED }),
     w('POST', '/api/auth/mfa/verify', { code: REFUSED_IF_CHANGED }),
     w('POST', '/api/auth/mfa/resend', {}),

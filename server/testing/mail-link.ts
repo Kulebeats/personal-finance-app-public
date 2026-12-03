@@ -43,19 +43,35 @@ function decodeBody(part: Part): string {
 
 interface Leaf { type: string; text: string }
 
+function isMessageBodyPart(part: Part, contentType: string): boolean {
+  const disposition = header(part.headers, "Content-Disposition");
+  const kind = disposition.split(";", 1)[0].trim().toLowerCase();
+  // Named inline parts are files too. Match the common RFC 2231 parameter forms.
+  return (kind === "" || kind === "inline") &&
+    !/(?:^|;)\s*filename(?:\*\d*)?\*?\s*=/i.test(disposition) &&
+    !/(?:^|;)\s*name(?:\*\d*)?\*?\s*=/i.test(contentType);
+}
+
 /** Every leaf part of a MIME message: its media type (text/plain when unstated) and decoded text. */
-function decodedLeaves(part: Part): Leaf[] {
+function decodedLeaves(part: Part, bodyOnly = false): Leaf[] {
   const contentType = header(part.headers, "Content-Type");
+  // Drop an attached container before descending, not only attached leaves.
+  if (bodyOnly && !isMessageBodyPart(part, contentType)) return [];
   const boundary = /boundary="?([^";]+)"?/i.exec(contentType)?.[1];
   if (!boundary) return [{ type: contentType.split(";")[0].trim().toLowerCase() || "text/plain", text: decodeBody(part) }];
   return part.body.split(`--${boundary}`).slice(1)
     .filter((section) => !section.startsWith("--"))
-    .flatMap((section) => decodedLeaves(splitPart(section.replace(/^\r?\n/, ""))));
+    .flatMap((section) => decodedLeaves(splitPart(section.replace(/^\r?\n/, "")), bodyOnly));
 }
 
 /** The decoded text of every leaf part of a MIME message. */
 function decodedTexts(part: Part): string[] {
   return decodedLeaves(part).map((leaf) => leaf.text);
+}
+
+/** Decoded message body parts, excluding attachments and their descendants. */
+export function decodeCapturedMail(raw: string): readonly Leaf[] {
+  return decodedLeaves(splitPart(raw), true);
 }
 
 /** An `<a …>` start tag; a quoted attribute value may hold '>' without ending it. */
