@@ -31,8 +31,10 @@ const EXECUTE: SubmitStep = {
   corruptField: "rows.1.Amount",
 };
 const ROWS = [
-  { name: "Calendar bakery", raw: "01/02/2024", date: "2024-01-02", type: "expense", amount: "12.34", delta: "-12.34" },
-  { name: "Calendar refund", raw: "2024-02-29T23:30:00-07:00", date: "2024-02-29", type: "income", amount: "20.56", delta: "20.56" },
+  { name: "Calendar bakery", accountLedgerName: "Calendar Bakery", raw: "01/02/2024",
+    date: "2024-01-02", type: "expense", amount: "12.34", delta: "-12.34" },
+  { name: "Calendar refund", accountLedgerName: "Calendar Refund", raw: "2024-02-29T23:30:00-07:00",
+    date: "2024-02-29", type: "income", amount: "20.56", delta: "20.56" },
 ] as const;
 
 function csv(kind: "account" | "global", corrected: boolean) {
@@ -63,9 +65,9 @@ async function signedAccount(page: Page) {
   return { accountId, householdId: fixture.householdId };
 }
 
-function postedIncome<T extends { name: string }>(rows: readonly T[]): T {
-  const matches = rows.filter(row => row.name === ROWS[1].name);
-  if (matches.length !== 1) throw new Error(`expected one imported ${ROWS[1].name}, found ${matches.length}`);
+function postedIncome<T extends { name: string }>(rows: readonly T[], expectedName: string): T {
+  const matches = rows.filter(row => row.name === expectedName);
+  if (matches.length !== 1) throw new Error(`expected one imported ${expectedName}, found ${matches.length}`);
   return matches[0];
 }
 
@@ -81,12 +83,17 @@ async function expectFinancialState(page: Page, target: Awaited<ReturnType<typeo
       posted_balance_delta::text AS delta, posting_mode, deleted_at
       FROM transactions WHERE household_id = $1 AND account_id = $2 ORDER BY date, id`, [householdId, accountId]));
 
+  // Account imports use the ordinary transaction writer, which cleans merchant names.
+  // The wizard preserves the mapped transaction name.
+  const ledgerName = (row: typeof ROWS[number]) =>
+    importStep === ACCOUNT_IMPORT ? row.accountLedgerName : row.name;
+
   // Use the same signed read-back and scoped SQL rows for the mutant and the full normal assertions.
   if (importStep) {
     await readBack(importStep, moneyValue(ROWS[1].amount, CURRENCY), {
-      api: async () => responseValue(postedIncome(data).amount, "imported income amount"),
+      api: async () => responseValue(postedIncome(data, ledgerName(ROWS[1])).amount, "imported income amount"),
       db: async () => {
-        const income = postedIncome(rows);
+        const income = postedIncome(rows, ledgerName(ROWS[1]));
         return moneyValue(income.amount, income.currency);
       },
     });
@@ -95,11 +102,11 @@ async function expectFinancialState(page: Page, target: Awaited<ReturnType<typeo
   const observed = [...data].sort((left, right) => left.date.localeCompare(right.date));
   expect(observed).toHaveLength(expected.length);
   for (const [index, row] of expected.entries()) {
-    expect(observed[index]).toMatchObject({ name: row.name, date: row.date, type: row.type, notes: row.raw });
+    expect(observed[index]).toMatchObject({ name: ledgerName(row), date: row.date, type: row.type, notes: row.raw });
     expect(responseValue(observed[index].amount, "transaction amount")).toBe(moneyValue(row.amount, CURRENCY));
   }
   expect(rows).toEqual(expected.map((row, index) => ({
-    id: observed[index].id, name: row.name, date: row.date, type: row.type, notes: row.raw, amount: row.amount,
+    id: observed[index].id, name: ledgerName(row), date: row.date, type: row.type, notes: row.raw, amount: row.amount,
     currency: CURRENCY, source: "csv_import", delta: row.delta, posting_mode: "posted", deleted_at: null,
   })));
   const balance = moneyValue(importStep ? POSTED_BALANCE : OPENING_BALANCE, CURRENCY);
