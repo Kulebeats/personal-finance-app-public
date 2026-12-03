@@ -36,12 +36,22 @@ async function state(receiptId: string, accountId: string) {
   };
 }
 
-// Audit and outbox rows that name the receipt: the LINK row has it as entity_id, the
-// transaction-create audit carries it in details (metadata is spread there).
-async function receiptTrail(receiptId: string) {
+// Side effects a conversion would leave. The receipt LINK audit is keyed by the receipt id.
+// The transaction-create audit and the transaction.created outbox event are keyed by the
+// new TRANSACTION id, so they are found by the test's account instead
+// (TransactionCreateWriter: details.newValue.accountId, payload.accountId). The create
+// audit's household_id is null for private rows, so that branch is not household-filtered.
+async function conversionTrail(receiptId: string, accountId: string) {
   return {
-    audits: (await pool.query("SELECT id FROM audit_logs WHERE entity_id=$1 OR details::text LIKE '%' || $1 || '%'", [receiptId])).rows,
-    outbox: (await pool.query("SELECT id FROM outbox_events WHERE aggregate_id=$1 OR payload::text LIKE '%' || $1 || '%'", [receiptId])).rows,
+    audits: (await pool.query(
+      `SELECT id FROM audit_logs
+        WHERE entity_id=$1 OR details::text LIKE '%' || $1 || '%'
+           OR (entity_type='transaction' AND details->'newValue'->>'accountId'=$2)`,
+      [receiptId, accountId])).rows,
+    outbox: (await pool.query(
+      `SELECT id FROM outbox_events
+        WHERE household_id=$1 AND event_type='transaction.created' AND payload->>'accountId'=$2`,
+      [fx.householdId, accountId])).rows,
   };
 }
 
@@ -112,6 +122,8 @@ describe("NEW-18 receipt create-transaction (real Postgres)", () => {
     const accountId = await insertAccount(fx);
     const receiptId = await insertReceipt();
     const before = await state(receiptId, accountId);
+    const trailBefore = await conversionTrail(receiptId, accountId);
+    expect(trailBefore).toEqual({ audits: [], outbox: [] });
 
     // "0.00" passes the route's format regex; receiptRequestHash refuses it before any write.
     const res = await convert(receiptId, accountId, "0.00");
@@ -127,6 +139,6 @@ describe("NEW-18 receipt create-transaction (real Postgres)", () => {
     expect(after.postings).toEqual([]);
     expect(after.receipt).toEqual({ match_status: "pending", matched_transaction_id: null });
     expect(after.conversions).toEqual([]);
-    expect(await receiptTrail(receiptId)).toEqual({ audits: [], outbox: [] });
+    expect(await conversionTrail(receiptId, accountId)).toEqual(trailBefore);
   });
 });
