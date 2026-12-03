@@ -58,6 +58,7 @@ function renderGoals(
   firstCurrency: FixtureCurrency,
   secondCurrency: FixtureCurrency,
   householdCurrency: FixtureCurrency = "ZMW",
+  mapGoal: (goal: GoalWire) => GoalWire = goal => goal,
 ) {
   // Summary amounts use household currency. List amounts keep the goal's own currency.
   const summaryRates = { ZMW: 1, USD: 20 };
@@ -83,7 +84,7 @@ function renderGoals(
     upcomingMilestones: [],
   };
   const responses = new Map<string, unknown>([
-    ["/api/goals?includeCompleted=true", goalRows(firstCurrency, secondCurrency)],
+    ["/api/goals?includeCompleted=true", goalRows(firstCurrency, secondCurrency).map(mapGoal)],
     ["/api/goals/summary", summary],
     ["/api/goals/available-funds", []],
     ["/api/settings/display", { settings: { userId: "synthetic-viewer", currency: "ZMW", numberFormat: "US" } }],
@@ -116,8 +117,11 @@ async function visibleGoalPanel(tab: string, firstGoal: string, secondGoal: stri
 }
 
 function monthlyCard(panel: HTMLElement, label: string) {
-  // GoalList renders the label and values as siblings in the card.
-  return within(within(panel).queryByText(label, { exact: true })?.parentElement ?? panel);
+  const labelElement = within(panel).getByText(label, { exact: true });
+  expect(labelElement).toBeVisible();
+  const card = labelElement.parentElement;
+  if (!card) throw new Error("Monthly card label has no parent: " + label);
+  return within(card);
 }
 
 function expectNoVisibleAmount(card: ReturnType<typeof within>, amount: string | RegExp) {
@@ -157,7 +161,6 @@ describe.each([
     const panel = await visibleGoalPanel(tab, firstGoal, secondGoal);
     expectMonthlyInputs(client, "ZMW", "ZMW");
     const content = monthlyCard(panel, card);
-    expect(content.getByText(card)).toBeVisible();
     expect(content.getByText("K30.75", { exact: true })).toBeVisible();
   });
 
@@ -178,6 +181,29 @@ describe.each([
     const content = monthlyCard(panel, card);
     expectNoVisibleAmount(content, "K30.75");
     expect(content.getByText("$30.75", { exact: true })).toBeVisible();
+  });
+
+  it("shows an explicit USD zero without adding a subtotal for an absent ZMW amount", async () => {
+    const client = renderGoals("USD", "ZMW", "ZMW", goal => {
+      if (goal.name === firstGoal) return { ...goal, [field]: money("0.00", "USD") };
+      if (goal.name === secondGoal) return { ...goal, [field]: null };
+      return goal;
+    });
+    const panel = await visibleGoalPanel(tab, firstGoal, secondGoal);
+
+    const goals = client.getQueryData<Goal[]>(goalKeys.list({ includeArchived: false, includeCompleted: true }));
+    expect(goals).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        name: firstGoal, currency: "USD", [field]: "0.00", progressAvailability: "available",
+      }),
+      expect.objectContaining({
+        name: secondGoal, currency: "ZMW", [field]: null, progressAvailability: "available",
+      }),
+    ]));
+
+    const content = monthlyCard(panel, card);
+    expect(content.getByText("$0.00", { exact: true })).toBeVisible();
+    expect(content.queryByText("K0.00", { exact: true })).not.toBeInTheDocument();
   });
 });
 
