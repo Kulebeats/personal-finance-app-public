@@ -6,6 +6,7 @@
  */
 
 import { userErrorMessage } from "@/lib/errorCopy";
+import { captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import { useEffect } from "react";
 import {
   focusManager,
@@ -41,6 +42,13 @@ export const transactionKeys = {
   summary: (startDate: string, endDate: string, filters: TransactionSummaryFilters = {}) =>
     [...transactionKeys.all, "summary", startDate, endDate, filters] as const,
 };
+
+// Cancel before invalidating so a first GET begun before the write cannot be reused.
+const transactionReads = { queryKey: transactionKeys.all };
+
+function isCurrentTransactionEdit(operation: OperationLifetime | null | undefined): boolean {
+  return captureOperationLifetime() === operation && operation?.active !== false;
+}
 
 /**
  * Hook to list transactions with pagination
@@ -235,8 +243,12 @@ export function useUpdateTransfer() {
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: UpdateTransferInput }) =>
       transactionsApi.updateTransfer(id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: transactionKeys.list() });
+    onMutate: captureOperationLifetime,
+    onSuccess: async (_updatedTransfer, _variables, operation) => {
+      if (!isCurrentTransactionEdit(operation)) return;
+      await queryClient.cancelQueries(transactionReads);
+      if (!isCurrentTransactionEdit(operation)) return;
+      void queryClient.invalidateQueries(transactionReads);
       queryClient.invalidateQueries({ queryKey: accountKeys.all });
       // Audit v2 B2: this mutation omitted budget/category/report
       // invalidation entirely - editing amount/date/accounts on a transfer
@@ -269,17 +281,21 @@ export function useUpdateTransaction() {
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: UpdateTransactionInput }) =>
       transactionsApi.update(id, data),
-    onSuccess: async (updatedTransaction) => {
+    onMutate: captureOperationLifetime,
+    onSuccess: async (updatedTransaction, _variables, operation) => {
+      if (!isCurrentTransactionEdit(operation)) return;
+      await queryClient.cancelQueries(transactionReads);
+      if (!isCurrentTransactionEdit(operation)) return;
       queryClient.setQueryData(
         transactionKeys.detail(updatedTransaction.id),
         updatedTransaction,
       );
-      queryClient.invalidateQueries({ queryKey: [...transactionKeys.all, "list"] });
       queryClient.invalidateQueries({ queryKey: accountKeys.all });
       queryClient.invalidateQueries({ queryKey: ["budgets"] });
       queryClient.invalidateQueries({ queryKey: ["categories"] });
       invalidateReportsForChange(queryClient, "transaction");
-      await queryClient.invalidateQueries({ queryKey: [...transactionKeys.all, "infinite"] });
+      await queryClient.invalidateQueries(transactionReads);
+      if (!isCurrentTransactionEdit(operation)) return;
       toast({
         title: "Transaction updated",
         description: `${updatedTransaction.name} has been updated.`,
@@ -314,12 +330,16 @@ export function useReviewTransaction() {
   return useMutation({
     mutationFn: ({ id, reviewed }: { id: string; reviewed: boolean }) =>
       transactionsApi.review(id, reviewed),
-    onSuccess: (updatedTransaction) => {
+    onMutate: captureOperationLifetime,
+    onSuccess: async (updatedTransaction, _variables, operation) => {
+      if (!isCurrentTransactionEdit(operation)) return;
+      await queryClient.cancelQueries(transactionReads);
+      if (!isCurrentTransactionEdit(operation)) return;
       queryClient.setQueryData(
         transactionKeys.detail(updatedTransaction.id),
         updatedTransaction,
       );
-      queryClient.invalidateQueries({ queryKey: transactionKeys.list() });
+      void queryClient.invalidateQueries(transactionReads);
       // The reports/transactions drilldown displays reviewedAt per row.
       invalidateReportsForChange(queryClient, "transaction");
       toast({
