@@ -161,6 +161,7 @@ export class AccountCoreService {
           name: saved.name,
           type: saved.type,
           balance: saved.balance,
+          initialBalance: saved.initialBalance,
           currency: saved.currency,
           ownerUserId,
           createdBy: userId,

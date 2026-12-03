@@ -14,6 +14,14 @@ const privateTransactionId = randomUUID();
 type Export = "summary" | "history" | "transactions";
 const exportKinds: Export[] = ["summary", "history", "transactions"];
 const successfulExports = exportKinds.flatMap(kind => [1, 2].map(recordCount => [kind, recordCount] as const));
+const openingBalances = [
+  ["explicit nonzero opening", { initialBalance: "123.45" }, "123.45"],
+  ["explicit zero opening", { initialBalance: "0" }, "0.00"],
+  ["omitted opening", {}, "0.00"],
+] as const;
+const successfulCreates = [false, true].flatMap(isPrivate =>
+  openingBalances.map(([opening, input, expected]) => ({ isPrivate, opening, input, expected })),
+);
 const signed = (call: request.Test, role: Role = "member") => call
   .set("Cookie", actors.get(role)!.cookie)
   .set("X-Capital-Subject", actors.get(role)!.id).set("X-Capital-Household", a);
@@ -61,12 +69,12 @@ async function rejectAudit(entity: "account" | "data_export") {
     END $$;
     CREATE TRIGGER ${trigger} BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION ${trigger}()`);
 }
-function createAccount(isPrivate: boolean, forwardedFor?: string) {
+function createAccount(isPrivate: boolean, forwardedFor?: string, opening: { initialBalance?: string } = { initialBalance: "123.45" }) {
   const call = signed(request(app).post("/api/accounts"));
   if (forwardedFor) call.set("X-Forwarded-For", forwardedFor);
   return call.send({
     name: "Synthetic audited account", type: "savings", currency: "ZMW",
-    initialBalance: "123.45", isPrivate,
+    ...opening, isPrivate,
     ownerUserId: isPrivate ? actors.get("member")!.id : null,
   });
 }
@@ -164,14 +172,14 @@ describe("R08 NEW-32 signed account exports and creation require exactly one dur
     expect(await state()).toEqual(before);
   });
 
-  it.each([false, true])("creates one account and one mandatory audit, private=%s", async isPrivate => {
+  it.each(successfulCreates)("creates one account and one mandatory audit, private=$isPrivate, $opening", async ({ isPrivate, input, expected }) => {
     const before = await state();
-    const result = await createAccount(isPrivate).expect(201);
+    const result = await createAccount(isPrivate, undefined, input).expect(201);
     const after = await state();
     const previousAccounts = new Set(before.accounts.map(row => row.id));
     const addedAccounts = after.accounts.filter(row => !previousAccounts.has(row.id));
     expect(addedAccounts).toHaveLength(1);
-    expect(addedAccounts[0]).toMatchObject({ household_id: a, is_private: isPrivate, balance: "123.45",
+    expect(addedAccounts[0]).toMatchObject({ household_id: a, is_private: isPrivate, balance: expected, initial_balance: expected,
       currency: "ZMW", owner_user_id: isPrivate ? actors.get("member")!.id : null });
     expect(result.body.data.id).toBe(addedAccounts[0].id);
     const previousAudits = new Set(before.audits.map(row => row.id));
@@ -181,6 +189,9 @@ describe("R08 NEW-32 signed account exports and creation require exactly one dur
       action: "CREATE", entity_type: "account", entity_id: addedAccounts[0].id });
     expect(after.transactions).toEqual(before.transactions);
     expect(after.snapshots).toEqual(before.snapshots);
+    expect(addedAudits[0].details).toMatchObject({
+      newValue: { initialBalance: expected, balance: expected, currency: "ZMW" },
+    });
   });
 
   it.each([false, true])("rolls back account creation when its mandatory audit fails, private=%s", async isPrivate => {

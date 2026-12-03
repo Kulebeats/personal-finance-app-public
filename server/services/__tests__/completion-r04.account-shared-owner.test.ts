@@ -80,4 +80,20 @@ describe("R04 account creation ownership", () => {
     expect(result).toMatchObject({ ownerUserId: actor, isPrivate: true });
     expect(mocks.create).toHaveBeenCalledTimes(1); expect(mocks.audit).toHaveBeenCalledTimes(1);
   });
+
+  it("audits the persisted opening balance on private account creation", async () => {
+    mocks.create.mockImplementationOnce(async (data: InsertAccount) => ({
+      ...data, id: "created-account", initialBalance: "42.50", balance: "42.50",
+    }) as Account);
+
+    const result = await service.createAccount({ ...input, initialBalance: "42.5", isPrivate: true }, householdId, actor);
+
+    expect(mocks.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ initialBalance: "42.5" }), mocks.tx);
+    expect(mocks.audit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      tx: mocks.tx, householdId: null, userId: actor, entityType: "account", entityId: result.id,
+      newValue: expect.objectContaining({
+        initialBalance: "42.50", balance: "42.50", currency: "ZMW", ownerUserId: actor,
+      }),
+    }));
+  });
 });
