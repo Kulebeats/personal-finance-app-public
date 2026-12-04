@@ -357,6 +357,8 @@ export const netWorthQuerySchema = reportsNetWorthQuerySchema;
 // Export Schema
 // ============================================================================
 
+const merchantViewIdSchema = z.union([z.string().uuid(), z.literal("no-merchant")]);
+
 export const exportReportSchema = baseReportQuerySchema.extend({
   reportType: z.enum([
     "spending",
@@ -380,9 +382,26 @@ export const exportReportSchema = baseReportQuerySchema.extend({
   search: z.string().max(200).optional(),
   sort: sortSchema.optional(),
   limit: z.coerce.number().int().min(1).max(1000).optional(),
+  merchantViewIds: z.array(merchantViewIdSchema).max(50).optional(),
+  merchantViewPercentBase: z.literal("selected").optional(),
   // Forecast options (cashflow only)
   includeForecast: z.boolean().default(false),
   forecastMonths: z.coerce.number().int().min(1).max(12).default(3),
+}).superRefine(({ reportType, groupBy, limit, merchantViewIds, merchantViewPercentBase }, context) => {
+  if (merchantViewIds === undefined) {
+    if (merchantViewPercentBase !== undefined) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["merchantViewPercentBase"], message: "Merchant view share requires selected rows" });
+    }
+    return;
+  }
+  if (reportType !== "spending" || groupBy !== "merchant") {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["merchantViewIds"], message: "Merchant view rows require a merchant spending export" });
+  }
+  if (limit !== 10 && limit !== 25 && limit !== 50) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["limit"], message: "Merchant view limit must be 10, 25, or 50" });
+  } else if (merchantViewIds.length > limit) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["merchantViewIds"], message: "Too many rows for the merchant view limit" });
+  }
 });
 
 const exportStatusSchema = z.enum(["pending", "completed", "failed"]);

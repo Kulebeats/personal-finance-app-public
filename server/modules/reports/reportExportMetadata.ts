@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { dataExports } from "@shared/schema";
 import { NotFoundError } from "../../core/errors";
 import type { HouseholdContext } from "../../middleware/householdGuard";
-import { reportsExportService, toExportItem } from "./reports.export.service";
+import { reportExportAudience, reportsExportService, toExportItem } from "./reports.export.service";
 import type { ReportsExportsQuery } from "./reports.validation";
 import { withReportExportAuthority, type TransactionCsvSession } from "./reportExportAuthority";
 
@@ -20,9 +20,9 @@ export function listAuthorizedExportMetadata(actor: HouseholdContext, session: T
 export function readAuthorizedExportMetadata(actor: HouseholdContext, session: TransactionCsvSession, id: string) {
   return withReportExportAuthority(actor, session, async (tx, role) => {
     const includeHousehold = role === "owner" || role === "admin";
-    const conditions = [eq(dataExports.id, id), eq(dataExports.householdId, actor.householdId)];
-    if (!includeHousehold) conditions.push(eq(dataExports.userId, actor.userId));
-    const [row] = await tx.select().from(dataExports).where(and(...conditions));
+    const [row] = await tx.select().from(dataExports).where(and(
+      eq(dataExports.id, id), eq(dataExports.householdId, actor.householdId), reportExportAudience(actor.userId, includeHousehold),
+    ));
     if (!row) throw new NotFoundError("Export not found");
     return toExportItem(row, actor.userId);
   });

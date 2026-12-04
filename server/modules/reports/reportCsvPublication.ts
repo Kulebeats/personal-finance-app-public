@@ -4,7 +4,7 @@ import type { HouseholdContext } from "../../middleware/householdGuard";
 import { businessAuditService } from "../../services/BusinessAuditService";
 import { ForbiddenError, HttpError, NotFoundError, ValidationError } from "../../core/errors";
 import type { TransactionType } from "../../utils/withTransaction";
-import { reportsExportService } from "./reports.export.service";
+import { reportExportAudience, reportsExportService } from "./reports.export.service";
 import { exportReportSchema, type ExportReportInput } from "./reports.validation";
 import type { ReportScope } from "./reports.types";
 import { withReportExportAuthority, type TransactionCsvSession } from "./reportExportAuthority";
@@ -83,9 +83,9 @@ function logProcess(tx: TransactionType, actor: HouseholdContext, record: Stored
 /** Select and lock only an export visible under the current grant. */
 async function lockVisibleExport(tx: TransactionType, actor: HouseholdContext, role: string, exportId: string) {
   const householdAllowed = role === "owner" || role === "admin";
-  const conditions = [eq(dataExports.id, exportId), eq(dataExports.householdId, actor.householdId)];
-  if (!householdAllowed) conditions.push(eq(dataExports.userId, actor.userId));
-  const [record] = await tx.select().from(dataExports).where(and(...conditions)).for("share");
+  const [record] = await tx.select().from(dataExports).where(and(
+    eq(dataExports.id, exportId), eq(dataExports.householdId, actor.householdId), reportExportAudience(actor.userId, householdAllowed),
+  )).for("share");
   if (!record) throw new NotFoundError("Export not found");
   return { record, householdAllowed };
 }

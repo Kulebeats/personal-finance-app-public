@@ -18,7 +18,7 @@ interface ReportExportInput {
 
 /**
  * Map the active Reports tab to the CSV export request (report type plus
- * query payload). Extracted unchanged from Reports.tsx handleExport.
+ * query payload). Merchant rows follow the table's filtered, sorted view.
  */
 export function buildReportExportRequest({
   activeTab,
@@ -28,10 +28,10 @@ export function buildReportExportRequest({
   merchantData,
 }: ReportExportInput): {
   reportType: ReportExportType;
-  payload: Record<string, string>;
+  payload: Record<string, string | string[]>;
 } {
   let reportType: ReportExportType = "cashflow";
-  let payload: Record<string, string> = {};
+  let payload: Record<string, string | string[]> = {};
   if (activeTab === "annual") {
     reportType = "cashflow";
     payload = { startDate: from, endDate: to, interval: "month" };
@@ -53,7 +53,9 @@ export function buildReportExportRequest({
       endDate: merchantData.dateRange.to,
       groupBy: "merchant",
       limit: String(merchantData.filters.limit),
+      merchantViewIds: merchantData.items.map((item) => item.id),
     };
+    if (merchantData.usesFilteredTotal) payload.merchantViewPercentBase = "selected";
   } else if (activeTab === "income") {
     reportType = "cashflow";
     payload = { startDate: from, endDate: to, interval: "month" };

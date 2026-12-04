@@ -297,6 +297,58 @@ describe("C3-13 signed non-transaction financial export capability", () => {
     }
   }, 15_000);
 
+  it("keeps a selected merchant view creator-only while a legacy null-parameter spending export stays available", async () => {
+    const memberId = actors.get("member")!.id;
+    const legacyId = await memberArtifact("spending");
+    await db.update(dataExports).set({ parameters: null, createdAt: new Date(`${first}T00:00:00Z`) }).where(and(
+      eq(dataExports.id, legacyId), eq(dataExports.householdId, a), eq(dataExports.userId, memberId),
+    ));
+    await db.insert(transactions).values({ householdId: a, accountId: ids.sharedAccount, ownerUserId: null,
+      categoryId, name: "Synthetic shared posted groceries", amount: "35.00", currency: "ZMW", type: "expense",
+      date: "2026-10-16", isPrivate: false, isPending: false });
+
+    const merchantViewIds = ["no-merchant"];
+    const created = await signed(request(app).post("/api/reports/exports")).send({
+      ...input("spending"), groupBy: "merchant", limit: "10", merchantViewIds,
+    }).expect(200);
+    const id: unknown = created.body.data?.id;
+    if (typeof id !== "string") throw new Error("Merchant view export did not return an ID");
+    observedExportIds.add(id);
+    expect(created.body.data).toMatchObject({ id, userId: memberId, recordCount: 1, status: "completed",
+      parameters: { groupBy: "merchant", scope: "mine", limit: 10, merchantViewIds } });
+    expect((await metadata(id).expect(200)).body.data.parameters.merchantViewIds).toEqual(merchantViewIds);
+    const mine = await signed(request(app).get("/api/reports/exports?limit=1")).expect(200);
+    expect(mine.body.data.exports.map((item: { id: string }) => item.id)).toEqual([id]);
+    const csv = await download(id).expect(200);
+    expect(parse<Record<string, string>>(csv.text, { columns: true, skip_empty_lines: true })).toMatchObject([
+      { groupBy: "merchant", label: "No merchant", amount: "20.00", currency: "ZMW" },
+    ]);
+
+    const publicationState = async () => ({
+      records: await db.select().from(dataExports).where(eq(dataExports.id, id)),
+      processAudits: await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, id),
+        eq(auditLogs.entityType, "data_export"), eq(auditLogs.action, "PROCESS"))),
+    });
+    const before = await publicationState();
+    expect(before.processAudits).toMatchObject([{ householdId: a, userId: memberId, entityId: id }]);
+    const adminList = await signed(request(app).get("/api/reports/exports?limit=1"), "admin").expect(200);
+    expect(adminList.body.data.exports).toMatchObject([{ id: legacyId, parameters: null, recordCount: null }]);
+    const hiddenDetail = await signed(request(app).get(`/api/reports/exports/${id}`), "admin").expect(404);
+    const hiddenDownload = await signed(request(app).get(`/api/reports/exports/${id}?download=true`), "admin").expect(404);
+    const missing = await signed(request(app).get(`/api/reports/exports/${randomUUID()}`), "admin").expect(404);
+    expect(hiddenDetail.body).toEqual(missing.body);
+    expect(hiddenDownload.body).toEqual(missing.body);
+    expect(hiddenDownload.headers["content-disposition"]).toBeUndefined();
+    expect(await publicationState()).toEqual(before);
+
+    const legacyDetail = await signed(request(app).get(`/api/reports/exports/${legacyId}`), "admin").expect(200);
+    expect(legacyDetail.body.data).toMatchObject({ id: legacyId, userId: memberId, parameters: null, recordCount: null });
+    const legacyCsv = await signed(request(app).get(`/api/reports/exports/${legacyId}?download=true`), "admin").expect(200);
+    expect(parse<Record<string, string>>(legacyCsv.text, { columns: true, skip_empty_lines: true })).toMatchObject([
+      { groupBy: "categoryGroup", label: "Synthetic export expenses", amount: "35.00", currency: "ZMW" },
+    ]);
+  }, 15_000);
+
   for (const reportType of reportTypes) {
     it.each(deniedRoles)(`denies %s ${reportType} creation in their own mine scope without publication effects`, async role => {
       const actorId = actors.get(role)!.id;

@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db";
 import { dataExports } from "@shared/schema";
 import { exportService } from "../../services/ExportService";
@@ -9,6 +9,7 @@ import {
   spendingReportRepository,
   netWorthReportRepository,
 } from "../../repositories/reports";
+import { moneyFromDto, percentOf, sumMoneyDto } from "../../repositories/reports/moneyUtils";
 import {
   validateDateRange,
   type ExportReportInput,
@@ -64,6 +65,15 @@ const toIsoDateTime = (value?: Date | string | null) => {
   return value;
 };
 
+/** Merchant view identities record the creator's visible selection. A missing
+ * key, including in a legacy SQL NULL parameters value, keeps the broad audience. */
+export function reportExportAudience(userId: string, includeHousehold: boolean) {
+  const creator = eq(dataExports.userId, userId);
+  return includeHousehold
+    ? sql`(${creator} OR ${dataExports.exportType} <> 'spending' OR (${dataExports.parameters}->'merchantViewIds') IS NULL)`
+    : creator;
+}
+
 export const toExportItem = (
   row: typeof dataExports.$inferSelect,
   requesterId: string,
@@ -99,8 +109,7 @@ export class ReportsExportService {
       limit = 25,
     } = options;
 
-    const conditions = [eq(dataExports.householdId, householdId)];
-    if (!includeHousehold) conditions.push(eq(dataExports.userId, userId));
+    const conditions = [eq(dataExports.householdId, householdId), reportExportAudience(userId, includeHousehold)];
     if (status) conditions.push(eq(dataExports.status, status));
 
     const rows = await (tx ?? db)
@@ -153,30 +162,47 @@ export class ReportsExportService {
     switch (input.reportType) {
       case "spending": {
         const groupBy = input.groupBy ?? "categoryGroup";
+        const merchantViewIds = input.merchantViewIds;
+        const isMerchantView = merchantViewIds !== undefined;
         const breakdown = await spendingReportRepository.getSpendingBreakdown(
           householdId,
           {
             from,
             to,
             groupBy,
-            limit: 200,
-            includeOther: true,
+            limit: isMerchantView ? input.limit : 200,
+            includeOther: !isMerchantView,
             type: "expense",
             scope,
             userId,
             includePending: input.includePending,
-            includeTransfers: input.includeTransfers,
-            merchantId: input.merchantId,
-            categoryGroupId: input.categoryGroupId,
+            includeTransfers: isMerchantView ? false : input.includeTransfers,
+            merchantId: isMerchantView ? undefined : input.merchantId,
+            categoryGroupId: isMerchantView ? undefined : input.categoryGroupId,
           },
         );
 
-        const rows = breakdown.items.map((item) => ({
+        let items = breakdown.items;
+        if (merchantViewIds !== undefined) {
+          // Use the same ranked result as the table, and honor only identities
+          // present in the requesting actor's authoritative breakdown.
+          const byId = new Map(items.map((item) => [item.id, item] as const));
+          items = Array.from(new Set(merchantViewIds)).flatMap((id) => {
+            const item = byId.get(id);
+            return item ? [item] : [];
+          });
+        }
+        const selectedTotal = isMerchantView && input.merchantViewPercentBase === "selected"
+          ? sumMoneyDto(items.map((item) => item.value), breakdown.range.baseCurrency)
+          : undefined;
+        const rows = items.map((item) => ({
           groupBy,
           label: item.label,
           amount: csvMoney(item.value),
           currency: item.value.currency,
-          percent: Number(item.percent.toFixed(2)),
+          percent: selectedTotal
+            ? percentOf(moneyFromDto(item.value, selectedTotal.currency), selectedTotal, 2)
+            : Number(item.percent.toFixed(2)),
         }));
 
         return {

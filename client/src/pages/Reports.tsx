@@ -99,7 +99,9 @@ export default function Reports() {
     setLocation(`${location}?${params.toString()}`);
   };
 
+  const exportDisabled = activeTab === "merchants" && !merchantData.merchantBreakdownAvailable;
   const handleExport = async () => {
+    if (exportDisabled) return;
     const operation = captureOperationLifetime();
     const { reportType, payload } = buildReportExportRequest({
       activeTab,
@@ -150,6 +152,7 @@ export default function Reports() {
           aggregation={aggregation}
           onAggregationChange={setAggregation}
           onExport={handleExport}
+          exportDisabled={exportDisabled}
           showExportHistory={showExportHistory}
           onToggleExportHistory={() => setShowExportHistory((p) => !p)}
           onOpenCustomize={
