@@ -1,11 +1,21 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HouseholdCalendarZone } from "@/components/session/HouseholdCalendarZone";
+import { getCalendarTimeZone, householdCalendarToday, setCalendarTimeZone, setHouseholdCalendarTimeZone } from "@/lib/calendarZone";
 import { GoalCreationWizard } from "../components/GoalCreationWizard";
 
 const mocks = vi.hoisted(() => ({ create: vi.fn(), assign: vi.fn(), close: vi.fn(), pending: false,
+  householdZone: null as string | null,
   accounts: [] as Array<{ id: string; name: string; type: string; currency: string; balance: string }> }));
 vi.mock("@/hooks/useAccounts", () => ({ useAccounts: () => ({ data: mocks.accounts, isLoading: false }) }));
+vi.mock("@/hooks/use-settings", async (original) => ({
+  ...await original<typeof import("@/hooks/use-settings")>(),
+  useHousehold: () => ({
+    data: mocks.householdZone ? { household: { timeZone: mocks.householdZone } } : undefined,
+    isLoading: mocks.householdZone === null,
+  }),
+}));
 vi.mock("@/hooks/useGoals", () => ({
   useCreateGoal: () => ({ mutate: mocks.create, mutateAsync: mocks.create, isPending: mocks.pending }),
   useAssignAccountForGoal: () => ({ mutateAsync: mocks.assign }),
@@ -113,5 +123,112 @@ describe("Goal creation required-field feedback", () => {
     expect(screen.getByRole("button", { name: "Creating..." })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Creating..." }));
     expect(mocks.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("Goal creation allocation calendar", () => {
+  beforeEach(() => {
+    mocks.householdZone = "Africa/Lusaka";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-04-15T12:00:00Z"));
+  });
+
+  afterEach(async () => {
+    cleanup();
+    mocks.householdZone = null;
+    setHouseholdCalendarTimeZone(null);
+    setCalendarTimeZone(null);
+    vi.useRealTimers();
+    await Promise.resolve();
+  });
+
+  function openAllocation(targetDate: string) {
+    const wizard = <GoalCreationWizard open initialType="save_up" onClose={mocks.close} />;
+    const tree = () => <HouseholdCalendarZone>{wizard}</HouseholdCalendarZone>;
+    const view = render(tree());
+    const dialog = () => within(screen.getByRole("dialog", { name: "Create a goal" }));
+
+    fireEvent.change(dialog().getByLabelText("Goal name"), { target: { value: "Emergency savings" } });
+    fireEvent.change(dialog().getByLabelText("Please specify"), { target: { value: "Reserve" } });
+    fireEvent.change(dialog().getByLabelText("Target amount"), { target: { value: "600" } });
+    const dateInput = dialog().getByLabelText("Target date (optional)");
+    fireEvent.change(dateInput, { target: { value: targetDate } });
+    expect(dateInput).toHaveValue(targetDate);
+    fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+
+    expect(dialog().queryByRole("alert")).not.toBeInTheDocument();
+    expect(dialog().getByRole("button", { name: "Create goal" })).toBeEnabled();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.assign).not.toHaveBeenCalled();
+    return { dialog, refreshHousehold: () => view.rerender(tree()) };
+  }
+
+  function allocationValues(dialog: ReturnType<typeof openAllocation>["dialog"]) {
+    function valueNextTo(label: string) {
+      const value = dialog().getByText(label, { exact: true }).nextElementSibling;
+      expect(value).toBeVisible();
+      return value?.textContent?.trim();
+    }
+
+    return {
+      remaining: valueNextTo("Remaining to target"),
+      months: valueNextTo("Months remaining"),
+      amount: valueNextTo("Monthly needed"),
+    };
+  }
+
+  it("uses saved Lusaka April as today for a May 15 target at the March UTC boundary", () => {
+    vi.setSystemTime(new Date("2026-03-31T22:30:00Z"));
+    const { dialog } = openAllocation("2026-05-15");
+    expect(getCalendarTimeZone()).toBe("Africa/Lusaka");
+    expect(householdCalendarToday()).toBe("2026-04-01");
+
+    expect(allocationValues(dialog)).toEqual({ remaining: "K600", months: "1", amount: "K600" });
+  });
+
+  it("uses the entered June month for a June 1 DATE target from mid-April", () => {
+    const { dialog } = openAllocation("2026-06-01");
+    expect(getCalendarTimeZone()).toBe("Africa/Lusaka");
+    expect(householdCalendarToday()).toBe("2026-04-15");
+
+    expect(allocationValues(dialog)).toEqual({ remaining: "K600", months: "2", amount: "K300" });
+  });
+
+  it("updates the open allocation when the saved Lusaka zone arrives", async () => {
+    vi.setSystemTime(new Date("2026-03-31T22:30:00Z"));
+    mocks.householdZone = null;
+    const { dialog, refreshHousehold } = openAllocation("2026-05-15");
+    const allocationLabel = dialog().getByText("Months remaining");
+
+    mocks.householdZone = "Africa/Lusaka";
+    await act(async () => { refreshHousehold(); });
+
+    expect(dialog().getByText("Months remaining")).toBe(allocationLabel);
+    expect(householdCalendarToday()).toBe("2026-04-01");
+    expect(allocationValues(dialog)).toEqual({ remaining: "K600", months: "1", amount: "K600" });
+  });
+
+  it("uses at least one month for a same-month target", () => {
+    const { dialog } = openAllocation("2026-04-20");
+
+    expect(allocationValues(dialog)).toEqual({ remaining: "K600", months: "1", amount: "K600" });
+  });
+
+  it("omits the month count and monthly figure when the optional date is absent", () => {
+    const { dialog } = openAllocation("");
+
+    expect(allocationValues(dialog)).toEqual({ remaining: "K600", months: "--", amount: "--" });
+  });
+
+  it("omits the monthly figure when an assignment covers the full target", async () => {
+    mocks.accounts = [{ id: "reserve", name: "Savings", type: "cash", currency: "ZMW", balance: "600" }];
+    const { dialog } = openAllocation("2026-04-20");
+    const user = userEvent.setup();
+    await user.click(dialog().getByRole("combobox"));
+    await user.click(screen.getByRole("option", { name: "Full balance (auto)" }));
+
+    expect(allocationValues(dialog)).toEqual({ remaining: "K0", months: "1", amount: "--" });
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.assign).not.toHaveBeenCalled();
   });
 });

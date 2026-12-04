@@ -23,6 +23,7 @@ import {
   useAvailableFunds,
 } from "@/hooks/useGoals";
 import { useFormatters } from "@/contexts/SettingsContext";
+import { useCalendarYearMonth } from "@/lib/calendarZone";
 import { SaveUpGoalForm, type SaveUpGoalDraft } from "./SaveUpGoalForm";
 import { PayDownGoalForm, type PayDownGoalDraft } from "./PayDownGoalForm";
 import {
@@ -60,6 +61,7 @@ export function GoalCreationWizard({
   const createGoal = useCreateGoal();
   const assignAccount = useAssignAccountForGoal();
   const { formatCurrency, currency: defaultCurrency } = useFormatters();
+  const currentMonth = useCalendarYearMonth();
   const { data: accounts = [], isLoading: accountsLoading } = useAccounts({
     includeArchived: false,
     includeHidden: false,
@@ -118,7 +120,7 @@ export function GoalCreationWizard({
   );
 
   const targetAmount = parseAmount(saveUpDraft.targetAmount);
-  const monthsRemaining = getMonthsRemaining(saveUpDraft.targetDate);
+  const monthsRemaining = getMonthsRemaining(saveUpDraft.targetDate, currentMonth);
   const remainingAmount = Math.max(0, targetAmount - totalAssigned);
   const monthlyNeeded =
     monthsRemaining && remainingAmount > 0

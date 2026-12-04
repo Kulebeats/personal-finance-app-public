@@ -11,6 +11,7 @@ import type { SaveUpGoalDraft } from "./SaveUpGoalForm";
 import type { PayDownGoalDraft } from "./PayDownGoalForm";
 import type { InvestmentGoalDraft } from "./InvestmentGoalForm";
 import type { AssignmentDraft } from "./GoalAssignmentStep";
+import { isCanonicalImportDate } from "@shared/import-date";
 import { parseMoney } from "@/lib/utils";
 import { saveUpRequiredErrors, payDownRequiredErrors, investmentRequiredErrors } from "./goalRequiredFields";
 
@@ -73,15 +74,18 @@ export function parseAmount(value?: string | null): number {
   return parseMoney(value);
 }
 
-export function getMonthsRemaining(targetDate?: string): number | null {
+export function getMonthsRemaining(
+  targetDate: string | undefined,
+  today: { year: number; month: number },
+): number | null {
   if (!targetDate) return null;
   const target = new Date(targetDate);
   if (Number.isNaN(target.getTime())) return null;
-  const today = new Date();
-  const months =
-    (target.getFullYear() - today.getFullYear()) * 12 +
-    (target.getMonth() - today.getMonth());
-  return Math.max(1, months);
+  // UTC fields preserve the entered year and month of an ISO calendar date.
+  const dateOnly = isCanonicalImportDate(targetDate);
+  const targetYear = dateOnly ? target.getUTCFullYear() : target.getFullYear();
+  const targetMonth = (dateOnly ? target.getUTCMonth() : target.getMonth()) + 1;
+  return Math.max(1, (targetYear - today.year) * 12 + targetMonth - today.month);
 }
 
 export function canSubmitSaveUp(draft: SaveUpGoalDraft): boolean {
