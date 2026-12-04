@@ -26,9 +26,15 @@ vi.mock("../../../services/BusinessAuditService", () => ({
 }));
 
 import { filterPresetsController } from "../filter-presets.controller";
+import { apiErrorMiddleware } from "../../../utils/errorHandler";
 
 const householdId = randomUUID();
 const userId = randomUUID();
+const createFields = {
+  name: "Food Filters",
+  filters: { categoryIds: ["private-category"], search: "salary" },
+  isDefault: true,
+};
 
 function buildApp() {
   const app = express();
@@ -44,16 +50,7 @@ function buildApp() {
   app.post("/api/filter-presets", filterPresetsController.create);
   app.patch("/api/filter-presets/:id", filterPresetsController.update);
   app.delete("/api/filter-presets/:id", filterPresetsController.delete);
-  app.use(
-    (
-      error: Error,
-      _req: Request,
-      res: Response,
-      _next: NextFunction,
-    ) => {
-      res.status(500).json({ message: error.message });
-    },
-  );
+  app.use(apiErrorMiddleware);
   return app;
 }
 
@@ -87,12 +84,7 @@ describe("filter preset mutation audit logging", () => {
 
     const response = await request(buildApp())
       .post("/api/filter-presets")
-      .send({
-        name: "Food Filters",
-        context: "transactions",
-        filters: { categoryIds: ["private-category"], search: "salary" },
-        isDefault: true,
-      });
+      .send({ ...createFields, context: "transactions" });
 
     expect(response.status).toBe(201);
     expect(mockBusinessAuditService.logCreate).toHaveBeenCalledWith({
@@ -113,6 +105,33 @@ describe("filter preset mutation audit logging", () => {
       .not.toContain("private-category");
     expect(JSON.stringify(mockBusinessAuditService.logCreate.mock.calls[0][0]))
       .not.toContain("salary");
+  });
+
+  it("rejects a missing create context before creating or auditing a preset", async () => {
+    const response = await request(buildApp()).post("/api/filter-presets").send(createFields);
+
+    expect(mockFilterPresetsService.createPreset).not.toHaveBeenCalled();
+    expect(mockBusinessAuditService.logCreate).not.toHaveBeenCalled();
+    expect(response.status).toBe(400);
+    expect(response.body).toMatchObject({
+      success: false,
+      error: { code: "VALIDATION_ERROR", fields: [{ field: "context", message: expect.stringMatching(/\S/) }] },
+    });
+  });
+
+  it("rejects an unsupported create context without echoing the submitted value", async () => {
+    const unsupportedContext = "synthetic-unsupported-context";
+    const response = await request(buildApp()).post("/api/filter-presets")
+      .send({ ...createFields, context: unsupportedContext });
+
+    expect(mockFilterPresetsService.createPreset).not.toHaveBeenCalled();
+    expect(mockBusinessAuditService.logCreate).not.toHaveBeenCalled();
+    expect(response.status).toBe(400);
+    expect(response.body).toMatchObject({
+      success: false,
+      error: { code: "VALIDATION_ERROR", fields: [{ field: "context", message: expect.stringMatching(/\S/) }] },
+    });
+    expect(response.text).not.toContain(unsupportedContext);
   });
 
   it("audits update with sanitized before and after values", async () => {

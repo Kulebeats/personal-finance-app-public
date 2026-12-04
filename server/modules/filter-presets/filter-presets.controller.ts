@@ -14,6 +14,7 @@ import {
   ListFilterPresetsQuerySchema,
 } from "./filter-presets.validation";
 import { success, created, noContent } from "../../core/http/responses";
+import { ValidationError } from "../../core/errors";
 import { businessAuditService } from "../../services/BusinessAuditService";
 import type { FilterPreset } from "@shared/schema";
 
@@ -81,11 +82,18 @@ export const filterPresetsController = {
     try {
       const { householdId, userId } = req.householdContext!;
 
-      const data = CreateFilterPresetSchema.parse(req.body);
+      const parsed = CreateFilterPresetSchema.safeParse(req.body);
+      if (!parsed.success) {
+        // Zod's default enum message repeats the submitted value.
+        const issues = parsed.error.issues.map((issue) => issue.code === "invalid_enum_value"
+          ? { ...issue, message: `Expected one of: ${issue.options.join(", ")}` }
+          : issue);
+        throw new ValidationError("Invalid filter preset", issues);
+      }
       const preset = await filterPresetsService.createPreset({
         householdId,
         userId,
-        ...data,
+        ...parsed.data,
       });
 
       await businessAuditService.logCreate({

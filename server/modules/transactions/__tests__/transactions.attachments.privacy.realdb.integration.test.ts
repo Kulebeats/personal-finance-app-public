@@ -15,7 +15,7 @@ import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { transactionAttachments, transactions } from "@shared/schema";
 import { db } from "../../../db";
-import { a, actors, app, ids, reset, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
+import { a, actors, app, b, ids, reset, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
 type Person = "owner" | "member";
@@ -118,6 +118,29 @@ describe("transaction attachments follow transaction visibility (Rule 11, real H
       expect(listed.body.data).toHaveLength(1);
       expect((await download(who, sharedTxn)).status).toBe(200);
     }
+  });
+
+  it("hides a shared transaction's attachment list from a signed member of another household", async () => {
+    const ownerList = await list(alice, sharedTxn).expect(200);
+    expect(ownerList.body).toMatchObject({ success: true, data: [{ id: sharedTxn.attachmentId }] });
+
+    const outsider = actors.get("outsider")!;
+    const outsiderList = (transactionId: string) => request(app).get(`/api/transactions/${transactionId}/attachments`)
+      .set("Cookie", outsider.cookie).set("X-Capital-Subject", outsider.id).set("X-Capital-Household", b);
+    const ownList = await outsiderList(ids.foreignTx).expect(200);
+    expect(ownList.body).toEqual({ success: true, data: [] });
+
+    const missingId = randomUUID();
+    expect(await db.select({ id: transactions.id }).from(transactions).where(eq(transactions.id, missingId))).toEqual([]);
+    const hidden = await outsiderList(sharedTxn.transactionId).expect(404).expect("Content-Type", /application\/json/);
+    const absent = await outsiderList(missingId).expect(404).expect("Content-Type", /application\/json/);
+
+    const timestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+    expect(absent.body).toEqual({ success: false, error: {
+      code: "NOT_FOUND", message: "Transaction not found", timestamp: expect.stringMatching(timestamp),
+    } });
+    expect(hidden.body.error?.timestamp).toMatch(timestamp);
+    expect(hidden.body).toEqual({ ...absent.body, error: { ...absent.body.error, timestamp: hidden.body.error.timestamp } });
   });
 
   it("a guessed file URL under /uploads cannot bypass the check", async () => {

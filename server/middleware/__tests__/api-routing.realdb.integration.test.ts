@@ -4,9 +4,12 @@
  * reaching Postgres and returning 500. Real HTTP against the real routers and real Postgres.
  */
 import { randomUUID } from "node:crypto";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createSignedHousehold, type SignedHousehold } from "../../__tests__/signed-household-fixture";
+import { auditLogs, filterPresets, session, sessionRevocations, users, userSessions } from "@shared/schema";
+import { createSignedHousehold, stepUpSignedHousehold, type SignedHousehold } from "../../__tests__/signed-household-fixture";
+import { db } from "../../db";
 
 type Verb = "get" | "post" | "put" | "patch" | "delete";
 let fx: SignedHousehold;
@@ -82,5 +85,88 @@ describe("NEW-33 API routing (real Postgres)", () => {
       expect(res.status).not.toBe(400);
       expect(res.status).toBeLessThan(500);
     });
+  });
+
+  it("returns safe field errors for invalid filter preset creation and persists one valid create", async () => {
+    const stored = async () => ({
+      presets: await db.select().from(filterPresets).where(and(
+        eq(filterPresets.householdId, fx.householdId), eq(filterPresets.userId, fx.userId),
+      )).orderBy(filterPresets.id),
+      creates: await db.select({
+        householdId: auditLogs.householdId, userId: auditLogs.userId, entityType: auditLogs.entityType,
+        entityId: auditLogs.entityId, action: auditLogs.action, details: auditLogs.details,
+      }).from(auditLogs).where(and(
+        eq(auditLogs.householdId, fx.householdId), eq(auditLogs.userId, fx.userId),
+        eq(auditLogs.entityType, "filter_preset"), eq(auditLogs.action, "CREATE"),
+      )).orderBy(auditLogs.id),
+    });
+    const path = "/api/filter-presets";
+    const fields = { name: "Synthetic NEW-33 filter", filters: { search: "synthetic-groceries" } };
+    const unsupportedContext = "synthetic-unsupported-context";
+    const before = await stored();
+    expect(before).toEqual({ presets: [], creates: [] });
+
+    for (const body of [fields, { ...fields, context: unsupportedContext }]) {
+      const res = await call("post", path).send(body);
+      expect(res.status).toBe(400);
+      expect(res.headers["content-type"]).toMatch(/application\/json/);
+      expect(res.body).toMatchObject({
+        success: false,
+        error: { code: "VALIDATION_ERROR", fields: [{ field: "context", message: expect.stringMatching(/\S/) }] },
+      });
+      expect(res.text).not.toContain(unsupportedContext);
+      expect(await stored()).toEqual(before);
+    }
+
+    const context = "transactions";
+    const created = await call("post", path).send({ ...fields, context });
+    expect(created.status).toBe(201);
+    const id: unknown = created.body.data?.id;
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    const expected = { id, householdId: fx.householdId, userId: fx.userId, ...fields, context, isDefault: false, isShared: false };
+    expect(created.body).toMatchObject({ success: true, data: expected });
+
+    // Presets cascade with the signed fixture's household and its cleanup removes these audit rows.
+    const after = await stored();
+    expect(after.presets).toMatchObject([expected]);
+    expect(after.creates).toEqual([{
+      householdId: fx.householdId, userId: fx.userId, entityType: "filter_preset", entityId: id, action: "CREATE",
+      details: { newValue: { name: fields.name, context, isDefault: false, isShared: false, filterKeyCount: 1 } },
+    }]);
+  });
+
+  it("returns the fixed 404 for a missing session without revoking the signed device", async () => {
+    await stepUpSignedHousehold(fx);
+    const missingId = randomUUID();
+    const missingTrackingRow = () => db.select({ id: userSessions.id }).from(userSessions).where(eq(userSessions.id, missingId));
+    const stored = async () => ({
+      devices: await db.select({
+        id: userSessions.id, userId: userSessions.userId, createdAt: userSessions.createdAt, expiresAt: userSessions.expiresAt,
+        live: sql<boolean>`exists (
+          select 1 from ${session} where ${session.sid} = ${userSessions.sessionToken}
+            and ${session.sess}->>'userId' = ${fx.userId} and ${session.expire} > now()
+        )`,
+      }).from(userSessions).where(eq(userSessions.userId, fx.userId)).orderBy(userSessions.id),
+      revocations: await db.select({ revokedAt: sessionRevocations.revokedAt }).from(sessionRevocations)
+        .where(eq(sessionRevocations.userId, fx.userId)).orderBy(sessionRevocations.revokedAt),
+      generation: await db.select({ value: users.securityGeneration }).from(users).where(eq(users.id, fx.userId)),
+      audits: await db.select({ id: auditLogs.id, entityId: auditLogs.entityId, action: auditLogs.action })
+        .from(auditLogs).where(and(eq(auditLogs.userId, fx.userId), eq(auditLogs.entityType, "session"),
+          inArray(auditLogs.action, ["REVOKE_SESSION", "REVOKE_ALL_SESSIONS"]))).orderBy(auditLogs.id),
+    });
+
+    expect(await missingTrackingRow()).toEqual([]);
+    const before = await stored();
+    expect(before.devices).toMatchObject([{ id: expect.any(String), userId: fx.userId, live: true }]);
+    expect(before.generation).toMatchObject([{ value: expect.any(Number) }]);
+
+    const res = await call("delete", `/api/settings/security/sessions/${missingId}`);
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ success: false, error: { message: "Session not found" } });
+    expect(await stored()).toEqual(before);
+    expect(await missingTrackingRow()).toEqual([]);
+
+    const me = await call("get", "/api/auth/me").expect(200);
+    expect(me.body.data.user.id).toBe(fx.userId);
   });
 });
