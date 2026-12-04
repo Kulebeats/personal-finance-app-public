@@ -255,8 +255,10 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
         createdAt: januaryBasis, updatedAt: januaryBasis });
 
       const expenses = [
-        { date: "2026-01-09", name: "Synthetic rollover groceries", amount: "150.00", delta: "-150.00" },
-        { date: "2026-01-21", name: "Synthetic rollover supplies", amount: "400.00", delta: "-400.00" },
+        { date: "2026-01-09", name: "Synthetic rollover groceries", expectedStoredName: "Synthetic Rollover Groceries",
+          amount: "150.00", delta: "-150.00" },
+        { date: "2026-01-21", name: "Synthetic rollover supplies", expectedStoredName: "Synthetic Rollover Supplies",
+          amount: "400.00", delta: "-400.00" },
       ];
       for (const expense of expenses) {
         await request(app).post("/api/transactions").set(headers("owner")).send({
@@ -265,7 +267,7 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
         }).expect(201);
       }
       const sourceRows = await postings();
-      expect(sourceRows).toMatchObject(expenses.map(expense => ({ accountId, categoryId, name: expense.name, date: expense.date,
+      expect(sourceRows).toMatchObject(expenses.map(expense => ({ accountId, categoryId, name: expense.expectedStoredName, date: expense.date,
         amount: expense.amount, currency: "ZMW", ownerUserId: null, isPrivate: false, isPending: false,
         postingMode: "posted", postedBalanceDelta: expense.delta, postedAccountIsAsset: true })));
       const beforeAccount = await sourceAccount();
