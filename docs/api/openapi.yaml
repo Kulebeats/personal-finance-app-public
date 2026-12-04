@@ -1544,10 +1544,11 @@ paths:
           $ref: "#/components/responses/Error"
   # Cron door (server/routes/cron.ts). Each route runs its catalogued jobs
   # through the scheduler's runner, under the same locks and journal, and
-  # answers with one result per job: 200 when every job completed or its
-  # period was already done; 409 when a job is skipped otherwise (period or
-  # job lock held elsewhere, recovery window closed), retry later; 500 when a
-  # job failed, its runner was unavailable, or its outcome is unknown.
+  # returns one result per job when the door can report its job outcomes.
+  # HTTP 200 covers completed jobs and periods already done, including a
+  # superseded run with confirmed completion of its period. HTTP 409 covers
+  # other skips when no job has an unresolved failure. HTTP 500 covers an
+  # unresolved job failure or a door-level failure before it can return job results.
   /api/cron/snapshots:
     post:
       tags: [Cron]
@@ -1558,7 +1559,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/CronDoor" }
         "409": { $ref: "#/components/responses/CronDoor" }
-        "500": { $ref: "#/components/responses/CronDoor" }
+        "500": { $ref: "#/components/responses/CronDoorFailure" }
         default: { $ref: "#/components/responses/Error" }
   /api/cron/recurring:
     post:
@@ -1570,7 +1571,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/CronDoor" }
         "409": { $ref: "#/components/responses/CronDoor" }
-        "500": { $ref: "#/components/responses/CronDoor" }
+        "500": { $ref: "#/components/responses/CronDoorFailure" }
         default: { $ref: "#/components/responses/Error" }
   /api/cron/recurring-reminders:
     post:
@@ -1582,7 +1583,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/CronDoor" }
         "409": { $ref: "#/components/responses/CronDoor" }
-        "500": { $ref: "#/components/responses/CronDoor" }
+        "500": { $ref: "#/components/responses/CronDoorFailure" }
         default: { $ref: "#/components/responses/Error" }
   /api/cron/budget-rollover:
     post:
@@ -1594,7 +1595,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/CronDoor" }
         "409": { $ref: "#/components/responses/CronDoor" }
-        "500": { $ref: "#/components/responses/CronDoor" }
+        "500": { $ref: "#/components/responses/CronDoorFailure" }
         default: { $ref: "#/components/responses/Error" }
   /api/cron/budget-alerts:
     post:
@@ -1606,7 +1607,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/CronDoor" }
         "409": { $ref: "#/components/responses/CronDoor" }
-        "500": { $ref: "#/components/responses/CronDoor" }
+        "500": { $ref: "#/components/responses/CronDoorFailure" }
         default: { $ref: "#/components/responses/Error" }
   /api/cron/goals-weekly:
     post:
@@ -1618,7 +1619,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/CronDoor" }
         "409": { $ref: "#/components/responses/CronDoor" }
-        "500": { $ref: "#/components/responses/CronDoor" }
+        "500": { $ref: "#/components/responses/CronDoorFailure" }
         default: { $ref: "#/components/responses/Error" }
   /api/cron/goals-deadlines:
     post:
@@ -1630,7 +1631,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/CronDoor" }
         "409": { $ref: "#/components/responses/CronDoor" }
-        "500": { $ref: "#/components/responses/CronDoor" }
+        "500": { $ref: "#/components/responses/CronDoorFailure" }
         default: { $ref: "#/components/responses/Error" }
   /api/cron/investment-automation:
     post:
@@ -1642,7 +1643,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/CronDoor" }
         "409": { $ref: "#/components/responses/CronDoor" }
-        "500": { $ref: "#/components/responses/CronDoor" }
+        "500": { $ref: "#/components/responses/CronDoorFailure" }
         default: { $ref: "#/components/responses/Error" }
   /api/cron/goals-status:
     post:
@@ -3813,6 +3814,70 @@ components:
       required:
         - success
         - error
+    CronDoorJobResults:
+      type: object
+      required: [success, jobs, timestamp]
+      properties:
+        success:
+          type: boolean
+          description: True only with status 200
+        timestamp:
+          type: string
+          format: date-time
+        jobs:
+          type: array
+          items:
+            type: object
+            required: [name, status]
+            properties:
+              name:
+                type: string
+                example: recurring.materialize
+              status:
+                type: string
+                enum: [completed, skipped, failed]
+              reason:
+                type: string
+                description: Set when skipped
+                enum: [PERIOD_DONE, PERIOD_HELD, JOB_BUSY, WINDOW_CLOSED]
+              errorCode:
+                type: string
+                description: >-
+                  Set when failed. A bounded code, never a message: PARTIAL_FAILURE,
+                  LOCK_LOST, JOB_RUNNER_UNAVAILABLE (lock or journal unavailable; the work
+                  did not run), JOB_OUTCOME_UNKNOWN (the work ran but its journal row could
+                  not be closed), JOB_FAILED, an application code, or PG_<sqlstate>.
+              summary:
+                type: [object, "null"]
+                additionalProperties:
+                  type: number
+                description: The job's journal summary (counts only); null when the runner threw
+              periodCompleted:
+                type: boolean
+                description: >-
+                  Present only on a failed RUN_SUPERSEDED result when the journal lookup succeeds.
+                  True means the journal confirms a completed run for the same job and scheduled
+                  period. False means no such completion was found. A completion in a different
+                  period does not count. The field is omitted when the journal cannot be read
+                  or the job result is not a superseded failure. The job keeps its failed status
+                  and RUN_SUPERSEDED code. A true value counts as period done for the HTTP outcome.
+    CronDoorError:
+      type: object
+      required: [success, error]
+      properties:
+        success:
+          type: boolean
+          enum: [false]
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [CRON_DOOR_FAILED]
+            message:
+              type: string
+              example: The cron door failed; check the job journal for each job's outcome
   responses:
     Success:
       description: Success
@@ -3837,44 +3902,21 @@ components:
       content:
         application/json:
           schema:
-            type: object
-            required: [success, jobs, timestamp]
-            properties:
-              success:
-                type: boolean
-                description: True only with status 200
-              timestamp:
-                type: string
-                format: date-time
-              jobs:
-                type: array
-                items:
-                  type: object
-                  required: [name, status]
-                  properties:
-                    name:
-                      type: string
-                      example: recurring.materialize
-                    status:
-                      type: string
-                      enum: [completed, skipped, failed]
-                    reason:
-                      type: string
-                      description: Set when skipped
-                      enum: [PERIOD_DONE, PERIOD_HELD, JOB_BUSY, WINDOW_CLOSED]
-                    errorCode:
-                      type: string
-                      description: >-
-                        Set when failed. A bounded code, never a message: PARTIAL_FAILURE,
-                        LOCK_LOST, JOB_RUNNER_UNAVAILABLE (lock or journal unavailable; the work
-                        did not run), JOB_OUTCOME_UNKNOWN (the work ran but its journal row could
-                        not be closed), JOB_FAILED, an application code, or PG_<sqlstate>.
-                    summary:
-                      type: object
-                      nullable: true
-                      additionalProperties:
-                        type: number
-                      description: The job's journal summary (counts only); null when the runner threw
+            $ref: "#/components/schemas/CronDoorJobResults"
+    CronDoorFailure:
+      description: Failed job results or a door-level failure before job results could be returned
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - allOf:
+                  - $ref: "#/components/schemas/CronDoorJobResults"
+                  - type: object
+                    properties:
+                      success:
+                        type: boolean
+                        enum: [false]
+              - $ref: "#/components/schemas/CronDoorError"
 
     ProfileResponse:
       description: Profile response
