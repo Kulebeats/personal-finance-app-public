@@ -18,6 +18,7 @@ import { GoalProgressHidden, isGoalProgressHidden } from "./GoalProgressHidden";
 import { useArchiveGoal, useCompleteGoal } from "@/hooks/useGoals";
 import { parseMoney } from "@/lib/utils";
 import type { Goal } from "../types";
+import { goalTargetDateFormatOptions } from "../goalTargetDateFormat";
 
 function parseAmount(value?: string | number | null) {
   return parseMoney(value);
@@ -27,7 +28,7 @@ function formatDate(value?: string | null) {
   if (!value) return "";
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toLocaleDateString();
+  return parsed.toLocaleDateString(undefined, goalTargetDateFormatOptions(value));
 }
 
 interface GoalDetailsSectionProps {

@@ -104,3 +104,34 @@ describe("GoalDetailsSection with withheld progress", () => {
     expect(screen.queryByText(/Remaining|Monthly projection/)).not.toBeInTheDocument();
   });
 });
+
+describe("GoalDetailsSection target date labels", () => {
+  it("shows the entered April 1 DATE even when progress is unavailable", () => {
+    renderSection({ ...baseGoal, targetDate: "2026-04-01", currentAmount: null, progressAvailability: "unavailable" });
+
+    expect(screen.getByText("Progress unavailable")).toBeVisible();
+    expect(screen.getByText("Target: K50000.00")).toBeVisible();
+    expect(screen.getByText("Target: " + new Date(2026, 3, 1, 12).toLocaleDateString())).toBeVisible();
+  });
+
+  it.each([
+    { kind: "null", overrides: { targetDate: null } },
+    { kind: "absent", overrides: {} },
+  ] satisfies Array<{ kind: string; overrides: Partial<Goal> }>)(
+    "omits the date label while the visible target amount remains for a $kind target date",
+    ({ overrides }) => {
+      renderSection({ ...baseGoal, ...overrides, currentAmount: null, progressAvailability: "unavailable" });
+
+      expect(screen.getByText("Progress unavailable")).toBeVisible();
+      expect(screen.getByText("Target: K50000.00")).toBeVisible();
+      expect(screen.getAllByText(/^Target:/)).toHaveLength(1);
+    },
+  );
+
+  it("preserves viewer-local day formatting for a target timestamp", () => {
+    renderSection({ ...baseGoal, targetDate: "2026-04-01T00:30:00.000Z" });
+
+    const instant = new Date(Date.UTC(2026, 3, 1, 0, 30));
+    expect(screen.getByText("Target: " + instant.toLocaleDateString())).toBeVisible();
+  });
+});

@@ -70,3 +70,35 @@ describe("InvestmentGoalsList progress", () => {
     expect(screen.getByRole("progressbar")).toBeVisible();
   });
 });
+
+describe("InvestmentGoalsList target date labels", () => {
+  it("shows the entered April 1 DATE even when progress is unavailable", async () => {
+    renderGoal({ targetDate: "2026-04-01", currentAmount: null, progressAvailability: "unavailable" });
+
+    expect(await screen.findByText("Progress unavailable")).toBeVisible();
+    expect(screen.getByText("— / $500.00")).toBeVisible();
+    expect(screen.getByText("Target: " + new Date(2026, 3, 1, 12).toLocaleDateString())).toBeVisible();
+  });
+
+  it.each([
+    { kind: "null", overrides: { targetDate: null } },
+    { kind: "absent", overrides: {} },
+  ] satisfies Array<{ kind: string; overrides: Partial<GoalWire> }>)(
+    "omits the date label while the visible target amount remains for a $kind target date",
+    async ({ overrides }) => {
+      renderGoal({ ...overrides, currentAmount: null, progressAvailability: "unavailable" });
+
+      expect(await screen.findByText("Progress unavailable")).toBeVisible();
+      expect(screen.getByText("— / $500.00")).toBeVisible();
+      expect(screen.queryByText(/^Target:/)).not.toBeInTheDocument();
+    },
+  );
+
+  it("preserves viewer-local day formatting for a target timestamp", async () => {
+    renderGoal({ targetDate: "2026-04-01T00:30:00.000Z" });
+
+    expect(await screen.findByText("0.0% Funded")).toBeVisible();
+    const instant = new Date(Date.UTC(2026, 3, 1, 0, 30));
+    expect(screen.getByText("Target: " + instant.toLocaleDateString())).toBeVisible();
+  });
+});

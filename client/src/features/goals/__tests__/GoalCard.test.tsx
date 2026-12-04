@@ -145,3 +145,42 @@ describe("GoalListItem", () => {
     expect(screen.queryByTestId("status-badge")).not.toBeInTheDocument();
   });
 });
+
+describe("GoalListItem target date labels", () => {
+  function targetLabel(date: Date) {
+    return "Target: " + date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  }
+
+  it("shows the entered April 1 DATE even when progress is unavailable", () => {
+    render(<GoalListItem goal={{
+      ...mockSaveUpGoal, targetDate: "2026-04-01", currentAmount: null, progressAvailability: "unavailable",
+    }} />);
+
+    expect(screen.getByText("Progress unavailable")).toBeVisible();
+    expect(screen.getByText(/^Target: [$]1000$/)).toBeVisible();
+    expect(screen.getByText(targetLabel(new Date(2026, 3, 1, 12)))).toBeVisible();
+  });
+
+  it.each([
+    { kind: "null", overrides: { targetDate: null } },
+    { kind: "absent", overrides: {} },
+  ] satisfies Array<{ kind: string; overrides: Partial<Goal> }>)(
+    "omits the date label while the visible target amount remains for a $kind target date",
+    ({ overrides }) => {
+      render(<GoalListItem goal={{
+        ...mockSaveUpGoal, ...overrides, currentAmount: null, progressAvailability: "unavailable",
+      }} />);
+
+      expect(screen.getByText("Progress unavailable")).toBeVisible();
+      expect(screen.getByText(/^Target: [$]1000$/)).toBeVisible();
+      expect(screen.getAllByText(/^Target:/)).toHaveLength(1);
+    },
+  );
+
+  it("preserves viewer-local day formatting for a target timestamp", () => {
+    render(<GoalListItem goal={{ ...mockSaveUpGoal, targetDate: "2026-04-01T00:30:00.000Z" }} />);
+
+    const instant = new Date(Date.UTC(2026, 3, 1, 0, 30));
+    expect(screen.getByText(targetLabel(instant))).toBeVisible();
+  });
+});

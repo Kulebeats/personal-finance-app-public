@@ -1,6 +1,7 @@
 import { ProtectedImage } from "@/components/session/ProtectedImage";
 import { GoalStatusBadge } from "./GoalStatusBadge";
 import { GoalProgressBar } from "./GoalProgressBar";
+import { goalTargetDateFormatOptions } from "../goalTargetDateFormat";
 import { useFormatters } from "@/contexts/SettingsContext";
 import type { Goal, GoalWithProgress } from "@/hooks/useGoals";
 import {
@@ -86,11 +87,14 @@ export function GoalListItem({ goal, onClick }: GoalListItemProps) {
     : null;
 
   const formattedDate = goal.targetDate
-    ? new Date(goal.targetDate).toLocaleDateString(undefined, {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      })
+    ? new Date(goal.targetDate).toLocaleDateString(
+        undefined,
+        goalTargetDateFormatOptions(goal.targetDate, {
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+        }),
+      )
     : null;
 
   return (

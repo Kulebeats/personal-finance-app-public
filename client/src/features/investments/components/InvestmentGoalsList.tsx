@@ -13,6 +13,7 @@ import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useState } from "react";
 import { GoalCreationWizard } from "@/features/goals/components/GoalCreationWizard";
+import { goalTargetDateFormatOptions } from "@/features/goals/goalTargetDateFormat";
 import { calculateMoneyProgressPercent } from "@/lib/money";
 import { parseMoney } from "@/lib/utils";
 
@@ -80,7 +81,10 @@ export function InvestmentGoalsList() {
                     <span>{percent === null ? "Progress unavailable" : `${percent.toFixed(1)}% Funded`}</span>
                     {goal.targetDate && (
                       <span>
-                        Target: {new Date(goal.targetDate).toLocaleDateString()}
+                        Target: {new Date(goal.targetDate).toLocaleDateString(
+                          undefined,
+                          goalTargetDateFormatOptions(goal.targetDate),
+                        )}
                       </span>
                     )}
                   </div>
