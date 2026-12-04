@@ -223,6 +223,107 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
     expect(later.body.data.find((row: ProgressRow) => row.id === flexBudget).remaining).toEqual({ amount: "59710.00", currency: "ZMW" });
   });
 
+  it("NEW-16 saves the owner's rollover preference and carries ZMW 450.00 once across worker replay", async () => {
+    const budgetId = randomUUID(), categoryId = randomUUID(), accountId = randomUUID();
+    const januaryBasis = new Date("2026-01-01T08:00:00Z");
+    // The stored Lusaka zone makes this February 1 at the worker boundary.
+    const rolloverAt = new Date("2026-01-31T22:30:00Z");
+    const [{ timeZone }] = await db.select({ timeZone: households.timeZone }).from(households).where(eq(households.id, a));
+    const headers = (role: Role) => ({ Cookie: actors.get(role)!.cookie,
+      "X-Capital-Subject": actors.get(role)!.id, "X-Capital-Household": a });
+    const money = (amount: string) => ({ amount, currency: "ZMW" });
+    const preferencesPath = "/api/settings/preferences";
+    const plan = () => db.select().from(budgets).where(and(eq(budgets.householdId, a), eq(budgets.id, budgetId)));
+    const sourceAccount = () => db.select().from(accounts).where(and(eq(accounts.householdId, a), eq(accounts.id, accountId)));
+    const periods = () => db.select().from(budgetPeriods).where(eq(budgetPeriods.budgetId, budgetId));
+    const periodAudits = (periodId: string) => db.select().from(auditLogs).where(and(
+      eq(auditLogs.householdId, a), eq(auditLogs.entityType, "budget_period"), eq(auditLogs.entityId, periodId)));
+    const postings = () => db.select().from(transactions).where(and(
+      eq(transactions.householdId, a), eq(transactions.accountId, accountId))).orderBy(transactions.date);
+
+    await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
+    try {
+      await db.insert(categories).values({ id: categoryId, householdId: a, groupId: group,
+        name: "NEW-16 rollover spending", includeInBudget: true, displayOrder: 2 });
+      // The recurring default was established in January. The history guard can
+      // use that month's actual limit without a preseeded carry or period row.
+      await db.insert(budgets).values({ id: budgetId, householdId: a, categoryId, name: "NEW-16 monthly rollover",
+        amount: "1000.00", currency: "ZMW", period: "monthly", rolloverEnabled: true,
+        createdAt: januaryBasis, updatedAt: januaryBasis });
+      await db.insert(accounts).values({ id: accountId, householdId: a, name: "NEW-16 shared checking", type: "checking",
+        currency: "ZMW", initialBalance: "1000.00", balance: "1000.00", isAsset: true, isPrivate: false, ownerUserId: null,
+        createdAt: januaryBasis, updatedAt: januaryBasis });
+
+      const expenses = [
+        { date: "2026-01-09", name: "Synthetic rollover groceries", amount: "150.00", delta: "-150.00" },
+        { date: "2026-01-21", name: "Synthetic rollover supplies", amount: "400.00", delta: "-400.00" },
+      ];
+      for (const expense of expenses) {
+        await request(app).post("/api/transactions").set(headers("owner")).send({
+          accountId, categoryId, date: expense.date, name: expense.name, type: "expense", amount: money(expense.amount),
+          ownerUserId: null, isPrivate: false, idempotencyKey: randomUUID(),
+        }).expect(201);
+      }
+      const sourceRows = await postings();
+      expect(sourceRows).toMatchObject(expenses.map(expense => ({ accountId, categoryId, name: expense.name, date: expense.date,
+        amount: expense.amount, currency: "ZMW", ownerUserId: null, isPrivate: false, isPending: false,
+        postingMode: "posted", postedBalanceDelta: expense.delta, postedAccountIsAsset: true })));
+      const beforeAccount = await sourceAccount();
+      expect(beforeAccount).toMatchObject([{ initialBalance: "1000.00", balance: "450.00", currency: "ZMW" }]);
+      const beforePlan = await plan();
+      expect(beforePlan).toMatchObject([{ amount: "1000.00", createdAt: januaryBasis, updatedAt: januaryBasis }]);
+
+      const before = await request(app).get(preferencesPath).set(headers("owner")).expect(200);
+      expect(before.body.data.preferences.autoRolloverBudget).toBe(false);
+      const enabled = await request(app).put(preferencesPath).set(headers("owner")).send({ autoRolloverBudget: true }).expect(200);
+      expect(enabled.body.data.preferences.autoRolloverBudget).toBe(true);
+      const readback = await request(app).get(preferencesPath).set(headers("member")).expect(200);
+      expect(readback.body.data.preferences.autoRolloverBudget).toBe(true);
+      expect(await db.select().from(householdPreferences).where(eq(householdPreferences.householdId, a)))
+        .toMatchObject([{ autoRolloverBudget: true, rolloverPercentage: 100 }]);
+      const january = (await get("owner", 1).expect(200)).body.data as ProgressRow[];
+      expect(january.find(row => row.id === budgetId)).toMatchObject({ amount: money("1000.00"),
+        spent: money("550.00"), remaining: money("450.00") });
+
+      expect(await periods()).toEqual([]);
+      expect(await budgetService.processBudgetRollover(a, rolloverAt)).toEqual({ created: 1, updated: 0, total: 1 });
+      const firstPeriods = await periods();
+      const period = { budgetId, startDate: from, endDate: to, budgetAmount: "1000.00", currency: "ZMW",
+        rolloverIn: "450.00", spentAmount: "0.00" };
+      expect(firstPeriods).toMatchObject([{ ...period, version: 1 }]);
+      const [first] = firstPeriods;
+      const firstAudits = await periodAudits(first.id);
+      expect(firstAudits).toMatchObject([{ householdId: a, entityType: "budget_period", entityId: first.id, userId: null,
+        action: "CREATE", details: { source: "budget_rollover", newValue: period } }]);
+
+      const replay = await budgetService.processBudgetRollover(a, rolloverAt);
+      expect(replay).toMatchObject({ created: 0, total: replay.updated });
+      expect(replay.updated).toBeLessThanOrEqual(1);
+      const repeatedPeriods = await periods();
+      expect(repeatedPeriods).toHaveLength(1);
+      // Direct workers may refresh the timestamp and record an UPDATE attempt.
+      expect(repeatedPeriods[0]).toEqual({ ...first, updatedAt: repeatedPeriods[0].updatedAt });
+      const repeatedAudits = await periodAudits(first.id);
+      expect(repeatedAudits).toHaveLength(1 + replay.updated);
+      expect(repeatedAudits.filter(row => row.action === "CREATE")).toEqual(firstAudits);
+      const updates = repeatedAudits.filter(row => row.action === "UPDATE");
+      expect(updates).toHaveLength(replay.updated);
+      const unchanged = { budgetId, spentAmount: "0.00", rolloverIn: "450.00" };
+      for (const audit of updates) {
+        expect(audit).toMatchObject({ householdId: a, entityType: "budget_period", entityId: first.id, userId: null,
+          details: { source: "budget_rollover", oldValue: unchanged, newValue: unchanged } });
+      }
+      expect(await postings()).toEqual(sourceRows);
+      expect(await sourceAccount()).toEqual(beforeAccount);
+      expect(await plan()).toEqual(beforePlan);
+      const february = (await get("member").expect(200)).body.data as ProgressRow[];
+      expect(february.find(row => row.id === budgetId)).toMatchObject({ amount: money("1000.00"),
+        spent: money("0.00"), remaining: money("1450.00") });
+    } finally {
+      await db.update(households).set({ timeZone }).where(eq(households.id, a));
+    }
+  });
+
   // FIN-12 / NEW-16: the rollover month is the household calendar month, not
   // the server UTC month. Lusaka is UTC+2, so 22:00Z on 28 Feb is already 1 March.
   it.each([
