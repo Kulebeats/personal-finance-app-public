@@ -69,7 +69,13 @@ export function useBudgetGroups({
   createBudget,
   setLocation,
 }: UseBudgetGroupsProps) {
-  const [groups, setGroups] = useState<BudgetGroup[]>(initialGroups);
+  const periodKey = `${selectedYear}-${selectedMonth}`;
+  const [groupState, setGroupState] = useState({ periodKey, groups: initialGroups });
+  // Inline drafts belong to the period whose progress populated the rows.
+  const groups = groupState.periodKey === periodKey ? groupState.groups : initialGroups;
+  const setGroups = (next: BudgetGroup[]) => {
+    setGroupState(current => current.periodKey === periodKey ? { periodKey, groups: next } : current);
+  };
   // Flex mode's Fixed / Flexible / Non-Monthly groups exist only in the display.
   const [collapsedDisplayGroups, setCollapsedDisplayGroups] = useState<ReadonlySet<string>>(noCollapsedGroups);
   const { toast } = useToast();
@@ -143,8 +149,8 @@ export function useBudgetGroups({
       unavailableBudgets,
       reportingCurrency,
     );
-    setGroups(apiGroups);
-  }, [apiBudgets, categories, categoryGroups, unavailableBudgets, reportingCurrency]);
+    setGroupState({ periodKey, groups: apiGroups });
+  }, [periodKey, apiBudgets, categories, categoryGroups, unavailableBudgets, reportingCurrency]);
 
   // Actions
   const toggleGroup = (id: string) => {

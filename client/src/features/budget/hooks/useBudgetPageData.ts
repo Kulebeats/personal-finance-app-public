@@ -4,10 +4,11 @@
  * Manages budget page state and data transformations.
  */
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo } from "react";
 import { useLocation } from "wouter";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useFormatters } from "@/contexts/SettingsContext";
+import { useCalendarYearMonth } from "@/lib/calendarZone";
 import { useCategories, useHousehold, type Category, type CategoryGroup } from "@/hooks/use-settings";
 import { useGoals } from "@/hooks/useGoals";
 import {
@@ -33,9 +34,8 @@ const noCategories: Category[] = [];
 const noCategoryGroups: CategoryGroup[] = [];
 
 export function useBudgetPageData() {
-  const today = new Date();
-  const todayYear = today.getFullYear();
-  const todayMonth = today.getMonth() + 1;
+  const currentPeriod = useCalendarYearMonth();
+  const { year: todayYear, month: todayMonth } = currentPeriod;
   const isMobile = useIsMobile();
   const [, setLocation] = useLocation();
   const { currency } = useFormatters();
@@ -43,8 +43,10 @@ export function useBudgetPageData() {
   const household = useHousehold().data?.household;
   const householdCurrency = household?.currency;
 
-  const [selectedYear, setSelectedYear] = useState(todayYear);
-  const [selectedMonth, setSelectedMonth] = useState(todayMonth);
+  // Follow the household calendar until the member navigates to a specific period.
+  const [manualPeriod, setManualPeriod] = useState<{ year: number; month: number } | null>(null);
+  const { year: selectedYear, month: selectedMonth } = manualPeriod ?? currentPeriod;
+  const periodKey = `${selectedYear}-${selectedMonth}`;
 
   const categoriesQuery = useMemo(
     () => ({
@@ -86,7 +88,12 @@ export function useBudgetPageData() {
 
   const [viewMode, setViewMode] = useState<"budget" | "forecast">("budget");
   const [timeframe, setTimeframe] = useState<"monthly" | "yearly">("monthly");
-  const [selectedItem, setSelectedItem] = useState<SelectedItem | null>(null);
+  const [detail, setDetail] = useState<{ periodKey: string; item: SelectedItem } | null>(null);
+  const selectedItem = detail?.periodKey === periodKey ? detail.item : null;
+  const setSelectedItem = (item: SelectedItem | null) => setDetail(item ? { periodKey, item } : null);
+  useLayoutEffect(() => {
+    setDetail(current => current?.periodKey === periodKey ? current : null);
+  }, [periodKey]);
   const [budgetSystem, setBudgetSystem] = useState<"flex" | "category">("flex");
   const [defaultApplyScope, setDefaultApplyScope] =
     useState<ApplyScope>("all_future");
@@ -212,13 +219,11 @@ export function useBudgetPageData() {
       nextMonth = 1;
       nextYear += 1;
     }
-    setSelectedYear(nextYear);
-    setSelectedMonth(nextMonth);
+    setManualPeriod({ year: nextYear, month: nextMonth });
   };
 
   const resetToToday = () => {
-    setSelectedYear(todayYear);
-    setSelectedMonth(todayMonth);
+    setManualPeriod(null);
   };
 
   return {
@@ -233,6 +238,7 @@ export function useBudgetPageData() {
     todayMonth,
     selectedYear,
     selectedMonth,
+    periodKey,
     viewMode,
     setViewMode,
     timeframe,
@@ -301,6 +307,7 @@ export function useBudgetPageData() {
     moveMoneyFromLocked,
     flexBudgetOption,
     currency,
+    householdId: household?.id,
     householdCurrency,
     reportingCurrency,
     apiBudgets,

@@ -5,20 +5,21 @@
  * Uses components from the budget feature module.
  */
 
+import { useQueryClient } from "@tanstack/react-query";
 import Layout from "@/components/Layout";
 import { useLocation } from "wouter";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useBudgetRecalculationPreview } from "@/features/budget/hooks/useBudgetRecalculationPreview";
+import { BudgetDatedEditors } from "@/features/budget/components/BudgetDatedEditors";
 import { UnavailableBudgetsNotice } from "@/features/budget/components/UnavailableBudgetsNotice";
 import { isUnbudgetedUnavailable } from "@/hooks/useUnbudgetedSpend";
+import { unavailableBudgetsKey, type UnavailableBudget } from "@/hooks/useUnavailableBudgets";
 
 // Feature module imports
 import {
   BudgetSection,
   BudgetDetailModal,
   BudgetSettingsModal,
-  BudgetEditModal,
-  ForecastEditModal,
   BudgetForecastTable,
   MoveMoneyModal,
   BudgetWalkthrough,
@@ -36,6 +37,7 @@ import {
 export default function Budget() {
   const isMobile = useIsMobile();
   const [, setLocation] = useLocation();
+  const queryClient = useQueryClient();
 
   const budgetData = useBudgetPageData();
   const budgetPreview = useBudgetRecalculationPreview(budgetData.isSettingsOpen);
@@ -46,24 +48,33 @@ export default function Budget() {
     selectedMonth: budgetData.selectedMonth,
     moveMoneyOptions: budgetData.moveMoneyOptions,
     budgets: budgetData.apiBudgets,
+    householdId: budgetData.householdId,
+    defaultApplyScope: budgetData.defaultApplyScope,
     householdCurrency: budgetData.householdCurrency,
     unavailableBudgets: budgetData.unavailableBudgets,
+    readUnavailableBudgets: (year, month) =>
+      queryClient.getQueryData<UnavailableBudget[]>(unavailableBudgetsKey(year, month)),
     createBudget: budgetData.createBudget,
     updateBudget: budgetData.updateBudget,
     updateBudgetForecast: budgetData.updateBudgetForecast,
     moveBudgetAmount: budgetData.moveBudgetAmount,
   });
 
-  const isBudgetEditSaving =
-    budgetData.updateBudget.isPending ||
-    budgetData.updateBudgetForecast.isPending ||
-    budgetData.createBudget.isPending;
+  // Keep the dated confirmations mounted while the displayed period loads.
+  const datedEditors = (
+    <BudgetDatedEditors
+      key="dated-budget-editors"
+      modals={modals}
+      mutations={budgetData}
+    />
+  );
 
   // Loading state
   if (budgetData.isLoading) {
     return (
       <Layout>
         <BudgetLoadingState />
+        {datedEditors}
       </Layout>
     );
   }
@@ -76,6 +87,7 @@ export default function Budget() {
           error={budgetData.error as Error}
           onRetry={() => window.location.reload()}
         />
+        {datedEditors}
       </Layout>
     );
   }
@@ -87,6 +99,7 @@ export default function Budget() {
         <BudgetEmptyState
           onNavigateToCategories={() => setLocation("/settings/categories")}
         />
+        {datedEditors}
       </Layout>
     );
   }
@@ -234,6 +247,7 @@ export default function Budget() {
 
       {/* Modals */}
       <BudgetDetailModal
+        key={budgetData.periodKey}
         selected={budgetData.selectedItem}
         groups={budgetData.displayGroups}
         year={budgetData.selectedYear}
@@ -260,23 +274,7 @@ export default function Budget() {
         isClearing={budgetData.clearBudgets.isPending}
         onStartWalkthrough={() => budgetData.setIsWalkthroughActive(true)}
       />
-      <BudgetEditModal
-        isOpen={Boolean(modals.budgetEdit)}
-        onClose={modals.closeBudgetEdit}
-        data={modals.budgetEdit}
-        defaultApplyScope={budgetData.defaultApplyScope}
-        isSaving={isBudgetEditSaving}
-        onSave={modals.handleBudgetEditSave}
-        opener={modals.budgetEditOpener}
-      />
-      <ForecastEditModal
-        isOpen={Boolean(modals.forecastEdit)}
-        onClose={modals.closeForecastEdit}
-        data={modals.forecastEdit}
-        defaultApplyScope={budgetData.defaultApplyScope}
-        isSaving={budgetData.updateBudgetForecast.isPending}
-        onSave={modals.handleForecastEditSave}
-      />
+      {datedEditors}
       <MoveMoneyModal
         isOpen={Boolean(modals.moveMoneyState)}
         onClose={modals.closeMoveMoneyModal}

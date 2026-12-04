@@ -6,6 +6,7 @@
 
 import { Target } from "lucide-react";
 import { useFormatters } from "@/contexts/SettingsContext";
+import { useCalendarYearMonth } from "@/lib/calendarZone";
 import { parseMoney } from "@/lib/utils";
 import type { Goal } from "@/hooks/useGoals";
 
@@ -15,21 +16,9 @@ interface ContributionsSectionProps {
 
 export function ContributionsSection({ goals }: ContributionsSectionProps) {
   const { formatCurrency } = useFormatters();
+  const { year: todayYear, month: todayMonth } = useCalendarYearMonth();
 
   if (goals.length === 0) return null;
-
-  const today = new Date();
-
-  const computeMonthlyTarget = (date: string | null | undefined, remaining: number) => {
-    if (!date || remaining === 0) return 0;
-    const targetDate = new Date(date);
-    const monthsLeft =
-      (targetDate.getFullYear() - today.getFullYear()) * 12 +
-      (targetDate.getMonth() - today.getMonth()) +
-      1;
-    if (monthsLeft <= 0) return remaining;
-    return remaining / monthsLeft;
-  };
 
   return (
     <div className="mt-6 bg-card rounded-lg border border-border shadow-sm overflow-hidden">
@@ -51,7 +40,14 @@ export function ContributionsSection({ goals }: ContributionsSectionProps) {
             : null;
           const target = goal.targetAmount != null ? parseMoney(goal.targetAmount) : null;
           const remaining = current !== null && target !== null ? Math.max(0, target - current) : null;
-          const monthlyTarget = remaining === null ? null : computeMonthlyTarget(goal.targetDate, remaining);
+          // The target is a DATE. Keep its entered year and month in both the calculation and label.
+          const targetDate = goal.targetDate ? new Date(goal.targetDate + "T00:00:00Z") : null;
+          const monthsLeft = targetDate
+            ? (targetDate.getUTCFullYear() - todayYear) * 12 + (targetDate.getUTCMonth() + 1 - todayMonth) + 1
+            : null;
+          const monthlyTarget = remaining !== null && monthsLeft !== null
+            ? remaining / Math.max(1, monthsLeft)
+            : null;
 
           return (
             <div
@@ -79,10 +75,11 @@ export function ContributionsSection({ goals }: ContributionsSectionProps) {
                   : "—"}
               </div>
               <div className="col-span-2 text-right text-muted-foreground">
-                {goal.targetDate
-                  ? new Date(goal.targetDate).toLocaleDateString("en-US", {
+                {targetDate
+                  ? targetDate.toLocaleDateString("en-US", {
                       month: "short",
                       year: "numeric",
+                      timeZone: "UTC",
                     })
                   : "No date"}
               </div>
