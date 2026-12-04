@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import type { Page } from "@playwright/test";
 import { parse } from "csv-parse/sync";
 import type { ReportsExportItem } from "../shared/reports";
 import { createCompletionFixture } from "../server/testing/fixtures/completion-fixtures";
@@ -51,6 +52,38 @@ async function merchantFixture() {
   return { household, juniperId, cobaltId };
 }
 
+async function observeDownloadResponse(page: Page) {
+  return page.evaluateHandle((exportsPath) => {
+    const nativeFetch = window.fetch;
+    let body: Promise<{ url: string; bytes: number[] } | null> | undefined;
+    const restore = () => { window.fetch = nativeFetch; };
+    window.fetch = (input, init) => {
+      const result = nativeFetch.call(window, input, init);
+      const request = input instanceof Request ? input : undefined;
+      const method = init?.method ?? request?.method ?? "GET";
+      const url = new URL(request?.url ?? String(input), location.href);
+      if (method === "GET" && url.origin === location.origin && url.pathname.startsWith(exportsPath + "/") &&
+          url.searchParams.get("download") === "true") {
+        restore();
+        // Read a clone of this signed response. Playwright can lose the network body or refetch it.
+        body = result.then(async (response) => ({
+          url: response.url,
+          bytes: Array.from(new Uint8Array(await response.clone().arrayBuffer())),
+        })).catch(() => null);
+      }
+      return result;
+    };
+    return {
+      async read() {
+        const captured = await body;
+        if (!captured) throw new Error("Could not observe the original signed merchant download body");
+        return captured;
+      },
+      restore,
+    };
+  }, EXPORT_PATH);
+}
+
 function selectedMerchant(parameters: unknown): string {
   if (parameters && typeof parameters === "object" && "merchantViewIds" in parameters) {
     const ids = parameters.merchantViewIds;
@@ -94,18 +127,23 @@ testWithMutants("exports the filtered Merchants view through the real browser do
   await expect(merchantRows.getByRole("cell", { name: "100.0%", exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Export report options", exact: true }).click();
+  const originalDownload = await observeDownloadResponse(page);
   const csvResponse = page.waitForResponse((response) => {
     const url = new URL(response.url());
     return response.request().method() === "GET" && url.pathname.startsWith(`${EXPORT_PATH}/`) &&
       url.searchParams.get("download") === "true";
   });
   const downloadEvent = page.waitForEvent("download");
-  const [createdResponse, served, download] = await Promise.all([
+  const [createdResponse, served, download, captured] = await Promise.all([
     submitStep(page, { ...EXPORT, corruptWith: (id) => id === juniperId ? cobaltId : undefined },
       () => page.getByRole("menuitem", { name: "Export Current View", exact: true }).click()),
     csvResponse,
     downloadEvent,
-  ]);
+  ]).then(async (results) => [...results, await originalDownload.evaluate((observer) => observer.read())] as const)
+    .finally(async () => {
+      try { await originalDownload.evaluate((observer) => observer.restore()); }
+      finally { await originalDownload.dispose(); }
+    });
   expect(createdResponse.status()).toBe(200);
   const created = await createdResponse.json() as { success: boolean; data: ReportsExportItem };
   expect(created.success).toBe(true);
@@ -119,7 +157,8 @@ testWithMutants("exports the filtered Merchants view through the real browser do
   expect(served.headers()["content-disposition"]).toBe(`attachment; filename="${CSV_NAME}"`);
   expect(download.suggestedFilename()).toBe(CSV_NAME);
   const bytes = await readFile(await download.path());
-  expect(bytes).toEqual(await served.body());
+  expect(captured.url).toBe(served.url());
+  expect(bytes.equals(Buffer.from(captured.bytes)), "downloaded bytes match the original signed response").toBe(true);
   const csvRows = parse<Record<string, string>>(bytes.toString("utf8"), { columns: true });
 
   const fresh = await page.request.get(`${EXPORT_PATH}/${artifactId}`, { headers: { "Cache-Control": "no-cache" } });
