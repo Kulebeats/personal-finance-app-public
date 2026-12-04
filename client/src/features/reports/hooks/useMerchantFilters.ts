@@ -79,7 +79,7 @@ export function useMerchantFilters({
   }, [range, customFrom, customTo, monthRange, quarterRange, yearRange]);
 
   // API calls
-  const { data: merchantBreakdown, isLoading: isLoadingMerchants } =
+  const { data: merchantBreakdown, isLoading: isLoadingMerchants, isError: isMerchantError } =
     useReportsSpendingBreakdown(
       { from: dateRange.from, to: dateRange.to, groupBy: "merchant", limit },
       { enabled }
@@ -175,26 +175,19 @@ export function useMerchantFilters({
     );
   }, [filteredItems, selectedMerchantId]);
 
+  const usesFilteredTotal =
+    search.trim().length > 0 ||
+    maxValue !== undefined ||
+    hasMinFilter ||
+    categoryFilter !== "all";
   const total = useMemo(() => {
     const baseCurrency = merchantBreakdown?.range?.baseCurrency || null;
     if (!merchantBreakdown) return zeroIn(baseCurrency);
-    const hasFilters =
-      search.trim().length > 0 ||
-      maxValue !== undefined ||
-      hasMinFilter ||
-      categoryFilter !== "all";
-    if (!hasFilters) {
+    if (!usesFilteredTotal) {
       return merchantBreakdown.total || zeroIn(baseCurrency);
     }
     return sumIn(filteredItems.map((item) => item.value), baseCurrency);
-  }, [
-    merchantBreakdown,
-    filteredItems,
-    search,
-    maxValue,
-    hasMinFilter,
-    categoryFilter,
-  ]);
+  }, [merchantBreakdown, filteredItems, usesFilteredTotal]);
 
   const categoryItems = useMemo(
     () => categoryBreakdown?.items || [],
@@ -272,6 +265,7 @@ export function useMerchantFilters({
     categoryItems,
     trendData: formattedTrendData,
     total,
+    usesFilteredTotal,
     categoryTotal,
     dateRange,
     // Selection
@@ -279,6 +273,7 @@ export function useMerchantFilters({
     selectedMerchantLabel: selectedMerchant?.label || null,
     onMerchantSelect: setSelectedMerchantId,
     // Loading states
+    merchantBreakdownAvailable: merchantBreakdown !== undefined && !isMerchantError,
     isLoading: isLoadingMerchants,
     isCategoryLoading: isLoadingCategories,
     isTrendLoading: isLoadingTrend,

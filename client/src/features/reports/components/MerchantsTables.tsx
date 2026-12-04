@@ -51,8 +51,7 @@ export function MerchantsTables({
                 </td>
                 <td className="py-2 text-right text-muted-foreground">
                   {(
-                    (toMoneyNumber(item.value) / (totalValue || 1)) *
-                    100
+                    totalValue === 0 ? 0 : (toMoneyNumber(item.value) / totalValue) * 100
                   ).toFixed(1)}
                   %
                 </td>

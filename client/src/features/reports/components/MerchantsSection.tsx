@@ -125,9 +125,9 @@ export function MerchantsSection({
             <Card className="p-4">
               <p className="text-xs text-muted-foreground">Top share</p>
               <p className="text-lg font-semibold">
-                {items[0]
+                {items[0] && totalValue !== 0
                   ? (
-                      (toMoneyNumber(items[0].value) / (totalValue || 1)) *
+                      (toMoneyNumber(items[0].value) / totalValue) *
                       100
                     ).toFixed(1)
                   : "0.0"}

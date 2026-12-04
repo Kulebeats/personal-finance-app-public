@@ -32,6 +32,7 @@ interface ReportHeaderProps {
   aggregation: AggregationLevel;
   onAggregationChange: (level: AggregationLevel) => void;
   onExport: () => void;
+  exportDisabled?: boolean;
   showExportHistory: boolean;
   onToggleExportHistory: () => void;
   onOpenCustomize?: () => void;
@@ -47,6 +48,7 @@ export function ReportHeader({
   aggregation,
   onAggregationChange,
   onExport,
+  exportDisabled,
   showExportHistory,
   onToggleExportHistory,
   onOpenCustomize,
@@ -172,7 +174,7 @@ export function ReportHeader({
           <DropdownMenuContent align="end">
             <DropdownMenuLabel>Export Options</DropdownMenuLabel>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={onExport}>
+            <DropdownMenuItem onClick={onExport} disabled={exportDisabled}>
               <FileText className="w-4 h-4 mr-2" aria-hidden="true" />
               Export Current View
             </DropdownMenuItem>
