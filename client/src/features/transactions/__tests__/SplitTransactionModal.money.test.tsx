@@ -11,7 +11,7 @@
  */
 
 import { DollarSign } from "lucide-react";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
 import { SplitTransactionModal } from "../components/SplitTransactionModal";
 import type { TransactionWithDetails } from "../types";
@@ -150,6 +150,25 @@ describe("SplitTransactionModal — persisted split amounts keep decimal precisi
     expect(notes()[0]).toHaveValue("First");
     view.rerender(modal({ ...latest, id: "another", splits: [] }));
     expect(notes()[0]).toHaveValue("");
+  });
+
+  it("names the third split's remove action and removes only that split", () => {
+    render(<SplitTransactionModal open onOpenChange={vi.fn()} transaction={createTransaction("0.30")} onSubmit={vi.fn()} />);
+    const dialog = within(screen.getByRole("dialog", { name: "Split Transaction" }));
+    expect(dialog.getAllByRole("spinbutton")).toHaveLength(2);
+
+    fireEvent.click(dialog.getByRole("button", { name: "Add Split" }));
+    expect(dialog.getAllByRole("spinbutton")).toHaveLength(3);
+    const thirdNote = dialog.getAllByPlaceholderText("Add a note...")[2];
+    fireEvent.change(thirdNote, { target: { value: "Third allocation" } });
+    const thirdRowAction = within(dialog.getByText("Split 3").parentElement!).getByRole("button");
+    const removeThirdSplit = dialog.getByRole("button", { name: "Remove split 3" });
+    expect(removeThirdSplit).toBe(thirdRowAction);
+    fireEvent.click(removeThirdSplit);
+
+    expect(dialog.getAllByRole("spinbutton")).toHaveLength(2);
+    expect(dialog.queryByDisplayValue("Third allocation")).not.toBeInTheDocument();
+    expect(dialog.queryAllByRole("button", { name: /^Remove split / })).toHaveLength(0);
   });
 
   it("disables editing amounts with an unresolved historical denomination", () => {

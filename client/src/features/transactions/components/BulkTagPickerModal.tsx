@@ -123,6 +123,7 @@ export function BulkTagPickerModal({
             <Button
               variant="outline"
               size="icon"
+              aria-label="Create tag"
               onClick={handleCreateTag}
               disabled={!newTagName.trim() || createTagMutation.isPending}
             >

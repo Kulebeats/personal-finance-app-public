@@ -170,6 +170,7 @@ function SplitEditor({ transaction: current, onOpenChange, onSubmit, isLoading }
                     variant="ghost"
                     size="icon"
                     className="h-6 w-6"
+                    aria-label={`Remove split ${index + 1}`}
                     onClick={() => removeSplit(split.id)}
                   >
                     <Trash2 className="h-3 w-3" />
