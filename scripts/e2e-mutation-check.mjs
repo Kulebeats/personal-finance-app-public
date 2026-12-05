@@ -56,6 +56,8 @@ const TRANSACTIONS = '/api/transactions';
 const ACCOUNTS = '/api/accounts';
 const REPORT_WIDGETS = '/api/settings/report-widgets';
 const SPECS = [
+  { spec: 'e2e/completion-new37-filter-presets.spec.ts', config: COMPLETION, mutants: [
+    m('saves and deletes a Transactions filter preset through the signed browser', 'transactions-preset-search', 'POST', '/api/filter-presets', 'filters.search', 'name')] },
   { spec: 'e2e/completion-new37-merchant-export.spec.ts', config: COMPLETION, mutants: [
     m('exports the filtered Merchants view through the real browser download', 'current-merchant-view', 'POST', '/api/reports/exports', 'merchantViewIds.0')] },
   { spec: 'e2e/completion-c306-erasure-history.spec.ts', config: COMPLETION, mutants: [
