@@ -126,7 +126,7 @@ export function useFormatters() {
     /**
      * Preserve the amount's unit when supplied, using the viewer's number format.
      */
-    formatCurrency: (amount: number, currency = settings.currency) => {
+    formatCurrency: (amount: number | `${number}`, currency = settings.currency) => {
       return formatCurrencyUtil(
         amount,
         currency,

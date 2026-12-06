@@ -13,6 +13,7 @@ import RecapWithheld from "../components/RecapWithheld";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useState } from "react";
+import { formatSpendingMoney } from "../formatSpendingMoney";
 
 export default function SpendingStep() {
   const { data, isChecking, nextStep, prevStep, submitStepFeedback } = useWeeklyRecap();
@@ -48,7 +49,7 @@ export default function SpendingStep() {
       {spending ? <>
       <div className="flex flex-col items-center justify-center space-y-2">
         <span className="text-4xl font-bold tracking-tighter">
-          {formatCurrency(spending.total)}
+          {formatSpendingMoney(spending.totalMoney, formatCurrency)}
         </span>
         {changePercent === null ? (
           <p className="text-sm text-muted-foreground">No spending last week to compare with</p>
@@ -100,7 +101,7 @@ export default function SpendingStep() {
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="font-semibold">
-                    {formatCurrency(cat.amount)}
+                    {formatSpendingMoney(cat.amountMoney, formatCurrency)}
                   </span>
                   <span className="text-xs text-muted-foreground w-8 text-right">
                     {cat.percent.toFixed(0)}%

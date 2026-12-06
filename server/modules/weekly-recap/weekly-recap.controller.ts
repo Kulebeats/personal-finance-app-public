@@ -11,6 +11,7 @@ import { Request, Response, NextFunction } from "express";
 import { requireRecapRecipient, weeklyRecapService } from "./weekly-recap.service";
 import { logger } from "../../utils/logger";
 import { z } from "zod";
+import type { MoneyDto } from "@shared/money";
 import { businessAuditService } from "../../services/BusinessAuditService";
 import { resolveRequestHousehold } from "../../core/authz/session-preconditions";
 import { ValidationError } from "../../core/errors";
@@ -186,6 +187,7 @@ export const weeklyRecapController = {
             ReturnType<typeof weeklyRecapService.getRecap>
           >["netWorth"];
           spending: number;
+          spendingMoney?: MoneyDto;
         };
       }> = [];
       const weeks = recentWeeks(await readRecapCalendar(householdId, userId), HISTORY_WEEKS);
@@ -203,6 +205,7 @@ export const weeklyRecapController = {
           summary: {
             netWorth: recap.netWorth,
             spending: recap.spending?.total || 0,
+            spendingMoney: recap.spending?.totalMoney,
           },
         });
       }

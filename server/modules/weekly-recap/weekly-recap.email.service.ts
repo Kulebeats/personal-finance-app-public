@@ -8,6 +8,8 @@
 
 import { sendEmail } from "../../services/emailService";
 import { and, eq } from "drizzle-orm";
+import { isCurrencyCode } from "@shared/denomination";
+import type { MoneyDto } from "@shared/money";
 import { householdMembers, households, userNotificationPreferences, users } from "@shared/schema";
 import { can } from "../../core/authz/capabilities";
 import { Money } from "../../core/money";
@@ -45,17 +47,26 @@ function billTotal(bills: DigestData["bills"]): string {
   return `${label}${currency} ${total.toString()}`;
 }
 
+function formatSpendingMoney(money?: MoneyDto): string {
+  if (
+    !money ||
+    !isCurrencyCode(money.currency) ||
+    typeof money.amount !== "string" ||
+    !/^-?\d+(?:\.\d+)?$/.test(money.amount)
+  ) {
+    return "Amount unavailable";
+  }
+
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: money.currency,
+  }).format(money.amount as Intl.StringNumericLiteral);
+}
+
 /**
  * Generate HTML email template for weekly recap
  */
 function generateEmailTemplate(data: DigestData, currency: string): string {
-  const formatCurrency = (amount: number) => {
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency: currency,
-    }).format(amount);
-  };
-
   const formatPercent = (value: number) => {
     const sign = value > 0 ? "+" : "";
     return `${sign}${value.toFixed(1)}%`;
@@ -217,7 +228,7 @@ function generateEmailTemplate(data: DigestData, currency: string): string {
 
     <div class="metric-card">
       <div class="metric-title">Spending</div>
-      <div class="metric-value">${formatCurrency(data.spending.total)}</div>
+      <div class="metric-value">${formatSpendingMoney(data.spending.totalMoney)}</div>
       ${data.spending.changePercent ? `
         <div class="metric-change" style="color: ${spendingColor}">
           ${spendingTrend} ${formatPercent(data.spending.changePercent)} vs last week
@@ -229,7 +240,7 @@ function generateEmailTemplate(data: DigestData, currency: string): string {
           ${data.spending.topCategories.slice(0, 3).map(cat => `
             <li class="category-item">
               <span class="category-name">${htmlText(cat.name)}</span>
-              <span class="category-amount">${formatCurrency(cat.amount)}</span>
+              <span class="category-amount">${formatSpendingMoney(cat.amountMoney)}</span>
             </li>
           `).join('')}
         </ul>

@@ -6,17 +6,20 @@
  * @module modules/weekly-recap/service
  */
 
+import { eq } from "drizzle-orm";
+import { db } from "../../db";
 import { analyticsService } from "../../services/AnalyticsService";
 import { recurringService } from "../../services/RecurringService";
 import { householdRepository } from "../../repositories/HouseholdRepository";
+import type { SpendingBreakdownSnapshot } from "../../repositories/reports/types";
 import { can } from "../../core/authz/capabilities";
-import { ForbiddenError } from "../../core/errors";
+import { ForbiddenError, HttpError } from "../../core/errors";
 import { CalculationError } from "../../core/calculations/errors";
 import type { HouseholdContext } from "../../middleware/householdGuard";
 import { logger } from "../../utils/logger";
-import { Money } from "../../core/money";
+import { Money, toMoneyDto } from "../../core/money";
 import type { MoneyDto } from "@shared/money";
-import type { RecurringTransaction } from "@shared/schema";
+import { households, type RecurringTransaction } from "@shared/schema";
 import type { ReportsSpendingBreakdownResponse } from "@shared/reports";
 import { readRecipientWorth } from "./recap-worth.reader";
 import { addDays, daysBetween, readHouseholdToday, RECAP_WEEK_DAYS } from "./recap-week";
@@ -31,6 +34,15 @@ import type {
 
 // Type for spending breakdown item
 type SpendingBreakdownItem = ReportsSpendingBreakdownResponse["items"][number];
+
+class RecapReportingCurrencyUnavailable extends HttpError {
+  readonly statusCode = 422;
+  readonly code = "FINANCIAL_DATA_UNAVAILABLE";
+
+  constructor() {
+    super("Weekly recap spending requires a valid household reporting currency.");
+  }
+}
 
 /**
  * Convert MoneyDto/string/number to Money for safe arithmetic. An absent value
@@ -122,26 +134,34 @@ class WeeklyRecapService {
     const prevFrom = addDays(from, -7);
     const prevTo = addDays(from, -1);
 
-    // Fetch all data in parallel
-    const [
-      spendingData,
-      prevSpendingData,
-      upcomingBills,
-    ] = await Promise.all([
-      this.getSpendingInternal(householdId, userId, from, to),
-      this.getSpendingInternal(householdId, userId, prevFrom, prevTo),
+    const [[spendingData, prevSpendingData], upcomingBills] = await Promise.all([
+      db.transaction(async (tx) => {
+        const [household] = await tx.select({ currency: households.currency }).from(households)
+          .where(eq(households.id, householdId)).limit(1);
+        const savedCurrency = household?.currency?.trim();
+        if (!savedCurrency || !/^[A-Za-z]{3}$/.test(savedCurrency)) {
+          throw new RecapReportingCurrencyUnavailable();
+        }
+
+        const snapshot = { tx, currency: savedCurrency.toUpperCase() };
+        const spending = await this.getSpendingInternal(householdId, userId, from, to, snapshot);
+        const previous = await this.getSpendingInternal(householdId, userId, prevFrom, prevTo, snapshot);
+        return [spending, previous] as const;
+      }, { isolationLevel: "repeatable read", accessMode: "read only" }),
       sections.recurring ? this.getUpcomingRecurring(recipient, from, to) : formatRecurringBills([]),
     ]);
 
     // Build spending response with aligned field names (CONTRACT-001, CONTRACT-002, CONTRACT-005)
     const spendingResponse: SpendingData = {
       total: spendingData.total.toNumber(),
+      totalMoney: toMoneyDto(spendingData.total),
       // CONTRACT-001: Use "topCategories" instead of "categories"
       // CONTRACT-002: Use "name" instead of "categoryName"
       topCategories: spendingData.categories.map((cat) => ({
         categoryId: cat.categoryId,
         name: cat.categoryName, // Renamed from categoryName to name
         amount: cat.amount.toNumber(),
+        amountMoney: toMoneyDto(cat.amount),
         percent: cat.percent,
       })),
       // CONTRACT-005: Add hasData field
@@ -173,7 +193,8 @@ class WeeklyRecapService {
     householdId: string,
     userId: string,
     from: string,
-    to: string
+    to: string,
+    snapshot: SpendingBreakdownSnapshot,
   ): Promise<{
     total: Money;
     categories: Array<{
@@ -187,20 +208,21 @@ class WeeklyRecapService {
       const result = await analyticsService.getSpendingBreakdown(
         householdId,
         userId,
-        { from, to, groupBy: "category" }
+        { from, to, groupBy: "category" },
+        snapshot,
       );
 
-      // Money through the arithmetic; numbers only at the response contract.
+      // Keep Money for the calculation and exact spending response.
       const categories = (result.items || [])
         .slice(0, 5) // Top 5 categories
         .map((item: SpendingBreakdownItem) => ({
           categoryId: item.entityId || item.id,
           categoryName: item.label,
-          amount: toMoney(item.value),
+          amount: toMoney(item.value, snapshot.currency),
           percent: Number(item.percent || 0),
         }));
 
-      const total = toMoney(result.total);
+      const total = toMoney(result.total, snapshot.currency);
 
       return { total, categories };
     } catch (error) {

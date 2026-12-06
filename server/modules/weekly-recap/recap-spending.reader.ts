@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { accounts, categories, categoryGroups, transactions, transactionSplits } from "@shared/schema";
 import type { SpendingData } from "@shared/weekly-recap";
+import type { MoneyDto } from "@shared/money";
 import { visibleTransactionPredicate } from "../../core/authz/transaction-visibility";
 import { CalculationError } from "../../core/calculations/errors";
 import { Money, roundMoney } from "../../core/money";
@@ -46,16 +47,30 @@ export function digestSpendingQuery(actor: HouseholdContext, from: string, to: s
 export function formatDigestSpending(groups: DigestSpendGroup[], currency: string): SpendingData {
   if (groups.some(row => row.missing)) throw new CalculationError("MISSING_FX_RATE");
   const rows = groups.filter(row => row.current);
-  const precision = new Intl.NumberFormat("en-US", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
-  const rounded = (amount: string) => new Money(roundMoney(amount, precision), currency);
+  const { currency: denomination = currency, maximumFractionDigits: precision = 2 } =
+    new Intl.NumberFormat("en-US", { style: "currency", currency }).resolvedOptions();
+  const rounded = (amount: string) => new Money(roundMoney(amount, precision), denomination);
   const total = rounded(rows[0]?.total ?? "0");
   const previous = rounded(groups.find(row => !row.current)?.total ?? "0");
+  const exactAmount = (money: Money): MoneyDto => ({
+    amount: money.amount.toFixed(precision),
+    currency: money.currency,
+  });
   return {
-    total: total.toNumber(), hasData: rows.length > 0, trend: [],
+    total: total.toNumber(),
+    totalMoney: exactAmount(total),
+    hasData: rows.length > 0,
+    trend: [],
     changePercent: previous.amount.gt(0) ? total.amount.minus(previous.amount).div(previous.amount).times(100).toDecimalPlaces(2).toNumber() : null,
-    topCategories: rows.map(row => ({
-      categoryId: row.id ?? "uncategorized", name: row.label, amount: rounded(row.amount).toNumber(),
-      percent: total.isZero() ? 0 : rounded(row.amount).amount.div(total.amount).times(100).toDecimalPlaces(2).toNumber(),
-    })),
+    topCategories: rows.map(row => {
+      const amount = rounded(row.amount);
+      return {
+        categoryId: row.id ?? "uncategorized",
+        name: row.label,
+        amount: amount.toNumber(),
+        amountMoney: exactAmount(amount),
+        percent: total.isZero() ? 0 : amount.amount.div(total.amount).times(100).toDecimalPlaces(2).toNumber(),
+      };
+    }),
   };
 }

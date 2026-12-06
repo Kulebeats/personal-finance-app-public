@@ -35,7 +35,7 @@ import type {
   ReportsSpendingTrendQuery,
   ReportsCashflowQuery,
 } from "../../modules/reports/reports.validation";
-import type { QueryWithUser } from "./types";
+import type { QueryWithUser, SpendingBreakdownSnapshot } from "./types";
 import {
   moneyFromDto,
   moneyFromValue,
@@ -72,7 +72,8 @@ export class SpendingReportRepository extends BaseReportRepository {
    */
   async getSpendingBreakdown(
     householdId: string,
-    query: QueryWithUser<ReportsSpendingBreakdownQuery>
+    query: QueryWithUser<ReportsSpendingBreakdownQuery>,
+    snapshot?: SpendingBreakdownSnapshot,
   ): Promise<ReportsSpendingBreakdownResponse> {
     const {
       from,
@@ -94,8 +95,7 @@ export class SpendingReportRepository extends BaseReportRepository {
     const groupUsesCategory = groupBy === "categoryGroup" || groupBy === "category";
     const groupUsesMerchant = groupBy === "merchant" || groupBy === "merchantCategory";
 
-    // Get household currency
-    const currency = await this.getHouseholdCurrency(householdId);
+    const currency = snapshot?.currency ?? await this.getHouseholdCurrency(householdId);
 
     const currencyExpr = sql`COALESCE(et.currency, a.currency, ${currency}::text)`;
     const fxRateExpr = this.buildFxRateExpr(
@@ -214,9 +214,9 @@ export class SpendingReportRepository extends BaseReportRepository {
         SELECT ${currencyExpr} AS currency, et.date AS rate_date
         ${scopedEntries}
       `,
-    });
+    }, snapshot?.tx);
 
-    const result = await db.execute<{
+    const result = await (snapshot?.tx ?? db).execute<{
       entity_id: string;
       label: string;
       value: string;

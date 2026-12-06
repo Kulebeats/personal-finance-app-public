@@ -16,6 +16,7 @@ import { Loader2, TrendingUp, TrendingDown, Calendar } from "lucide-react";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { cn } from "@/lib/utils";
 import { formatCapturedWorth, formatPreviousWorth, snapshotCalendarDate } from "./formatCapturedWorth";
+import { formatSpendingMoney } from "./formatSpendingMoney";
 
 interface HistoricalRecap {
   weekStart: string;
@@ -23,6 +24,7 @@ interface HistoricalRecap {
   summary: {
     netWorth: NetWorthData;
     spending: number;
+    spendingMoney?: MoneyDto;
   };
 }
 
@@ -164,7 +166,7 @@ export default function WeeklyRecapHistory() {
                 <div>
                   <p className="text-xs text-muted-foreground mb-1">Spending</p>
                   <p className="text-lg font-semibold">
-                    {formatCurrency(recap.summary.spending)}
+                    {formatSpendingMoney(recap.summary.spendingMoney, formatCurrency)}
                   </p>
                 </div>
               </CardContent>
@@ -222,7 +224,7 @@ export default function WeeklyRecapHistory() {
                 <div>
                   <p className="text-sm text-muted-foreground">Total Spending</p>
                   <p className="text-2xl font-bold">
-                    {formatCurrency(selectedWeek.summary.spending)}
+                    {formatSpendingMoney(selectedWeek.summary.spendingMoney, formatCurrency)}
                   </p>
                 </div>
               </div>

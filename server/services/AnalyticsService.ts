@@ -7,6 +7,7 @@ import {
   compositeReportRepository,
   analyticsReportRepository,
 } from "../repositories/reports";
+import type { SpendingBreakdownSnapshot } from "../repositories/reports/types";
 import { analyticsCache } from "./AnalyticsCache";
 import {
   validateDateRange,
@@ -56,20 +57,19 @@ export class AnalyticsService {
     householdId: string,
     userId: string,
     query: ReportsSpendingBreakdownQuery,
+    snapshot?: SpendingBreakdownSnapshot,
   ): Promise<ReportsSpendingBreakdownResponse> {
     validateDateRange(query.from, query.to);
     const limit = validateLimit(query.limit);
+    const params = { ...query, limit, userId };
+
+    if (snapshot) return spendingReportRepository.getSpendingBreakdown(householdId, params, snapshot);
 
     return analyticsCache.getOrCompute(
       "spendingBreakdown",
       householdId,
       { ...query, userId },
-      () =>
-        spendingReportRepository.getSpendingBreakdown(householdId, {
-          ...query,
-          limit,
-          userId,
-        }),
+      () => spendingReportRepository.getSpendingBreakdown(householdId, params),
     );
   }
 

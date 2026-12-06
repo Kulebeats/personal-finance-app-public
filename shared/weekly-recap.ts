@@ -53,6 +53,8 @@ export interface CategorySpending {
   name: string;
   /** Spending amount in the category */
   amount: number;
+  /** Exact category amount and denomination from the spending report. Legacy recaps may omit this. */
+  amountMoney?: MoneyDto;
   /** Percentage of total spending */
   percent: number;
 }
@@ -64,6 +66,8 @@ export interface CategorySpending {
 export interface SpendingData {
   /** Total spending for the week */
   total: number;
+  /** Exact weekly total and denomination from the spending report. Legacy recaps may omit this. */
+  totalMoney?: MoneyDto;
   /** Top spending categories (aligned: use "topCategories" not "categories") */
   topCategories: CategorySpending[];
   /** Whether there is any spending data available */
