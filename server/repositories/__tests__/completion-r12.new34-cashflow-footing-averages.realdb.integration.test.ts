@@ -22,7 +22,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "crypto";
 import { eq, inArray } from "drizzle-orm";
-import { accounts, providerFxQuotes, householdMembers, households, transactions, users } from "@shared/schema";
+import { accounts, householdFxRateOverrides, providerFxQuotes, householdMembers, households, transactions, users } from "@shared/schema";
 import { db } from "../../db";
 import { providerFlowObservation } from "../../testing/fixtures/provider-flow-observation";
 import { Money } from "../../core/money";
@@ -41,6 +41,7 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
   const zmwAccountId = randomUUID();
   const foreignAccountId = randomUUID();
   const rateIds: string[] = [];
+  const balanceRates = ["2026-10-20", "2026-11-01"].map(effectiveDate => ({ id: randomUUID(), effectiveDate }));
   let userId: string;
   const realNow = calendarClock.now;
 
@@ -63,6 +64,12 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
       providerFlowObservation({ fromCurrency: FOREIGN, rate: "24.3300", effectiveDate, quotedTime: "01:00:00" })))
       .returning({ id: providerFxQuotes.id });
     rateIds.push(...quotes.map(({ id }) => id));
+    // Ratios also value checking balances on the household's current day.
+    // These overrides do not cover either dated foreign posting.
+    await db.insert(householdFxRateOverrides).values(balanceRates.map(({ id, effectiveDate }) => ({
+      id, householdId, actorUserId: userId, fromCurrency: FOREIGN, toCurrency: "ZMW",
+      effectiveDate, validThrough: effectiveDate, rate: "24.3300",
+    })));
     const row = (accountId: string, type: "income" | "expense", currency: string, date: string, amount: string, name: string) =>
       ({ householdId, accountId, type, currency, date, amount, name, isPrivate: false, ownerUserId: null });
     await db.insert(transactions).values([
@@ -81,6 +88,7 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
     calendarClock.now = realNow;
     await db.delete(transactions).where(eq(transactions.householdId, householdId));
     if (rateIds.length) await db.delete(providerFxQuotes).where(inArray(providerFxQuotes.id, rateIds));
+    await db.delete(householdFxRateOverrides).where(inArray(householdFxRateOverrides.id, balanceRates.map(({ id }) => id)));
     await db.delete(accounts).where(eq(accounts.householdId, householdId));
     await db.delete(householdMembers).where(eq(householdMembers.householdId, householdId));
     await db.delete(households).where(eq(households.id, householdId));
