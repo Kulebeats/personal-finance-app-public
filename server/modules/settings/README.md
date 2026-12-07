@@ -25,9 +25,9 @@ User profile, preferences, security, and account management.
 | Method | Path            | Description    |
 | ------ | --------------- | -------------- |
 | POST   | /account/delete | Delete account |
-| POST   | /privacy/export | Personal-data export (needs step-up) |
-| GET    | /privacy/exports | List own personal exports |
-| GET    | /privacy/exports/:id/download | Download own export (expires after 7 days) |
+| POST   | /privacy/export | Queue a personal-data export (needs step-up); `202` with a `queued` item, a worker builds it |
+| GET    | /privacy/exports | List own personal exports (`queued`, `running`, `ready`, `failed`, `expired`, `revoked`) |
+| GET    | /privacy/exports/:id/download | Download own ready export (expires after 7 days); `409 EXPORT_NOT_READY` while queued or running |
 
 ### Notifications
 

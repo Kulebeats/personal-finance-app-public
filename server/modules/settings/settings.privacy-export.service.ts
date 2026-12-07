@@ -1,16 +1,16 @@
 /**
  * Personal-data export service (R07.1, AH-08; DPA right of access).
  *
- * Create: one REPEATABLE READ transaction re-checks the requester's
- * membership, reads one consistent snapshot, inserts the `data_exports` row
- * with its manifest (`parameters`: version, household, sha256, size, section
- * counts, source ids) and the audit row, then writes the file as the last step
- * before commit. A failed write rolls the row and audit back; a failed write or
- * commit removes the file. Since version 2 (A-27) the file is one ZIP holding
- * the JSON document and a CSV per section; an archive the format cannot hold
- * is refused before anything is written.
+ * Request: records a `queued` `data_exports` row and its CREATE audit row in one
+ * transaction (the household asked from is kept in `parameters`); the worker in
+ * settings.privacy-export.jobs.ts builds the file: one REPEATABLE READ snapshot,
+ * the manifest (`parameters`: version, household, sha256, size, section counts,
+ * source ids) and a completion audit row in the same transaction, the file
+ * written as the last step before commit. Since version 2 (A-27) the file is one
+ * ZIP holding the JSON document and a CSV per section; an archive the format
+ * cannot hold fails the job before anything is written.
  *
- * The row and its audit rows carry no household id (the household is in the
+  * The row and its audit rows carry no household id (the household is in the
  * manifest), so household owners and admins never see a member's personal
  * export through the household-scoped report exports.
  *
@@ -22,12 +22,11 @@
  */
 import { randomUUID, createHash } from "node:crypto";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { dataExports, householdMembers } from "@shared/schema";
+import { dataExports, householdMembers, users } from "@shared/schema";
 import { db } from "../../db";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
-import { ConflictError, HttpError, NotFoundError } from "../../core/errors";
-import { getPostgresError } from "../../utils/postgresError";
-import { asStorageFailure, assertPersonalExportStorage } from "./settings.privacy-export.storage";
+import { ConflictError, HttpError, NotFoundError, UnauthorizedError } from "../../core/errors";
+import { assertPersonalExportStorage } from "./settings.privacy-export.storage";
 import { can } from "../../core/authz/capabilities";
 import { businessAuditService } from "../../services/BusinessAuditService";
 import { logger } from "../../utils/logger";
@@ -35,10 +34,8 @@ import type { HouseholdContext } from "../../middleware/householdGuard";
 import {
   PERSONAL_EXPORT_JSON_ENTRY, PERSONAL_EXPORT_TYPE, type PersonalExportItem, type PersonalExportStatus,
 } from "@shared/personal-data-export";
-import { collectPersonalData, PERSONAL_EXPORT_VERSION } from "./settings.privacy-export.data";
 import {
-  isPersonalExportFileFormat, readPersonalExportFile, removePersonalExportFile, writePersonalExportFile,
-  type PersonalExportFileFormat,
+  isPersonalExportFileFormat, readPersonalExportFile, type PersonalExportFileFormat,
 } from "./settings.privacy-export.files";
 import { ArchiveLimitError, buildStoredZip, isOutOfMemoryBuild } from "./settings.privacy-export.archive";
 import { buildCsvEntries } from "./settings.privacy-export.csv";
@@ -46,7 +43,7 @@ import {
   areLedgerSourcesStillReadable, isStillReadable, readManifest, type HouseholdRole, type PersonalExportManifest,
 } from "./settings.privacy-export.recheck";
 
-const FILE_FORMAT: PersonalExportFileFormat = "zip";
+export const FILE_FORMAT: PersonalExportFileFormat = "zip";
 const CONTENT_TYPES: Record<PersonalExportFileFormat, string> = {
   zip: "application/zip",
   json: "application/json; charset=utf-8",
@@ -58,6 +55,12 @@ export class ExportExpiredError extends HttpError {
   readonly statusCode = 410;
   readonly code = "EXPORT_EXPIRED";
   constructor() { super("This export has expired. Request a new one."); }
+}
+
+export class ExportNotReadyError extends HttpError {
+  readonly statusCode = 409;
+  readonly code = "EXPORT_NOT_READY";
+  constructor() { super("This export is still being prepared. Try again shortly."); }
 }
 
 export function personalExportDownloadUrl(exportId: string): string {
@@ -76,6 +79,7 @@ type ExportRow = { id: string; status: string | null; fileFormat: string; record
   parameters: unknown; createdAt: string | null; expiresAt: string | null; isExpired: boolean };
 
 function statusOf(row: ExportRow, manifest: PersonalExportManifest | null): PersonalExportStatus {
+  if (row.status === "queued" || row.status === "running") return row.status;
   // Retired by the retention sweep (its file is gone).
   if (row.status === "expired") return "expired";
   if (row.status !== "ready" || !manifest || !isPersonalExportFileFormat(row.fileFormat)) return "failed";
@@ -102,7 +106,7 @@ async function readableHouseholds(tx: TransactionType, userId: string, lock: boo
 }
 
 /** The requester's membership in the snapshot; `lock` holds it FOR SHARE until commit. */
-async function readMembership(
+export async function readMembership(
   tx: TransactionType, userId: string, householdId: string | undefined, lock: boolean,
 ): Promise<HouseholdContext | null> {
   if (!householdId) return null;
@@ -112,7 +116,7 @@ async function readMembership(
   return membership ? { userId, householdId, role: membership.role } : null;
 }
 
-const ACCESS_CHANGED = "Your household access or data changed while the export was being prepared. Request it again.";
+export const ACCESS_CHANGED = "Your household access or data changed while the export was being prepared. Request it again.";
 
 /**
  * Lock the membership the export was read under, just before it is recorded.
@@ -120,13 +124,13 @@ const ACCESS_CHANGED = "Your household access or data changed while the export w
  * (40001, mapped to 409 by the caller, as is any other serialization failure
  * of this transaction); any other difference is refused too.
  */
-async function confirmMembership(tx: TransactionType, read: HouseholdContext | null, userId: string, householdId?: string): Promise<void> {
+export async function confirmMembership(tx: TransactionType, read: HouseholdContext | null, userId: string, householdId?: string): Promise<void> {
   const locked = await readMembership(tx, userId, householdId, true);
   if (locked?.role !== read?.role) throw new ConflictError(ACCESS_CHANGED);
 }
 
 /** JSON and CSV in memory, then the ZIP; a build too large for memory is the same 413 as one too large for ZIP. */
-function packageExport(document: Parameters<typeof buildCsvEntries>[0]): Buffer {
+export function packageExport(document: Parameters<typeof buildCsvEntries>[0]): Buffer {
   try {
     return buildStoredZip([
       { name: PERSONAL_EXPORT_JSON_ENTRY, data: Buffer.from(JSON.stringify(document, null, 2), "utf8") },
@@ -138,60 +142,38 @@ function packageExport(document: Parameters<typeof buildCsvEntries>[0]): Buffer 
   }
 }
 
-export async function createPersonalExport(input: {
+/**
+ * Record a queued export and its request audit row in one transaction; the
+ * worker (settings.privacy-export.jobs.ts) builds the file. The household the
+ * export was asked from is kept in the row so the worker re-reads membership
+ * when it runs: an export is always built from what the requester can see then.
+ */
+export async function requestPersonalExport(input: {
   userId: string;
   householdId?: string;
   ipAddress?: string;
 }): Promise<PersonalExportItem> {
   await assertPersonalExportStorage();
   const exportId = randomUUID();
-  let fileAttempted = false;
-  try {
-    // REPEATABLE READ: every section reads the same snapshot, so counts and
-    // balances in one file agree with each other. The reads hold no lock; the
-    // membership is locked only once the file is built (confirmMembership).
-    return await db.transaction(async (tx) => {
-      const actor = await readMembership(tx, input.userId, input.householdId, false);
-      const { document, sections, sources } = await collectPersonalData(tx, input.userId, actor);
-      // Built whole in memory: a refused archive throws here, before any row or file.
-      const bytes = packageExport(document);
-      await confirmMembership(tx, actor, input.userId, input.householdId);
-      const householdId = actor?.householdId ?? null;
-      const manifest: PersonalExportManifest = {
-        kind: PERSONAL_EXPORT_TYPE, version: PERSONAL_EXPORT_VERSION, householdId,
-        sha256: createHash("sha256").update(bytes).digest("hex"), sizeBytes: bytes.length,
-        sections, ...sources,
-      };
-      const recordCount = Object.values(sections).reduce((sum, count) => sum + (count ?? 0), 0);
-      await tx.insert(dataExports).values({
-        id: exportId, userId: input.userId, householdId: null,
-        exportType: PERSONAL_EXPORT_TYPE, fileFormat: FILE_FORMAT, fileUrl: personalExportDownloadUrl(exportId),
-        recordCount, parameters: manifest, status: "ready",
-      });
-      // Private (household-less) audit; counts and checksum only, never the data.
-      await businessAuditService.log({
-        tx, userId: input.userId, householdId: null, action: "CREATE",
-        entityType: "data_export", entityId: exportId,
-        details: { exportType: PERSONAL_EXPORT_TYPE, fileFormat: FILE_FORMAT, sourceHouseholdId: householdId,
-          recordCount, sections, sha256: manifest.sha256, sizeBytes: manifest.sizeBytes },
-        ipAddress: input.ipAddress,
-      });
-      fileAttempted = true;
-      await writePersonalExportFile(exportId, bytes, FILE_FORMAT);
-      const [row] = await tx.select(listColumns).from(dataExports).where(eq(dataExports.id, exportId));
-      return toItem(row, manifest);
-    }, { isolationLevel: "repeatable read" });
-  } catch (error) {
-    // A partial file from a failed write is removed too (missing is fine).
-    if (fileAttempted) {
-      await removePersonalExportFile(exportId).catch((cleanupError: unknown) => {
-        logger.error("Failed to remove an uncommitted personal export file", { exportId },
-          cleanupError instanceof Error ? cleanupError : new Error(String(cleanupError)));
-      });
-    }
-    if (getPostgresError(error)?.code === "40001") throw new ConflictError(ACCESS_CHANGED);
-    throw fileAttempted ? asStorageFailure(error) : error;
-  }
+  return withTransaction(async (tx) => {
+    // Shares the users row the erasure holds FOR UPDATE: a request either commits before the erasure
+    // (which then deletes its row) or sees the tombstone and is refused.
+    const [subject] = await tx.select({ erasedAt: users.erasedAt }).from(users).where(eq(users.id, input.userId)).for("share");
+    if (!subject || subject.erasedAt) throw new UnauthorizedError("Your account is no longer available");
+    await tx.insert(dataExports).values({
+      id: exportId, userId: input.userId, householdId: null, exportType: PERSONAL_EXPORT_TYPE, fileFormat: FILE_FORMAT,
+      fileUrl: null, recordCount: null, status: "queued",
+      parameters: { kind: PERSONAL_EXPORT_TYPE, requestedHouseholdId: input.householdId ?? null, attempts: 0 },
+    });
+    // Private (household-less) audit; the data and its counts are audited when the worker finishes.
+    await businessAuditService.log({
+      tx, userId: input.userId, householdId: null, action: "CREATE", entityType: "data_export", entityId: exportId,
+      details: { event: "requested", exportType: PERSONAL_EXPORT_TYPE, fileFormat: FILE_FORMAT, sourceHouseholdId: input.householdId ?? null },
+      ipAddress: input.ipAddress,
+    });
+    const [row] = await tx.select(listColumns).from(dataExports).where(eq(dataExports.id, exportId));
+    return toItem(row, null);
+  });
 }
 
 export async function listPersonalExports(userId: string): Promise<PersonalExportItem[]> {
@@ -247,6 +229,7 @@ export async function releasePersonalExport(
     const [row] = await tx.select(listColumns).from(dataExports).where(and(
       eq(dataExports.id, exportId), eq(dataExports.userId, userId), eq(dataExports.exportType, PERSONAL_EXPORT_TYPE),
     ));
+    if (row && (row.status === "queued" || row.status === "running")) throw new ExportNotReadyError();
     const manifest = row ? readManifest(row.parameters) : null;
     if (!row || !manifest) throw new NotFoundError("Export not found");
     const status = statusOf(row, manifest);

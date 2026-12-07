@@ -17,6 +17,7 @@ import { logger } from "./utils/logger";
 import { initScheduler } from "./scheduler";
 import { registerProcessErrorHandlers } from "./utils/processHandlers";
 import { checkPersonalExportStorageAtBoot } from "./modules/settings/settings.privacy-export.storage";
+import { startPersonalExportWorker } from "./modules/settings/settings.privacy-export.jobs";
 import { checkObjectStoreAtBoot } from "./core/storage/runtime";
 import { drainStoragePurgeItemsAtBoot } from "./modules/settings/settings.account-deletion.purge";
 
@@ -45,6 +46,9 @@ export function initializeServices(): void {
     // Personal-data exports: log a clear error now if their directory is
     // unusable (requests then get 503). Never throws, so it cannot block boot.
     void checkPersonalExportStorageAtBoot();
+
+    // AH-08: finish exports a restart left queued, and requeue ones a dead worker left running.
+    startPersonalExportWorker();
 
     // Uploads (OPS-001): log a clear error now if the ObjectStore is misconfigured
     // or unwritable (uploads then answer 503). Never throws.

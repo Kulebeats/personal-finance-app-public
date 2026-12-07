@@ -12,10 +12,20 @@ import {
 import type { PersonalExportItem, PersonalExportStatus } from "@shared/personal-data-export";
 
 const STATUS_LABEL: Record<PersonalExportStatus, string> = {
+  queued: "Queued",
+  running: "Preparing",
   ready: "Ready",
   expired: "Expired",
   failed: "Failed",
   revoked: "No longer available",
+};
+
+const STATUS_DETAIL: Record<Exclude<PersonalExportStatus, "ready">, string> = {
+  queued: "Waiting to start. This list updates by itself",
+  running: "Being prepared. This list updates by itself",
+  expired: STATUS_LABEL.expired,
+  failed: "Could not be prepared. Request it again",
+  revoked: STATUS_LABEL.revoked,
 };
 
 const formatDate = (iso: string | null) =>
@@ -36,7 +46,7 @@ function ExportRow({ item, isDownloading, onDownload }: Readonly<ExportRowProps>
       <div className="flex-1 min-w-0">
         <p className="text-sm font-medium">Requested {formatDate(item.createdAt)}</p>
         <p className="text-xs text-muted-foreground">
-          {item.status === "ready" ? `Available until ${formatDate(item.expiresAt)}` : STATUS_LABEL[item.status]}
+          {item.status === "ready" ? `Available until ${formatDate(item.expiresAt)}` : STATUS_DETAIL[item.status]}
           {item.recordCount !== null ? ` · ${item.recordCount} records` : ""}
         </p>
       </div>
@@ -80,7 +90,7 @@ export function PersonalDataExportCard() {
     >
       {isLoading ? (
         <Skeleton className="h-12 w-full" />
-      ) : isError ? (
+      ) : isError && !exports ? (
         <p className="text-sm text-destructive py-2" role="alert">
           Your previous exports could not be loaded.
         </p>

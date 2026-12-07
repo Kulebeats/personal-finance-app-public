@@ -9,7 +9,10 @@
  * - A file no ready personal export owns (an erasure whose post-commit removal
  *   failed, a crash after the write, a retired export) is removed once it is
  *   older than the grace period; a younger file may belong to an export being
- *   created right now. No audit row: no live export owns such a file.
+ *   created right now. Eligibility is rechecked under the export row's lock, which
+ *   a publication holds until it commits, so a replacement claim's staged or
+ *   freshly published bytes are never removed; a queued or running export's files
+ *   are left to its worker. No audit row: no live export owns such a file.
  *
  * Logs counts only, never ids or contents.
  */
@@ -22,6 +25,7 @@ import { businessAuditService } from "../../services/BusinessAuditService";
 import { logger } from "../../utils/logger";
 import { PERSONAL_EXPORT_RETENTION_DAYS } from "./settings.privacy-export.service";
 import { listPersonalExportFiles, removePersonalExportFile } from "./settings.privacy-export.files";
+import { drainPersonalExportQueue } from "./settings.privacy-export.jobs";
 
 const JOB = "personal-export-cleanup";
 /** Files younger than this are never treated as orphans. */
@@ -64,6 +68,24 @@ async function expireOne(tx: TransactionType, exportId: string): Promise<boolean
   return true;
 }
 
+/**
+ * Remove one candidate's files if, under the export row's lock, nothing owns them.
+ * The listing and the ready rows are only a snapshot: a worker (this process or
+ * another instance) may have claimed the export since and be staging or publishing
+ * bytes for it, and that publication holds this same row lock until it commits. So
+ * eligibility is rechecked here, holding the lock across the removal. A ready export
+ * owns its archive; a queued or running one belongs to its worker (and resolves to
+ * ready or failed, after which a later sweep cleans any leftover); a failed or
+ * expired export, or one with no row (erased), owns nothing.
+ */
+async function removeOrphanOne(tx: TransactionType, exportId: string): Promise<boolean> {
+  const [row] = await tx.select({ status: dataExports.status }).from(dataExports)
+    .where(and(eq(dataExports.id, exportId), eq(dataExports.exportType, PERSONAL_EXPORT_TYPE))).for("update");
+  if (row && ["ready", "queued", "running"].includes(row.status ?? "")) return false;
+  await removePersonalExportFile(exportId);
+  return true;
+}
+
 async function removeOrphanFiles(): Promise<{ removed: number; failed: number }> {
   const cutoff = Date.now() - ORPHAN_GRACE_HOURS * HOUR_MS;
   const candidates = (await listPersonalExportFiles())
@@ -76,8 +98,7 @@ async function removeOrphanFiles(): Promise<{ removed: number; failed: number }>
   let failed = 0;
   for (const exportId of candidates.filter(id => !liveIds.has(id))) {
     try {
-      await removePersonalExportFile(exportId);
-      removed++;
+      if (await withTransaction(tx => removeOrphanOne(tx, exportId))) removed++;
     } catch (error) {
       failed++;
       logger.error("Personal export sweep could not remove an orphan file", { job: JOB, errorCode: errorCode(error) });
@@ -88,6 +109,8 @@ async function removeOrphanFiles(): Promise<{ removed: number; failed: number }>
 
 /** Expire exports past retention, then remove files no ready export owns. */
 export async function sweepPersonalExports(): Promise<PersonalExportSweepSummary> {
+  // Builds a restart or a crashed worker left behind (queued, or running past its claim).
+  await drainPersonalExportQueue();
   let expired = 0;
   let failed = 0;
   for (const exportId of await findExpired()) {

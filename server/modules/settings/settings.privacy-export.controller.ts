@@ -5,11 +5,12 @@
  */
 import type { NextFunction, Request, Response } from "express";
 import { z } from "zod";
-import { created, success } from "../../core/http";
+import { success } from "../../core/http";
 import { ValidationError } from "../../core/errors";
 import { resolveRequestImplicitHouseholdContext } from "../../core/authz/session-preconditions";
 import { businessAuditService } from "../../services/BusinessAuditService";
-import { createPersonalExport, listPersonalExports, releasePersonalExport } from "./settings.privacy-export.service";
+import { listPersonalExports, releasePersonalExport, requestPersonalExport } from "./settings.privacy-export.service";
+import { startPersonalExportWorker } from "./settings.privacy-export.jobs";
 
 const exportIdSchema = z.string().uuid();
 
@@ -18,10 +19,12 @@ export const privacyExportController = {
     try {
       const userId = req.session.userId!;
       const context = await resolveRequestImplicitHouseholdContext(req, userId);
-      const item = await createPersonalExport({
+      const item = await requestPersonalExport({
         userId, householdId: context?.householdId, ipAddress: businessAuditService.getIpAddress(req),
       });
-      created(res, item);
+      // 202: the file is built by the worker; poll the list for queued -> running -> ready or failed.
+      success(res, item, 202);
+      startPersonalExportWorker();
     } catch (error) {
       next(error);
     }

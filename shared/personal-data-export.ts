@@ -6,8 +6,11 @@
  */
 export const PERSONAL_EXPORT_TYPE = "personal_data";
 
-/** `revoked`: the requester can no longer read the household it was taken from. */
-export type PersonalExportStatus = "ready" | "failed" | "expired" | "revoked";
+/**
+ * `queued` and `running`: the worker has not finished the file (AH-08).
+ * `revoked`: the requester can no longer read the household it was taken from.
+ */
+export type PersonalExportStatus = "queued" | "running" | "ready" | "failed" | "expired" | "revoked";
 
 export interface PersonalExportSections {
   profile: number;

@@ -9,32 +9,20 @@
  */
 import { constants as fsConstants } from "fs";
 import * as fs from "fs/promises";
-import * as path from "path";
-import { HttpError } from "../../core/errors";
 import { logger } from "../../utils/logger";
-import { personalExportRoot } from "./settings.privacy-export.files";
+import { ExportStorageUnavailableError, personalExportRoot, personalExportRootProblem } from "./settings.privacy-export.files";
+
+export { ExportStorageUnavailableError };
 
 const DIRECTORY_MODE = 0o700;
 /** Write failures that mean the store is unusable, not that this export is bad. */
 const STORAGE_WRITE_ERRNO = new Set(["EACCES", "EPERM", "EROFS", "ENOSPC", "EDQUOT", "ENOTDIR", "ENOENT"]);
 
-export class ExportStorageUnavailableError extends HttpError {
-  readonly statusCode = 503;
-  readonly code = "EXPORT_STORAGE_UNAVAILABLE";
-  constructor() { super("Data exports are temporarily unavailable. Please try again later."); }
-}
-
-function isInside(child: string, parent: string): boolean {
-  const relative = path.relative(parent, child);
-  return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
-}
-
 /** Why the export directory is unusable, or null when it is ready. */
 export async function personalExportStorageProblem(): Promise<string | null> {
   const root = personalExportRoot();
-  if (isInside(root, path.resolve(process.cwd(), "uploads"))) {
-    return "PERSONAL_EXPORT_DIR is inside uploads/, which /uploads/* serves";
-  }
+  const unsafe = await personalExportRootProblem();
+  if (unsafe) return unsafe;
   try {
     await fs.mkdir(root, { recursive: true, mode: DIRECTORY_MODE });
     await fs.access(root, fsConstants.W_OK | fsConstants.X_OK);

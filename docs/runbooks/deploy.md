@@ -80,8 +80,21 @@ Browser ──HTTPS──> Render proxy (TLS) ──HTTP──> Web Service: nod
 
 ### Personal-data export storage (`PERSONAL_EXPORT_DIR`)
 
-Self-service exports (`POST /api/settings/privacy/export`) write one JSON file per export and
-serve it for 7 days. The directory must be:
+Self-service exports (`POST /api/settings/privacy/export`) are durable jobs. The request answers
+`202` with a `queued` row and its audit row; a worker in the app builds one ZIP file per export
+(`running`, then `ready` or `failed`; the Settings page polls) and the file is served for 7 days.
+Each claim carries its own token, so a worker whose claim was reclaimed can neither publish nor
+settle the later attempt. A worker that dies leaves a `running` row; after 15 minutes it is
+requeued (at most 3 builds, then `failed`), and a timer rechecks when the youngest running claim
+goes stale, so a restart does not wait for the daily sweep. The boot drain and the daily sweep
+below also run queued exports, and any number of instances may do so. The file writers refuse a
+root inside `uploads/` (or reaching it through a link) themselves, so the rule holds for the
+worker too: such an export ends `failed` (`storage_unavailable`). Bytes are staged under a name
+only the claim owns and published by an atomic rename; cleanup after an unknown commit outcome
+reconciles under the export row's lock (the lock a publication holds until it commits), never
+removes a committed archive, touches the shared path only while its claim still owns the row and
+never touches another claim's staged bytes. The restart timer follows the earliest running claim.
+The directory must be:
 
 - **Persistent across deploys and restarts.** A ready export whose file is gone can no longer
   be downloaded. On Render the blueprint mounts the `app-data` disk at `/var/data` and sets
@@ -109,10 +122,13 @@ advisory lock key 111) deletes, in `PERSONAL_EXPORT_DIR`:
   audit roll back and the next run retries;
 - any `<uuid>.json` file older than 24 hours that no ready export owns, such as a file an
   account erasure failed to remove after commit. Younger files are left alone, since they may
-  belong to an export being created. Nothing else in the directory is touched.
+  belong to an export being created. Eligibility is rechecked under the export row's lock (the
+  lock a publication holds until it commits), so a worker on any instance that is staging or
+  publishing bytes for a `queued` or `running` export is never raced; those files are left to the
+  worker. Nothing else in the directory is touched.
 
 It runs under the same job and period locks as every scheduled job, and readiness reports it
-stale like the others.
+stale like the others. It also drains any export still `queued` or stranded `running`.
 
 ### Uploaded file storage (`STORAGE_DRIVER`, `STORAGE_LOCAL_DIR`)
 

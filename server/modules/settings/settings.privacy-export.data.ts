@@ -138,6 +138,14 @@ export interface PersonalExportSources extends InventorySources, ActivitySources
 }
 
 /** Build the export document for `userId`; `actor` is null without a household. */
+/** The requester's account was erased (a tombstone row is not a subject to export). */
+export class ExportSubjectErasedError extends Error {
+  constructor() {
+    super("The export subject has been erased");
+    this.name = "ExportSubjectErasedError";
+  }
+}
+
 export async function collectPersonalData(
   tx: TransactionType,
   userId: string,
@@ -149,6 +157,8 @@ export async function collectPersonalData(
 }> {
   const [profile] = await tx.select(profileColumns).from(users).where(eq(users.id, userId));
   if (!profile) throw new Error("Export subject not found");
+  const [subject] = await tx.select({ erasedAt: users.erasedAt }).from(users).where(eq(users.id, userId));
+  if (subject?.erasedAt) throw new ExportSubjectErasedError();
   const memberships = await tx.select(membershipColumns).from(householdMembers).innerJoin(households, eq(households.id, householdMembers.householdId))
     .where(eq(householdMembers.userId, userId));
   const [preferenceRow] = await tx.select().from(userPreferences).where(eq(userPreferences.userId, userId));
