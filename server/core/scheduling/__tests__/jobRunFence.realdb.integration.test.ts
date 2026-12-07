@@ -1,41 +1,61 @@
 /**
  * OPS-013: the financial write fence against real Postgres. A newer run of a
- * period waits for a fenced write already in flight, and afterwards the
- * superseded run's next write is rejected.
+ * period blocks on the journal row a fenced write is holding, proceeds once that
+ * write ends, and afterwards the superseded run's next write is rejected.
  */
 import { randomUUID } from "node:crypto";
-import { like } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, expect, it } from "vitest";
 import { jobs } from "@shared/schema";
-import { db } from "../../../db";
+import { db, pool } from "../../../db";
 import { assertJobRunCurrent, runUnderFence } from "../jobRunFence";
 import { SCHEDULED_RUN_PREFIX, startJobRun, type ScheduledPeriod } from "../jobJournal";
 
 const tag = randomUUID().slice(0, 8);
 const NAME = `test.ops013-fence-inflight-${tag}`;
 const SLOT = new Date("2026-11-17T01:00:00.000Z");
-const HELD_OFF_MS = 300;
+const BLOCK_DEADLINE_MS = 5000;
+const POLL_MS = 20;
 
 afterAll(async () => {
-  await db.delete(jobs).where(like(jobs.name, `${SCHEDULED_RUN_PREFIX}${NAME}`));
+  await db.delete(jobs).where(eq(jobs.name, `${SCHEDULED_RUN_PREFIX}${NAME}`));
 });
 
-it("makes a newer run of the period wait for a fenced write already in flight, then rejects the old run's next write", async () => {
+/** Whether a backend is waiting on a lock that `writerPid` holds. */
+async function isBlockedBy(writerPid: number): Promise<boolean> {
+  const { rows: [witness] } = await pool.query<{ blocked: boolean }>(`
+    SELECT EXISTS (
+      SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+        AND wait_event_type = 'Lock' AND $1::int = ANY(pg_blocking_pids(pid))
+    ) AS blocked`, [writerPid]);
+  return witness.blocked;
+}
+
+it("blocks a newer run of the period on a fenced write already in flight, then rejects the old run's next write", async () => {
   const period: ScheduledPeriod = { identity: `${NAME}@${SLOT.toISOString()}`, scheduledFor: SLOT };
   const oldRun = await startJobRun(NAME, period);
   expect(oldRun).toBeTruthy();
   const fence = { runId: oldRun!, isLeaseLost: () => false };
   let supersede: Promise<string | null> | undefined;
   let isSuperseded = false;
+  let sawBlock = false;
 
   await runUnderFence(fence, () => db.transaction(async (tx) => {
+    const { rows: [backend] } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
     await assertJobRunCurrent(tx);
     supersede = startJobRun(NAME, period).finally(() => { isSuperseded = true; });
-    await new Promise((resolve) => setTimeout(resolve, HELD_OFF_MS));
-    // The newer run is held off while this write is uncommitted.
+    // Observe the newer run's backend waiting on the lock this write holds, not a fixed delay.
+    const deadline = Date.now() + BLOCK_DEADLINE_MS;
+    while (!sawBlock && Date.now() < deadline) {
+      sawBlock = await isBlockedBy(backend.pid);
+      if (!sawBlock) await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+    expect(sawBlock, "the newer run waited on the in-flight write's journal row lock").toBe(true);
     expect(isSuperseded).toBe(false);
   }));
+  // Released: the newer run now makes progress and takes the period.
   expect(await supersede).toBeTruthy();
+  expect(isSuperseded).toBe(true);
 
   await expect(runUnderFence(fence, () => db.transaction((tx) => assertJobRunCurrent(tx))))
     .rejects.toMatchObject({ code: "RUN_SUPERSEDED" });
