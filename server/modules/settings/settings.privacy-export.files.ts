@@ -44,6 +44,24 @@ export function personalExportRoot(): string {
   return path.resolve(configured && configured.trim() ? configured : path.join(process.cwd(), "private-exports", "personal-data"));
 }
 
+/**
+ * "Nothing is at that path". A regular file in the middle of a path reports ENOTDIR on Linux where
+ * Windows reports ENOENT; both mean the same here, so neither may depend on the platform.
+ */
+const ABSENT_ERRNO: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR"]);
+/** The path cannot be resolved here, so it cannot be shown to sit outside `uploads/`: refuse it. */
+const UNRESOLVABLE_ERRNO: ReadonlySet<string> = new Set(["EACCES", "EPERM", "ELOOP", "ENAMETOOLONG"]);
+
+function errnoOf(error: unknown): string | undefined {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return typeof code === "string" ? code : undefined;
+}
+
+function isAbsentPathError(error: unknown): boolean {
+  const code = errnoOf(error);
+  return code !== undefined && ABSENT_ERRNO.has(code);
+}
+
 function isInside(child: string, parent: string): boolean {
   const relative = path.relative(parent, child);
   return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
@@ -56,7 +74,7 @@ async function realAncestor(target: string): Promise<string> {
     try {
       return path.join(await fs.realpath(current), path.relative(current, target));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if (!isAbsentPathError(error)) throw error;
       const parent = path.dirname(current);
       if (parent === current) return target;
       current = parent;
@@ -68,8 +86,16 @@ async function realAncestor(target: string): Promise<string> {
 export async function personalExportRootProblem(): Promise<string | null> {
   const uploads = path.resolve(process.cwd(), "uploads");
   const root = personalExportRoot();
-  if (isInside(root, uploads) || isInside(await realAncestor(root), await realAncestor(uploads))) {
-    return "PERSONAL_EXPORT_DIR is inside uploads/, which /uploads/* serves";
+  if (isInside(root, uploads)) return "PERSONAL_EXPORT_DIR is inside uploads/, which /uploads/* serves";
+  try {
+    if (isInside(await realAncestor(root), await realAncestor(uploads))) {
+      return "PERSONAL_EXPORT_DIR is inside uploads/, which /uploads/* serves";
+    }
+  } catch (error) {
+    const code = errnoOf(error);
+    // An errno with no reading here (EIO, ...) is not swallowed: it fails loudly.
+    if (code === undefined || !UNRESOLVABLE_ERRNO.has(code)) throw error;
+    return `PERSONAL_EXPORT_DIR cannot be resolved (${code})`;
   }
   return null;
 }
@@ -126,7 +152,7 @@ export async function removePublishedPersonalExportFile(exportId: string, format
   try {
     await fs.unlink(exportFilePath(exportId, format));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (!isAbsentPathError(error)) throw error;
   }
 }
 
@@ -135,7 +161,7 @@ export async function removeStagedPersonalExportFile(exportId: string, claimToke
   try {
     await fs.unlink(partPath(exportId, claimToken));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (!isAbsentPathError(error)) throw error;
   }
 }
 
@@ -156,7 +182,7 @@ export async function listPersonalExportFiles(): Promise<{ exportId: string; mod
   try {
     names = await fs.readdir(personalExportRoot());
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if (isAbsentPathError(error)) return [];
     throw error;
   }
   const files = new Map<string, Date>();
@@ -168,7 +194,7 @@ export async function listPersonalExportFiles(): Promise<{ exportId: string; mod
       const seen = files.get(exportId);
       if (stats.isFile() && (!seen || stats.mtime > seen)) files.set(exportId, stats.mtime);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if (!isAbsentPathError(error)) throw error;
     }
   }
   return [...files].map(([exportId, modifiedAt]) => ({ exportId, modifiedAt }));
@@ -187,21 +213,21 @@ export async function removePersonalExportFile(exportId: string): Promise<void> 
   try {
     names = await fs.readdir(root);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (!isAbsentPathError(error)) throw error;
   }
   for (const name of names) {
     if (PART_NAME.exec(name)?.[1].toLowerCase() !== exportId.toLowerCase()) continue;
     try {
       await fs.unlink(path.join(root, name));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if (!isAbsentPathError(error)) throw error;
     }
   }
   for (const format of FILE_FORMATS) {
     try {
       await fs.unlink(exportFilePath(exportId, format));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if (!isAbsentPathError(error)) throw error;
     }
   }
 }

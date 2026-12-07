@@ -18,17 +18,21 @@ const DIRECTORY_MODE = 0o700;
 /** Write failures that mean the store is unusable, not that this export is bad. */
 const STORAGE_WRITE_ERRNO = new Set(["EACCES", "EPERM", "EROFS", "ENOSPC", "EDQUOT", "ENOTDIR", "ENOENT"]);
 
-/** Why the export directory is unusable, or null when it is ready. */
+/**
+ * Why the export directory is unusable, or null when it is ready. Every probe, the path and link
+ * containment check included, runs inside one boundary: whatever it throws becomes a reason here,
+ * so the request answers the typed 503 and the boot check reports it, never a generic 500.
+ */
 export async function personalExportStorageProblem(): Promise<string | null> {
   const root = personalExportRoot();
-  const unsafe = await personalExportRootProblem();
-  if (unsafe) return unsafe;
   try {
+    const unsafe = await personalExportRootProblem();
+    if (unsafe) return unsafe;
     await fs.mkdir(root, { recursive: true, mode: DIRECTORY_MODE });
     await fs.access(root, fsConstants.W_OK | fsConstants.X_OK);
     return null;
   } catch (error) {
-    return `cannot create or write the directory (${(error as NodeJS.ErrnoException).code ?? "unknown error"})`;
+    return `cannot resolve, create or write the directory (${(error as NodeJS.ErrnoException).code ?? "unknown error"})`;
   }
 }
 

@@ -211,9 +211,15 @@ describe("AH-08 export worker hardening", () => {
       },
     );
 
-    it("still fails loudly for an errno it has no reading for", async () => {
+    it("reports an errno it has no reading for as the reason, never as a generic 500", async () => {
+      const who = await actor();
       await rootBelowFile("EIO");
-      await expect(personalExportStorageProblem()).rejects.toMatchObject({ code: "EIO" });
+      await request(app).post("/api/settings/security/step-up").set("Cookie", who.cookie).send({ password }).expect(200);
+      const response = await request(app).post("/api/settings/privacy/export").set("Cookie", who.cookie).send({});
+      expect(response.status).toBe(503);
+      expect(response.body.error.code).toBe("EXPORT_STORAGE_UNAVAILABLE");
+      expect(await traces(who.id)).toEqual({ rows: 0, audits: 0 });
+      expect(await personalExportStorageProblem()).toContain("EIO");
       expect(await checkPersonalExportStorageAtBoot()).toBe(false);
     });
 
