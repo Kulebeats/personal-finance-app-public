@@ -186,6 +186,17 @@ async function writeAged(file: string, content: string): Promise<void> {
   await fs.utimes(file, old, old);
 }
 
+/**
+ * What the slowed rename observed, read back explicitly: the mock records it from a callback, so the reader
+ * checks the values at runtime instead of relying on what the compiler thinks the last assignment was.
+ */
+function readRenameObservation(): { renamedAt: Date; isRowLockedAfterRename: boolean } {
+  const { renamedAt, isRowLockedAfterRename } = gate.rename;
+  if (!(renamedAt instanceof Date)) throw new Error("the slowed rename never recorded when it finished");
+  if (typeof isRowLockedAfterRename !== "boolean") throw new Error("the slowed rename never probed the export row's lock");
+  return { renamedAt, isRowLockedAfterRename };
+}
+
 type SweepSummary = Awaited<ReturnType<typeof sweepPersonalExports>>;
 
 /**
@@ -328,11 +339,12 @@ describe("AH-08 orphan sweep versus a replacement claim", () => {
     const row = await readRow(id);
     const { publishedAt, sha256: committedSha } = row.parameters as { publishedAt?: string; sha256: string };
     expect(row.status).toBe("ready");
-    expect(gate.rename.renamedAt).toBeDefined();
+    const { renamedAt, isRowLockedAfterRename } = readRenameObservation();
+    if (typeof publishedAt !== "string") throw new Error("the ready export carries no publishedAt");
     // Stamped after the rename finished, not before it started.
-    expect(new Date(publishedAt!).getTime()).toBeGreaterThanOrEqual(gate.rename.renamedAt!.getTime());
+    expect(new Date(publishedAt).getTime()).toBeGreaterThanOrEqual(renamedAt.getTime());
     // The claim's row lock was still held when the rename finished, so the stamp and the status commit together.
-    expect(gate.rename.isRowLockedAfterRename).toBe(true);
+    expect(isRowLockedAfterRename).toBe(true);
     // Stamp, ready status and the completion audit row are one transaction: the row's final version was written
     // by the same transaction that inserted the audit row (a stamp written after commit would differ).
     const { rows: [sameTx] } = await pool.query(
