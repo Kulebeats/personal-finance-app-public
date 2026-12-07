@@ -7,6 +7,8 @@
  * must therefore recheck eligibility and clean up under the export row's lock,
  * and leave a running or queued export's files alone. Real Postgres, with an
  * independent read-back of the published bytes against the row's checksum.
+ * Also: the publication time that starts the retention clock is stamped only
+ * once the archive is atomically in place, while the claim holds the row lock.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
@@ -26,8 +28,13 @@ const gate = vi.hoisted(() => {
   let entered = Promise.resolve();
   let released = Promise.resolve();
   const listed: string[][] = [];
+  // A slow rename widens the gap between the worker's earlier writes and the archive being in place.
+  const rename: { delayMs: number; renamedAt: Date | undefined; isRowLockedAfterRename: boolean | undefined } = {
+    delayMs: 0, renamedAt: undefined, isRowLockedAfterRename: undefined,
+  };
   return {
     listed,
+    rename,
     arm() {
       armed = true;
       listed.length = 0;
@@ -43,6 +50,27 @@ vi.mock("../settings.privacy-export.files", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../settings.privacy-export.files")>();
   return {
     ...actual,
+    // Observed from outside the worker's transaction: when the rename finished (database clock), and whether
+    // the export row was still locked then (a second session's NOWAIT lock attempt is refused with 55P03).
+    publishStagedPersonalExportFile: async (...args: Parameters<typeof actual.publishStagedPersonalExportFile>) => {
+      if (gate.rename.delayMs <= 0) return actual.publishStagedPersonalExportFile(...args);
+      await new Promise(resolve => setTimeout(resolve, gate.rename.delayMs));
+      await actual.publishStagedPersonalExportFile(...args);
+      const { pool: observer } = await import("../../../db");
+      const { rows: [{ renamedAt }] } = await observer.query("SELECT clock_timestamp() AS \"renamedAt\"");
+      gate.rename.renamedAt = renamedAt as Date;
+      const probe = await observer.connect();
+      try {
+        await probe.query("BEGIN");
+        await probe.query("SELECT 1 FROM data_exports WHERE id = $1 FOR UPDATE NOWAIT", [args[0]]);
+        gate.rename.isRowLockedAfterRename = false;
+      } catch (error) {
+        gate.rename.isRowLockedAfterRename = (error as { code?: string }).code === "55P03";
+      } finally {
+        await probe.query("ROLLBACK").catch(() => undefined);
+        probe.release();
+      }
+    },
     // The sweep's snapshot: paused right after it lists, so a publication can land before it decides.
     listPersonalExportFiles: async () => {
       const files = await actual.listPersonalExportFiles();
@@ -56,13 +84,16 @@ vi.mock("../settings.privacy-export.files", async (importOriginal) => {
 import {
   personalExportRoot, publishStagedPersonalExportFile, removePersonalExportFile, stagePersonalExportFile,
 } from "../settings.privacy-export.files";
-import { claimNextPersonalExport, setPersonalExportAutoStart } from "../settings.privacy-export.jobs";
+import { buildClaimedExport, claimNextPersonalExport, setPersonalExportAutoStart } from "../settings.privacy-export.jobs";
 import { sweepPersonalExports } from "../settings.privacy-export.retention";
 import { requestPersonalExport } from "../settings.privacy-export.service";
 
 const originalDir = process.env.PERSONAL_EXPORT_DIR;
 const AGED_MS = 3 * 24 * 60 * 60 * 1000;
 const LOCK_WAIT_MS = 15_000;
+const DRAIN_WAIT_MS = 15_000;
+// The overlap test has three bounded waits (listing, blocked decision, drain); its own limit must exceed all of them.
+const OVERLAP_TEST_TIMEOUT_MS = 2 * LOCK_WAIT_MS + DRAIN_WAIT_MS + 15_000;
 const userIds: string[] = [];
 const householdIds: string[] = [];
 const exportIds: string[] = [];
@@ -94,10 +125,27 @@ const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex
 const exists = (file: string) => fs.stat(file).then(() => true, () => false);
 const readRow = async (id: string) => (await db.select().from(dataExports).where(eq(dataExports.id, id)))[0];
 
-/** Wait until some session is blocked by this fixture's lock holder; throw if none ever is. */
-async function waitForSessionBlockedBy(blockerPid: number): Promise<void> {
+/** Reject after `ms` with `message`; the timer is always cleared, so a won race leaves nothing running. */
+async function withTimeout<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Wait until some session is blocked by this fixture's lock holder. Throws if none ever is, or if the
+ * sweep finished first (a sweep that never waited on the publication proves nothing).
+ */
+async function waitForSessionBlockedBy(blockerPid: number, hasSweepSettled: () => boolean): Promise<void> {
   const deadline = Date.now() + LOCK_WAIT_MS;
   while (Date.now() < deadline) {
+    if (hasSweepSettled()) throw new Error("the sweep finished without ever waiting on the publication");
     const { rows } = await pool.query(
       "SELECT count(*)::int AS blocked FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [blockerPid]);
     if (rows[0].blocked > 0) return;
@@ -143,13 +191,17 @@ describe("AH-08 orphan sweep versus a replacement claim", () => {
     const fresh = Buffer.from("bytes the replacement claim publishes");
 
     gate.arm();
-    const sweeping = sweepPersonalExports();
+    // The sweep's outcome is captured at once, so a failure before anyone awaits it is never an unhandled rejection.
+    let hasSweepSettled = false;
+    const sweepOutcome = sweepPersonalExports().then(
+      (result) => { hasSweepSettled = true; return { result }; },
+      (error: unknown) => { hasSweepSettled = true; return { error }; });
     const holder = await pool.connect();
     let isHolding = false;
     let summary: Awaited<ReturnType<typeof sweepPersonalExports>> | undefined;
     try {
       // Positive evidence 1: this exact export was in the sweep's snapshot of aged files.
-      await Promise.race([gate.entered(), new Promise((_, reject) => setTimeout(() => reject(new Error("the sweep never listed")), LOCK_WAIT_MS))]);
+      await withTimeout(gate.entered(), LOCK_WAIT_MS, "the sweep never listed");
       expect(gate.listed.flat()).toContain(id);
 
       await holder.query("BEGIN");
@@ -165,16 +217,21 @@ describe("AH-08 orphan sweep versus a replacement claim", () => {
       gate.release();
       // Positive evidence 2: the sweep reached the locked eligibility decision for this row, and waits on the
       // publication (the holder locks only this export's row, so a session blocked by it is that decision).
-      await waitForSessionBlockedBy(pid);
+      await waitForSessionBlockedBy(pid, () => hasSweepSettled);
       await holder.query("COMMIT");
       isHolding = false;
-      summary = await sweeping;
+      const outcome = await withTimeout(sweepOutcome, DRAIN_WAIT_MS, "the sweep did not finish after the publication committed");
+      if ("error" in outcome) throw outcome.error;
+      summary = outcome.result;
     } finally {
+      // Settle on every path (success, failure, timeout): free the lock, open the gate, then wait for the sweep
+      // to end, boundedly, so nothing is left running into the next test.
       if (isHolding) await holder.query("ROLLBACK").catch(() => undefined);
       holder.release();
       gate.release();
-      // Drain on every exit path, but do not hide a failure of the sweep itself.
-      await sweeping.catch(() => undefined);
+      await withTimeout(sweepOutcome, DRAIN_WAIT_MS, "the sweep was still running when the test ended").catch((error: unknown) => {
+        console.error(String(error));
+      });
     }
 
     // The sweep settled cleanly, and the bytes on disk are the replacement's, matching the committed checksum.
@@ -184,6 +241,29 @@ describe("AH-08 orphan sweep versus a replacement claim", () => {
     const onDisk = await fs.readFile(finalPath(id));
     expect(sha256(onDisk)).toBe((row.parameters as { sha256: string }).sha256);
     expect(onDisk).toEqual(fresh);
+  }, OVERLAP_TEST_TIMEOUT_MS);
+
+  it("stamps the publication time only after the archive is in place, while the claim still holds the row lock", async () => {
+    const id = await queued();
+    const claim = (await claimNextPersonalExport())!;
+    gate.rename.renamedAt = undefined;
+    gate.rename.isRowLockedAfterRename = undefined;
+    gate.rename.delayMs = 400;
+    try {
+      expect(await buildClaimedExport(claim)).toBe("built");
+    } finally {
+      gate.rename.delayMs = 0;
+    }
+
+    const row = await readRow(id);
+    const { publishedAt, sha256: committedSha } = row.parameters as { publishedAt?: string; sha256: string };
+    expect(row.status).toBe("ready");
+    expect(gate.rename.renamedAt).toBeDefined();
+    // Stamped after the rename finished, not before it started.
+    expect(new Date(publishedAt!).getTime()).toBeGreaterThanOrEqual(gate.rename.renamedAt!.getTime());
+    // The claim's row lock was still held when the rename finished, so the stamp and the status commit together.
+    expect(gate.rename.isRowLockedAfterRename).toBe(true);
+    expect(sha256(await fs.readFile(finalPath(id)))).toBe(committedSha);
   });
 
   it("leaves a running export's staged bytes and aged leftovers alone", async () => {
