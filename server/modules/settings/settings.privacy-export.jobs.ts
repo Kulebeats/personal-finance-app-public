@@ -238,8 +238,7 @@ export async function buildClaimedExport(claim: ClaimedExport): Promise<BuildOut
       const recordCount = Object.values(sections).reduce((sum, count) => sum + (count ?? 0), 0);
       await tx.update(dataExports).set({
         status: "ready", fileFormat: FILE_FORMAT, fileUrl: personalExportDownloadUrl(claim.id), recordCount,
-        // Retention counts from publication, so a job that waited in the queue is not published already expired.
-        parameters: sql`${JSON.stringify(manifest)}::jsonb || jsonb_build_object('publishedAt', to_jsonb(clock_timestamp()))`,
+        parameters: manifest,
       }).where(eq(dataExports.id, claim.id));
       await businessAuditService.log({
         tx, userId: claim.userId, householdId: null, action: "UPDATE", entityType: "data_export", entityId: claim.id,
@@ -248,6 +247,12 @@ export async function buildClaimedExport(claim: ClaimedExport): Promise<BuildOut
       });
       await stagePersonalExportFile(claim.id, claim.token, bytes);
       await publishStagedPersonalExportFile(claim.id, claim.token, FILE_FORMAT);
+      // Retention counts from publication, so a job that waited in the queue is not published already expired.
+      // The stamp is written only now that the archive is atomically in place, and still under this claim's
+      // row lock (taken above), so it commits together with the ready status.
+      await tx.update(dataExports).set({
+        parameters: sql`${dataExports.parameters} || jsonb_build_object('publishedAt', to_jsonb(clock_timestamp()))`,
+      }).where(eq(dataExports.id, claim.id));
       return "built";
     }, { isolationLevel: "repeatable read" });
   } catch (error) {

@@ -263,6 +263,13 @@ describe("AH-08 orphan sweep versus a replacement claim", () => {
     expect(new Date(publishedAt!).getTime()).toBeGreaterThanOrEqual(gate.rename.renamedAt!.getTime());
     // The claim's row lock was still held when the rename finished, so the stamp and the status commit together.
     expect(gate.rename.isRowLockedAfterRename).toBe(true);
+    // Stamp, ready status and the completion audit row are one transaction: the row's final version was written
+    // by the same transaction that inserted the audit row (a stamp written after commit would differ).
+    const { rows: [sameTx] } = await pool.query(
+      `SELECT d.xmin::text = a.xmin::text AS "isSameTransaction"
+         FROM data_exports d JOIN audit_logs a ON a.entity_id::text = d.id::text AND a.details->>'event' = 'completed'
+        WHERE d.id = $1`, [id]);
+    expect(sameTx).toEqual({ isSameTransaction: true });
     expect(sha256(await fs.readFile(finalPath(id)))).toBe(committedSha);
   });
 

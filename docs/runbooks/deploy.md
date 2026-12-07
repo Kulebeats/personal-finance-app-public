@@ -83,8 +83,9 @@ Browser ──HTTPS──> Render proxy (TLS) ──HTTP──> Web Service: nod
 Self-service exports (`POST /api/settings/privacy/export`) are durable jobs. The request answers
 `202` with a `queued` row and its audit row; a worker in the app builds one ZIP file per export
 (`running`, then `ready` or `failed`; the Settings page polls) and the file is served for 7 days
-from the moment it is published (the manifest records `publishedAt`), so a request that waited in
-the queue still gets the full period. A ready export written before this change has no
+from the moment it is published (the manifest records `publishedAt`, stamped only after the file is
+renamed into place and under the same row lock that commits the `ready` status), so a request that
+waited in the queue still gets the full period. A ready export written before this change has no
 `publishedAt` and keeps counting from its creation.
 Each claim carries its own token, so a worker whose claim was reclaimed can neither publish nor
 settle the later attempt. A worker that dies leaves a `running` row; after 15 minutes it is
