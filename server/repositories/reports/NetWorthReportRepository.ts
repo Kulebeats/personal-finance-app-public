@@ -68,7 +68,7 @@ export class NetWorthReportRepository extends BaseReportRepository {
         snapshotCurrencyExpr,
         currency,
         sql`${netWorthSnapshots.date}`,
-        { householdId, nullOnMissing: true },
+        { householdId, nullOnMissing: true, asOf: true },
       );
       const snapshots = await readViewerSnapshots(householdId, userId, { from, to }, fxRateExpr);
 

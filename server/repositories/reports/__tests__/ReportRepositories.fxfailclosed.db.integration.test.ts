@@ -23,7 +23,7 @@
  * avoid defeating each other: TZS (no rate seeded anywhere) for the
  * fail-closed household, MWK (rate seeded here) for the conversion household.
  * FIN-06: budget comparison resolves rates exactly as the other report
- * families do, so one fx_rates fixture serves them all.
+ * families do, so the same dated provider observations serve them all.
  *
  * Run against the test DB ONLY (never finance_app):
  *   DATABASE_URL=...finance_app_test npx vitest run \
@@ -37,15 +37,16 @@
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { randomUUID } from "crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, gte, inArray, lte } from "drizzle-orm";
 import { db } from "../../../db";
+import { providerFlowObservation } from "../../../testing/fixtures/provider-flow-observation";
 import {
   households,
   categoryGroups,
   categories,
   accounts,
   transactions,
-  fxRates,
+  providerFxQuotes,
   householdMembers,
   users,
 } from "@shared/schema";
@@ -173,12 +174,6 @@ async function cleanupHousehold(householdId: string) {
   }
 }
 
-/** Removes every rate row for a pair (residue from aborted prior runs too). */
-function deleteRatePair(from: string, to: string) {
-  return db
-    .delete(fxRates)
-    .where(and(eq(fxRates.fromCurrency, from), eq(fxRates.toCurrency, to)));
-}
 
 describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
   // Household A: TZS transactions, NO TZS->USD rate → every report throws.
@@ -192,6 +187,7 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
   // accounts only (A-24), so these rows must not block it.
   let hiddenNoRate: Awaited<ReturnType<typeof seedHousehold>>;
 
+  const observationIds = [randomUUID(), randomUUID()];
   const cashflowRepo = new CashflowReportRepository();
   const spendingRepo = new SpendingReportRepository();
   const transactionRepo = new TransactionReportRepository();
@@ -207,9 +203,13 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
       emailVerified: true,
     })));
 
-    // Deterministic reruns: clear any residue for the pairs this suite owns.
-    await deleteRatePair(UNRATED_CURRENCY, "USD");
-    await deleteRatePair(RATED_CURRENCY, "USD");
+    const competing = await db.select({ id: providerFxQuotes.id }).from(providerFxQuotes).where(and(
+      inArray(providerFxQuotes.fromCurrency, [UNRATED_CURRENCY, RATED_CURRENCY]),
+      eq(providerFxQuotes.toCurrency, "USD"),
+      lte(providerFxQuotes.effectiveDate, TO),
+      gte(providerFxQuotes.validThrough, FROM),
+    ));
+    expect(competing).toEqual([]);
 
     noRate = await seedHousehold(
       "FX Fail-Closed (no rate)",
@@ -225,23 +225,15 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
       { hideTransactions: true },
     );
 
-    // Rate dated on/before the earliest seeded transaction so the per-row
-    // `fx.date <= t.date` lookup in buildFxRateExpr resolves for every row.
-    await db.insert(fxRates).values({
-      id: randomUUID(),
-      fromCurrency: RATED_CURRENCY,
-      toCurrency: "USD",
-      rate: "0.0450",
-      date: "2026-01-01",
-      source: "manual",
-    });
+    await db.insert(providerFxQuotes).values(["2026-01-10", "2026-01-15"].map((effectiveDate, index) =>
+      providerFlowObservation({ id: observationIds[index], fromCurrency: RATED_CURRENCY, toCurrency: "USD", rate: "0.0450", effectiveDate })));
   });
 
   afterAll(async () => {
-    await deleteRatePair(RATED_CURRENCY, "USD");
-    await cleanupHousehold(noRate.householdId);
-    await cleanupHousehold(withRate.householdId);
-    await cleanupHousehold(hiddenNoRate.householdId);
+    await db.delete(providerFxQuotes).where(inArray(providerFxQuotes.id, observationIds));
+    if (noRate) await cleanupHousehold(noRate.householdId);
+    if (withRate) await cleanupHousehold(withRate.householdId);
+    if (hiddenNoRate) await cleanupHousehold(hiddenNoRate.householdId);
     await db.delete(users).where(eq(users.id, USER_ID));
     await db.delete(users).where(eq(users.id, OUTSIDER_USER_ID));
   });

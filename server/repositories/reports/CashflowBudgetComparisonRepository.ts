@@ -26,7 +26,7 @@ import { ForbiddenError } from "../../core/errors";
 import { readableMembershipPredicate, visibleTransactionPredicate } from "../../core/authz/transaction-visibility";
 import { can } from "../../core/authz/capabilities";
 import { BaseReportRepository } from "./BaseReportRepository";
-import { resolvedFxRate } from "../fx/resolvedFxRate";
+import { resolvedDatedFlowFxRate } from "../fx/resolvedFxRate";
 import { toMoneyDtoSafe } from "./moneyUtils";
 import {
   compareBudgetsToActuals,
@@ -224,7 +224,7 @@ export class CashflowBudgetComparisonRepository extends BaseReportRepository {
           OR bool_or(s.amount<0 OR s.amount::text !~ '^[0-9]+([.][0-9]+)?$')
       ), rated AS (
         SELECT e.*,CASE WHEN e.currency=${currency}::text THEN 1
-          ELSE ${resolvedFxRate(householdId, sql`e.currency`, currency, sql`e.date`)} END AS rate
+          ELSE ${resolvedDatedFlowFxRate(householdId, sql`e.currency`, currency, sql`e.date`)} END AS rate
         FROM eligible e WHERE e.amount<>0
       ), totals AS (
         SELECT category_id,category_name,sum(amount*rate) AS amount FROM rated GROUP BY category_id,category_name

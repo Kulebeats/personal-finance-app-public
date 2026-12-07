@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq, inArray, sql } from "drizzle-orm";
-import { budgets, budgetPeriods, categories, categoryGroups, dataExports, fxRates, householdFxRateOverrides, households, transactions, transactionSplits } from "@shared/schema";
+import { budgets, budgetPeriods, categories, categoryGroups, dataExports, householdFxRateOverrides, households, providerFxQuotes, transactions, transactionSplits } from "@shared/schema";
 import { db } from "../../../db";
+import { providerFlowObservation } from "../../../testing/fixtures/provider-flow-observation";
 import { Money } from "../../../core/money";
 import { a, b, actors, app, ids, resetAccountsAndMembership, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
 
@@ -55,10 +56,10 @@ async function unavailable() {
   }
 }
 // FIN-06: the comparison reads the rate Reports uses, the latest shared
-// fx_rates row dated on or before the flow, unless the household set its own.
-async function trusted(date = day, rate = "2") {
+// provider observation valid on the flow date, unless the household set its own.
+async function trusted(effectiveDate = day, rate = "2", validThrough = effectiveDate) {
   const id = randomUUID(); rateIds.push(id);
-  await db.insert(fxRates).values({ id, fromCurrency: "USD", toCurrency: "ZMW", rate, date, source: "yahoo_finance" });
+  await db.insert(providerFxQuotes).values(providerFlowObservation({ id, fromCurrency: "USD", rate, effectiveDate, validThrough }));
 }
 async function clean() {
   await db.delete(dataExports).where(inArray(dataExports.householdId, [a, b]));
@@ -66,7 +67,10 @@ async function clean() {
   await db.delete(categories).where(inArray(categories.householdId, [a, b]));
   await db.delete(categoryGroups).where(inArray(categoryGroups.householdId, [a, b]));
   await db.delete(householdFxRateOverrides).where(inArray(householdFxRateOverrides.householdId, [a, b]));
-  if (rateIds.length) await db.delete(fxRates).where(inArray(fxRates.id, rateIds.splice(0)));
+  if (rateIds.length) {
+    await db.delete(providerFxQuotes).where(inArray(providerFxQuotes.id, rateIds));
+    rateIds.length = 0;
+  }
 }
 
 describe("NEW-14 signed budget comparison and CSV use posted expense allocations", () => {
@@ -197,7 +201,7 @@ describe("NEW-14 signed budget comparison and CSV use posted expense allocations
     await unavailable();
   });
   it("uses the latest earlier shared rate for ordinary and split allocations, ignoring a later-dated one", async () => {
-    await trusted("2026-10-14");
+    await trusted("2026-10-14", "2", day);
     await trusted("2026-10-16", "999");
     await posting("3", undefined, { currency: "USD" });
     await posting("10", [{ categoryId: grocery, amount: "6" }, { categoryId: dining, amount: "4" }], { currency: "USD" });
@@ -206,14 +210,14 @@ describe("NEW-14 signed budget comparison and CSV use posted expense allocations
     const download = await csv(); expect(download.status).toBe(200); expect(csvValues(download.text)).toEqual({ Groceries: "18.00", Dining: "8.00" });
   });
   it("prefers the household's own manual rate to the shared rate", async () => {
-    await trusted("2026-10-14");
+    await trusted("2026-10-14", "2", day);
     await db.insert(householdFxRateOverrides).values({ householdId: a, actorUserId: actors.get("owner")!.id, fromCurrency: "USD", toCurrency: "ZMW",
       effectiveDate: first, validThrough: last, rate: "3" });
     await posting("10", [{ categoryId: grocery, amount: "6" }, { categoryId: dining, amount: "4" }], { currency: "USD" });
     expect(values(await report().expect(200))).toEqual({ Groceries: "18.00", Dining: "12.00" });
   });
   it.each(["missing", "later-dated", "another household's"] as const)("rejects %s conversion rates for contributing posted allocations", async evidence => {
-    const earlier = await db.select({ id: fxRates.id }).from(fxRates).where(sql`${fxRates.fromCurrency}='USD' and ${fxRates.toCurrency}='ZMW' and ${fxRates.date}<=${day}::date`);
+    const earlier = await db.select({ id: providerFxQuotes.id }).from(providerFxQuotes).where(sql`${providerFxQuotes.fromCurrency}='USD' and ${providerFxQuotes.toCurrency}='ZMW' and ${providerFxQuotes.effectiveDate}<=${day}::date and ${providerFxQuotes.validThrough}>=${day}::date`);
     expect(earlier).toEqual([]);
     if (evidence === "later-dated") await trusted("2026-10-16");
     if (evidence === "another household's") {

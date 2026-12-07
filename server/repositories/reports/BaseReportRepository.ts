@@ -20,7 +20,8 @@ import { getLatestFxRates as getFxRatesFromCalc } from "../../core/calculations"
 import { CalculationError } from "../../core/calculations/errors";
 import { Money } from "../../core/money";
 import { logger } from "../../utils/logger";
-import { buildFxRateExpr, resolvedFxRate } from "./fxRateExpr";
+import { buildDatedFlowFxRateExpr, buildFxRateExpr } from "./fxRateExpr";
+import { resolvedDatedFlowFxRate } from "../fx/resolvedFxRate";
 import type { TransactionType } from "../../utils/withTransaction";
 
 /**
@@ -133,8 +134,8 @@ export abstract class BaseReportRepository {
    *
    * Delegates to the shared implementation in fxRateExpr.ts.
    *
-   * The household's own manual rate valid on the date wins, then the shared
-   * provider rate (R12). A missing rate is never 1: any query embedding the
+   * Dated flows use an eligible household override or provider observation.
+   * A missing rate is never 1: any flow aggregate embedding the
    * expression MUST first call assertFxRatesAvailable for the same range so
    * the caller gets a typed 422, and a row that slips past the guard fails
    * the statement. With `nullOnMissing`, a missing rate yields NULL instead,
@@ -146,9 +147,11 @@ export abstract class BaseReportRepository {
     currencyExpr: ReturnType<typeof sql>,
     baseCurrency: string,
     dateExpr: ReturnType<typeof sql> | undefined,
-    options: { householdId: string; nullOnMissing?: boolean }
+    options: { householdId: string; nullOnMissing?: boolean; asOf?: boolean }
   ) {
-    return buildFxRateExpr(currencyExpr, baseCurrency, dateExpr, options);
+    return dateExpr && !options.asOf
+      ? buildDatedFlowFxRateExpr(currencyExpr, baseCurrency, dateExpr, options)
+      : buildFxRateExpr(currencyExpr, baseCurrency, dateExpr, options);
   }
 
   /**
@@ -157,8 +160,8 @@ export abstract class BaseReportRepository {
    * Report queries convert amounts in SQL via buildFxRateExpr. Before such an
    * aggregate runs, this asserts that every distinct non-base currency and
    * date in the queried range resolves to a rate through the same lookup
-   * (the household's own rate for the date, else the shared rate on or
-   * before it). A missing rate throws CalculationError("MISSING_FX_RATE"),
+   * (the household's own rate or a provider observation valid on the date).
+   * A missing rate throws CalculationError("MISSING_FX_RATE"),
    * which reaches the client as a 422 naming the pair and date.
    */
   protected async assertFxRatesAvailable(
@@ -219,7 +222,7 @@ export abstract class BaseReportRepository {
       )
       SELECT dn.currency, dn.rate_date::text AS rate_date
       FROM distinct_needs dn
-      WHERE ${resolvedFxRate(householdId, sql`dn.currency`, base, sql`dn.rate_date`)} IS NULL
+      WHERE ${resolvedDatedFlowFxRate(householdId, sql`dn.currency`, base, sql`dn.rate_date`)} IS NULL
       ORDER BY dn.rate_date, dn.currency
     `);
 

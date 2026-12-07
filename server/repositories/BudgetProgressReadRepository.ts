@@ -16,7 +16,17 @@ export interface BudgetProgressInputs extends BudgetSpendInputs, Record<string, 
   categorySettings: Array<{ id: string; groupId: string | null; rolloverEnabled: boolean | null; rolloverStartBalance: string | null }>;
   groupSettings: Array<{ id: string; type: string; rolloverEnabled: boolean }>;
   periods: Array<{ id: string; budgetId: string; from: string; to: string; amount: string; currency: string | null; rolloverIn?: string | null; version: number }>;
-  lockTargets?: { transactions: string[]; accounts: string[]; categories: string[]; groups: string[]; budgets: string[]; periods: string[]; fxOverrides: string[]; fxRates: string[] };
+  lockTargets?: {
+    transactions: string[];
+    accounts: string[];
+    categories: string[];
+    groups: string[];
+    budgets: string[];
+    periods: string[];
+    fxOverrides: string[];
+    fxProviderQuotes: string[];
+    fxBindings: Array<{ from: string; date: string; overrideId: string | null; providerQuoteId: string | null }>;
+  };
 }
 
 /** Limits, preferences, identity, both months, audience and provider evidence
@@ -111,7 +121,11 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
       'budgets',coalesce((select jsonb_agg(id order by id) from current_budgets),'[]'::jsonb),
       'periods',coalesce((select jsonb_agg(id order by id) from relevant_periods),'[]'::jsonb),
       'fxOverrides',coalesce((select jsonb_agg(id order by id) from(select distinct override_id as id from selected_quotes where override_id is not null) s),'[]'::jsonb),
-      'fxRates',coalesce((select jsonb_agg(id order by id) from(select distinct shared_id as id from selected_quotes where shared_id is not null) s),'[]'::jsonb)) as "lockTargets"`;
+      'fxProviderQuotes',coalesce((select jsonb_agg(id order by id) from(
+        select distinct provider_quote_id as id from selected_quotes where provider_quote_id is not null) s),'[]'::jsonb),
+      'fxBindings',coalesce((select jsonb_agg(jsonb_build_object('from',from_currency,
+        'date',to_char(effective_date,'YYYY-MM-DD'),'overrideId',override_id,'providerQuoteId',provider_quote_id)
+        order by from_currency,effective_date) from selected_quotes where rate is not null),'[]'::jsonb)) as "lockTargets"`;
 }
 
 export async function readBudgetProgressInputs(householdId: string, year: number, month: number, context: BudgetReadContext,

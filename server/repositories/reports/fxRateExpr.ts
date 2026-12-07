@@ -5,11 +5,10 @@
  * aggregation queries and by the pre-aggregation guard
  * (`BaseReportRepository.assertFxRatesAvailable`).
  *
- * R12 (NEW-13): a row's rate is the household's own manual rate valid on the
- * row's date, else the shared provider rate dated on or before it. Another
- * household's manual rate is never read, and a missing rate is never 1.
+ * Dated flows use the household's own eligible override or a valid provider
+ * observation. The legacy FX adapter also serves existing valuation callers.
  *
- * Every aggregate embedding `buildFxRateExpr` MUST first run
+ * Every aggregate embedding a dated-flow expression must first run
  * `assertFxRatesAvailable` for the same range so a missing rate is a typed 422.
  * If a row ever slips past the guard, the default expression fails the whole
  * statement rather than dropping or mis-converting that row. With
@@ -21,7 +20,7 @@
  */
 
 import { sql, type SQL } from "drizzle-orm";
-import { resolvedFxRate } from "../fx/resolvedFxRate";
+import { resolvedDatedFlowFxRate, resolvedFxRate } from "../fx/resolvedFxRate";
 
 // FIN-06: the resolution itself is shared with Budgets and the transaction
 // summary; it lives in repositories/fx/resolvedFxRate.
@@ -43,12 +42,27 @@ export function buildFxRateExpr(
   dateExpr: SQL | undefined,
   options: { householdId: string; nullOnMissing?: boolean },
 ): SQL {
-  const rate = resolvedFxRate(options.householdId, currencyExpr, baseCurrency, dateExpr);
+  return withMissingRate(
+    currencyExpr, baseCurrency, resolvedFxRate(options.householdId, currencyExpr, baseCurrency, dateExpr),
+    options.nullOnMissing,
+  );
+}
+
+export function buildDatedFlowFxRateExpr(
+  currency: SQL,
+  base: string,
+  date: SQL,
+  options: { householdId: string; nullOnMissing?: boolean },
+): SQL {
+  return withMissingRate(currency, base, resolvedDatedFlowFxRate(options.householdId, currency, base, date), options.nullOnMissing);
+}
+
+function withMissingRate(currencyExpr: SQL, baseCurrency: string, rate: SQL, nullOnMissing?: boolean): SQL {
   // The cast of a non-numeric text only runs when no rate exists, and fails the
   // statement naming the pair. It replaces the old silent COALESCE(rate, 1).
   const required = sql`COALESCE(${rate}, ('MISSING_FX_RATE ' || ${currencyExpr} || ' -> ' || ${baseCurrency}::text)::numeric)`;
   return sql`CASE
     WHEN ${currencyExpr} = ${baseCurrency}::text THEN 1
-    ELSE ${options.nullOnMissing ? rate : required}
+    ELSE ${nullOnMissing ? rate : required}
   END`;
 }

@@ -9,7 +9,7 @@ import {
 } from "@shared/schema";
 import { Money } from "../../core/money";
 import { moneyFromValue } from "./moneyUtils";
-import { buildFxRateExpr } from "./fxRateExpr";
+import { buildDatedFlowFxRateExpr } from "./fxRateExpr";
 import { footToTotal } from "./footing";
 import { addToLink, footLinks, nodesFor, OTHER_NODE, parseNodeId, rankTotals, sumTotals } from "./sankeyFooting";
 import { DEFICIT_NODE, fundOutflows, INCOME_NODE, refundsAsSource, REFUNDS_NODE, SAVINGS_NODE, type Outflow } from "./sankeyFlows";
@@ -42,7 +42,7 @@ export async function buildIncomeToExpenseGroups(
     filters.includeTransfers,
   );
   const currencyExpr = sql`COALESCE(${transactions.currency}, ${accounts.currency}, ${filters.baseCurrency}::text)`;
-  const fxRateExpr = buildFxRateExpr(
+  const fxRateExpr = buildDatedFlowFxRateExpr(
     currencyExpr,
     filters.baseCurrency,
     sql`${transactions.date}`, { householdId: filters.householdId },
@@ -130,7 +130,7 @@ export async function buildAccountToExpenseGroups(
     filters.includeTransfers,
   );
   const currencyExpr = sql`COALESCE(${transactions.currency}, ${accounts.currency}, ${filters.baseCurrency}::text)`;
-  const fxRateExpr = buildFxRateExpr(
+  const fxRateExpr = buildDatedFlowFxRateExpr(
     currencyExpr,
     filters.baseCurrency,
     sql`${transactions.date}`, { householdId: filters.householdId },
@@ -227,7 +227,7 @@ export async function buildIncomeToCategories(
     filters.includeTransfers,
   );
   const currencyExpr = sql`COALESCE(${transactions.currency}, ${accounts.currency}, ${filters.baseCurrency}::text)`;
-  const fxRateExpr = buildFxRateExpr(
+  const fxRateExpr = buildDatedFlowFxRateExpr(
     currencyExpr,
     filters.baseCurrency,
     sql`${transactions.date}`, { householdId: filters.householdId },

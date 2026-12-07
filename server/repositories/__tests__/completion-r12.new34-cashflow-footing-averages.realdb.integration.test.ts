@@ -21,9 +21,10 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "crypto";
-import { and, eq, inArray } from "drizzle-orm";
-import { accounts, fxRates, householdMembers, households, transactions, users } from "@shared/schema";
+import { eq, inArray } from "drizzle-orm";
+import { accounts, householdFxRateOverrides, providerFxQuotes, householdMembers, households, transactions, users } from "@shared/schema";
 import { db } from "../../db";
+import { providerFlowObservation } from "../../testing/fixtures/provider-flow-observation";
 import { Money } from "../../core/money";
 import { calendarClock } from "../../services/householdCalendarToday";
 import { cashflowReportRepository } from "../reports/CashflowReportRepository";
@@ -39,7 +40,8 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
   const householdId = randomUUID();
   const zmwAccountId = randomUUID();
   const foreignAccountId = randomUUID();
-  const rateId = randomUUID();
+  const rateIds: string[] = [];
+  const balanceRates = ["2026-10-20", "2026-11-01"].map(effectiveDate => ({ id: randomUUID(), effectiveDate }));
   let userId: string;
   const realNow = calendarClock.now;
 
@@ -58,7 +60,16 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
       { id: foreignAccountId, householdId, name: "Mbabane card", type: "checking", currency: FOREIGN,
         initialBalance: "0.00", balance: "0.00", isPrivate: false, ownerUserId: null },
     ]);
-    await db.insert(fxRates).values({ id: rateId, fromCurrency: FOREIGN, toCurrency: "ZMW", rate: "24.3300", date: "2026-01-01", source: "manual" });
+    const quotes = await db.insert(providerFxQuotes).values(["2026-09-12", "2026-10-12"].map(effectiveDate =>
+      providerFlowObservation({ fromCurrency: FOREIGN, rate: "24.3300", effectiveDate, quotedTime: "01:00:00" })))
+      .returning({ id: providerFxQuotes.id });
+    rateIds.push(...quotes.map(({ id }) => id));
+    // Ratios also value checking balances on the household's current day.
+    // These overrides do not cover either dated foreign posting.
+    await db.insert(householdFxRateOverrides).values(balanceRates.map(({ id, effectiveDate }) => ({
+      id, householdId, actorUserId: userId, fromCurrency: FOREIGN, toCurrency: "ZMW",
+      effectiveDate, validThrough: effectiveDate, rate: "24.3300",
+    })));
     const row = (accountId: string, type: "income" | "expense", currency: string, date: string, amount: string, name: string) =>
       ({ householdId, accountId, type, currency, date, amount, name, isPrivate: false, ownerUserId: null });
     await db.insert(transactions).values([
@@ -76,7 +87,8 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
   afterAll(async () => {
     calendarClock.now = realNow;
     await db.delete(transactions).where(eq(transactions.householdId, householdId));
-    await db.delete(fxRates).where(and(eq(fxRates.id, rateId), eq(fxRates.fromCurrency, FOREIGN)));
+    if (rateIds.length) await db.delete(providerFxQuotes).where(inArray(providerFxQuotes.id, rateIds));
+    await db.delete(householdFxRateOverrides).where(inArray(householdFxRateOverrides.id, balanceRates.map(({ id }) => id)));
     await db.delete(accounts).where(eq(accounts.householdId, householdId));
     await db.delete(householdMembers).where(eq(householdMembers.householdId, householdId));
     await db.delete(households).where(eq(households.id, householdId));

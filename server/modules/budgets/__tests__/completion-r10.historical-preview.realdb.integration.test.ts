@@ -5,8 +5,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { BudgetRecalculationPreview as Preview } from "@shared/budget-recalculation-preview";
 import type { MoneyDto } from "@shared/money";
-import { accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, fxRates, householdMembers, households, transactions, transactionSplits } from "@shared/schema";
+import { accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, householdMembers, households, providerFxQuotes, transactions, transactionSplits } from "@shared/schema";
 import { db } from "../../../db";
+import { providerFlowObservation } from "../../../testing/fixtures/provider-flow-observation";
 import { a, b, actors, app, ids, reset, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
 
 const group = randomUUID(), groceries = randomUUID(), dining = randomUUID(), transport = randomUUID();
@@ -38,14 +39,17 @@ async function clean() {
   await db.delete(budgets).where(inArray(budgets.householdId, [a, b]));
   await db.delete(categories).where(inArray(categories.householdId, [a, b]));
   await db.delete(categoryGroups).where(inArray(categoryGroups.householdId, [a, b]));
-  await db.delete(fxRates).where(eq(fxRates.id, quoteId));
-  if (trustedQuotes.length) await db.delete(fxRates).where(inArray(fxRates.id, trustedQuotes.splice(0)));
+  await db.delete(providerFxQuotes).where(eq(providerFxQuotes.id, quoteId));
+  if (trustedQuotes.length) {
+    await db.delete(providerFxQuotes).where(inArray(providerFxQuotes.id, trustedQuotes));
+    trustedQuotes.length = 0;
+  }
 }
-// FIN-06: the preview reads the rate Reports uses, the latest shared fx_rates
-// row dated on or before the flow (the market refresh's mirror). Synthetic.
-async function trustedQuote(rateDate: string) {
+// FIN-06: the preview reads the rate Reports uses, the latest provider
+// observation valid on the flow date.
+async function trustedQuote(effectiveDate: string, validThrough = effectiveDate) {
   const id = randomUUID(); trustedQuotes.push(id);
-  await db.insert(fxRates).values({ id, fromCurrency: "USD", toCurrency: "ZMW", rate: "2", date: rateDate, source: "yahoo_finance" });
+  await db.insert(providerFxQuotes).values(providerFlowObservation({ id, fromCurrency: "USD", rate: "2", effectiveDate, validThrough }));
 }
 async function financialState() {
   const budgetIds = [groceryBudget, diningBudget, foreignBudget, groupBudgetId, incomeBudget, ungroupedBudget];
@@ -301,7 +305,9 @@ describe("FIN-07 fresh signed historical preview preserves manual financial stat
   it("converts with the shared rate Reports would use for the same flow, still without writing limits (FIN-06)", async () => {
     await db.insert(accounts).values({ id: fxAccount, householdId: a, name: "Visible foreign history", type: "checking", currency: "QPX" });
     await source({ amount: "10", accountId: fxAccount, currency: "QPX" });
-    await db.insert(fxRates).values({ id: quoteId, fromCurrency: "QPX", toCurrency: "ZMW", rate: "25", date: `${periods[2]}-15`, source: "yahoo_finance" });
+    await db.insert(providerFxQuotes).values(providerFlowObservation({
+      id: quoteId, fromCurrency: "QPX", rate: "25", effectiveDate: `${periods[2]}-15`,
+    }));
     const before = await financialState();
     expectGroceries((await post({ months: 3 }).expect(200)).body.data, "800.00", "266.67");
     expect(await financialState()).toEqual(before);
@@ -328,7 +334,7 @@ describe("FIN-07 fresh signed historical preview preserves manual financial stat
   it("carries the latest earlier shared rate forward, as Reports does", async () => {
     await db.insert(accounts).values({ id: fxAccount, householdId: a, name: "Earlier-rated USD history", type: "checking", currency: "USD" });
     await source({ amount: "10", accountId: fxAccount, currency: "USD" });
-    await trustedQuote(`${periods[2]}-14`);
+    await trustedQuote(`${periods[2]}-14`, `${periods[2]}-15`);
     expectGroceries((await post({ months: 3 }).expect(200)).body.data, "570.00", "190.00");
   });
   it("does not adopt a shared rate dated after the flow", async () => {
