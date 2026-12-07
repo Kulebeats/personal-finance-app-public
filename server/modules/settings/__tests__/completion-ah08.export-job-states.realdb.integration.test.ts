@@ -16,7 +16,6 @@ import { db, pool } from "../../../db";
 import { auditLogs, dataExports, householdMembers, households, users } from "@shared/schema";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
-import { removePersonalExportFile } from "../settings.privacy-export.files";
 import { drainPersonalExportQueue, setPersonalExportAutoStart } from "../settings.privacy-export.jobs";
 import { sweepPersonalExports } from "../settings.privacy-export.retention";
 
@@ -28,12 +27,10 @@ const WORKER_TIMEOUT_MS = 15_000;
 let app: Awaited<ReturnType<typeof getTestApp>>;
 let cookie: string;
 let scratch: string;
-const createdIds: string[] = [];
 
 async function enqueue(): Promise<{ id: string; body: { data: Record<string, unknown> } }> {
   await request(app).post("/api/settings/security/step-up").set("Cookie", cookie).send({ password }).expect(200);
   const response = await request(app).post("/api/settings/privacy/export").set("Cookie", cookie).send({}).expect(202);
-  createdIds.push(response.body.data.id);
   return { id: response.body.data.id, body: response.body };
 }
 
@@ -75,16 +72,20 @@ describe("AH-08 personal export job states", () => {
   });
 
   afterAll(async () => {
-    if (originalDir === undefined) delete process.env.PERSONAL_EXPORT_DIR;
-    else process.env.PERSONAL_EXPORT_DIR = originalDir;
-    await pool.query("DELETE FROM \"session\" WHERE sess->>'userId' = $1", [userId]);
-    for (const id of createdIds) await removePersonalExportFile(id).catch(() => undefined);
-    await db.delete(auditLogs).where(eq(auditLogs.userId, userId));
-    await db.delete(dataExports).where(eq(dataExports.userId, userId));
-    await db.delete(householdMembers).where(eq(householdMembers.householdId, householdId));
-    await db.delete(households).where(eq(households.id, householdId));
-    await db.delete(users).where(eq(users.id, userId));
-    await fs.rm(scratch, { recursive: true, force: true });
+    // The owned scratch directory holds every file this suite wrote; it is removed whole, and the ambient
+    // PERSONAL_EXPORT_DIR is restored last so no cleanup step resolves the original root.
+    try {
+      await pool.query("DELETE FROM \"session\" WHERE sess->>'userId' = $1", [userId]);
+      await db.delete(auditLogs).where(eq(auditLogs.userId, userId));
+      await db.delete(dataExports).where(eq(dataExports.userId, userId));
+      await db.delete(householdMembers).where(eq(householdMembers.householdId, householdId));
+      await db.delete(households).where(eq(households.id, householdId));
+      await db.delete(users).where(eq(users.id, userId));
+      if (scratch) await fs.rm(scratch, { recursive: true, force: true });
+    } finally {
+      if (originalDir === undefined) delete process.env.PERSONAL_EXPORT_DIR;
+      else process.env.PERSONAL_EXPORT_DIR = originalDir;
+    }
   });
 
   it("answers 202 with a queued item and records the row and its request audit, but no file or download", async () => {
@@ -204,7 +205,6 @@ describe("AH-08 personal export job states", () => {
       await request(app).post("/api/settings/security/step-up").set("Cookie", otherCookie).send({ password }).expect(200);
       const queued = await request(app).post("/api/settings/privacy/export").set("Cookie", otherCookie).send({}).expect(202);
       const id = queued.body.data.id as string;
-      createdIds.push(id);
       await request(app).post("/api/settings/account/delete").set("Cookie", otherCookie).send({ password }).expect(200);
       await drainPersonalExportQueue();
       expect(await readRow(id)).toBeUndefined();

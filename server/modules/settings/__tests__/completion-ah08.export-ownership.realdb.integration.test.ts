@@ -30,7 +30,6 @@ const originalDir = process.env.PERSONAL_EXPORT_DIR;
 const WAIT_TIMEOUT_MS = 20_000;
 const userIds: string[] = [];
 const householdIds: string[] = [];
-const exportIds: string[] = [];
 let scratch: string;
 
 async function owner(): Promise<{ id: string; householdId: string }> {
@@ -49,7 +48,6 @@ async function owner(): Promise<{ id: string; householdId: string }> {
 
 async function queued(who: { id: string; householdId: string }): Promise<string> {
   const item = await requestPersonalExport({ userId: who.id, householdId: who.householdId });
-  exportIds.push(item.id);
   return item.id;
 }
 
@@ -82,15 +80,19 @@ describe("AH-08 export ownership and recovery", () => {
   });
 
   afterAll(async () => {
-    if (originalDir === undefined) delete process.env.PERSONAL_EXPORT_DIR;
-    else process.env.PERSONAL_EXPORT_DIR = originalDir;
-    for (const id of exportIds) await removePersonalExportFile(id).catch(() => undefined);
-    for (const id of userIds) await db.delete(auditLogs).where(eq(auditLogs.userId, id));
-    for (const id of userIds) await db.delete(dataExports).where(eq(dataExports.userId, id));
-    for (const id of householdIds) await db.delete(householdMembers).where(eq(householdMembers.householdId, id));
-    for (const id of householdIds) await db.delete(households).where(eq(households.id, id));
-    for (const id of userIds) await db.delete(users).where(eq(users.id, id));
-    await fs.rm(scratch, { recursive: true, force: true });
+    // The owned scratch directory holds every file this suite wrote; it is removed whole, and the ambient
+    // PERSONAL_EXPORT_DIR is restored last so no cleanup step resolves the original root.
+    try {
+      for (const id of userIds) await db.delete(auditLogs).where(eq(auditLogs.userId, id));
+      for (const id of userIds) await db.delete(dataExports).where(eq(dataExports.userId, id));
+      for (const id of householdIds) await db.delete(householdMembers).where(eq(householdMembers.householdId, id));
+      for (const id of householdIds) await db.delete(households).where(eq(households.id, id));
+      for (const id of userIds) await db.delete(users).where(eq(users.id, id));
+      if (scratch) await fs.rm(scratch, { recursive: true, force: true });
+    } finally {
+      if (originalDir === undefined) delete process.env.PERSONAL_EXPORT_DIR;
+      else process.env.PERSONAL_EXPORT_DIR = originalDir;
+    }
   });
 
   it("a reclaimed claim's predecessor can neither publish nor settle the later attempt", async () => {
