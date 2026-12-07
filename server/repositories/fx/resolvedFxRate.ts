@@ -1,19 +1,13 @@
 /**
- * The one FX rate resolution shared by Reports, Budgets and the transaction
- * summary (FIN-06).
- *
- * A rate for one currency on one date is the household's own manual rate valid
- * on that date, else the shared rate dated on or before it (`fx_rates`, which
- * the market refresh fills from provider quotes). Another household's manual
- * rate is never read, and a missing rate is NULL — never 1. Callers fail
- * closed on NULL. An invalid selected rate is also NULL; it does not authorize
- * a fallback to a different row.
+ * Dated-flow FX resolution shared by Reports, Budgets and the transaction
+ * summary. A valid household override takes precedence over an eligible
+ * provider observation. Legacy valuation callers use a separate lookup.
  *
  * @module repositories/fx/resolvedFxRate
  */
 
 import { sql, type SQL } from "drizzle-orm";
-import { fxRates, householdFxRateOverrides } from "@shared/schema";
+import { fxRates, householdFxRateOverrides, providerFxQuotes as quotes } from "@shared/schema";
 
 /** The base currency as a bound code or an SQL expression yielding one. */
 export type FxBaseCurrency = string | SQL;
@@ -53,7 +47,7 @@ function positiveRate(rate: SQL): SQL {
 }
 
 /**
- * The resolved rate for one currency on one date, or NULL when unusable.
+ * The legacy rate lookup retained by valuation and other existing callers.
  *
  * @param householdId - The household whose own manual rates may apply
  * @param currencyExpr - SQL expression yielding the source currency
@@ -75,12 +69,17 @@ export function resolvedFxRate(
   ) selected)`;
 }
 
-/**
- * The same resolution as `resolvedFxRate`, as a one-row relation for
- * `LEFT JOIN LATERAL ... ON true`. Besides `rate` it names the row actually
- * used: `override_id` (a household manual rate) or `shared_id` (an `fx_rates`
- * row), never both, so a publisher can lock exactly the rate it relied on.
- */
+/** The eligible observation and its durable identity, in provider order. */
+export function providerFlowRateRow(currency: SQL, base: FxBaseCurrency, date: SQL, observedBy?: SQL): SQL {
+  return sql`SELECT ${quotes.id}, ${quotes.rate} FROM ${quotes}
+    WHERE ${quotes.fromCurrency} = ${currency} AND ${quotes.toCurrency} = ${base}::text
+      AND ${quotes.effectiveDate} <= ${date} AND ${quotes.validThrough} >= ${date}
+      ${observedBy ? sql`AND ${quotes.quotedAt} <= ${observedBy} AND ${quotes.recordedAt} <= ${observedBy}` : sql``}
+    ORDER BY ${quotes.effectiveDate} DESC, ${quotes.quotedAt} DESC, ${quotes.provider}
+    LIMIT 1`;
+}
+
+/** A dated-flow rate with at most one source ID, for lateral joins and locks. */
 export function resolvedFxRateSource(
   householdId: string,
   currencyExpr: SQL,
@@ -88,12 +87,21 @@ export function resolvedFxRateSource(
   dateExpr: SQL,
 ): SQL {
   const own = householdRateRow(householdId, currencyExpr, baseCurrency, dateExpr);
-  const shared = sharedRateRow(currencyExpr, baseCurrency, dateExpr);
+  const provider = providerFlowRateRow(currencyExpr, baseCurrency, dateExpr);
   return sql`(SELECT usable.rate,
     CASE WHEN usable.rate IS NOT NULL THEN own.id END AS override_id,
-    CASE WHEN usable.rate IS NOT NULL THEN shared.id END AS shared_id
+    CASE WHEN usable.rate IS NOT NULL THEN provider.id END AS provider_quote_id
     FROM (SELECT 1) seed
     LEFT JOIN LATERAL (${own}) own ON true
-    LEFT JOIN LATERAL (${shared}) shared ON own.id IS NULL
-    CROSS JOIN LATERAL (SELECT ${positiveRate(sql`COALESCE(own.rate, shared.rate)`)} AS rate) usable)`;
+    LEFT JOIN LATERAL (${provider}) provider ON own.id IS NULL
+    CROSS JOIN LATERAL (SELECT ${positiveRate(sql`COALESCE(own.rate, provider.rate)`)} AS rate) usable)`;
+}
+
+export function resolvedDatedFlowFxRate(
+  householdId: string,
+  currency: SQL,
+  base: FxBaseCurrency,
+  date: SQL,
+): SQL {
+  return sql`(SELECT chosen.rate FROM ${resolvedFxRateSource(householdId, currency, base, date)} chosen)`;
 }

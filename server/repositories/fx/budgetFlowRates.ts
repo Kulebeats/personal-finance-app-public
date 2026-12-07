@@ -7,9 +7,9 @@ import { resolvedFxRateSource, type FxBaseCurrency } from "./resolvedFxRate";
 // the rate row it came from. `rate` is NULL when no rate resolves; callers
 // fail closed on it and never substitute 1.
 //
-// Columns: from_currency, effective_date, rate, override_id, shared_id.
+// Columns: from_currency, effective_date, rate, override_id, provider_quote_id.
 export function budgetFlowRates(householdId: string, baseCurrency: FxBaseCurrency): SQL {
-  return sql`select k.from_currency,k.effective_date,r.rate,r.override_id,r.shared_id from (
+  return sql`select k.from_currency,k.effective_date,r.rate,r.override_id,r.provider_quote_id from (
       select distinct f.currency as from_currency,f.date as effective_date from grouped_flows f
       where f.currency<>${baseCurrency}::text and f.amount<>0) k
     left join lateral ${resolvedFxRateSource(householdId, sql`k.from_currency`, baseCurrency, sql`k.effective_date`)} r on true`;

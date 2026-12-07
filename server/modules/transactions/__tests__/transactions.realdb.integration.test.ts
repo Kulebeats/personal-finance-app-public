@@ -31,6 +31,7 @@ import request from "supertest";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import type { Express } from "express";
 import { db, pool } from "../../../db";
+import { providerFlowObservation } from "../../../testing/fixtures/provider-flow-observation";
 import { eq, and, inArray, or, sql } from "drizzle-orm";
 import {
   users,
@@ -42,6 +43,7 @@ import {
   auditLogs,
   outboxEvents,
   fxRates,
+  providerFxQuotes,
   securityAuditLogs,
   session,
   type Transaction,
@@ -326,6 +328,7 @@ describe("Transactions REAL-DB Integration (SCP-316)", () => {
 
   describe("FIN-17 dated flow FX over signed HTTP", () => {
     const legacyIds: string[] = [];
+    const observationIds: string[] = [];
     const headers = () => ({ Cookie: authCookie, "X-Capital-Subject": userId, "X-Capital-Household": householdId });
     let fxService: ReturnType<typeof createFXRateService>;
     beforeAll(async () => {
@@ -343,6 +346,7 @@ describe("Transactions REAL-DB Integration (SCP-316)", () => {
       try {
         await db.transaction(async tx => {
           if (legacyIds.length) await tx.delete(fxRates).where(inArray(fxRates.id, legacyIds));
+          if (observationIds.length) await tx.delete(providerFxQuotes).where(inArray(providerFxQuotes.id, observationIds));
         });
       } finally { fxService?.clearCache(); }
     });
@@ -353,10 +357,9 @@ describe("Transactions REAL-DB Integration (SCP-316)", () => {
         currency, isAsset: true, isPrivate: false, initialBalance: "1000.00", balance: "1000.00" });
       return id;
     }
-    async function observe(date: string, rate: string, fromCurrency = "USD") {
-      const id = randomUUID(); legacyIds.push(id);
-      // Synthetic shared rate shaped like the market refresh's fx_rates mirror.
-      await db.insert(fxRates).values({ id, fromCurrency, toCurrency: "ZMW", date, rate, source: "yahoo_finance" });
+    async function observe(effectiveDate: string, rate: string, fromCurrency = "USD", validThrough = effectiveDate) {
+      const id = randomUUID(); observationIds.push(id);
+      await db.insert(providerFxQuotes).values(providerFlowObservation({ id, fromCurrency, rate, effectiveDate, validThrough }));
       return id;
     }
     const post = (id: string, date: string, type: "income" | "expense", amount: string, currency = "USD") => request(app)
@@ -365,7 +368,7 @@ describe("Transactions REAL-DB Integration (SCP-316)", () => {
       .get("/api/transactions/summary").set(headers()).query({ accountId: id, startDate, endDate });
     const money = (amount: string) => ({ amount, currency: "ZMW" });
     async function assertNoOtherQuotes(start: string, end: string, fromCurrency = "USD") {
-      const existing = await pool.query("SELECT id FROM fx_rates WHERE from_currency=$3 AND to_currency='ZMW' AND date BETWEEN $1::date AND $2::date", [start, end, fromCurrency]);
+      const existing = await pool.query("SELECT id FROM provider_fx_quotes WHERE from_currency=$3 AND to_currency='ZMW' AND valid_through >= $1::date AND effective_date <= $2::date", [start, end, fromCurrency]);
       expect(existing.rows).toEqual([]);
     }
 
@@ -414,13 +417,13 @@ describe("Transactions REAL-DB Integration (SCP-316)", () => {
     it("uses each posting date, inclusive prior validity and household currency instead of either later trap", async () => {
       const id = await freshAccount();
       await assertNoOtherQuotes("1976-04-07", "1976-04-18");
-      const early = await observe("1976-04-10", "25.1234");
+      const early = await observe("1976-04-10", "25.1234", "USD", "1976-04-13");
       const later = await observe("1976-04-14", "26.5000");
       await observe("1976-04-15", "90.0000");
-      const stored = await db.select().from(fxRates).where(inArray(fxRates.id, [early, later]));
+      const stored = await db.select().from(providerFxQuotes).where(inArray(providerFxQuotes.id, [early, later]));
       expect(stored).toEqual(expect.arrayContaining([
-        expect.objectContaining({ id: early, rate: "25.1234", date: "1976-04-10" }),
-        expect.objectContaining({ id: later, rate: "26.5000", date: "1976-04-14" }),
+        expect.objectContaining({ id: early, rate: "25.123400000000", effectiveDate: "1976-04-10", validThrough: "1976-04-13" }),
+        expect.objectContaining({ id: later, rate: "26.500000000000", effectiveDate: "1976-04-14" }),
       ]));
       const empty = await summary(id, "1976-04-10", "1976-04-14").expect(200);
       expect(empty.body.data).toMatchObject({ currency: "ZMW", transactionCount: 0, totalIncome: money("0.00"), totalExpenses: money("0.00"), netFlow: money("0.00") });
@@ -542,8 +545,7 @@ describe("Transactions REAL-DB Integration (SCP-316)", () => {
         largestIncome: money("0.00"), largestExpense: money("0.00"), firstTransactionDate: date, lastTransactionDate: date });
     });
 
-    // Each scenario uses its own currency: shared rates carry forward, so a USD
-    // rate left by an earlier case would otherwise price these flows.
+    // Separate pairs keep the missing-rate controls independent of positive fixtures.
     it.each([
       { label: "no rate at all", currency: "NAD", date: "1977-06-10", rateDate: null },
       { label: "only a rate dated after the flow", currency: "LSL", date: "1977-07-10", rateDate: "1977-07-11" },

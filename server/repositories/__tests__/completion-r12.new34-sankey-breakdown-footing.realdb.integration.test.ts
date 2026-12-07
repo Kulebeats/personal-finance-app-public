@@ -16,8 +16,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "crypto";
 import { and, eq, inArray } from "drizzle-orm";
-import { accounts, categories, categoryGroups, fxRates, householdMembers, households, transactions, users } from "@shared/schema";
+import { accounts, categories, categoryGroups, providerFxQuotes, householdMembers, households, transactions, users } from "@shared/schema";
 import { db } from "../../db";
+import { providerFlowObservation } from "../../testing/fixtures/provider-flow-observation";
 import { Money } from "../../core/money";
 import express from "express";
 import request from "supertest";
@@ -60,7 +61,7 @@ describe("NEW-34 Sankey and spending-breakdown footing — real DB", () => {
       ({ id, householdId, name: `Footing group ${index + 1}`, type: "expenses", budgetMode: "by_category", displayOrder: index })));
     await db.insert(categories).values(categoryIds.map((id, index) =>
       ({ id, householdId, groupId: groupIds[index], name: `Footing category ${index + 1}`, displayOrder: index })));
-    await db.insert(fxRates).values({ id: rateId, fromCurrency: FOREIGN, toCurrency: "ZMW", rate: "24.3300", date: "2026-01-01", source: "manual" });
+    await db.insert(providerFxQuotes).values(providerFlowObservation({ id: rateId, fromCurrency: FOREIGN, rate: "24.3300", effectiveDate: "2026-10-12" }));
     const row = (accountId: string, type: "income" | "expense", currency: string, amount: string, name: string, categoryId: string | null) =>
       ({ householdId, accountId, type, currency, date: "2026-10-12", amount, name, categoryId, isPrivate: false, ownerUserId: null });
     await db.insert(transactions).values([
@@ -72,7 +73,7 @@ describe("NEW-34 Sankey and spending-breakdown footing — real DB", () => {
 
   afterAll(async () => {
     await db.delete(transactions).where(eq(transactions.householdId, householdId));
-    await db.delete(fxRates).where(and(eq(fxRates.id, rateId), eq(fxRates.fromCurrency, FOREIGN)));
+    await db.delete(providerFxQuotes).where(and(eq(providerFxQuotes.id, rateId), eq(providerFxQuotes.fromCurrency, FOREIGN)));
     await db.delete(categories).where(inArray(categories.id, categoryIds));
     await db.delete(categoryGroups).where(inArray(categoryGroups.id, groupIds));
     await db.delete(accounts).where(eq(accounts.householdId, householdId));
@@ -188,7 +189,7 @@ describe("NEW-34 report totals count every signed allocation (Codex A13) — rea
       ({ id: groupIds[key], householdId, name: `Group ${key}`, type: "expenses", budgetMode: "by_category", displayOrder: index })));
     await db.insert(categories).values(keys.map((key, index) =>
       ({ id: categoryIds[key], householdId, groupId: groupIds[key], name: `Category ${key}`, displayOrder: index })));
-    await db.insert(fxRates).values({ id: rateId, fromCurrency: "LSL", toCurrency: "ZMW", rate: "1.4000", date: "2026-01-01", source: "manual" });
+    await db.insert(providerFxQuotes).values(providerFlowObservation({ id: rateId, fromCurrency: "LSL", rate: "1.4000", effectiveDate: "2026-12-06" }));
     const row = (date: string, type: "income" | "expense", amount: string, categoryId: string | null, account = accountId, currency = "ZMW") =>
       ({ householdId, accountId: account, type, currency, date, amount, name: `Synthetic ${type} ${date}`, categoryId, isPrivate: false, ownerUserId: null });
     await db.insert(transactions).values([
@@ -204,7 +205,7 @@ describe("NEW-34 report totals count every signed allocation (Codex A13) — rea
 
   afterAll(async () => {
     await db.delete(transactions).where(eq(transactions.householdId, householdId));
-    await db.delete(fxRates).where(and(eq(fxRates.id, rateId), eq(fxRates.fromCurrency, "LSL")));
+    await db.delete(providerFxQuotes).where(and(eq(providerFxQuotes.id, rateId), eq(providerFxQuotes.fromCurrency, "LSL")));
     await db.delete(categories).where(inArray(categories.id, Object.values(categoryIds)));
     await db.delete(categoryGroups).where(inArray(categoryGroups.id, Object.values(groupIds)));
     await db.delete(accounts).where(eq(accounts.householdId, householdId));

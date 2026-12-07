@@ -3,8 +3,9 @@ import request from "supertest";
 import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray, lte } from "drizzle-orm";
-import { accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, fxRates, householdFxRateOverrides, householdMembers, householdPreferences, households, notifications, transactions, transactionSplits, userNotificationPreferences, userPushSubscriptions, users } from "@shared/schema";
+import { accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, householdFxRateOverrides, householdMembers, householdPreferences, households, notifications, providerFxQuotes, transactions, transactionSplits, userNotificationPreferences, userPushSubscriptions, users } from "@shared/schema";
 import { db, pool } from "../../../db";
+import { providerFlowObservation } from "../../../testing/fixtures/provider-flow-observation";
 import { publishBudgetReview } from "../../../services/budget/BudgetAlertPublication";
 import { raceTagWriteOrder } from "../../../testing/tag-write-order";
 import { budgetService } from "../../../services/BudgetService";
@@ -54,7 +55,10 @@ async function clean() {
   await db.delete(categories).where(inArray(categories.householdId, [a, b]));
   await db.delete(categoryGroups).where(inArray(categoryGroups.householdId, [a, b]));
   await db.delete(householdFxRateOverrides).where(inArray(householdFxRateOverrides.householdId, [a, b]));
-  if (rateIds.length) await db.delete(fxRates).where(inArray(fxRates.id, rateIds.splice(0)));
+  if (rateIds.length) {
+    await db.delete(providerFxQuotes).where(inArray(providerFxQuotes.id, rateIds));
+    rateIds.length = 0;
+  }
 }
 function get(role: Role = "member", month = 2, year = 2026) {
   return request(app).get(`/api/budgets/progress?year=${year}&month=${month}`).set("Cookie", actors.get(role)!.cookie)
@@ -83,11 +87,10 @@ async function financialState() {
     accounts: await db.select().from(accounts).where(eq(accounts.householdId, a)).orderBy(accounts.id),
   };
 }
-// FIN-06: budgets read the same rates as Reports: the shared fx_rates row the
-// market refresh writes, or the household's own manual rate.
-async function quote(rateDate = date, rate = "2") {
+// FIN-06: the same eligible provider observation serves Reports and Budget flows.
+async function quote(effectiveDate = date, rate = "2", validThrough = effectiveDate, quotedTime?: string) {
   const id = randomUUID(); rateIds.push(id);
-  await db.insert(fxRates).values({ id, fromCurrency: "USD", toCurrency: "ZMW", rate, date: rateDate, source: "yahoo_finance" });
+  await db.insert(providerFxQuotes).values(providerFlowObservation({ id, fromCurrency: "USD", rate, effectiveDate, validThrough, quotedTime }));
   return id;
 }
 async function householdRate(householdId: string, rate: string, effectiveDate: string) {
@@ -95,8 +98,8 @@ async function householdRate(householdId: string, rate: string, effectiveDate: s
     fromCurrency: "USD", toCurrency: "ZMW", effectiveDate, validThrough: effectiveDate, rate });
 }
 async function noOtherRates(onOrBefore: string) {
-  const rows = await db.select({ id: fxRates.id }).from(fxRates)
-    .where(and(eq(fxRates.fromCurrency, "USD"), eq(fxRates.toCurrency, "ZMW"), lte(fxRates.date, onOrBefore)));
+  const rows = await db.select({ id: providerFxQuotes.id }).from(providerFxQuotes)
+    .where(and(eq(providerFxQuotes.fromCurrency, "USD"), eq(providerFxQuotes.toCurrency, "ZMW"), lte(providerFxQuotes.effectiveDate, onOrBefore)));
   expect(rows.filter(row => !rateIds.includes(row.id))).toEqual([]);
 }
 async function alignCurrentCronMonth() {
@@ -157,7 +160,7 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
   });
 
   it("converts visible ordinary and split foreign spend at the dated shared rate Reports uses", async () => {
-    await noOtherRates(date); await quote("2026-02-10");
+    await noOtherRates(date); await quote("2026-02-12", "2", date);
     await source({ amount: "15", currency: "USD" }); await source({ amount: "10", currency: "USD", split: ["6", "4"] });
     expect(await progress()).toEqual(expected("182.00", "19818.00", "210.00", "19790.00"));
   });
@@ -183,10 +186,11 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
     expect(JSON.stringify(own.body)).not.toMatch(/7777|6666|QPX/);
   });
 
-  it.each(["no rate", "only a later shared rate", "only another household's manual rate"])("fails closed for visible foreign spend with %s without modifying financial state", async kind => {
+  it.each(["no rate", "only a later shared rate", "only an expired observation", "only another household's manual rate"])("fails closed for visible foreign spend with %s without modifying financial state", async kind => {
     await noOtherRates(date);
     await source({ amount: "15", currency: "USD" });
     if (kind === "only a later shared rate") await quote("2026-02-16");
+    if (kind === "only an expired observation") await quote("2026-02-14");
     if (kind === "only another household's manual rate") await householdRate(b, "999", date);
     const before = await financialState(), failed = await get().expect(422);
     expect(failed.body.error.code).toBe("FINANCIAL_DATA_UNAVAILABLE"); expect(await financialState()).toEqual(before);
@@ -596,6 +600,61 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
     expect(await notificationService.triggerBudgetAlert(a, flexBudget, "retired financial title", 152, "exceeded", current.year, current.month, actors.get("member")!.id)).toBe(false);
     expect(changed).toBe(true);
     expect(await db.select().from(notifications).where(and(eq(notifications.householdId, a), eq(notifications.userId, actors.get("member")!.id)))).toHaveLength(0);
+  });
+
+  it.each([
+    { laterRate: "0.1", spent: "20.00", attempts: 1, admitted: false },
+    { laterRate: "3", spent: "600.00", attempts: 2, admitted: true },
+  ])("rereads an appended $laterRate observation at notification publication", async ({ laterRate, spent, attempts, admitted }) => {
+    await db.update(budgets).set({ amount: "500" }).where(eq(budgets.householdId, a));
+    await source({ amount: "200", currency: "USD" });
+    await channelPreferences(true, false);
+    await noOtherRates(date);
+    const initialId = await quote(date, "3");
+    const initial = (await get("member").expect(200)).body.data as ProgressRow[];
+    expect(initial.find(row => row.id === flexBudget)?.spent).toEqual({ amount: "600.00", currency: "ZMW" });
+
+    const acquireObservation = (id: string) => pool.query(
+      "select id from provider_fx_quotes where id=$1 for update nowait", [id],
+    );
+    const original = Client.prototype.query;
+    let inserts = 0;
+    let laterId: string | undefined;
+    const observePublicationLocks = async () => {
+      inserts++;
+      if (inserts === 1) {
+        await expect(acquireObservation(initialId)).rejects.toMatchObject({ code: "55P03" });
+        // Appending a valid contender does not update the locked observation or its mirror.
+        laterId = await quote(date, laterRate, date, "01:00:00");
+      } else if (laterId) {
+        await expect(acquireObservation(initialId)).resolves.toMatchObject({ rowCount: 1 });
+        await expect(acquireObservation(laterId)).rejects.toMatchObject({ code: "55P03" });
+      }
+    };
+    const intercept = function(this: Client, ...args: unknown[]) {
+      const command = args[0];
+      const statement = typeof command === "string" ? command :
+        command && typeof command === "object" && "text" in command ? String(command.text) : "";
+      if (/insert into "notifications"/i.test(statement)) {
+        return observePublicationLocks().then(() => Reflect.apply(original, this, args));
+      }
+      return Reflect.apply(original, this, args);
+    };
+    const spy = vi.spyOn(Client.prototype, "query").mockImplementation(intercept as typeof Client.prototype.query);
+    const member = actors.get("member")!.id;
+    try {
+      expect(await publishBudgetReview(member, a, 2026, 2)).toMatchObject({ admitted });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(inserts).toBe(attempts);
+    expect(laterId).toBeDefined();
+    const refreshed = (await get("member").expect(200)).body.data as ProgressRow[];
+    expect(refreshed.find(row => row.id === flexBudget)?.spent).toEqual({ amount: spent, currency: "ZMW" });
+    const rows = await db.select().from(notifications)
+      .where(and(eq(notifications.householdId, a), eq(notifications.userId, member)));
+    expect(rows).toHaveLength(admitted ? 1 : 0);
   });
 
   it("does not dispatch to an old email replaced and verified during final eligibility", async () => {
