@@ -16,6 +16,7 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { eq } from "drizzle-orm";
+import type { PoolClient } from "pg";
 import { db, pool } from "../../../db";
 import { auditLogs, dataExports, householdMembers, households, users } from "@shared/schema";
 import { hashPassword } from "../../../auth";
@@ -43,6 +44,7 @@ const gate = vi.hoisted(() => {
     },
     async pass() { if (!armed) return; armed = false; enter(); await released; },
     entered: () => entered,
+    isArmed: () => armed,
     release: () => release(),
   };
 });
@@ -90,10 +92,14 @@ import { requestPersonalExport } from "../settings.privacy-export.service";
 
 const originalDir = process.env.PERSONAL_EXPORT_DIR;
 const AGED_MS = 3 * 24 * 60 * 60 * 1000;
-const LOCK_WAIT_MS = 15_000;
-const DRAIN_WAIT_MS = 15_000;
-// The overlap test has three bounded waits (listing, blocked decision, drain); its own limit must exceed all of them.
-const OVERLAP_TEST_TIMEOUT_MS = 2 * LOCK_WAIT_MS + DRAIN_WAIT_MS + 15_000;
+// One deadline covers every wait of the overlap scenario; no single wait takes more than WAIT_CAP_MS of it.
+// The cleanup (rollback, sweep drain) has its own reserve outside that deadline, and the test's own timeout
+// exceeds the sum of both with a cushion, so a failure at any step ends in a diagnostic, not a timeout.
+const SCENARIO_BUDGET_MS = 30_000;
+const WAIT_CAP_MS = 15_000;
+const CLEANUP_RESERVE_MS = 10_000;
+const SESSION_STATEMENT_TIMEOUT_MS = 5_000;
+const OVERLAP_TEST_TIMEOUT_MS = SCENARIO_BUDGET_MS + CLEANUP_RESERVE_MS + 20_000;
 const userIds: string[] = [];
 const householdIds: string[] = [];
 const exportIds: string[] = [];
@@ -138,20 +144,39 @@ async function withTimeout<T>(work: Promise<T>, ms: number, message: string): Pr
   }
 }
 
+const deadlineIn = (ms: number) => { const end = Date.now() + ms; return () => Math.max(end - Date.now(), 0); };
+
 /**
- * Wait until some session is blocked by this fixture's lock holder. Throws if none ever is, or if the
- * sweep finished first (a sweep that never waited on the publication proves nothing).
+ * Wait until some session is blocked by this fixture's lock holder. Throws if none ever is, if the sweep
+ * finished first (a sweep that never waited on the publication proves nothing), or when the wait budget ends.
+ * The probe runs on its own session, which has a statement timeout, and each probe is also raced against the budget.
  */
-async function waitForSessionBlockedBy(blockerPid: number, hasSweepSettled: () => boolean): Promise<void> {
-  const deadline = Date.now() + LOCK_WAIT_MS;
-  while (Date.now() < deadline) {
+async function waitForSessionBlockedBy(
+  probe: PoolClient, blockerPid: number, hasSweepSettled: () => boolean, remaining: () => number,
+): Promise<void> {
+  const waitEnd = Date.now() + Math.min(WAIT_CAP_MS, remaining());
+  while (Date.now() < waitEnd) {
     if (hasSweepSettled()) throw new Error("the sweep finished without ever waiting on the publication");
-    const { rows } = await pool.query(
-      "SELECT count(*)::int AS blocked FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [blockerPid]);
+    const { rows } = await withTimeout(
+      probe.query("SELECT count(*)::int AS blocked FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [blockerPid]),
+      Math.max(waitEnd - Date.now(), 1), "the blocked-session probe did not return within the wait budget");
     if (rows[0].blocked > 0) return;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   throw new Error("no session was ever blocked by the publication: the sweep never reached its locked decision");
+}
+
+/** Acquire a session with a statement timeout; a late connection is released, never leaked. */
+async function acquireSession(acquire: () => Promise<PoolClient>, ms: number): Promise<PoolClient> {
+  const pending = acquire();
+  try {
+    const session = await withTimeout(pending, ms, "could not acquire a database session in time");
+    await session.query(`SET statement_timeout = ${SESSION_STATEMENT_TIMEOUT_MS}`);
+    return session;
+  } catch (error) {
+    void pending.then(late => late.release(true), () => undefined);
+    throw error;
+  }
 }
 
 async function writeAged(file: string, content: string): Promise<void> {
@@ -159,6 +184,86 @@ async function writeAged(file: string, content: string): Promise<void> {
   await fs.writeFile(file, content);
   const old = new Date(Date.now() - AGED_MS);
   await fs.utimes(file, old, old);
+}
+
+type SweepSummary = Awaited<ReturnType<typeof sweepPersonalExports>>;
+
+/**
+ * A sweep that overlaps a replacement claim's publication: the sweep lists an aged file, the replacement
+ * publishes under the export row's lock, and the sweep's locked decision must wait for it. Every session is
+ * acquired before the sweep starts, every wait draws on one deadline, and every exit path frees the gate, the
+ * lock and the sessions, then drains the sweep within its own reserve. A failed drain fails the scenario.
+ */
+async function runPublicationOverlap(
+  acquire: () => Promise<PoolClient>,
+): Promise<{ id: string; fresh: Buffer; summary: SweepSummary }> {
+  const id = await queued();
+  // An interrupted earlier claim left an aged file; a replacement claim now owns the export.
+  await writeAged(finalPath(id), "aged bytes left by an interrupted claim");
+  const claim = (await claimNextPersonalExport())!;
+  expect(claim.id).toBe(id);
+  const fresh = Buffer.from("bytes the replacement claim publishes");
+
+  const remaining = deadlineIn(SCENARIO_BUDGET_MS);
+  const within = () => Math.min(WAIT_CAP_MS, remaining());
+  let holder: PoolClient | undefined;
+  let probe: PoolClient | undefined;
+  let isHolding = false;
+  let sweepOutcome: Promise<{ result: SweepSummary } | { error: unknown }> | undefined;
+  let hasSweepSettled = false;
+  let summary: SweepSummary | undefined;
+  let drainFailure: Error | undefined;
+  try {
+    // Acquire first: if a session is refused, no sweep has been started and nothing needs stopping.
+    holder = await acquireSession(acquire, within());
+    probe = await acquireSession(acquire, within());
+    await holder.query("BEGIN");
+    isHolding = true;
+    const { rows: [{ pid }] } = await holder.query("SELECT pg_backend_pid() AS pid");
+
+    gate.arm();
+    // The sweep's outcome is captured at once, so a failure before anyone awaits it is never an unhandled rejection.
+    sweepOutcome = sweepPersonalExports().then(
+      (result) => { hasSweepSettled = true; return { result }; },
+      (error: unknown) => { hasSweepSettled = true; return { error }; });
+
+    // Positive evidence 1: this exact export was in the sweep's snapshot of aged files.
+    await withTimeout(gate.entered(), within(), "the sweep never listed");
+    expect(gate.listed.flat()).toContain(id);
+
+    await holder.query("SELECT 1 FROM data_exports WHERE id = $1 FOR UPDATE", [id]);
+    await stagePersonalExportFile(id, claim.token, fresh);
+    await publishStagedPersonalExportFile(id, claim.token, "zip");
+    await holder.query(
+      "UPDATE data_exports SET status = 'ready', parameters = parameters || $2::jsonb WHERE id = $1",
+      [id, JSON.stringify({ kind: "personal_data", householdId: null, sha256: sha256(fresh), sizeBytes: fresh.length, sections: {}, claimToken: claim.token })]);
+
+    gate.release();
+    // Positive evidence 2: the sweep reached the locked eligibility decision for this row, and waits on the
+    // publication (the holder locks only this export's row, so a session blocked by it is that decision).
+    await waitForSessionBlockedBy(probe, pid, () => hasSweepSettled, remaining);
+    await holder.query("COMMIT");
+    isHolding = false;
+    const outcome = await withTimeout(sweepOutcome, within(), "the sweep did not finish after the publication committed");
+    if ("error" in outcome) throw outcome.error;
+    summary = outcome.result;
+  } finally {
+    // Settle on every path (success, failure, timeout), within the cleanup reserve rather than the scenario deadline.
+    gate.release();
+    if (holder && isHolding) {
+      await withTimeout(holder.query("ROLLBACK"), CLEANUP_RESERVE_MS / 2, "the lock holder could not roll back").catch(() => undefined);
+    }
+    // Destroying the sessions drops any lock or transaction a failed rollback left behind.
+    holder?.release(true);
+    probe?.release(true);
+    if (sweepOutcome) {
+      await withTimeout(sweepOutcome, CLEANUP_RESERVE_MS, "the sweep was still running when the scenario ended").catch((error: unknown) => {
+        drainFailure = error instanceof Error ? error : new Error(String(error));
+      });
+    }
+  }
+  if (drainFailure) throw drainFailure;
+  return { id, fresh, summary: summary! };
 }
 
 describe("AH-08 orphan sweep versus a replacement claim", () => {
@@ -183,64 +288,29 @@ describe("AH-08 orphan sweep versus a replacement claim", () => {
   });
 
   it("makes the sweep decide under the export row's lock, so a publication in flight is never raced", async () => {
-    const id = await queued();
-    // An interrupted earlier claim left an aged file; a replacement claim now owns the export.
-    await writeAged(finalPath(id), "aged bytes left by an interrupted claim");
-    const claim = (await claimNextPersonalExport())!;
-    expect(claim.id).toBe(id);
-    const fresh = Buffer.from("bytes the replacement claim publishes");
-
-    gate.arm();
-    // The sweep's outcome is captured at once, so a failure before anyone awaits it is never an unhandled rejection.
-    let hasSweepSettled = false;
-    const sweepOutcome = sweepPersonalExports().then(
-      (result) => { hasSweepSettled = true; return { result }; },
-      (error: unknown) => { hasSweepSettled = true; return { error }; });
-    const holder = await pool.connect();
-    let isHolding = false;
-    let summary: Awaited<ReturnType<typeof sweepPersonalExports>> | undefined;
-    try {
-      // Positive evidence 1: this exact export was in the sweep's snapshot of aged files.
-      await withTimeout(gate.entered(), LOCK_WAIT_MS, "the sweep never listed");
-      expect(gate.listed.flat()).toContain(id);
-
-      await holder.query("BEGIN");
-      isHolding = true;
-      const { rows: [{ pid }] } = await holder.query("SELECT pg_backend_pid() AS pid");
-      await holder.query("SELECT 1 FROM data_exports WHERE id = $1 FOR UPDATE", [id]);
-      await stagePersonalExportFile(id, claim.token, fresh);
-      await publishStagedPersonalExportFile(id, claim.token, "zip");
-      await holder.query(
-        "UPDATE data_exports SET status = 'ready', parameters = parameters || $2::jsonb WHERE id = $1",
-        [id, JSON.stringify({ kind: "personal_data", householdId: null, sha256: sha256(fresh), sizeBytes: fresh.length, sections: {}, claimToken: claim.token })]);
-
-      gate.release();
-      // Positive evidence 2: the sweep reached the locked eligibility decision for this row, and waits on the
-      // publication (the holder locks only this export's row, so a session blocked by it is that decision).
-      await waitForSessionBlockedBy(pid, () => hasSweepSettled);
-      await holder.query("COMMIT");
-      isHolding = false;
-      const outcome = await withTimeout(sweepOutcome, DRAIN_WAIT_MS, "the sweep did not finish after the publication committed");
-      if ("error" in outcome) throw outcome.error;
-      summary = outcome.result;
-    } finally {
-      // Settle on every path (success, failure, timeout): free the lock, open the gate, then wait for the sweep
-      // to end, boundedly, so nothing is left running into the next test.
-      if (isHolding) await holder.query("ROLLBACK").catch(() => undefined);
-      holder.release();
-      gate.release();
-      await withTimeout(sweepOutcome, DRAIN_WAIT_MS, "the sweep was still running when the test ended").catch((error: unknown) => {
-        console.error(String(error));
-      });
-    }
+    const { id, fresh, summary } = await runPublicationOverlap(() => pool.connect());
 
     // The sweep settled cleanly, and the bytes on disk are the replacement's, matching the committed checksum.
-    expect(summary?.failed).toBe(0);
+    expect(summary.failed).toBe(0);
     const row = await readRow(id);
     expect(row.status).toBe("ready");
     const onDisk = await fs.readFile(finalPath(id));
     expect(sha256(onDisk)).toBe((row.parameters as { sha256: string }).sha256);
     expect(onDisk).toEqual(fresh);
+  }, OVERLAP_TEST_TIMEOUT_MS);
+
+  it("fails fast and starts no sweep when a database session cannot be acquired", async () => {
+    gate.listed.length = 0;
+    const startedAt = Date.now();
+
+    await expect(runPublicationOverlap(() => Promise.reject(new Error("connection refused (synthetic)"))))
+      .rejects.toThrow("connection refused (synthetic)");
+
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    // Nothing was started: the sweep never listed, and the gate is not left armed for the next test.
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(gate.listed).toEqual([]);
+    expect(gate.isArmed()).toBe(false);
   }, OVERLAP_TEST_TIMEOUT_MS);
 
   it("stamps the publication time only after the archive is in place, while the claim still holds the row lock", async () => {
