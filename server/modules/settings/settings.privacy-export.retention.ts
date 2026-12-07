@@ -48,6 +48,11 @@ function errorCode(error: unknown): string {
   return (error as NodeJS.ErrnoException | null)?.code ?? "UNKNOWN";
 }
 
+/** The constructor name only (TypeError, Error, ...): enough to tell a defect from an outage, never a message. */
+function errorClass(error: unknown): string {
+  return error instanceof Error ? error.constructor.name : typeof error;
+}
+
 async function findExpired(): Promise<string[]> {
   const rows = await db.select({ id: dataExports.id }).from(dataExports)
     .where(and(isLivePersonalExport, isPastRetention))
@@ -87,17 +92,33 @@ async function removeOrphanOne(tx: TransactionType, exportId: string): Promise<b
   return true;
 }
 
-async function removeOrphanFiles(): Promise<{ removed: number; failed: number }> {
+/**
+ * Up to `batchLimit` export ids whose files are past the grace period and that no ready export owns.
+ * The scan is oldest first (ties by id), so it does not depend on directory order, and it walks past
+ * owned exports: a prefix of live exports can never hide an orphan behind it. Only a snapshot: each
+ * candidate is rechecked under its row lock before removal.
+ */
+async function findOrphanCandidates(batchLimit: number): Promise<string[]> {
   const cutoff = Date.now() - ORPHAN_GRACE_HOURS * HOUR_MS;
-  const candidates = (await listPersonalExportFiles())
-    .filter(file => file.modifiedAt.getTime() < cutoff).slice(0, BATCH_LIMIT).map(file => file.exportId);
-  if (candidates.length === 0) return { removed: 0, failed: 0 };
-  const live = await db.select({ id: dataExports.id }).from(dataExports)
-    .where(and(inArray(dataExports.id, candidates), isLivePersonalExport));
-  const liveIds = new Set(live.map(row => row.id.toLowerCase()));
+  const old = (await listPersonalExportFiles()).filter(file => file.modifiedAt.getTime() < cutoff)
+    .sort((a, b) => a.modifiedAt.getTime() - b.modifiedAt.getTime() || a.exportId.localeCompare(b.exportId))
+    .map(file => file.exportId);
+  const candidates: string[] = [];
+  for (let start = 0; start < old.length && candidates.length < batchLimit; start += batchLimit) {
+    const chunk = old.slice(start, start + batchLimit);
+    const live = await db.select({ id: dataExports.id }).from(dataExports)
+      .where(and(inArray(dataExports.id, chunk), isLivePersonalExport));
+    const liveIds = new Set(live.map(row => row.id.toLowerCase()));
+    candidates.push(...chunk.filter(id => !liveIds.has(id)));
+  }
+  return candidates.slice(0, batchLimit);
+}
+
+async function removeOrphanFiles(batchLimit: number): Promise<{ removed: number; failed: number }> {
+  const candidates = await findOrphanCandidates(batchLimit);
   let removed = 0;
   let failed = 0;
-  for (const exportId of candidates.filter(id => !liveIds.has(id))) {
+  for (const exportId of candidates) {
     try {
       if (await withTransaction(tx => removeOrphanOne(tx, exportId))) removed++;
     } catch (error) {
@@ -108,8 +129,10 @@ async function removeOrphanFiles(): Promise<{ removed: number; failed: number }>
   return { removed, failed };
 }
 
-/** Expire exports past retention, then remove files no ready export owns. */
-export async function sweepPersonalExports(): Promise<PersonalExportSweepSummary> {
+/** Expire exports past retention, then remove files no ready export owns. `batchLimit` is for tests only. */
+export async function sweepPersonalExports(
+  { batchLimit = BATCH_LIMIT }: { readonly batchLimit?: number } = {},
+): Promise<PersonalExportSweepSummary> {
   // Builds a restart or a crashed worker left behind (queued, or running past its claim). A failing drain
   // must not stop retention: expiry is the DPA obligation, so log the failure and carry on. It is still a
   // failure of this run: it is counted, so the scheduler records a partial failure, not a completed period.
@@ -118,7 +141,7 @@ export async function sweepPersonalExports(): Promise<PersonalExportSweepSummary
     await drainPersonalExportQueue();
   } catch (error) {
     drainFailed = 1;
-    logger.error("Personal export sweep could not drain the queue", { job: JOB, errorCode: errorCode(error) });
+    logger.error("Personal export sweep could not drain the queue", { job: JOB, errorCode: errorCode(error), errorClass: errorClass(error) });
   }
   let expired = 0;
   let failed = drainFailed;
@@ -130,7 +153,7 @@ export async function sweepPersonalExports(): Promise<PersonalExportSweepSummary
       logger.error("Personal export sweep could not retire an export", { job: JOB, errorCode: errorCode(error) });
     }
   }
-  const orphans = await removeOrphanFiles();
+  const orphans = await removeOrphanFiles(batchLimit);
   const summary = { expired, orphansRemoved: orphans.removed, failed: failed + orphans.failed };
   logger.info("Personal export sweep completed", { job: JOB, ...summary });
   return summary;

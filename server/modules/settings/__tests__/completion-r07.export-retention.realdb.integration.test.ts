@@ -23,6 +23,7 @@ import { drainPersonalExportQueue } from "../settings.privacy-export.jobs";
 import { SCHEDULED_JOBS } from "../../../core/scheduling/jobRegistry";
 import { readPersonalExportFile, writePersonalExportFile, type PersonalExportFileFormat } from "../settings.privacy-export.files";
 import { sweepPersonalExports } from "../settings.privacy-export.retention";
+import { logger } from "../../../utils/logger";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const password = "SyntheticExportRetention123!";
@@ -170,11 +171,15 @@ describe("R07.1 personal-export retention and leftovers", () => {
   it("still expires an export past the window when the queue drain fails", async () => {
     const old = await storedExport(keeper.id, 8);
     // The drain's claim query is the only db.execute on this path; the expiry runs through select/transaction.
-    const failing = vi.spyOn(db, "execute").mockRejectedValue(Object.assign(new Error("synthetic drain failure"), { code: "ECONNRESET" }));
+    const failing = vi.spyOn(db, "execute").mockRejectedValue(Object.assign(new TypeError("synthetic drain failure"), { code: "ECONNRESET" }));
+    const logged = vi.spyOn(logger, "error").mockImplementation(() => undefined);
 
     const summary = await sweepPersonalExports();
 
     expect(failing).toHaveBeenCalled();
+    // The log line names the error's class and code, and carries neither its message nor an id or path.
+    const drainLog = logged.mock.calls.find(([message]) => message === "Personal export sweep could not drain the queue");
+    expect(drainLog?.[1]).toEqual({ job: "personal-export-cleanup", errorCode: "ECONNRESET", errorClass: "TypeError" });
     expect(summary.expired).toBeGreaterThanOrEqual(1);
     // The drain failure is counted exactly once and nothing else failed, so the scheduler (which treats
     // failed > 0 as a partial failure) does not mark the period done.
@@ -183,6 +188,28 @@ describe("R07.1 personal-export retention and leftovers", () => {
     expect(row.status).toBe("expired");
     expect(await fileExists(old)).toBe(false);
     expect(await retentionAudits(old)).toHaveLength(1);
+  });
+
+  it("removes an orphan that sits behind more live exports than one batch holds, and keeps the live and the young", async () => {
+    // Live exports (ready rows inside the window) with files older than the grace period fill the first batch...
+    const live = [await storedExport(keeper.id, 4), await storedExport(keeper.id, 4), await storedExport(keeper.id, 4)];
+    // ...the orphan is younger than they are, so an oldest-first scan reaches it only after them...
+    const orphan = randomUUID();
+    await writePersonalExportFile(orphan, Buffer.from("{}"));
+    await ageFile(orphan, 2);
+    // ...and a file inside the grace period is never an orphan, however few batches there are.
+    const young = randomUUID();
+    await writePersonalExportFile(young, Buffer.from("{}"));
+
+    const summary = await sweepPersonalExports({ batchLimit: 2 });
+
+    expect(summary).toMatchObject({ orphansRemoved: 1, failed: 0 });
+    expect(await fileExists(orphan)).toBe(false);
+    for (const id of live) {
+      expect(await fileExists(id)).toBe(true);
+      expect((await db.select().from(dataExports).where(eq(dataExports.id, id)))[0].status).toBe("ready");
+    }
+    expect(await fileExists(young)).toBe(true);
   });
 
   it("removes old files no ready export owns and keeps a file still being created", async () => {
