@@ -32,7 +32,10 @@ export async function personalExportStorageProblem(): Promise<string | null> {
     await fs.access(root, fsConstants.W_OK | fsConstants.X_OK);
     return null;
   } catch (error) {
-    return `cannot resolve, create or write the directory (${(error as NodeJS.ErrnoException).code ?? "unknown error"})`;
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    // A filesystem failure carries an errno code and is a reason; anything else is a defect and propagates.
+    if (typeof code !== "string") throw error;
+    return `cannot resolve, create or write the directory (${code})`;
   }
 }
 

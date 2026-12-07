@@ -223,6 +223,14 @@ describe("AH-08 export worker hardening", () => {
       expect(await checkPersonalExportStorageAtBoot()).toBe(false);
     });
 
+    it("lets a failure that is not a filesystem errno propagate instead of hiding it as a storage reason", async () => {
+      await rootBelowFile("ENOTDIR");
+      const realpath = vi.mocked(fsShared.realpath);
+      realpath.mockImplementation(async () => { throw new TypeError("invalid invocation"); });
+      await expect(personalExportStorageProblem()).rejects.toThrow(TypeError);
+      expect(await checkPersonalExportStorageAtBoot()).toBe(false);
+    });
+
     it("treats a missing-or-not-a-directory root as holding no exports and nothing to remove", async () => {
       const file = path.join(scratch, `not-a-directory-${randomUUID()}`);
       await fs.writeFile(file, "synthetic");
