@@ -110,10 +110,18 @@ async function removeOrphanFiles(): Promise<{ removed: number; failed: number }>
 
 /** Expire exports past retention, then remove files no ready export owns. */
 export async function sweepPersonalExports(): Promise<PersonalExportSweepSummary> {
-  // Builds a restart or a crashed worker left behind (queued, or running past its claim).
-  await drainPersonalExportQueue();
+  // Builds a restart or a crashed worker left behind (queued, or running past its claim). A failing drain
+  // must not stop retention: expiry is the DPA obligation, so log the failure and carry on. It is still a
+  // failure of this run: it is counted, so the scheduler records a partial failure, not a completed period.
+  let drainFailed = 0;
+  try {
+    await drainPersonalExportQueue();
+  } catch (error) {
+    drainFailed = 1;
+    logger.error("Personal export sweep could not drain the queue", { job: JOB, errorCode: errorCode(error) });
+  }
   let expired = 0;
-  let failed = 0;
+  let failed = drainFailed;
   for (const exportId of await findExpired()) {
     try {
       if (await withTransaction(tx => expireOne(tx, exportId))) expired++;
