@@ -9,6 +9,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { createHash, randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import * as fs from "fs/promises";
 import fsPromises from "fs/promises";
 import * as os from "os";
@@ -26,6 +28,8 @@ import { sweepPersonalExports } from "../settings.privacy-export.retention";
 import { logger } from "../../../utils/logger";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const CHILD_RUNNER = fileURLToPath(new URL("./helpers/export-sweep-child.ts", import.meta.url));
+const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const password = "SyntheticExportRetention123!";
 const originalDir = process.env.PERSONAL_EXPORT_DIR;
 const userIds: string[] = [];
@@ -239,7 +243,7 @@ describe("R07.1 personal-export retention and leftovers", () => {
     }
   });
 
-  it("keeps making progress when the oldest removals keep failing: later orphans go within a bounded number of sweeps", async () => {
+  it("keeps making progress when the oldest removals keep failing: later orphans go within a bounded number of sweeps (one process)", async () => {
     // Three orphans whose removal fails, older than two removable ones; the batch is two attempts a sweep.
     const stuck = [randomUUID(), randomUUID(), randomUUID()];
     const removable = [randomUUID(), randomUUID()];
@@ -257,23 +261,82 @@ describe("R07.1 personal-export retention and leftovers", () => {
     const remaining = async () => (await Promise.all(orphans.map(async id => [id, await fileExists(id)] as const))).filter(([, there]) => there).map(([id]) => id);
     try {
       // Sweep 1 tries the two oldest and both fail; a fixed oldest-first scan would retry exactly them forever.
-      expect(await sweepPersonalExports({ batchLimit: 2 })).toMatchObject({ orphansRemoved: 0, failed: 2 });
-      // Sweep 2 moves past them: the third stuck file fails, the first removable one goes.
-      expect(await sweepPersonalExports({ batchLimit: 2 })).toMatchObject({ orphansRemoved: 1, failed: 1 });
-      // Sweep 3 removes the last removable file and spends the leftover budget retrying a failed one.
-      expect(await sweepPersonalExports({ batchLimit: 2 })).toMatchObject({ orphansRemoved: 1, failed: 1 });
+      expect(await sweepPersonalExports({ batchLimit: 2, rotation: 0 })).toMatchObject({ orphansRemoved: 0, failed: 2 });
+      // Sweep 2 starts two further on: the third stuck file fails, the first removable one goes.
+      expect(await sweepPersonalExports({ batchLimit: 2, rotation: 1 })).toMatchObject({ orphansRemoved: 1, failed: 1 });
+      // Four files are left, so sweep 3 wraps to the start and fails on the two oldest again; sweep 4 reaches the last removable one.
+      expect(await sweepPersonalExports({ batchLimit: 2, rotation: 2 })).toMatchObject({ orphansRemoved: 0, failed: 2 });
+      expect(await sweepPersonalExports({ batchLimit: 2, rotation: 3 })).toMatchObject({ orphansRemoved: 1, failed: 1 });
       expect((await remaining()).sort()).toEqual([...stuck].sort());
 
-      // Once the fault clears, the retried files go too, within ceil(3 / 2) more sweeps.
+      // Once the fault clears, the files that kept failing go too, within ceil(3 / 2) more sweeps.
       blocked.mockImplementation(async (target) => realUnlink(target));
-      expect(await sweepPersonalExports({ batchLimit: 2 })).toMatchObject({ orphansRemoved: 2, failed: 0 });
-      expect(await sweepPersonalExports({ batchLimit: 2 })).toMatchObject({ orphansRemoved: 1, failed: 0 });
+      expect(await sweepPersonalExports({ batchLimit: 2, rotation: 4 })).toMatchObject({ orphansRemoved: 2, failed: 0 });
+      expect(await sweepPersonalExports({ batchLimit: 2, rotation: 5 })).toMatchObject({ orphansRemoved: 1, failed: 0 });
       expect(await remaining()).toEqual([]);
     } finally {
       vi.restoreAllMocks();
       await Promise.all(orphans.map(id => fs.rm(path.join(exportDir, `${id}.json`), { force: true })));
     }
   });
+
+  it("reaches later orphans from a fresh process although the oldest removals fail in every process", async () => {
+    // Two oldest orphans can never be removed; two removable ones are newer. Queued, running and ready exports
+    // hold old files of their own, and a young file may belong to an export being created.
+    const stuck = [randomUUID(), randomUUID()];
+    const removable = [randomUUID(), randomUUID()];
+    const orphans = [...stuck, ...removable];
+    for (const [index, id] of orphans.entries()) {
+      await writePersonalExportFile(id, Buffer.from("{}"));
+      await ageFile(id, 6 - index); // 6, 5, 4, 3 days
+    }
+    const protectedByStatus = {
+      running: await storedExport(keeper.id, 6.5, "running"),
+      queued: await storedExport(keeper.id, 5.5, "queued"),
+      ready: await storedExport(keeper.id, 4.5),
+    };
+    const young = randomUUID();
+    await writePersonalExportFile(young, Buffer.from("{}"));
+    const exists = async (ids: readonly string[]) => (await Promise.all(ids.map(async id => [id, await fileExists(id)] as const))).filter(([, there]) => there).map(([id]) => id).sort();
+    const runFreshProcess = (rotation: number) => {
+      const result = spawnSync(process.execPath, ["--import", "tsx", CHILD_RUNNER], {
+        cwd: REPO_ROOT, encoding: "utf8", timeout: 120_000,
+        env: { ...process.env, STUCK_IDS: stuck.join(","), BATCH_LIMIT: "2", ROTATION: String(rotation) },
+      });
+      expect(result.status, `${result.stderr}`).toBe(0);
+      const line = result.stdout.split("\n").find(entry => entry.startsWith("SWEEP_RESULT "));
+      return JSON.parse(String(line).slice("SWEEP_RESULT ".length)) as { pid: number; summary: { orphansRemoved: number; failed: number }; attempted: string[] };
+    };
+    try {
+      // Process one meets the failing oldest batch and exits. Its failures are the two stuck files, plus the forced drain failure.
+      const first = runFreshProcess(0);
+      expect(first.attempted).toEqual([...stuck].sort());
+      expect(first.summary).toMatchObject({ orphansRemoved: 0, failed: 3 });
+      expect(await exists(orphans)).toEqual([...orphans].sort());
+
+      // A separately started process (no memory of the first) is handed the next day's rotation. The same files still
+      // fail in it, yet it attempts exactly the later orphans, no more than the batch, and removes them.
+      const second = runFreshProcess(1);
+      expect(second.pid).not.toBe(first.pid);
+      expect(second.pid).not.toBe(process.pid);
+      expect(second.attempted).toEqual([...removable].sort());
+      expect(second.summary).toMatchObject({ orphansRemoved: 2, failed: 1 });
+      expect(await exists(orphans)).toEqual([...stuck].sort());
+
+      // Queued, running and ready exports kept their rows and files, and so did the young file.
+      for (const [status, id] of Object.entries(protectedByStatus)) {
+        expect(await fileExists(id), `${status} export file`).toBe(true);
+        const [row] = await db.select().from(dataExports).where(eq(dataExports.id, id));
+        expect(row, `${status} export row`).toBeDefined();
+      }
+      const [readyRow] = await db.select().from(dataExports).where(eq(dataExports.id, protectedByStatus.ready));
+      expect(readyRow.status).toBe("ready");
+      expect(await fileExists(young)).toBe(true);
+      expect([first.attempted, second.attempted].flat().some(id => [...Object.values(protectedByStatus), young].includes(id))).toBe(false);
+    } finally {
+      await Promise.all([...orphans, ...Object.values(protectedByStatus), young].map(id => Promise.all(FORMATS.map(format => fs.rm(path.join(exportDir, `${id}.${format}`), { force: true })))));
+    }
+  }, 240_000);
 
   it("removes old files no ready export owns and keeps a file still being created", async () => {
     const orphan = randomUUID();

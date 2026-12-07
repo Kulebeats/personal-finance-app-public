@@ -7,7 +7,7 @@
  *   transaction: the row is locked and re-checked, marked `expired`, a DELETE
  *   audit row is written, and the file is removed inside the transaction, so a
  *   failed unlink rolls the row and the audit back for the next run.
- * - A file no ready personal export owns (an erasure whose post-commit removal
+ * - A file no ready, queued or running personal export owns (an erasure whose post-commit removal
  *   failed, a crash after the write, a retired export) is removed once it is
  *   older than the grace period; a younger file may belong to an export being
  *   created right now. Eligibility is rechecked under the export row's lock, which
@@ -100,66 +100,67 @@ async function removeOrphanOne(tx: TransactionType, exportId: string): Promise<b
   return true;
 }
 
-/**
- * Orphans whose removal failed in this process. They are retried only after every orphan not yet tried, so a
- * file that keeps failing (EACCES, a stuck handle) cannot use up each sweep's budget and starve later orphans.
- * A restart forgets the set, which only means those files are retried early.
- */
-const failedOrphans = new Set<string>();
+/** Ids per ownership query (bounds the SQL parameter list; unrelated to the attempt budget). */
+const OWNERSHIP_QUERY_CHUNK = 500;
+const DAY_MS = 24 * HOUR_MS;
 
 /**
- * Up to `batchLimit` export ids to try this sweep: files past the grace period that no row owns
- * (`ownsExportFiles`), oldest first (ties by id) so the order does not depend on directory order, walking
- * past owned exports in batch-sized chunks. Orphans not yet failed come first; earlier failures fill any
- * budget left over. Only a snapshot: each candidate is rechecked under its row lock before removal.
+ * The files to try this sweep: those past the grace period that no row owns (`ownsExportFiles`), oldest
+ * first (ties by id) so the order does not depend on directory order, then a window of at most `batchLimit`
+ * of them that starts at `(rotation * batchLimit) mod N` and wraps. Only a snapshot: each candidate is
+ * rechecked under its row lock before removal.
  */
-async function findOrphanCandidates(batchLimit: number): Promise<string[]> {
+async function findOrphanCandidates(batchLimit: number, rotation: number): Promise<string[]> {
   const cutoff = Date.now() - ORPHAN_GRACE_HOURS * HOUR_MS;
   const old = (await listPersonalExportFiles()).filter(file => file.modifiedAt.getTime() < cutoff)
     .sort((a, b) => a.modifiedAt.getTime() - b.modifiedAt.getTime() || a.exportId.localeCompare(b.exportId))
     .map(file => file.exportId);
-  const present = new Set(old);
-  for (const exportId of failedOrphans) if (!present.has(exportId)) failedOrphans.delete(exportId);
-  const untried: string[] = [];
-  const retries: string[] = [];
-  for (let start = 0; start < old.length && untried.length < batchLimit; start += batchLimit) {
-    const chunk = old.slice(start, start + batchLimit);
+  const orphans: string[] = [];
+  for (let start = 0; start < old.length; start += OWNERSHIP_QUERY_CHUNK) {
+    const chunk = old.slice(start, start + OWNERSHIP_QUERY_CHUNK);
     const owned = await db.select({ id: dataExports.id }).from(dataExports)
       .where(and(inArray(dataExports.id, chunk), ownsExportFiles));
     const ownedIds = new Set(owned.map(row => row.id.toLowerCase()));
-    for (const exportId of chunk.filter(id => !ownedIds.has(id))) {
-      (failedOrphans.has(exportId) ? retries : untried).push(exportId);
-    }
+    orphans.push(...chunk.filter(id => !ownedIds.has(id)));
   }
-  return [...untried.slice(0, batchLimit), ...retries].slice(0, batchLimit);
+  if (orphans.length <= batchLimit) return orphans;
+  const offset = (rotation * batchLimit) % orphans.length;
+  return Array.from({ length: batchLimit }, (_, index) => orphans[(offset + index) % orphans.length]);
 }
 
 /**
- * Forward progress: a sweep makes at most `batchLimit` attempts, and an attempt on an orphan not yet failed
- * ends in its removal or in moving it behind every untried orphan. So each sweep with untried orphans
- * retires `min(batchLimit, untried)` of them from the untried pool, whatever fails, and all N orphans have been
- * tried within ceil(N / batchLimit) sweeps; failed ones keep being retried with the leftover budget.
+ * Forward progress with no state kept anywhere. The scheduled job runs once a day, in whichever process the
+ * scheduler or the cron route happens to be, so a fresh process must not retry the same failing files first:
+ * the starting point is a pure function of the sweep's `rotation` (the UTC day number) and the sorted list,
+ * never of memory. A sweep makes at most `batchLimit` attempts. Over consecutive sweeps in which the list of
+ * orphans does not change, the windows advance by `batchLimit` each, so ceil(N / batchLimit) of them attempt
+ * every orphan, files that always fail included, and remove every one that can be removed. A sweep that does
+ * change the list has removed at least one orphan, which can happen at most once per removable file. So with R
+ * removable orphans, all are gone within R * ceil(N / batchLimit) sweeps; files that keep failing stay and are
+ * retried as the window comes round again. Not covered: orphans arriving as fast as they are removed, and two
+ * sweeps in one UTC day, which try the same window.
  */
-async function removeOrphanFiles(batchLimit: number): Promise<{ removed: number; failed: number }> {
-  const candidates = await findOrphanCandidates(batchLimit);
+async function removeOrphanFiles(batchLimit: number, rotation: number): Promise<{ removed: number; failed: number }> {
+  const candidates = await findOrphanCandidates(batchLimit, rotation);
   let removed = 0;
   let failed = 0;
   for (const exportId of candidates) {
     try {
       if (await withTransaction(tx => removeOrphanOne(tx, exportId))) removed++;
-      failedOrphans.delete(exportId);
     } catch (error) {
       failed++;
-      failedOrphans.add(exportId);
       logger.error("Personal export sweep could not remove an orphan file", { job: JOB, errorCode: errorCode(error) });
     }
   }
   return { removed, failed };
 }
 
-/** Expire exports past retention, then remove files no ready export owns. `batchLimit` is for tests only. */
+/**
+ * Expire exports past retention, then remove files no ready, queued or running export owns. `batchLimit` and
+ * `rotation` (default: the UTC day number) are for tests and the cross-process witness only.
+ */
 export async function sweepPersonalExports(
-  { batchLimit = BATCH_LIMIT }: { readonly batchLimit?: number } = {},
+  { batchLimit = BATCH_LIMIT, rotation = Math.floor(Date.now() / DAY_MS) }: { readonly batchLimit?: number; readonly rotation?: number } = {},
 ): Promise<PersonalExportSweepSummary> {
   // Builds a restart or a crashed worker left behind (queued, or running past its claim). A failing drain
   // must not stop retention: expiry is the DPA obligation, so log the failure and carry on. It is still a
@@ -181,7 +182,7 @@ export async function sweepPersonalExports(
       logger.error("Personal export sweep could not retire an export", { job: JOB, errorCode: errorCode(error) });
     }
   }
-  const orphans = await removeOrphanFiles(batchLimit);
+  const orphans = await removeOrphanFiles(batchLimit, rotation);
   const summary = { expired, orphansRemoved: orphans.removed, failed: failed + orphans.failed };
   logger.info("Personal export sweep completed", { job: JOB, ...summary });
   return summary;
