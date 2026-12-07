@@ -10,7 +10,7 @@
  * Also: the publication time that starts the retention clock is stamped only
  * once the archive is atomically in place, while the claim holds the row lock.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "fs/promises";
 import * as os from "os";
@@ -30,6 +30,8 @@ const gate = vi.hoisted(() => {
   let released = Promise.resolve();
   let hold = Promise.resolve();
   let endHold = () => undefined as void;
+  let settleHold = Promise.resolve();
+  let endSettleHold = () => undefined as void;
   const listed: string[][] = [];
   // A slow rename widens the gap between the worker's earlier writes and the archive being in place.
   const rename: { delayMs: number; renamedAt: Date | undefined; isRowLockedAfterRename: boolean | undefined } = {
@@ -55,6 +57,10 @@ const gate = vi.hoisted(() => {
     holdListing() { hold = new Promise<void>(resolve => { endHold = resolve; }); },
     endListingHold() { endHold(); },
     listingHold: () => hold,
+    /** A second stall AFTER the listing is released: the sweep stays unsettled until endSettleHold(). */
+    holdSettle() { settleHold = new Promise<void>(resolve => { endSettleHold = resolve; }); },
+    endSettleHold() { endSettleHold(); },
+    settleHold: () => settleHold,
   };
 });
 vi.mock("../settings.privacy-export.files", async (importOriginal) => {
@@ -88,6 +94,7 @@ vi.mock("../settings.privacy-export.files", async (importOriginal) => {
       gate.listed.push(files.map(file => file.exportId));
       await gate.listingHold();
       await gate.pass();
+      await gate.settleHold();
       return files;
     },
   };
@@ -110,6 +117,7 @@ const WAIT_CAP_MS = 15_000;
 const CLEANUP_RESERVE_MS = 10_000;
 const SESSION_STATEMENT_TIMEOUT_MS = 5_000;
 const CLEANUP_SLACK_MS = 250;
+const RECOVERY_DEADLINE_MS = 10_000;
 const OVERLAP_TEST_TIMEOUT_MS = SCENARIO_BUDGET_MS + CLEANUP_RESERVE_MS + 20_000;
 const userIds: string[] = [];
 const householdIds: string[] = [];
@@ -269,13 +277,46 @@ type SweepResult = { result: SweepSummary } | { error: unknown };
 /** Everything the scenario owns once setup has handed it over. */
 interface Owned { holder?: PoolClient; probe?: PoolClient; isHolding: boolean; sweep?: Promise<SweepResult> }
 
-/** Set when a sweep could not be drained: the fixture refuses further overlap scenarios instead of racing it. */
-let wedgedBy: string | undefined;
+/**
+ * A sweep the fixture started and could not drain. The ACTUAL pending promise is kept at suite scope: until it
+ * settles, every fixture consumer and the destructive cleanup refuse to run, so nothing overlaps that sweep.
+ */
+interface UnsettledSweep { promise: Promise<SweepResult>; hasSettled: boolean }
+let unsettledSweep: UnsettledSweep | undefined;
+
+/**
+ * Refuse (fail closed) from the moment the fixture could not drain a sweep until recoverUnsettledSweep has
+ * awaited that sweep: even a sweep that settled by itself does not reopen the fixture without that await.
+ */
+function assertFixtureIdle(): void {
+  if (unsettledSweep) throw new Error("refusing to reuse the fixture: a previous overlap scenario's sweep was not drained");
+}
+
+/**
+ * Release the injected listing hold and AWAIT that exact sweep's settlement before resetting the gate; no
+ * timed sleep. If it has not settled by the deadline, throw and stay closed: the record is kept, so every
+ * consumer and the cleanup keep refusing until the promise really settles.
+ */
+async function recoverUnsettledSweep(deadlineMs: number): Promise<void> {
+  const pending = unsettledSweep;
+  if (!pending) return;
+  gate.endListingHold();
+  await withTimeout(pending.promise, deadlineMs, "the undrained sweep did not settle by the recovery deadline; the fixture stays closed");
+  gate.reset();
+  unsettledSweep = undefined;
+}
+
+/** The fixture's destructive cleanup runs only once no sweep of the fixture is running. */
+async function cleanupFixtureOrRefuse(destroy: () => Promise<void>, recoveryDeadlineMs: number): Promise<void> {
+  await recoverUnsettledSweep(recoveryDeadlineMs);
+  await destroy();
+}
 
 /**
  * Free everything the scenario owns, under ONE cleanup deadline shared by the steps: open and disarm the gate,
  * roll back the holder, destroy both sessions (which drops any lock a failed rollback left), then drain the
- * sweep. A sweep that is still running afterwards is reported, never ignored, and wedges the fixture.
+ * sweep. A sweep that is still running afterwards is reported, never ignored: its pending promise is kept in
+ * `unsettledSweep` and the fixture stays closed until that promise settles.
  */
 async function settleOwned(owned: Owned, options: ScenarioOptions): Promise<Error | undefined> {
   const { custody } = options;
@@ -300,8 +341,12 @@ async function settleOwned(owned: Owned, options: ScenarioOptions): Promise<Erro
     if (owned.sweep) custody.events.push("sweep: drained by scenario cleanup");
     return undefined;
   } catch (error) {
-    wedgedBy = "a previous overlap scenario's sweep is still running";
-    custody.events.push("sweep: STILL RUNNING after the cleanup deadline; the fixture is wedged");
+    if (owned.sweep) {
+      const record: UnsettledSweep = { promise: owned.sweep, hasSettled: false };
+      void owned.sweep.then(() => { record.hasSettled = true; });
+      unsettledSweep = record;
+    }
+    custody.events.push("sweep: STILL RUNNING after the cleanup deadline; the fixture is closed until it settles");
     return error instanceof Error ? error : new Error(String(error));
   } finally {
     custody.cleanupMs = Date.now() - cleanupStartedAt;
@@ -318,7 +363,7 @@ async function settleOwned(owned: Owned, options: ScenarioOptions): Promise<Erro
 async function runPublicationOverlap(
   options: ScenarioOptions = scenarioOptions(),
 ): Promise<{ id: string; fresh: Buffer; summary: SweepSummary }> {
-  if (wedgedBy) throw new Error(`refusing to reuse the fixture: ${wedgedBy}`);
+  assertFixtureIdle();
   const id = await queued();
   // An interrupted earlier claim left an aged file; a replacement claim now owns the export.
   await writeAged(finalPath(id), "aged bytes left by an interrupted claim");
@@ -386,18 +431,24 @@ describe("AH-08 orphan sweep versus a replacement claim", () => {
     process.env.PERSONAL_EXPORT_DIR = path.join(scratch, "exports");
   }, 60000);
 
+  // Every test starts only when no sweep of this fixture is still running.
+  beforeEach(() => { assertFixtureIdle(); });
+
   afterAll(async () => {
-    gate.endListingHold();
-    gate.reset();
-    if (originalDir === undefined) delete process.env.PERSONAL_EXPORT_DIR;
-    else process.env.PERSONAL_EXPORT_DIR = originalDir;
-    for (const id of exportIds) await removePersonalExportFile(id).catch(() => undefined);
-    for (const id of userIds) await db.delete(auditLogs).where(eq(auditLogs.userId, id));
-    for (const id of userIds) await db.delete(dataExports).where(eq(dataExports.userId, id));
-    for (const id of householdIds) await db.delete(householdMembers).where(eq(householdMembers.householdId, id));
-    for (const id of householdIds) await db.delete(households).where(eq(households.id, id));
-    for (const id of userIds) await db.delete(users).where(eq(users.id, id));
-    await fs.rm(scratch, { recursive: true, force: true });
+    gate.endSettleHold();
+    // Fail closed: nothing destructive (env, rows, files, the export directory) runs while a sweep is unsettled.
+    await cleanupFixtureOrRefuse(async () => {
+      gate.reset();
+      if (originalDir === undefined) delete process.env.PERSONAL_EXPORT_DIR;
+      else process.env.PERSONAL_EXPORT_DIR = originalDir;
+      for (const id of exportIds) await removePersonalExportFile(id).catch(() => undefined);
+      for (const id of userIds) await db.delete(auditLogs).where(eq(auditLogs.userId, id));
+      for (const id of userIds) await db.delete(dataExports).where(eq(dataExports.userId, id));
+      for (const id of householdIds) await db.delete(householdMembers).where(eq(householdMembers.householdId, id));
+      for (const id of householdIds) await db.delete(households).where(eq(households.id, id));
+      for (const id of userIds) await db.delete(users).where(eq(users.id, id));
+      await fs.rm(scratch, { recursive: true, force: true });
+    }, RECOVERY_DEADLINE_MS);
   });
 
   it("makes the sweep decide under the export row's lock, so a publication in flight is never raced", async () => {
@@ -518,9 +569,10 @@ describe("AH-08 orphan sweep versus a replacement claim", () => {
     expect(gate.isArmed()).toBe(false);
   });
 
-  it("keeps the scenario's error AND the drain failure, shares one cleanup deadline, and refuses reuse while wedged", async () => {
+  it("keeps the scenario's error AND the drain failure, shares one cleanup deadline, and refuses reuse while a sweep is unsettled", async () => {
     const RESERVE_MS = 1_000;
     gate.holdListing(); // the sweep lists, then never returns: it cannot be drained
+    gate.holdSettle(); // and once released it stays unsettled until the test lets it finish
     const custody = newCustody();
     let isFirst = true;
     try {
@@ -546,18 +598,47 @@ describe("AH-08 orphan sweep versus a replacement claim", () => {
         expect.stringContaining("holder: rollback failed (the lock holder could not roll back in time)"),
         "holder: session destroyed by scenario cleanup (release(true))",
         "probe: session destroyed by scenario cleanup (release(true))",
-        "sweep: STILL RUNNING after the cleanup deadline; the fixture is wedged",
+        "sweep: STILL RUNNING after the cleanup deadline; the fixture is closed until it settles",
       ]));
       // One deadline for rollback AND drain: the cleanup took about one reserve, not one per step.
       expect(custody.cleanupMs).toBeLessThanOrEqual(RESERVE_MS + CLEANUP_SLACK_MS);
-      // A wedged fixture refuses to run another scenario against a sweep it could not stop.
+
+      // The ACTUAL pending sweep is held at suite scope, not a flag.
+      const stuck = unsettledSweep;
+      expect(stuck).toBeDefined();
+      expect(stuck!.hasSettled).toBe(false);
+      // Closed: scenarios, other fixture consumers and the destructive cleanup all refuse, and nothing destructive ran.
       await expect(runPublicationOverlap()).rejects.toThrow("refusing to reuse the fixture");
+      expect(() => assertFixtureIdle()).toThrow("refusing to reuse the fixture");
+      const destroy = vi.fn(async () => undefined);
+      await expect(cleanupFixtureOrRefuse(destroy, 200)).rejects.toThrow("the undrained sweep did not settle by the recovery deadline");
+      expect(destroy).not.toHaveBeenCalled();
+      // A recovery whose deadline fails stays closed: the record is kept and the fixture still refuses.
+      expect(unsettledSweep).toBe(stuck);
+      expect(() => assertFixtureIdle()).toThrow("refusing to reuse the fixture");
+
+      // Recovery awaits that exact promise. The sweep is still stalled, so recovery must still be pending long
+      // after a sleep-based recovery would have given up waiting, and the fixture must still be closed.
+      let isRecovered = false;
+      const recovering = recoverUnsettledSweep(RECOVERY_DEADLINE_MS).then(() => { isRecovered = true; });
+      await new Promise(resolve => setTimeout(resolve, 800));
+      expect(isRecovered).toBe(false);
+      expect(stuck!.hasSettled).toBe(false);
+      expect(() => assertFixtureIdle()).toThrow("refusing to reuse the fixture");
+
+      gate.endSettleHold();
+      await recovering;
+      // Only now has the exact sweep settled, and only now does the fixture open and the cleanup run.
+      expect(stuck!.hasSettled).toBe(true);
+      expect(unsettledSweep).toBeUndefined();
+      expect(() => assertFixtureIdle()).not.toThrow();
+      await cleanupFixtureOrRefuse(destroy, 200);
+      expect(destroy).toHaveBeenCalledTimes(1);
     } finally {
-      gate.endListingHold();
-      gate.reset();
-      wedgedBy = undefined;
-      // Let the released sweep run to its end before the next test starts.
-      await new Promise(resolve => setTimeout(resolve, 500));
+      // Never leave a hold in place for the next test; if the sweep is still unsettled the fixture stays closed.
+      gate.endSettleHold();
+      // A failed recovery keeps the fixture closed (afterAll refuses too); it must not mask this test's own failure.
+      await recoverUnsettledSweep(RECOVERY_DEADLINE_MS).catch(() => undefined);
     }
   }, OVERLAP_TEST_TIMEOUT_MS);
 
