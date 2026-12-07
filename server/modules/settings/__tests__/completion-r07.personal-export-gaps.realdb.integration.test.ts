@@ -27,6 +27,7 @@ import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
 import { removePersonalExportFile } from "../settings.privacy-export.files";
 import { parseCsv, readStoredZip } from "./personal-export-archive-reader";
+import { drainPersonalExportQueue } from "../settings.privacy-export.jobs";
 
 const gates = vi.hoisted(() => {
   function gate() {
@@ -97,6 +98,12 @@ async function fixture(role: "owner" | "member"): Promise<Actor> {
 }
 const stepUp = (actor: Actor) => request(app).post("/api/settings/security/step-up").set("Cookie", actor.cookie).send({ password }).expect(200);
 const requestExport = (actor: Actor) => request(app).post("/api/settings/privacy/export").set("Cookie", actor.cookie).send({});
+/** Request an export and wait for the worker: the file exists when this resolves. */
+async function requestSettled(actor: Actor) {
+  const response = await requestExport(actor).expect(202);
+  await drainPersonalExportQueue();
+  return response;
+}
 function download(actor: Actor, exportId: string) {
   return request(app).get(`/api/settings/privacy/exports/${exportId}/download`).set("Cookie", actor.cookie)
     .buffer(true).parse((r, cb) => { const chunks: Buffer[] = []; r.on("data", (c: Buffer) => chunks.push(c)); r.on("end", () => cb(null, Buffer.concat(chunks))); });
@@ -105,7 +112,7 @@ const exportCount = async (actor: Actor) => (await db.select({ id: dataExports.i
 
 async function exportEntries(actor: Actor) {
   await stepUp(actor);
-  const created = await requestExport(actor).expect(201);
+  const created = await requestSettled(actor);
   const bytes = (await download(actor, created.body.data.id).expect(200)).body as Buffer;
   const entries = readStoredZip(bytes);
   const document = JSON.parse(entries.get(PERSONAL_EXPORT_JSON_ENTRY)!.data.toString("utf8")) as Record<string, unknown>;
@@ -207,7 +214,7 @@ describe("A-27 follow-up: the personal export's remaining gaps", () => {
     for (const userId of userIds) await db.delete(users).where(eq(users.id, userId));
   });
 
-  it("answers 413, not 500, when the export is too large to build in memory, and writes nothing", async () => {
+  it("fails, not 500s, an export too large to build in memory, with a stable reason and no file", async () => {
     const stringify = JSON.stringify.bind(JSON);
     vi.spyOn(JSON, "stringify").mockImplementation((value: unknown, ...rest: unknown[]) => {
       if (value && typeof value === "object" && (value as { format?: unknown }).format === "personal-data-export") {
@@ -218,11 +225,13 @@ describe("A-27 follow-up: the personal export's remaining gaps", () => {
     await stepUp(member);
     const before = await exportCount(member);
 
-    const response = await requestExport(member);
+    const response = await requestExport(member).expect(202);
+    await drainPersonalExportQueue();
 
-    expect(response.status).toBe(413);
-    expect(response.body.error.code).toBe("EXPORT_TOO_LARGE");
-    expect(await exportCount(member)).toBe(before);
+    const [row] = await db.select().from(dataExports).where(eq(dataExports.id, response.body.data.id));
+    expect(row).toMatchObject({ status: "failed", parameters: expect.objectContaining({ failure: "too_large" }) });
+    expect(await exportCount(member)).toBe(before + 1);
+    await download(member, row.id).expect(404);
   });
 
   it("exports the member's AI conversations, recap feedback, saved views and visible investment activity", async () => {
@@ -268,21 +277,24 @@ describe("A-27 follow-up: the personal export's remaining gaps", () => {
     await stepUp(member);
     const before = await exportCount(member);
     gates.create.arm();
-    const pending = requestExport(member).then(response => response);
+    const pending = requestExport(member).expect(202).then(response => response);
     await gates.create.entered();
 
     const write = await writeWithin("UPDATE household_members SET role = role WHERE household_id = $1 AND user_id = $2", [a, member.id]);
     gates.create.release();
     const response = await pending;
+    await drainPersonalExportQueue();
 
     expect(write).toBe("done");
-    expect(response.status).toBe(409);
-    expect(await exportCount(member)).toBe(before);
+    // The change after the snapshot fails the build once; the worker retries and the second build is ready.
+    const [row] = await db.select().from(dataExports).where(eq(dataExports.id, response.body.data.id));
+    expect(row).toMatchObject({ status: "ready", parameters: expect.objectContaining({ attempts: 2 }) });
+    expect(await exportCount(member)).toBe(before + 1);
   });
 
   it("does not hold source locks while the download reads its file", async () => {
     await stepUp(member);
-    const created = await requestExport(member).expect(201);
+    const created = await requestSettled(member);
     gates.download.arm();
     const pending = download(member, created.body.data.id).then(response => response);
     await gates.download.entered();

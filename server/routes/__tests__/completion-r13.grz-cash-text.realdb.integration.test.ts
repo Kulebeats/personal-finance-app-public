@@ -24,6 +24,7 @@ import { a, b, actors, app, ids, start, stop, type Role } from "../../modules/ta
 import { eraseSaleHouseholds, freshSaleHouseholds } from "./grz-sale-household.fixture";
 import { PERSONAL_EXPORT_JSON_ENTRY } from "@shared/personal-data-export";
 import { readStoredZip } from "../../modules/settings/__tests__/personal-export-archive-reader";
+import { drainPersonalExportQueue } from "../../modules/settings/settings.privacy-export.jobs";
 
 const year = new Date().getUTCFullYear() - 1;
 const maturity = `${year}-12-31`, receiptDate = `${year + 1}-01-05`;
@@ -90,7 +91,8 @@ async function thandiSees(role: Role) {
 /** The requester's personal export: the whole archive as text (stored ZIP) and its transactions section. */
 async function personalExport(role: Role) {
   await send("post", "/api/settings/security/step-up", role).send({ password: "SyntheticR04Tags123!" }).expect(200);
-  const created = await send("post", "/api/settings/privacy/export", role).send({}).expect(201);
+  const created = await send("post", "/api/settings/privacy/export", role).send({}).expect(202);
+  await drainPersonalExportQueue();
   const file = await send("get", `/api/settings/privacy/exports/${created.body.data.id}/download`, role).buffer(true)
     .parse((res, done) => { const chunks: Buffer[] = []; res.on("data", (c: Buffer) => chunks.push(c)); res.on("end", () => done(null, Buffer.concat(chunks))); })
     .expect(200);

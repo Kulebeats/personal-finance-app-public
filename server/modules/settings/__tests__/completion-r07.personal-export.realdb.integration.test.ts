@@ -17,6 +17,7 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import { personalExportRoot, removePersonalExportFile, writePersonalExportFile } from "../settings.privacy-export.files";
 import { PERSONAL_EXPORT_JSON_ENTRY } from "@shared/personal-data-export";
+import { drainPersonalExportQueue } from "../settings.privacy-export.jobs";
 import { readStoredZip } from "./personal-export-archive-reader";
 
 /** The JSON document inside a version 2 export (A-27). */
@@ -75,6 +76,13 @@ function requestExport(actor: Actor) {
   return request(app).post("/api/settings/privacy/export").set("Cookie", actor.cookie).send({});
 }
 
+/** Request an export and wait for the worker: the file exists when this resolves. */
+async function requestSettled(actor: Actor) {
+  const response = await requestExport(actor).expect(202);
+  await drainPersonalExportQueue();
+  return response;
+}
+
 describe("R07.1 personal-data export", () => {
   beforeAll(async () => {
     app = await getTestApp();
@@ -124,9 +132,10 @@ describe("R07.1 personal-data export", () => {
 
   it("creates a ready export row with manifest parameters and an audit row for it", async () => {
     await stepUp(member);
-    const res = await requestExport(member).expect(201);
+    const res = await requestExport(member).expect(202);
     const exportId: string = res.body.data.id;
-    expect(res.body.data.status).toBe("ready");
+    expect(res.body.data.status).toBe("queued");
+    await drainPersonalExportQueue();
 
     const [row] = await db.select().from(dataExports).where(eq(dataExports.id, exportId));
     // Household-less row: household report exports must never list it.
@@ -140,9 +149,10 @@ describe("R07.1 personal-data export", () => {
     expect(row.recordCount).toEqual(expect.any(Number));
 
     const audits = await db.select().from(auditLogs).where(and(eq(auditLogs.entityType, "data_export"), eq(auditLogs.entityId, exportId)));
-    expect(audits).toHaveLength(1);
-    expect(audits[0]).toMatchObject({ userId: member.id, householdId: null, action: "CREATE" });
-    expect(JSON.stringify(audits[0].details)).not.toContain("+260971110000");
+    // The request (CREATE) and the worker's completion (UPDATE); counts and checksum, never the data.
+    expect(audits.map(audit => audit.action).sort()).toEqual(["CREATE", "UPDATE"]);
+    for (const audit of audits) expect(audit).toMatchObject({ userId: member.id, householdId: null });
+    expect(JSON.stringify(audits.map(audit => audit.details))).not.toContain("+260971110000");
   });
 
   it("the requester downloads exactly their own and shared data, matching the recorded checksum", async () => {
@@ -197,7 +207,7 @@ describe("R07.1 personal-data export", () => {
 
   it("a member who left the household can no longer download an earlier export", async () => {
     await stepUp(leaver);
-    const created = await requestExport(leaver).expect(201);
+    const created = await requestSettled(leaver);
     const exportId: string = created.body.data.id;
     await db.delete(householdMembers).where(and(eq(householdMembers.householdId, householdId), eq(householdMembers.userId, leaver.id)));
 
@@ -240,7 +250,7 @@ describe("R07.1 personal-data export", () => {
 
   it("the owner's export holds the owner's private rows and not the member's", async () => {
     await stepUp(owner);
-    const res = await requestExport(owner).expect(201);
+    const res = await requestSettled(owner);
     const [row] = await db.select().from(dataExports).where(eq(dataExports.id, res.body.data.id));
     expect((row.parameters as { sections: Record<string, number> }).sections).toMatchObject({ accounts: 2, transactions: 3 });
     const dl = await download(owner, row.id).expect(200);
@@ -266,7 +276,7 @@ describe("R07.1 personal-data export", () => {
     await db.insert(accounts).values({ householdId, id: laterPrivateAccount, name: "Later private account", type: "checking",
       currency: "ZMW", initialBalance: "0.00", balance: "0.00", ownerUserId: owner.id, isPrivate: false });
     await stepUp(watcher);
-    const created = await requestExport(watcher).expect(201);
+    const created = await requestSettled(watcher);
     const exportId: string = created.body.data.id;
     await download(watcher, exportId).expect(200);
     const releasedBefore = (await downloadAudits(exportId)).length;
@@ -293,7 +303,7 @@ describe("R07.1 personal-data export", () => {
       { ...base, id: unrelatedId, name: "Uncaptured private transaction", isPrivate: true },
     ]);
     await stepUp(watcher);
-    const created = await requestExport(watcher).expect(201);
+    const created = await requestSettled(watcher);
     const exportId: string = created.body.data.id;
     const original = await download(watcher, exportId).expect(200);
     const originalBytes = (original.body as Buffer).toString("utf8");
@@ -320,7 +330,7 @@ describe("R07.1 personal-data export", () => {
   it("revokes a household manifest carrying account evidence but no transaction evidence", async () => {
     const watcher = await fixture("member");
     await stepUp(watcher);
-    const created = await requestExport(watcher).expect(201);
+    const created = await requestSettled(watcher);
     const exportId: string = created.body.data.id;
     const [stored] = await db.select({ parameters: dataExports.parameters }).from(dataExports)
       .where(eq(dataExports.id, exportId));

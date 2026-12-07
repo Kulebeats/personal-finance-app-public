@@ -53,6 +53,38 @@ describe("PersonalDataExportCard", () => {
     await waitFor(() => expect(mocks.apiCall).toHaveBeenCalledWith("/settings/privacy/export", { method: "POST", body: "{}" }));
   });
 
+  it("shows a queued export without a download, then offers it once the list reports it ready", async () => {
+    const queued: PersonalExportItem = { ...ready, status: "queued", downloadUrl: null, recordCount: null, sizeBytes: null };
+    mocks.apiCall.mockResolvedValueOnce({ success: true, data: [queued] }).mockResolvedValue({ success: true, data: [ready] });
+    renderCard();
+
+    expect(await screen.findByText("Queued")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Download the export/ })).toBeNull();
+    expect(screen.getByText(/Waiting to start/)).toBeTruthy();
+
+    // The list is polled while an export is in progress.
+    expect(await screen.findByRole("button", { name: /^Download the export/ }, { timeout: 5000 })).toBeTruthy();
+  });
+
+  it("keeps polling after an accepted request when the first list refresh fails", async () => {
+    const queued: PersonalExportItem = { ...ready, status: "queued", downloadUrl: null, recordCount: null, sizeBytes: null };
+    let lists = 0;
+    mocks.apiCall.mockImplementation(async (endpoint: string) => {
+      if (endpoint === "/settings/privacy/export") return { success: true, data: queued };
+      lists += 1;
+      if (lists === 1) return { success: true, data: [] };
+      if (lists === 2) throw new Error("network");
+      return { success: true, data: [ready] };
+    });
+    renderCard();
+    expect(await screen.findByText("You have not exported your data yet.")).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("button", { name: "Export my data" }));
+
+    // The refresh right after the POST fails; the accepted export keeps the list polling until it is ready.
+    expect(await screen.findByRole("button", { name: /^Download the export/ }, { timeout: 8000 })).toBeTruthy();
+  }, 15000);
+
   it("says so when there are no exports yet", async () => {
     mocks.apiCall.mockResolvedValue({ success: true, data: [] });
     renderCard();

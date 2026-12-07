@@ -19,6 +19,7 @@ import { auditLogs, dataExports, householdMembers, households, users } from "@sh
 import { PERSONAL_EXPORT_TYPE } from "@shared/personal-data-export";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
+import { drainPersonalExportQueue } from "../settings.privacy-export.jobs";
 import { SCHEDULED_JOBS } from "../../../core/scheduling/jobRegistry";
 import { readPersonalExportFile, writePersonalExportFile, type PersonalExportFileFormat } from "../settings.privacy-export.files";
 import { sweepPersonalExports } from "../settings.privacy-export.retention";
@@ -185,7 +186,8 @@ describe("R07.1 personal-export retention and leftovers", () => {
 
   it("a sole member's erasure removes their exports, and the sweep removes a file the erasure left behind", async () => {
     await request(app).post("/api/settings/security/step-up").set("Cookie", leaver.cookie).send({ password }).expect(200);
-    const created = await request(app).post("/api/settings/privacy/export").set("Cookie", leaver.cookie).send({}).expect(201);
+    const created = await request(app).post("/api/settings/privacy/export").set("Cookie", leaver.cookie).send({}).expect(202);
+    await drainPersonalExportQueue();
     const exportId: string = created.body.data.id;
     expect(await hasFile(exportId, "zip")).toBe(true);
 

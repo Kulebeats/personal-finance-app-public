@@ -24,6 +24,7 @@ import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
 import { personalExportRoot, removePersonalExportFile } from "../settings.privacy-export.files";
 import { parseCsv, readStoredZip } from "./personal-export-archive-reader";
+import { drainPersonalExportQueue } from "../settings.privacy-export.jobs";
 
 const password = "SyntheticExportInventory123!";
 const a = randomUUID(), b = randomUUID();
@@ -65,6 +66,13 @@ async function fixture(householdId: string, role: "owner" | "member"): Promise<A
 }
 const stepUp = (actor: Actor) => request(app).post("/api/settings/security/step-up").set("Cookie", actor.cookie).send({ password }).expect(200);
 const requestExport = (actor: Actor) => request(app).post("/api/settings/privacy/export").set("Cookie", actor.cookie).send({});
+
+/** Request an export and wait for the worker: the file exists when this resolves. */
+async function requestSettled(actor: Actor) {
+  const response = await requestExport(actor).expect(202);
+  await drainPersonalExportQueue();
+  return response;
+}
 function download(actor: Actor, exportId: string) {
   return request(app).get(`/api/settings/privacy/exports/${exportId}/download`).set("Cookie", actor.cookie)
     .buffer(true).parse((r, cb) => { const chunks: Buffer[] = []; r.on("data", (c: Buffer) => chunks.push(c)); r.on("end", () => cb(null, Buffer.concat(chunks))); });
@@ -163,7 +171,7 @@ async function seedHousehold() {
 
 async function exportFor(actor: Actor) {
   await stepUp(actor);
-  const created = await requestExport(actor).expect(201);
+  const created = await requestSettled(actor);
   const exportId: string = created.body.data.id;
   const response = await download(actor, exportId).expect(200);
   return { exportId, response, bytes: response.body as Buffer };
@@ -234,7 +242,7 @@ describe("A-27 personal export: full visible inventory as JSON plus CSV", () => 
     const expected = { goals: 2, budgets: 1, recurringRules: 2, holdings: 1, grzBonds: 1, grzBondPayments: 1, grzTBills: 1, receipts: 1, tags: 1 };
     expect(manifest.sections).toMatchObject(expected);
     const [audit] = await db.select().from(auditLogs).where(and(eq(auditLogs.entityType, "data_export"),
-      eq(auditLogs.entityId, exportId), eq(auditLogs.action, "CREATE")));
+      eq(auditLogs.entityId, exportId), eq(auditLogs.action, "UPDATE")));
     expect(audit).toMatchObject({ userId: member.id, householdId: null });
     expect(audit.details).toMatchObject({ fileFormat: "zip", sections: expected, sha256: manifest.sha256 });
   });

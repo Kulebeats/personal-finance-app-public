@@ -15,6 +15,7 @@ import {
 } from "@shared/schema";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
+import { drainPersonalExportQueue } from "../settings.privacy-export.jobs";
 import { readPersonalExportFile, removePersonalExportFile } from "../settings.privacy-export.files";
 import { wholeAddressPattern } from "../settings.account-deletion.traces";
 
@@ -92,7 +93,8 @@ describe("R07.2 erasure leaves no identity traces", () => {
       userId: member.id, tokenHash: "synthetic-token-hash", expiresAt: new Date(Date.now() + 3_600_000), requestIp: "198.51.100.25",
     });
     await request(app).post("/api/settings/security/step-up").set("Cookie", member.cookie).send({ password }).expect(200);
-    const exported = await request(app).post("/api/settings/privacy/export").set("Cookie", member.cookie).send({}).expect(201);
+    const exported = await request(app).post("/api/settings/privacy/export").set("Cookie", member.cookie).send({}).expect(202);
+    await drainPersonalExportQueue();
     memberExportId = exported.body.data.id;
 
     await request(app).post("/api/settings/account/delete").set("Cookie", member.cookie).send({ password }).expect(200);
