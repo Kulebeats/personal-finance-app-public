@@ -29,7 +29,6 @@ const originalDir = process.env.PERSONAL_EXPORT_DIR;
 const LOCK_WAIT_TIMEOUT_MS = 15_000;
 const userIds: string[] = [];
 const householdIds: string[] = [];
-const exportIds: string[] = [];
 let app: Awaited<ReturnType<typeof getTestApp>>;
 let scratch: string;
 type Actor = { id: string; email: string; cookie: string; householdId: string };
@@ -52,7 +51,6 @@ async function actor(): Promise<Actor> {
 async function enqueue(who: Actor): Promise<string> {
   await request(app).post("/api/settings/security/step-up").set("Cookie", who.cookie).send({ password }).expect(200);
   const response = await request(app).post("/api/settings/privacy/export").set("Cookie", who.cookie).send({}).expect(202);
-  exportIds.push(response.body.data.id);
   return response.body.data.id;
 }
 
@@ -91,17 +89,21 @@ describe("AH-08 export worker hardening", () => {
   });
 
   afterAll(async () => {
-    if (originalDir === undefined) delete process.env.PERSONAL_EXPORT_DIR;
-    else process.env.PERSONAL_EXPORT_DIR = originalDir;
-    await drainPersonalExportQueue().catch(() => undefined);
-    for (const id of userIds) await pool.query("DELETE FROM \"session\" WHERE sess->>'userId' = $1", [id]);
-    for (const id of exportIds) await removePersonalExportFile(id).catch(() => undefined);
-    for (const id of userIds) await db.delete(auditLogs).where(eq(auditLogs.userId, id));
-    for (const id of userIds) await db.delete(dataExports).where(eq(dataExports.userId, id));
-    for (const id of householdIds) await db.delete(householdMembers).where(eq(householdMembers.householdId, id));
-    for (const id of householdIds) await db.delete(households).where(eq(households.id, id));
-    for (const id of userIds) await db.delete(users).where(eq(users.id, id));
-    await fs.rm(scratch, { recursive: true, force: true });
+    // Every drain a test needs is awaited inside that test and auto-start is off, so nothing is running here.
+    // The owned scratch directory holds every file this suite wrote; it is removed whole, and the ambient
+    // PERSONAL_EXPORT_DIR is restored last so no cleanup step resolves the original root.
+    try {
+      for (const id of userIds) await pool.query("DELETE FROM \"session\" WHERE sess->>'userId' = $1", [id]);
+      for (const id of userIds) await db.delete(auditLogs).where(eq(auditLogs.userId, id));
+      for (const id of userIds) await db.delete(dataExports).where(eq(dataExports.userId, id));
+      for (const id of householdIds) await db.delete(householdMembers).where(eq(householdMembers.householdId, id));
+      for (const id of householdIds) await db.delete(households).where(eq(households.id, id));
+      for (const id of userIds) await db.delete(users).where(eq(users.id, id));
+      if (scratch) await fs.rm(scratch, { recursive: true, force: true });
+    } finally {
+      if (originalDir === undefined) delete process.env.PERSONAL_EXPORT_DIR;
+      else process.env.PERSONAL_EXPORT_DIR = originalDir;
+    }
   });
 
   it("refuses at the worker to write inside uploads/, which /uploads/* serves, and fails the export", async () => {
@@ -181,10 +183,10 @@ describe("AH-08 export worker hardening", () => {
       const file = path.join(scratch, `not-a-directory-${randomUUID()}`);
       await fs.writeFile(file, "synthetic");
       process.env.PERSONAL_EXPORT_DIR = path.join(file, "exports");
-      const realRealpath = fsShared.realpath.bind(fsShared);
-      vi.spyOn(fsShared, "realpath").mockImplementation(async (target, options) => {
+      const realRealpath: (target: string) => Promise<string> = fsShared.realpath.bind(fsShared);
+      vi.spyOn(fsShared, "realpath").mockImplementation(async target => {
         const asked = String(target);
-        if (asked === file || !asked.startsWith(file)) return realRealpath(target, options);
+        if (asked === file || !asked.startsWith(file)) return realRealpath(asked);
         throw Object.assign(new Error(`${code}: stubbed realpath`), { code });
       });
     }
@@ -222,6 +224,24 @@ describe("AH-08 export worker hardening", () => {
       expect(await personalExportStorageProblem()).toContain("EIO");
       expect(await checkPersonalExportStorageAtBoot()).toBe(false);
     });
+
+    it.each(["ERR_INVALID_ARG_TYPE", "E_CUSTOM_PROBE"])(
+      "lets a programming error coded %s propagate as a 500, not a storage 503, and writes nothing",
+      async code => {
+        const who = await actor();
+        await rootBelowFile("ENOTDIR");
+        vi.mocked(fsShared.realpath).mockImplementation(async () => {
+          throw Object.assign(new TypeError("not a filesystem failure"), { code });
+        });
+        await request(app).post("/api/settings/security/step-up").set("Cookie", who.cookie).send({ password }).expect(200);
+        const response = await request(app).post("/api/settings/privacy/export").set("Cookie", who.cookie).send({});
+        expect(response.status).toBe(500);
+        expect(response.body.error?.code).not.toBe("EXPORT_STORAGE_UNAVAILABLE");
+        expect(await traces(who.id)).toEqual({ rows: 0, audits: 0 });
+        await expect(personalExportStorageProblem()).rejects.toMatchObject({ code });
+        expect(await checkPersonalExportStorageAtBoot()).toBe(false);
+      },
+    );
 
     it("lets a failure that is not a filesystem errno propagate instead of hiding it as a storage reason", async () => {
       await rootBelowFile("ENOTDIR");
