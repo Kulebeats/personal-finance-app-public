@@ -75,7 +75,9 @@ async function seedFixture(label: string) {
   const rule$ = async () => (await db.select({ nextDueDate: recurringTransactions.nextDueDate, total: recurringTransactions.totalOccurrences })
     .from(recurringTransactions).where(eq(recurringTransactions.id, ruleId)))[0];
   const history = () => db.select({ id: recurringTransactionHistory.id }).from(recurringTransactionHistory)
-    .where(eq(recurringTransactionHistory.recurringTransactionId, ruleId));
+    .where(eq(recurringTransactionHistory.recurringTransactionId, ruleId)).orderBy(recurringTransactionHistory.id);
+  // Seeding the rule's denomination writes its own history row; that row is the baseline, not a run effect.
+  const baselineHistory = await history();
 
   const cleanup = async () => {
     await db.delete(recurringTransactionHistory).where(eq(recurringTransactionHistory.recurringTransactionId, ruleId));
@@ -89,17 +91,17 @@ async function seedFixture(label: string) {
     await db.delete(users).where(eq(users.id, user.id));
     await db.delete(households).where(eq(households.id, householdId));
   };
-  return { householdId, ruleId, ledgerRows, auditRows, balance, rule: rule$, history, cleanup };
+  return { householdId, ruleId, ledgerRows, auditRows, balance, rule: rule$, history, baselineHistory, cleanup };
 }
 type Fixture = Awaited<ReturnType<typeof seedFixture>>;
 
-/** The whole fixture is still as seeded: nothing was booked, advanced, audited or logged. */
+/** The whole fixture is still as seeded: nothing was booked, advanced, audited or logged (history: no row beyond the seeded baseline). */
 async function expectUntouched(fixture: Fixture) {
   expect(await fixture.ledgerRows(), "ledger rows").toEqual([]);
   expect(await fixture.balance(), "account balance").toBe(OPENING_BALANCE);
   expect(await fixture.auditRows(), "audit rows").toEqual([]);
   expect(await fixture.rule(), "rule progression").toEqual({ nextDueDate: DUE_DATE, total: 0 });
-  expect(await fixture.history(), "rule history").toEqual([]);
+  expect(await fixture.history(), "rule history").toEqual(fixture.baselineHistory);
 }
 
 /** A job that waits at `gate`, then materializes the household's due rule through the real service. */
