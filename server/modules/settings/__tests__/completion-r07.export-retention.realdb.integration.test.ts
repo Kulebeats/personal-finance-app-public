@@ -29,6 +29,8 @@ import { logger } from "../../../utils/logger";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CHILD_RUNNER = fileURLToPath(new URL("./helpers/export-sweep-child.ts", import.meta.url));
+/** The protected tsx entry point: installs the network and Postgres guards and verifies the database marker first. */
+const PROTECTED_ENTRY = fileURLToPath(new URL("../../../testing/run-script.ts", import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const password = "SyntheticExportRetention123!";
 const originalDir = process.env.PERSONAL_EXPORT_DIR;
@@ -280,6 +282,24 @@ describe("R07.1 personal-export retention and leftovers", () => {
     }
   });
 
+  it("rejects a sweep window it cannot place, and accepts a negative rotation", async () => {
+    for (const bad of [{ rotation: Number.NaN }, { rotation: 1.5 }, { batchLimit: 0 }, { batchLimit: 2.5 }, { batchLimit: Number.NaN }]) {
+      await expect(sweepPersonalExports(bad)).rejects.toBeInstanceOf(RangeError);
+    }
+    // A negative rotation is a valid integer: the offset still lands inside the list, nothing is skipped or invented.
+    const files = [randomUUID(), randomUUID(), randomUUID()];
+    for (const [index, id] of files.entries()) {
+      await writePersonalExportFile(id, Buffer.from("{}"));
+      await ageFile(id, 4 - index);
+    }
+    try {
+      expect(await sweepPersonalExports({ batchLimit: 2, rotation: -7 })).toMatchObject({ orphansRemoved: 2, failed: 0 });
+      expect(await sweepPersonalExports({ batchLimit: 2, rotation: -8 })).toMatchObject({ orphansRemoved: 1, failed: 0 });
+    } finally {
+      await Promise.all(files.map(id => fs.rm(path.join(exportDir, `${id}.json`), { force: true })));
+    }
+  });
+
   it("reaches later orphans from a fresh process although the oldest removals fail in every process", async () => {
     // Two oldest orphans can never be removed; two removable ones are newer. Queued, running and ready exports
     // hold old files of their own, and a young file may belong to an export being created.
@@ -299,7 +319,7 @@ describe("R07.1 personal-export retention and leftovers", () => {
     await writePersonalExportFile(young, Buffer.from("{}"));
     const exists = async (ids: readonly string[]) => (await Promise.all(ids.map(async id => [id, await fileExists(id)] as const))).filter(([, there]) => there).map(([id]) => id).sort();
     const runFreshProcess = (rotation: number) => {
-      const result = spawnSync(process.execPath, ["--import", "tsx", CHILD_RUNNER], {
+      const result = spawnSync(process.execPath, ["--import", "tsx", PROTECTED_ENTRY, CHILD_RUNNER], {
         cwd: REPO_ROOT, encoding: "utf8", timeout: 120_000,
         env: { ...process.env, STUCK_IDS: stuck.join(","), BATCH_LIMIT: "2", ROTATION: String(rotation) },
       });
@@ -334,6 +354,8 @@ describe("R07.1 personal-export retention and leftovers", () => {
       expect(await fileExists(young)).toBe(true);
       expect([first.attempted, second.attempted].flat().some(id => [...Object.values(protectedByStatus), young].includes(id))).toBe(false);
     } finally {
+      // Leave no queued or running row for a later test's real drain to build, and no file behind.
+      await db.delete(dataExports).where(inArray(dataExports.id, Object.values(protectedByStatus)));
       await Promise.all([...orphans, ...Object.values(protectedByStatus), young].map(id => Promise.all(FORMATS.map(format => fs.rm(path.join(exportDir, `${id}.${format}`), { force: true })))));
     }
   }, 240_000);

@@ -32,7 +32,10 @@ const JOB = "personal-export-cleanup";
 /** Files younger than this are never treated as orphans. */
 const ORPHAN_GRACE_HOURS = 24;
 const HOUR_MS = 60 * 60 * 1000;
-/** Upper bound on exports retired, and on files checked, per run; the rest wait for the next run. */
+/**
+ * Upper bound on exports retired and on orphan files attempted per run; the rest wait for a later run. The
+ * orphan scan still reads every aged file's ownership, in ceil(N / OWNERSHIP_QUERY_CHUNK) queries for N aged files.
+ */
 const BATCH_LIMIT = 500;
 
 export type PersonalExportSweepSummary = {
@@ -124,7 +127,9 @@ async function findOrphanCandidates(batchLimit: number, rotation: number): Promi
     orphans.push(...chunk.filter(id => !ownedIds.has(id)));
   }
   if (orphans.length <= batchLimit) return orphans;
-  const offset = (rotation * batchLimit) % orphans.length;
+  // Reduced before multiplying, so a large rotation never leaves the safe-integer range; the result is in [0, N).
+  const size = orphans.length;
+  const offset = ((((rotation % size) * (batchLimit % size)) % size) + size) % size;
   return Array.from({ length: batchLimit }, (_, index) => orphans[(offset + index) % orphans.length]);
 }
 
@@ -132,13 +137,16 @@ async function findOrphanCandidates(batchLimit: number, rotation: number): Promi
  * Forward progress with no state kept anywhere. The scheduled job runs once a day, in whichever process the
  * scheduler or the cron route happens to be, so a fresh process must not retry the same failing files first:
  * the starting point is a pure function of the sweep's `rotation` (the UTC day number) and the sorted list,
- * never of memory. A sweep makes at most `batchLimit` attempts. Over consecutive sweeps in which the list of
- * orphans does not change, the windows advance by `batchLimit` each, so ceil(N / batchLimit) of them attempt
- * every orphan, files that always fail included, and remove every one that can be removed. A sweep that does
- * change the list has removed at least one orphan, which can happen at most once per removable file. So with R
- * removable orphans, all are gone within R * ceil(N / batchLimit) sweeps; files that keep failing stay and are
- * retried as the window comes round again. Not covered: orphans arriving as fast as they are removed, and two
- * sweeps in one UTC day, which try the same window.
+ * never of memory. A sweep makes at most `batchLimit` attempts. The windows are contiguous only when the
+ * rotation rises by exactly 1 from one sweep to the next, that is, on consecutive UTC days. Over consecutive
+ * days on which the list of orphans does not change, the windows advance by `batchLimit` each, so
+ * ceil(N / batchLimit) of them attempt every orphan, files that always fail included, and remove every one that
+ * can be removed. A sweep that does change the list has removed at least one orphan, which can happen at most
+ * once per removable file. So with R removable orphans, all are gone within R * ceil(N / batchLimit) consecutive
+ * daily sweeps; files that keep failing stay and are retried as the window comes round again. Not covered:
+ * orphans arriving as fast as they are removed; two sweeps in one UTC day, which try the same window; and
+ * missed days or any regular stride in the rotation, which break the contiguity (with N = 1000 and
+ * batchLimit = 500, sweeps on even days only always start at offset 0, so the second half is never reached).
  */
 async function removeOrphanFiles(batchLimit: number, rotation: number): Promise<{ removed: number; failed: number }> {
   const candidates = await findOrphanCandidates(batchLimit, rotation);
@@ -162,6 +170,10 @@ async function removeOrphanFiles(batchLimit: number, rotation: number): Promise<
 export async function sweepPersonalExports(
   { batchLimit = BATCH_LIMIT, rotation = Math.floor(Date.now() / DAY_MS) }: { readonly batchLimit?: number; readonly rotation?: number } = {},
 ): Promise<PersonalExportSweepSummary> {
+  // Rejected up front, before any work: a NaN, fractional or non-positive window would otherwise turn into
+  // `undefined` ids counted as failures, or into an empty window that looks like a clean sweep.
+  if (!Number.isSafeInteger(batchLimit) || batchLimit < 1) throw new RangeError("batchLimit must be an integer of at least 1");
+  if (!Number.isSafeInteger(rotation)) throw new RangeError("rotation must be a safe integer");
   // Builds a restart or a crashed worker left behind (queued, or running past its claim). A failing drain
   // must not stop retention: expiry is the DPA obligation, so log the failure and carry on. It is still a
   // failure of this run: it is counted, so the scheduler records a partial failure, not a completed period.

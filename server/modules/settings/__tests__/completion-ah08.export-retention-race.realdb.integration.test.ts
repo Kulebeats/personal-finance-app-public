@@ -398,8 +398,10 @@ async function runPublicationOverlap(
   expect(claim.id).toBe(id);
   // The sweep's candidate snapshot now leaves out every export that owns files (ready, queued or running), so an
   // export that is still running is never a candidate. To keep exercising the LOCKED decision, the row reads as a
-  // non-owning one when the sweep takes its snapshot (a stale read standing in for any state change between the
-  // snapshot and the lock); the publication below then commits it back to ready under the row lock.
+  // non-owning one when the sweep takes its snapshot. This SIMULATES a stale snapshot: no production transition
+  // takes an export from file-owning to non-owning and back (failed is terminal), so the locked decision is
+  // defence in depth against a snapshot that is stale for any reason. The publication below then commits the row
+  // to ready under the row lock, and the sweep must wait for it and keep the file.
   await pool.query("UPDATE data_exports SET status = 'failed' WHERE id = $1", [id]);
   const fresh = Buffer.from("bytes the replacement claim publishes");
 
