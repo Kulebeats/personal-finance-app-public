@@ -16,7 +16,7 @@ import {
 } from "@shared/schema";
 import { db } from "../../../db";
 import { createTestHousehold, createTestUser } from "../../../__tests__/fixtures";
-import { recordRecurringDenomination } from "../../../services/recurring/RecurringDenomination";
+import { DENOMINATION_ACTION, recordRecurringDenomination } from "../../../services/recurring/RecurringDenomination";
 import { recurringService } from "../../../services/RecurringService";
 import { SCHEDULED_RUN_PREFIX } from "../jobJournal";
 import {
@@ -74,8 +74,10 @@ async function seedFixture(label: string) {
     .where(eq(accounts.id, accountId)))[0].balance;
   const rule$ = async () => (await db.select({ nextDueDate: recurringTransactions.nextDueDate, total: recurringTransactions.totalOccurrences })
     .from(recurringTransactions).where(eq(recurringTransactions.id, ruleId)))[0];
-  const history = () => db.select({ id: recurringTransactionHistory.id }).from(recurringTransactionHistory)
-    .where(eq(recurringTransactionHistory.recurringTransactionId, ruleId)).orderBy(recurringTransactionHistory.id);
+  // Every column of every history row, in a stable order, so an edit to a row shows as well as an added one.
+  const history = () => db.select().from(recurringTransactionHistory)
+    .where(eq(recurringTransactionHistory.recurringTransactionId, ruleId))
+    .orderBy(recurringTransactionHistory.createdAt, recurringTransactionHistory.id);
   // Seeding the rule's denomination writes its own history row; that row is the baseline, not a run effect.
   const baselineHistory = await history();
 
@@ -95,7 +97,13 @@ async function seedFixture(label: string) {
 }
 type Fixture = Awaited<ReturnType<typeof seedFixture>>;
 
-/** The whole fixture is still as seeded: nothing was booked, advanced, audited or logged (history: no row beyond the seeded baseline). */
+/** The seeded baseline is exactly the rule's one denomination receipt, so an empty or altered baseline cannot pass. */
+function expectSeededBaseline(fixture: Fixture) {
+  expect(fixture.baselineHistory, "seeded history baseline").toHaveLength(1);
+  expect(fixture.baselineHistory[0]).toMatchObject({ recurringTransactionId: fixture.ruleId, action: DENOMINATION_ACTION });
+}
+
+/** The whole fixture is still as seeded: nothing was booked, advanced, audited or logged, and every history row is exactly its seeded self. */
 async function expectUntouched(fixture: Fixture) {
   expect(await fixture.ledgerRows(), "ledger rows").toEqual([]);
   expect(await fixture.balance(), "account balance").toBe(OPENING_BALANCE);
@@ -131,6 +139,7 @@ describe("OPS-013 financial write fencing (real Postgres)", () => {
     const started: Array<Promise<unknown>> = [];
 
     try {
+      expectSeededBaseline(fixture);
       const loser = runScheduledJob(materializeAfter(fixture, name, LOCK_KEY_BASE, loserGate.gate), undefined, SLOT);
       started.push(loser);
       await vi.waitFor(async () => expect((await journal()).map((row) => row.status)).toEqual(["running"]));
@@ -155,6 +164,11 @@ describe("OPS-013 financial write fencing (real Postgres)", () => {
       const audited = await db.select({ id: auditLogs.id }).from(auditLogs)
         .where(and(eq(auditLogs.householdId, fixture.householdId), eq(auditLogs.entityId, rows[0].id)));
       expect(audited).toHaveLength(1);
+      // The seeded receipt is unchanged and the winner's one processed row follows it.
+      const history = await fixture.history();
+      expect(history).toHaveLength(2);
+      expect(history[0]).toEqual(fixture.baselineHistory[0]);
+      expect(history[1]).toMatchObject({ recurringTransactionId: fixture.ruleId, action: "processed", linkedTransactionId: rows[0].id });
       expect((await journal()).map((row) => [row.status, row.lastError])).toEqual([
         ["failed", "RUN_SUPERSEDED"], ["completed", null],
       ]);
@@ -183,6 +197,7 @@ describe("OPS-013 financial write fencing (real Postgres)", () => {
     };
 
     try {
+      expectSeededBaseline(fixture);
       const outcome = await runScheduledJob(materializeAfter(fixture, name, LOCK_KEY_BASE + 1, Promise.resolve()), lostDuringRead, SLOT);
       expect(outcome).toEqual({ status: "failed", errorCode: "LOCK_LOST", summary: null });
       await expectUntouched(fixture);
