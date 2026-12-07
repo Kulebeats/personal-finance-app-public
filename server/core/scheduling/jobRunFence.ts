@@ -16,6 +16,15 @@ import { RunSupersededError } from "./jobJournal";
  * every write already holding the fence and every later write finds the row
  * closed and is rejected before it changes anything.
  *
+ * What this guarantees, and what it does not: a run superseded by a newer run
+ * of the SAME period, or one that lost its lease, commits no fenced write. A
+ * later run of a different period selects different journal rows, so this is
+ * not the durable generation counter or late-commit guarantee of R14.2, and
+ * the occurrence idempotency of the write itself stays in force. Only the
+ * recurring-materialization transaction is fenced; the goal reconciliation
+ * that follows a committed occurrence (syncGoalsAfterCreate) runs in its own
+ * transaction, is a derived recomputation, and is deliberately not fenced.
+ *
  * The run's identity travels in an AsyncLocalStorage scope, so the many
  * callers between the job and the write are not changed. Outside a scheduled
  * run (an HTTP request, a signed member action) there is no scope and the
@@ -47,6 +56,8 @@ export async function assertJobRunCurrent(tx: TransactionType): Promise<void> {
     .where(and(eq(jobs.id, fence.runId), eq(jobs.status, "running")))
     .for("key share");
   if (current.length === 0) throw new RunSupersededError(fence.runId);
+  // The lease can be lost while the row is being locked; judge it once the row is held.
+  if (fence.isLeaseLost()) throw new RunSupersededError(fence.runId);
 }
 
 /** Whether an error is a fenced-out run, which a job loop must not swallow as one item's failure. */
