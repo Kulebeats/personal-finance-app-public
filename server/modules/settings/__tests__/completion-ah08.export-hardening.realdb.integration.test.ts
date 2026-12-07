@@ -6,10 +6,12 @@
  * - An erased requester cannot queue work; an erasure that competes with a
  *   running build completes, leaving no row, no archive and no output.
  */
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "fs/promises";
+// The shared fs.promises object the export files module calls, so a stub reaches it.
+import fsShared from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { eq } from "drizzle-orm";
@@ -17,7 +19,8 @@ import { db, pool } from "../../../db";
 import { auditLogs, dataExports, householdMembers, households, users } from "@shared/schema";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
-import { personalExportRoot, removePersonalExportFile } from "../settings.privacy-export.files";
+import { listPersonalExportFiles, personalExportRoot, removePersonalExportFile } from "../settings.privacy-export.files";
+import { checkPersonalExportStorageAtBoot, personalExportStorageProblem } from "../settings.privacy-export.storage";
 import { drainPersonalExportQueue, setPersonalExportAutoStart } from "../settings.privacy-export.jobs";
 import { requestPersonalExport } from "../settings.privacy-export.service";
 
@@ -81,6 +84,11 @@ describe("AH-08 export worker hardening", () => {
     scratch = await fs.mkdtemp(path.join(os.tmpdir(), "pfa-export-hardening-"));
     process.env.PERSONAL_EXPORT_DIR = path.join(scratch, "exports");
   }, 60000);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.env.PERSONAL_EXPORT_DIR = path.join(scratch, "exports");
+  });
 
   afterAll(async () => {
     if (originalDir === undefined) delete process.env.PERSONAL_EXPORT_DIR;
@@ -165,5 +173,59 @@ describe("AH-08 export worker hardening", () => {
     await expect(fs.stat(path.join(personalExportRoot(), `${id}.zip`))).rejects.toMatchObject({ code: "ENOENT" });
     const [row] = await db.select({ erasedAt: users.erasedAt }).from(users).where(eq(users.id, who.id));
     expect(row.erasedAt).not.toBeNull();
+  });
+
+  describe("a root below a regular file, whatever errno the platform reports", () => {
+    /** A root whose parent is a regular file, plus a stub that makes realpath report `code` for it, as Linux does for ENOTDIR. */
+    async function rootBelowFile(code: string): Promise<void> {
+      const file = path.join(scratch, `not-a-directory-${randomUUID()}`);
+      await fs.writeFile(file, "synthetic");
+      process.env.PERSONAL_EXPORT_DIR = path.join(file, "exports");
+      const realRealpath = fsShared.realpath.bind(fsShared);
+      vi.spyOn(fsShared, "realpath").mockImplementation(async (target, options) => {
+        const asked = String(target);
+        if (asked === file || !asked.startsWith(file)) return realRealpath(target, options);
+        throw Object.assign(new Error(`${code}: stubbed realpath`), { code });
+      });
+    }
+
+    async function traces(userId: string): Promise<{ rows: number; audits: number }> {
+      const rows = await db.select({ id: dataExports.id }).from(dataExports).where(eq(dataExports.userId, userId));
+      const audits = await db.select({ id: auditLogs.id }).from(auditLogs).where(eq(auditLogs.userId, userId));
+      return { rows: rows.length, audits: audits.length };
+    }
+
+    it.each(["ENOTDIR", "EACCES", "ELOOP", "ENAMETOOLONG"])(
+      "answers 503 EXPORT_STORAGE_UNAVAILABLE with no row or audit when realpath reports %s, and the boot check reports it",
+      async code => {
+        const who = await actor();
+        await rootBelowFile(code);
+        await request(app).post("/api/settings/security/step-up").set("Cookie", who.cookie).send({ password }).expect(200);
+        const before = await traces(who.id);
+        const response = await request(app).post("/api/settings/privacy/export").set("Cookie", who.cookie).send({});
+        expect(response.status).toBe(503);
+        expect(response.body.error.code).toBe("EXPORT_STORAGE_UNAVAILABLE");
+        expect(await traces(who.id)).toEqual(before);
+        expect(await personalExportStorageProblem()).toEqual(expect.any(String));
+        expect(await checkPersonalExportStorageAtBoot()).toBe(false);
+      },
+    );
+
+    it("still fails loudly for an errno it has no reading for", async () => {
+      await rootBelowFile("EIO");
+      await expect(personalExportStorageProblem()).rejects.toMatchObject({ code: "EIO" });
+      expect(await checkPersonalExportStorageAtBoot()).toBe(false);
+    });
+
+    it("treats a missing-or-not-a-directory root as holding no exports and nothing to remove", async () => {
+      const file = path.join(scratch, `not-a-directory-${randomUUID()}`);
+      await fs.writeFile(file, "synthetic");
+      process.env.PERSONAL_EXPORT_DIR = path.join(file, "exports");
+      const notADirectory = Object.assign(new Error("ENOTDIR: stubbed"), { code: "ENOTDIR" });
+      vi.spyOn(fsShared, "readdir").mockRejectedValue(notADirectory);
+      vi.spyOn(fsShared, "unlink").mockRejectedValue(notADirectory);
+      await expect(listPersonalExportFiles()).resolves.toEqual([]);
+      await expect(removePersonalExportFile(randomUUID())).resolves.toBeUndefined();
+    });
   });
 });
