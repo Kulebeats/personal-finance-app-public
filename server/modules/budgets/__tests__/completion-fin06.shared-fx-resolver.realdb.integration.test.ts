@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { and, eq, inArray, lte, sql } from "drizzle-orm";
-import { accounts, budgets, categories, categoryGroups, fxRates, householdFxRateOverrides, households, transactions } from "@shared/schema";
+import { and, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { accounts, budgets, categories, categoryGroups, fxRates, householdFxRateOverrides, households, providerFxQuotes, transactions } from "@shared/schema";
 import { db } from "../../../db";
 import { Money } from "../../../core/money";
 import { BudgetDenominationUnavailable } from "../../../core/money/budget-denomination";
@@ -19,6 +19,7 @@ import { a, b, actors, app, resetAccountsAndMembership, start, stop } from "../.
 const RATED = "CHF", UNRATED = "NOK";
 const group = randomUUID(), category = randomUUID(), budget = randomUUID(), account = randomUUID();
 const sharedRateIds: string[] = [];
+const providerQuoteIds: string[] = [];
 let month: string, firstDay: string, lastDay: string, flowDate: string, rateDate: string, year: number, monthNumber: number;
 const zmw = (amount: string) => ({ amount, currency: "ZMW" });
 
@@ -26,10 +27,28 @@ function signed(path: string, role: "owner" | "member" = "owner") {
   return request(app).get(path).set("Cookie", actors.get(role)!.cookie)
     .set("X-Capital-Subject", actors.get(role)!.id).set("X-Capital-Household", a);
 }
-async function sharedRate(from: string, date: string, rate: string) {
+async function sharedRate(from: string, date: string, rate: string, source = "yahoo_finance") {
   const id = randomUUID(); sharedRateIds.push(id);
   // Synthetic shared rate, shaped like the market refresh's fx_rates mirror.
-  await db.insert(fxRates).values({ id, fromCurrency: from, toCurrency: "ZMW", rate, date, source: "yahoo_finance" });
+  await db.insert(fxRates).values({ id, fromCurrency: from, toCurrency: "ZMW", rate, date, source });
+}
+
+async function expectNoEligibleObservation(fromCurrency: string) {
+  const rows = await db.select({ id: providerFxQuotes.id }).from(providerFxQuotes)
+    .where(and(
+      eq(providerFxQuotes.fromCurrency, fromCurrency), eq(providerFxQuotes.toCurrency, "ZMW"),
+      lte(providerFxQuotes.effectiveDate, flowDate), gte(providerFxQuotes.validThrough, flowDate),
+    ));
+  expect(rows).toEqual([]);
+}
+
+async function trustedObservation(fromCurrency: string, rate: string) {
+  const id = randomUUID();
+  providerQuoteIds.push(id);
+  await db.insert(providerFxQuotes).values({
+    id, fromCurrency, toCurrency: "ZMW", rate, provider: "yahoo_finance",
+    effectiveDate: flowDate, validThrough: flowDate, quotedAt: new Date(`${flowDate}T09:00:00Z`),
+  });
 }
 
 async function legacySharedRate(rate: string) {
@@ -59,7 +78,14 @@ async function clean() {
   await db.delete(categories).where(inArray(categories.householdId, [a, b]));
   await db.delete(categoryGroups).where(inArray(categoryGroups.householdId, [a, b]));
   await db.delete(householdFxRateOverrides).where(inArray(householdFxRateOverrides.householdId, [a, b]));
-  if (sharedRateIds.length) await db.delete(fxRates).where(inArray(fxRates.id, sharedRateIds.splice(0)));
+  if (sharedRateIds.length) {
+    await db.delete(fxRates).where(inArray(fxRates.id, sharedRateIds));
+    sharedRateIds.length = 0;
+  }
+  if (providerQuoteIds.length) {
+    await db.delete(providerFxQuotes).where(inArray(providerFxQuotes.id, providerQuoteIds));
+    providerQuoteIds.length = 0;
+  }
 }
 
 const progress = () => signed(`/api/budgets/progress?year=${year}&month=${monthNumber}`);
@@ -158,6 +184,30 @@ describe("FIN-06 Budgets, the transaction summary and Reports share one FX resol
       (error: unknown) => getPostgresError(error),
     );
     expect(outcome).toMatchObject({ code: "23514", constraint: POSITIVE_SHARED_FX_CONSTRAINT });
+  });
+
+  it.each(["manual", "yahoo_finance"])(
+    "NEW-13 ignores a positive shared rate labelled %s without an eligible provider observation",
+    async source => {
+      await noOtherRates(RATED);
+      await expectNoEligibleObservation(RATED);
+      await expense("15.00");
+      await expectUnavailableEverywhere();
+      await sharedRate(RATED, flowDate, "9.0000", source);
+      await expectUnavailableEverywhere();
+    },
+  );
+
+  it("NEW-13 uses a trusted observation when an unverified same-day shared row occupies the pair", async () => {
+    await noOtherRates(RATED);
+    await expectNoEligibleObservation(RATED);
+    await expense("15.00");
+    await expectUnavailableEverywhere();
+    // A legacy row can block the compatibility mirror. The durable observation
+    // is present and valid on the flow date and the legacy amount is unrelated.
+    await sharedRate(RATED, flowDate, "9.0000", "yahoo_finance");
+    await trustedObservation(RATED, "2.5000");
+    await expectEverywhere("37.50");
   });
 
   it("re-reads the summary on every request: a new posting and a new rate show at once (FIN-17, no cache)", async () => {
