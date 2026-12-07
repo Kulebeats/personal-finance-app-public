@@ -167,6 +167,21 @@ describe("R07.1 personal-export retention and leftovers", () => {
     expect(await retentionAudits(stuck)).toHaveLength(1);
   });
 
+  it("still expires an export past the window when the queue drain fails", async () => {
+    const old = await storedExport(keeper.id, 8);
+    // The drain's claim query is the only db.execute on this path; the expiry runs through select/transaction.
+    const failing = vi.spyOn(db, "execute").mockRejectedValue(Object.assign(new Error("synthetic drain failure"), { code: "ECONNRESET" }));
+
+    const summary = await sweepPersonalExports();
+
+    expect(failing).toHaveBeenCalled();
+    expect(summary.expired).toBeGreaterThanOrEqual(1);
+    const [row] = await db.select().from(dataExports).where(eq(dataExports.id, old));
+    expect(row.status).toBe("expired");
+    expect(await fileExists(old)).toBe(false);
+    expect(await retentionAudits(old)).toHaveLength(1);
+  });
+
   it("removes old files no ready export owns and keeps a file still being created", async () => {
     const orphan = randomUUID();
     await writePersonalExportFile(orphan, Buffer.from("{}"));

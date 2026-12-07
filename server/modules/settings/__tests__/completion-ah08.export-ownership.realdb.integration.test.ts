@@ -192,10 +192,16 @@ describe("AH-08 export ownership and recovery", () => {
     await fs.mkdir(uploads, { recursive: true });
     const link = path.join(scratch, "link-to-uploads");
     await fs.symlink(uploads, link, process.platform === "win32" ? "junction" : "dir");
-    process.env.PERSONAL_EXPORT_DIR = path.join(link, `personal-exports-${randomUUID()}`);
-    await expect(stagePersonalExportFile(randomUUID(), randomUUID(), Buffer.from("x"))).rejects.toBeInstanceOf(ExportStorageUnavailableError);
-    expect((await fs.readdir(uploads)).filter(name => name.startsWith("personal-exports-"))).toEqual([]);
+    try {
+      process.env.PERSONAL_EXPORT_DIR = path.join(link, `personal-exports-${randomUUID()}`);
+      await expect(stagePersonalExportFile(randomUUID(), randomUUID(), Buffer.from("x"))).rejects.toBeInstanceOf(ExportStorageUnavailableError);
+      expect((await fs.readdir(uploads)).filter(name => name.startsWith("personal-exports-"))).toEqual([]);
+    } finally {
+      // Remove the link itself, never its target: the recursive scratch removal in afterAll must not follow it into uploads/.
+      await fs.unlink(link);
+    }
   });
+
   it("serializes cleanup with a publication that commits meanwhile, and keeps the committed archive", async () => {
     const id = await queued(await owner());
     const claimA = (await claimNextPersonalExport())!;
