@@ -47,8 +47,8 @@ export class GlobalErrorBoundary extends Component<Props, State> {
             </CardHeader>
             <CardContent className="space-y-4 text-center">
               <p className="text-sm text-muted-foreground">
-                An unexpected error occurred. We've logged this issue and
-                notified our team.
+                An unexpected error occurred. Reload the page to try again, or
+                go back to the dashboard.
               </p>
               {this.state.error && (
                 <div className="bg-muted p-2 rounded text-xs font-mono text-left overflow-auto max-h-32">
