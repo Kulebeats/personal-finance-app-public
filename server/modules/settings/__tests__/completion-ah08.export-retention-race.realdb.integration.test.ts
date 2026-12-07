@@ -28,6 +28,8 @@ const gate = vi.hoisted(() => {
   let release = () => undefined as void;
   let entered = Promise.resolve();
   let released = Promise.resolve();
+  let hold = Promise.resolve();
+  let endHold = () => undefined as void;
   const listed: string[][] = [];
   // A slow rename widens the gap between the worker's earlier writes and the archive being in place.
   const rename: { delayMs: number; renamedAt: Date | undefined; isRowLockedAfterRename: boolean | undefined } = {
@@ -45,7 +47,14 @@ const gate = vi.hoisted(() => {
     async pass() { if (!armed) return; armed = false; enter(); await released; },
     entered: () => entered,
     isArmed: () => armed,
-    release: () => release(),
+    /** Open the gate AND disarm it, so a sweep that has not reached the gate yet never stops at it later. */
+    release() { armed = false; release(); },
+    /** Everything back to idle: disarmed, open, nothing waiting on the gate. */
+    reset() { armed = false; release(); enter(); },
+    /** A listing that never returns until endListingHold(): a sweep the fixture cannot drain. */
+    holdListing() { hold = new Promise<void>(resolve => { endHold = resolve; }); },
+    endListingHold() { endHold(); },
+    listingHold: () => hold,
   };
 });
 vi.mock("../settings.privacy-export.files", async (importOriginal) => {
@@ -77,6 +86,7 @@ vi.mock("../settings.privacy-export.files", async (importOriginal) => {
     listPersonalExportFiles: async () => {
       const files = await actual.listPersonalExportFiles();
       gate.listed.push(files.map(file => file.exportId));
+      await gate.listingHold();
       await gate.pass();
       return files;
     },
@@ -93,12 +103,13 @@ import { requestPersonalExport } from "../settings.privacy-export.service";
 const originalDir = process.env.PERSONAL_EXPORT_DIR;
 const AGED_MS = 3 * 24 * 60 * 60 * 1000;
 // One deadline covers every wait of the overlap scenario; no single wait takes more than WAIT_CAP_MS of it.
-// The cleanup (rollback, sweep drain) has its own reserve outside that deadline, and the test's own timeout
+// The cleanup (rollback, then sweep drain) shares ONE reserve outside that deadline, and the test's own timeout
 // exceeds the sum of both with a cushion, so a failure at any step ends in a diagnostic, not a timeout.
 const SCENARIO_BUDGET_MS = 30_000;
 const WAIT_CAP_MS = 15_000;
 const CLEANUP_RESERVE_MS = 10_000;
 const SESSION_STATEMENT_TIMEOUT_MS = 5_000;
+const CLEANUP_SLACK_MS = 250;
 const OVERLAP_TEST_TIMEOUT_MS = SCENARIO_BUDGET_MS + CLEANUP_RESERVE_MS + 20_000;
 const userIds: string[] = [];
 const householdIds: string[] = [];
@@ -152,9 +163,9 @@ const deadlineIn = (ms: number) => { const end = Date.now() + ms; return () => M
  * The probe runs on its own session, which has a statement timeout, and each probe is also raced against the budget.
  */
 async function waitForSessionBlockedBy(
-  probe: PoolClient, blockerPid: number, hasSweepSettled: () => boolean, remaining: () => number,
+  probe: PoolClient, blockerPid: number, hasSweepSettled: () => boolean, remaining: () => number, capMs: number,
 ): Promise<void> {
-  const waitEnd = Date.now() + Math.min(WAIT_CAP_MS, remaining());
+  const waitEnd = Date.now() + Math.min(capMs, remaining());
   while (Date.now() < waitEnd) {
     if (hasSweepSettled()) throw new Error("the sweep finished without ever waiting on the publication");
     const { rows } = await withTimeout(
@@ -166,17 +177,59 @@ async function waitForSessionBlockedBy(
   throw new Error("no session was ever blocked by the publication: the sweep never reached its locked decision");
 }
 
-/** Acquire a session with a statement timeout; a late connection is released, never leaked. */
-async function acquireSession(acquire: () => Promise<PoolClient>, ms: number): Promise<PoolClient> {
-  const pending = acquire();
-  try {
-    const session = await withTimeout(pending, ms, "could not acquire a database session in time");
-    await session.query(`SET statement_timeout = ${SESSION_STATEMENT_TIMEOUT_MS}`);
-    return session;
-  } catch (error) {
-    void pending.then(late => late.release(true), () => undefined);
-    throw error;
+/** Who held which resource and who let it go: asserted by the witnesses, and printed by a failure. */
+interface Custody { events: string[]; cleanupMs?: number }
+const newCustody = (): Custody => ({ events: [] });
+
+class SessionSetupError extends Error {
+  constructor(readonly step: "acquisition" | "initialization", readonly session: string, cause: unknown) {
+    super(`${step} of the ${session} session failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = "SessionSetupError";
   }
+}
+
+interface ScenarioOptions {
+  acquire: () => Promise<PoolClient>;
+  initialize: (session: PoolClient) => Promise<void>;
+  setupTimeoutMs: number;
+  waitCapMs: number;
+  cleanupReserveMs: number;
+  custody: Custody;
+}
+const scenarioOptions = (custody: Custody = newCustody()): ScenarioOptions => ({
+  acquire: () => pool.connect(),
+  initialize: async (session) => { await session.query(`SET statement_timeout = ${SESSION_STATEMENT_TIMEOUT_MS}`); },
+  setupTimeoutMs: WAIT_CAP_MS, waitCapMs: WAIT_CAP_MS, cleanupReserveMs: CLEANUP_RESERVE_MS, custody,
+});
+
+/**
+ * Acquire and initialize a session, both under the scenario deadline. Until this returns, the session is
+ * custody of this function: on an initialization failure or timeout it destroys the client itself with
+ * release(true), and a connection that arrives after an acquisition timeout is destroyed on arrival.
+ */
+async function acquireSession(name: string, options: ScenarioOptions, remaining: () => number): Promise<PoolClient> {
+  const budgetMs = () => Math.min(options.setupTimeoutMs, remaining());
+  const pending = options.acquire();
+  let session: PoolClient;
+  try {
+    session = await withTimeout(pending, budgetMs(), "timed out waiting for a connection");
+  } catch (error) {
+    void pending.then((late) => {
+      late.release(true);
+      options.custody.events.push(`${name}: late connection destroyed by acquireSession (release(true))`);
+    }, () => undefined);
+    options.custody.events.push(`${name}: acquisition failed; no session owned`);
+    throw new SessionSetupError("acquisition", name, error);
+  }
+  try {
+    await withTimeout(options.initialize(session), budgetMs(), "timed out initializing the session");
+  } catch (error) {
+    session.release(true);
+    options.custody.events.push(`${name}: initialization failed; session destroyed by acquireSession (release(true))`);
+    throw new SessionSetupError("initialization", name, error);
+  }
+  options.custody.events.push(`${name}: session handed to the scenario`);
+  return session;
 }
 
 async function writeAged(file: string, content: string): Promise<void> {
@@ -199,15 +252,73 @@ function readRenameObservation(): { renamedAt: Date; isRowLockedAfterRename: boo
 
 type SweepSummary = Awaited<ReturnType<typeof sweepPersonalExports>>;
 
+/** Track every client handed out and spy on its release, so who destroyed it is checkable. */
+function trackedAcquire() {
+  const releases: Array<ReturnType<typeof vi.spyOn>> = [];
+  return {
+    releases,
+    acquire: async () => {
+      const client = await pool.connect();
+      releases.push(vi.spyOn(client, "release"));
+      return client;
+    },
+  };
+}
+type SweepResult = { result: SweepSummary } | { error: unknown };
+
+/** Everything the scenario owns once setup has handed it over. */
+interface Owned { holder?: PoolClient; probe?: PoolClient; isHolding: boolean; sweep?: Promise<SweepResult> }
+
+/** Set when a sweep could not be drained: the fixture refuses further overlap scenarios instead of racing it. */
+let wedgedBy: string | undefined;
+
+/**
+ * Free everything the scenario owns, under ONE cleanup deadline shared by the steps: open and disarm the gate,
+ * roll back the holder, destroy both sessions (which drops any lock a failed rollback left), then drain the
+ * sweep. A sweep that is still running afterwards is reported, never ignored, and wedges the fixture.
+ */
+async function settleOwned(owned: Owned, options: ScenarioOptions): Promise<Error | undefined> {
+  const { custody } = options;
+  const cleanupStartedAt = Date.now();
+  const cleanupRemaining = deadlineIn(options.cleanupReserveMs);
+  gate.reset();
+  if (owned.holder && owned.isHolding) {
+    try {
+      await withTimeout(owned.holder.query("ROLLBACK"), cleanupRemaining(), "the lock holder could not roll back in time");
+      custody.events.push("holder: transaction rolled back by scenario cleanup");
+    } catch (error) {
+      custody.events.push(`holder: rollback failed (${error instanceof Error ? error.message : String(error)}); destroying the session drops its lock`);
+    }
+  }
+  for (const [name, session] of [["holder", owned.holder], ["probe", owned.probe]] as const) {
+    if (!session) continue;
+    session.release(true);
+    custody.events.push(`${name}: session destroyed by scenario cleanup (release(true))`);
+  }
+  try {
+    if (owned.sweep) await withTimeout(owned.sweep, cleanupRemaining(), "the sweep was still running when the cleanup deadline ended");
+    if (owned.sweep) custody.events.push("sweep: drained by scenario cleanup");
+    return undefined;
+  } catch (error) {
+    wedgedBy = "a previous overlap scenario's sweep is still running";
+    custody.events.push("sweep: STILL RUNNING after the cleanup deadline; the fixture is wedged");
+    return error instanceof Error ? error : new Error(String(error));
+  } finally {
+    custody.cleanupMs = Date.now() - cleanupStartedAt;
+  }
+}
+
 /**
  * A sweep that overlaps a replacement claim's publication: the sweep lists an aged file, the replacement
  * publishes under the export row's lock, and the sweep's locked decision must wait for it. Every session is
- * acquired before the sweep starts, every wait draws on one deadline, and every exit path frees the gate, the
- * lock and the sessions, then drains the sweep within its own reserve. A failed drain fails the scenario.
+ * acquired and initialized before the sweep starts, every wait draws on one deadline, and every exit path
+ * frees the gate, the lock and the sessions, then drains the sweep within one shared cleanup reserve. If the
+ * scenario failed AND the drain failed, both errors are kept (an AggregateError).
  */
 async function runPublicationOverlap(
-  acquire: () => Promise<PoolClient>,
+  options: ScenarioOptions = scenarioOptions(),
 ): Promise<{ id: string; fresh: Buffer; summary: SweepSummary }> {
+  if (wedgedBy) throw new Error(`refusing to reuse the fixture: ${wedgedBy}`);
   const id = await queued();
   // An interrupted earlier claim left an aged file; a replacement claim now owns the export.
   await writeAged(finalPath(id), "aged bytes left by an interrupted claim");
@@ -216,64 +327,54 @@ async function runPublicationOverlap(
   const fresh = Buffer.from("bytes the replacement claim publishes");
 
   const remaining = deadlineIn(SCENARIO_BUDGET_MS);
-  const within = () => Math.min(WAIT_CAP_MS, remaining());
-  let holder: PoolClient | undefined;
-  let probe: PoolClient | undefined;
-  let isHolding = false;
-  let sweepOutcome: Promise<{ result: SweepSummary } | { error: unknown }> | undefined;
+  const within = () => Math.min(options.waitCapMs, remaining());
+  const owned: Owned = { isHolding: false };
   let hasSweepSettled = false;
   let summary: SweepSummary | undefined;
-  let drainFailure: Error | undefined;
+  let failure: { error: unknown } | undefined;
   try {
-    // Acquire first: if a session is refused, no sweep has been started and nothing needs stopping.
-    holder = await acquireSession(acquire, within());
-    probe = await acquireSession(acquire, within());
-    await holder.query("BEGIN");
-    isHolding = true;
-    const { rows: [{ pid }] } = await holder.query("SELECT pg_backend_pid() AS pid");
+    // Set up first: if a session is refused, no sweep has been started and nothing needs stopping.
+    owned.holder = await acquireSession("holder", options, remaining);
+    owned.probe = await acquireSession("probe", options, remaining);
+    await owned.holder.query("BEGIN");
+    owned.isHolding = true;
+    const { rows: [{ pid }] } = await owned.holder.query("SELECT pg_backend_pid() AS pid");
 
     gate.arm();
     // The sweep's outcome is captured at once, so a failure before anyone awaits it is never an unhandled rejection.
-    sweepOutcome = sweepPersonalExports().then(
-      (result) => { hasSweepSettled = true; return { result }; },
-      (error: unknown) => { hasSweepSettled = true; return { error }; });
+    const sweep = sweepPersonalExports().then(
+      (result): SweepResult => { hasSweepSettled = true; return { result }; },
+      (error: unknown): SweepResult => { hasSweepSettled = true; return { error }; });
+    owned.sweep = sweep;
 
     // Positive evidence 1: this exact export was in the sweep's snapshot of aged files.
     await withTimeout(gate.entered(), within(), "the sweep never listed");
     expect(gate.listed.flat()).toContain(id);
 
-    await holder.query("SELECT 1 FROM data_exports WHERE id = $1 FOR UPDATE", [id]);
+    await owned.holder.query("SELECT 1 FROM data_exports WHERE id = $1 FOR UPDATE", [id]);
     await stagePersonalExportFile(id, claim.token, fresh);
     await publishStagedPersonalExportFile(id, claim.token, "zip");
-    await holder.query(
+    await owned.holder.query(
       "UPDATE data_exports SET status = 'ready', parameters = parameters || $2::jsonb WHERE id = $1",
       [id, JSON.stringify({ kind: "personal_data", householdId: null, sha256: sha256(fresh), sizeBytes: fresh.length, sections: {}, claimToken: claim.token })]);
 
     gate.release();
     // Positive evidence 2: the sweep reached the locked eligibility decision for this row, and waits on the
     // publication (the holder locks only this export's row, so a session blocked by it is that decision).
-    await waitForSessionBlockedBy(probe, pid, () => hasSweepSettled, remaining);
-    await holder.query("COMMIT");
-    isHolding = false;
-    const outcome = await withTimeout(sweepOutcome, within(), "the sweep did not finish after the publication committed");
+    await waitForSessionBlockedBy(owned.probe, pid, () => hasSweepSettled, remaining, options.waitCapMs);
+    await owned.holder.query("COMMIT");
+    owned.isHolding = false;
+    const outcome = await withTimeout(sweep, within(), "the sweep did not finish after the publication committed");
     if ("error" in outcome) throw outcome.error;
     summary = outcome.result;
-  } finally {
-    // Settle on every path (success, failure, timeout), within the cleanup reserve rather than the scenario deadline.
-    gate.release();
-    if (holder && isHolding) {
-      await withTimeout(holder.query("ROLLBACK"), CLEANUP_RESERVE_MS / 2, "the lock holder could not roll back").catch(() => undefined);
-    }
-    // Destroying the sessions drops any lock or transaction a failed rollback left behind.
-    holder?.release(true);
-    probe?.release(true);
-    if (sweepOutcome) {
-      await withTimeout(sweepOutcome, CLEANUP_RESERVE_MS, "the sweep was still running when the scenario ended").catch((error: unknown) => {
-        drainFailure = error instanceof Error ? error : new Error(String(error));
-      });
-    }
+  } catch (error) {
+    failure = { error };
   }
-  if (drainFailure) throw drainFailure;
+  // Not in a finally: the drain result must be combined with the scenario's own error, never replace or lose it.
+  const drainFailure = await settleOwned(owned, options);
+  if (failure && drainFailure) throw new AggregateError([failure.error, drainFailure], "the scenario failed and its sweep could not be drained");
+  if (failure) throw failure.error;
+  // A scenario that got this far awaited its sweep to the end, so it is already drained: nothing else can fail here.
   return { id, fresh, summary: summary! };
 }
 
@@ -286,7 +387,8 @@ describe("AH-08 orphan sweep versus a replacement claim", () => {
   }, 60000);
 
   afterAll(async () => {
-    gate.release();
+    gate.endListingHold();
+    gate.reset();
     if (originalDir === undefined) delete process.env.PERSONAL_EXPORT_DIR;
     else process.env.PERSONAL_EXPORT_DIR = originalDir;
     for (const id of exportIds) await removePersonalExportFile(id).catch(() => undefined);
@@ -299,7 +401,9 @@ describe("AH-08 orphan sweep versus a replacement claim", () => {
   });
 
   it("makes the sweep decide under the export row's lock, so a publication in flight is never raced", async () => {
-    const { id, fresh, summary } = await runPublicationOverlap(() => pool.connect());
+    const custody = newCustody();
+    const tracked = trackedAcquire();
+    const { id, fresh, summary } = await runPublicationOverlap({ ...scenarioOptions(custody), acquire: tracked.acquire });
 
     // The sweep settled cleanly, and the bytes on disk are the replacement's, matching the committed checksum.
     expect(summary.failed).toBe(0);
@@ -308,20 +412,153 @@ describe("AH-08 orphan sweep versus a replacement claim", () => {
     const onDisk = await fs.readFile(finalPath(id));
     expect(sha256(onDisk)).toBe((row.parameters as { sha256: string }).sha256);
     expect(onDisk).toEqual(fresh);
+    // Both pooled clients were really destroyed (release(true)), not returned to the pool.
+    expect(tracked.releases.map(spy => spy.mock.calls)).toEqual([[[true]], [[true]]]);
+    // Custody is observable: both sessions were handed over, then destroyed by the cleanup, and the sweep drained.
+    expect(custody.events).toEqual([
+      "holder: session handed to the scenario",
+      "probe: session handed to the scenario",
+      "holder: session destroyed by scenario cleanup (release(true))",
+      "probe: session destroyed by scenario cleanup (release(true))",
+      "sweep: drained by scenario cleanup",
+    ]);
   }, OVERLAP_TEST_TIMEOUT_MS);
 
-  it("fails fast and starts no sweep when a database session cannot be acquired", async () => {
-    gate.listed.length = 0;
-    const startedAt = Date.now();
+  describe("session setup that fails starts no sweep and leaves no session behind", () => {
+    const expectNothingStarted = async () => {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      expect(gate.listed).toEqual([]);
+      expect(gate.isArmed()).toBe(false);
+    };
 
-    await expect(runPublicationOverlap(() => Promise.reject(new Error("connection refused (synthetic)"))))
-      .rejects.toThrow("connection refused (synthetic)");
+    it("acquisition refused: fails fast with an acquisition diagnostic and owns no session", async () => {
+      gate.listed.length = 0;
+      const custody = newCustody();
+      const startedAt = Date.now();
 
-    expect(Date.now() - startedAt).toBeLessThan(5_000);
-    // Nothing was started: the sweep never listed, and the gate is not left armed for the next test.
-    await new Promise(resolve => setTimeout(resolve, 250));
-    expect(gate.listed).toEqual([]);
+      const error = await runPublicationOverlap({
+        ...scenarioOptions(custody), acquire: () => Promise.reject(new Error("connection refused (synthetic)")),
+      }).then(() => undefined, (rejection: unknown) => rejection);
+
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+      expect(error).toBeInstanceOf(SessionSetupError);
+      expect(error).toMatchObject({ step: "acquisition", session: "holder" });
+      expect((error as Error).message).toBe("acquisition of the holder session failed: connection refused (synthetic)");
+      expect(custody.events).toEqual(["holder: acquisition failed; no session owned"]);
+      await expectNothingStarted();
+    }, OVERLAP_TEST_TIMEOUT_MS);
+
+    it("initialization refused: a distinct diagnostic, and the acquired client is destroyed by acquireSession", async () => {
+      gate.listed.length = 0;
+      const custody = newCustody();
+      const tracked = trackedAcquire();
+
+      const error = await runPublicationOverlap({
+        ...scenarioOptions(custody), acquire: tracked.acquire,
+        initialize: () => Promise.reject(new Error("initialization refused (synthetic)")),
+      }).then(() => undefined, (rejection: unknown) => rejection);
+
+      expect(error).toBeInstanceOf(SessionSetupError);
+      expect(error).toMatchObject({ step: "initialization", session: "holder" });
+      expect((error as Error).message).toBe("initialization of the holder session failed: initialization refused (synthetic)");
+      expect(custody.events).toEqual(["holder: initialization failed; session destroyed by acquireSession (release(true))"]);
+      // Exactly one client was handed out and it was destroyed once, with release(true) (not returned to the pool).
+      expect(tracked.releases).toHaveLength(1);
+      expect(tracked.releases[0].mock.calls).toEqual([[true]]);
+      await expectNothingStarted();
+    }, OVERLAP_TEST_TIMEOUT_MS);
+
+    it("initialization that never returns times out under the deadline and the client is still destroyed", async () => {
+      gate.listed.length = 0;
+      const custody = newCustody();
+      const tracked = trackedAcquire();
+      const startedAt = Date.now();
+
+      const error = await runPublicationOverlap({
+        ...scenarioOptions(custody), acquire: tracked.acquire, setupTimeoutMs: 300,
+        initialize: () => new Promise<void>(() => undefined),
+      }).then(() => undefined, (rejection: unknown) => rejection);
+
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
+      expect(error).toMatchObject({ step: "initialization", session: "holder" });
+      expect((error as Error).message).toBe("initialization of the holder session failed: timed out initializing the session");
+      expect(custody.events).toEqual(["holder: initialization failed; session destroyed by acquireSession (release(true))"]);
+      expect(tracked.releases[0].mock.calls).toEqual([[true]]);
+      await expectNothingStarted();
+    }, OVERLAP_TEST_TIMEOUT_MS);
+
+    it("a connection that arrives after the acquisition timeout is destroyed on arrival", async () => {
+      gate.listed.length = 0;
+      const custody = newCustody();
+      const tracked = trackedAcquire();
+
+      const error = await runPublicationOverlap({
+        ...scenarioOptions(custody), setupTimeoutMs: 200,
+        acquire: async () => { await new Promise(resolve => setTimeout(resolve, 600)); return tracked.acquire(); },
+      }).then(() => undefined, (rejection: unknown) => rejection);
+      expect(error).toMatchObject({ step: "acquisition", session: "holder" });
+      expect((error as Error).message).toBe("acquisition of the holder session failed: timed out waiting for a connection");
+
+      await vi.waitFor(() => expect(tracked.releases).toHaveLength(1), { timeout: 3_000 });
+      expect(tracked.releases[0].mock.calls).toEqual([[true]]);
+      expect(custody.events).toEqual([
+        "holder: acquisition failed; no session owned",
+        "holder: late connection destroyed by acquireSession (release(true))",
+      ]);
+      await expectNothingStarted();
+    }, OVERLAP_TEST_TIMEOUT_MS);
+  });
+
+  it("disarms a gate whose sweep never reached it, so the stale arming cannot stop a later sweep", async () => {
+    gate.arm();
+    gate.release();
     expect(gate.isArmed()).toBe(false);
+    // A listing after release passes straight through instead of entering the stale gate.
+    await withTimeout(gate.pass(), 500, "a released gate still stopped a later listing");
+    expect(gate.isArmed()).toBe(false);
+  });
+
+  it("keeps the scenario's error AND the drain failure, shares one cleanup deadline, and refuses reuse while wedged", async () => {
+    const RESERVE_MS = 1_000;
+    gate.holdListing(); // the sweep lists, then never returns: it cannot be drained
+    const custody = newCustody();
+    let isFirst = true;
+    try {
+      const error = await runPublicationOverlap({
+        ...scenarioOptions(custody), waitCapMs: 300, cleanupReserveMs: RESERVE_MS,
+        // The holder's rollback never returns either, so it uses the whole shared reserve on its own.
+        acquire: async () => {
+          const client = await pool.connect();
+          if (isFirst) {
+            isFirst = false;
+            const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+            client.query = ((...args: unknown[]) => (args[0] === "ROLLBACK" ? new Promise<never>(() => undefined) : query(...args))) as typeof client.query;
+          }
+          return client;
+        },
+      }).then(() => undefined, (rejection: unknown) => rejection);
+
+      expect(error).toBeInstanceOf(AggregateError);
+      const [primary, drain] = (error as AggregateError).errors as Error[];
+      expect(primary.message).toBe("the sweep never listed");
+      expect(drain.message).toBe("the sweep was still running when the cleanup deadline ended");
+      expect(custody.events).toEqual(expect.arrayContaining([
+        expect.stringContaining("holder: rollback failed (the lock holder could not roll back in time)"),
+        "holder: session destroyed by scenario cleanup (release(true))",
+        "probe: session destroyed by scenario cleanup (release(true))",
+        "sweep: STILL RUNNING after the cleanup deadline; the fixture is wedged",
+      ]));
+      // One deadline for rollback AND drain: the cleanup took about one reserve, not one per step.
+      expect(custody.cleanupMs).toBeLessThanOrEqual(RESERVE_MS + CLEANUP_SLACK_MS);
+      // A wedged fixture refuses to run another scenario against a sweep it could not stop.
+      await expect(runPublicationOverlap()).rejects.toThrow("refusing to reuse the fixture");
+    } finally {
+      gate.endListingHold();
+      gate.reset();
+      wedgedBy = undefined;
+      // Let the released sweep run to its end before the next test starts.
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
   }, OVERLAP_TEST_TIMEOUT_MS);
 
   it("stamps the publication time only after the archive is in place, while the claim still holds the row lock", async () => {
