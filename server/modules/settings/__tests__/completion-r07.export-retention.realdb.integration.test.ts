@@ -176,6 +176,9 @@ describe("R07.1 personal-export retention and leftovers", () => {
 
     expect(failing).toHaveBeenCalled();
     expect(summary.expired).toBeGreaterThanOrEqual(1);
+    // The drain failure is counted exactly once and nothing else failed, so the scheduler (which treats
+    // failed > 0 as a partial failure) does not mark the period done.
+    expect(summary.failed).toBe(1);
     const [row] = await db.select().from(dataExports).where(eq(dataExports.id, old));
     expect(row.status).toBe("expired");
     expect(await fileExists(old)).toBe(false);
