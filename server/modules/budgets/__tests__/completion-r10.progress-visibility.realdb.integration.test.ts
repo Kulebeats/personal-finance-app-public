@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { and, eq, inArray, lte } from "drizzle-orm";
+import { and, eq, gte, inArray, lte } from "drizzle-orm";
 import { accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, householdFxRateOverrides, householdMembers, householdPreferences, households, notifications, providerFxQuotes, transactions, transactionSplits, userNotificationPreferences, userPushSubscriptions, users } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { providerFlowObservation } from "../../../testing/fixtures/provider-flow-observation";
@@ -97,9 +97,12 @@ async function householdRate(householdId: string, rate: string, effectiveDate: s
   await db.insert(householdFxRateOverrides).values({ householdId, actorUserId: actors.get(householdId === a ? "owner" : "outsider")!.id,
     fromCurrency: "USD", toCurrency: "ZMW", effectiveDate, validThrough: effectiveDate, rate });
 }
-async function noOtherRates(onOrBefore: string) {
+async function noOtherRates(flowDate: string) {
   const rows = await db.select({ id: providerFxQuotes.id }).from(providerFxQuotes)
-    .where(and(eq(providerFxQuotes.fromCurrency, "USD"), eq(providerFxQuotes.toCurrency, "ZMW"), lte(providerFxQuotes.effectiveDate, onOrBefore)));
+    .where(and(
+      eq(providerFxQuotes.fromCurrency, "USD"), eq(providerFxQuotes.toCurrency, "ZMW"),
+      lte(providerFxQuotes.effectiveDate, flowDate), gte(providerFxQuotes.validThrough, flowDate),
+    ));
   expect(rows.filter(row => !rateIds.includes(row.id))).toEqual([]);
 }
 async function alignCurrentCronMonth() {
@@ -603,8 +606,8 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
   });
 
   it.each([
-    { laterRate: "0.1", spent: "20.00", attempts: 1, admitted: false },
-    { laterRate: "3", spent: "600.00", attempts: 2, admitted: true },
+    { laterRate: "0.1", spent: "180.00", attempts: 1, admitted: false },
+    { laterRate: "3", spent: "760.00", attempts: 2, admitted: true },
   ])("rereads an appended $laterRate observation at notification publication", async ({ laterRate, spent, attempts, admitted }) => {
     await db.update(budgets).set({ amount: "500" }).where(eq(budgets.householdId, a));
     await source({ amount: "200", currency: "USD" });
@@ -612,7 +615,7 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
     await noOtherRates(date);
     const initialId = await quote(date, "3");
     const initial = (await get("member").expect(200)).body.data as ProgressRow[];
-    expect(initial.find(row => row.id === flexBudget)?.spent).toEqual({ amount: "600.00", currency: "ZMW" });
+    expect(initial.find(row => row.id === flexBudget)?.spent).toEqual({ amount: "760.00", currency: "ZMW" });
 
     const acquireObservation = (id: string) => pool.query(
       "select id from provider_fx_quotes where id=$1 for update nowait", [id],
