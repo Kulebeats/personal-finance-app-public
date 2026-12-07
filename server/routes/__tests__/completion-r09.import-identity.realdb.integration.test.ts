@@ -240,17 +240,77 @@ describe("NEW-17 import identity and history (real Postgres)", () => {
     expect(await ledger(accountId)).toEqual(saved);
   });
 
-  it("previews with the chosen date format and reports row errors as failed", async () => {
+  it("rejects the whole keep-existing file when row 2 has an impossible date", async () => {
     const accountId = await newAccount();
-    const rows = [{ ...coffee, Date: "03/04/2026" }, { ...coffee, Date: "2026-02-30" }];
-    const draft = await preview(accountId, rows, { dateFormat: "DD/MM/YYYY" }).expect(200);
+    await execute(accountId, [coffee]).expect(200);
+    const capturePostingState = async () => ({
+      account: await db.select().from(accounts).where(eq(accounts.id, accountId)),
+      rows: await db.select().from(transactions).where(eq(transactions.accountId, accountId)).orderBy(transactions.id),
+      merchants: await db.select().from(merchants).where(eq(merchants.householdId, householdId)).orderBy(merchants.id),
+      transactionAudits: (await pool.query(
+        "SELECT * FROM audit_logs WHERE entity_type='transaction' AND (household_id=$1 OR user_id=$2) ORDER BY id",
+        [householdId, userId])).rows,
+      outbox: await db.select().from(outboxEvents).where(eq(outboxEvents.householdId, householdId)).orderBy(outboxEvents.id),
+    });
+    const before = await capturePostingState();
+    expect(before.rows).toHaveLength(1);
+    const [previousImport] = await history(accountId);
+
+    const rows = [
+      { ...coffee, Date: "03/04/2026", Merchant: "Synthetic R09 grocer" },
+      { ...coffee, Date: "2026-02-30", Amount: "-8.50", Merchant: "Synthetic R09 bakery" },
+    ];
+    const options = { strategy: "prioritize_coppercoin", dateFormat: "DD/MM/YYYY" };
+    const rowError = expect.objectContaining({
+      rowIndex: 2, field: "date", value: "2026-02-30", reason: expect.stringContaining("calendar day does not exist"),
+    });
+    const draft = await preview(accountId, rows, options).expect(200);
     expect(draft.body.rows).toEqual([expect.objectContaining({ ordinal: 1, date: "2026-04-03", status: "new" })]);
-    expect(draft.body.errors).toEqual([expect.objectContaining({ rowIndex: 2, field: "date" })]);
-    const res = await execute(accountId, rows, { dateFormat: "DD/MM/YYYY" }).expect(200);
-    expect(res.body).toMatchObject({ imported: 1, failed: 1 });
-    const [record] = await history(accountId);
-    expect(record).toMatchObject({ imported_count: 1, failed_count: 1, record_count: 2 });
-    expect(record.row_outcomes.map(row => [row.ordinal, row.outcome])).toEqual([[1, "imported"], [2, "failed"]]);
+    expect(draft.body.errors).toEqual([rowError]);
+    expect(draft.body.removals).toEqual([]);
+
+    const batchId = randomUUID();
+    const res = await execute(accountId, rows, { ...options, batchId, previewCurrency: draft.body.accountCurrency }).expect(200);
+    expect(res.body.errors).toEqual([rowError]);
+    expect(res.body.imported).toBe(0);
+    expect(res.body).toMatchObject({
+      importId: expect.any(String), duplicate: 0, skipped: 0, failed: 1, deleted: 0, replayed: false,
+    });
+    expect(await capturePostingState()).toEqual(before);
+
+    const attempted = await history(accountId);
+    expect(attempted).toHaveLength(2);
+    expect(attempted[0]).toEqual(previousImport);
+    expect(attempted[1]).toMatchObject({
+      id: res.body.importId, account_id: accountId, batch_key: batchId, source: "global_csv", strategy: options.strategy,
+      status: "failed", record_count: 2, imported_count: 0, successful_count: 0, failed_count: 1,
+      duplicate_count: 0, skipped_count: 0, deleted_count: 0,
+    });
+    // Row 1 did not run, and only row 2 failed validation.
+    expect(attempted[1].row_outcomes).toEqual([{ ordinal: 2, outcome: "failed" }]);
+
+    const correctedBatchId = randomUUID();
+    const corrected = [rows[0], { ...rows[1], Date: "2026-02-28" }];
+    const posted = await execute(accountId, corrected, { ...options, batchId: correctedBatchId }).expect(200);
+    expect(posted.body).toMatchObject({ imported: 2, duplicate: 0, skipped: 0, failed: 0, deleted: 0, errors: [] });
+    expect((await ledger(accountId)).balance).toBe("82.50");
+    const saved = await db.select().from(transactions).where(eq(transactions.accountId, accountId)).orderBy(transactions.date);
+    expect(saved).toEqual([
+      expect.objectContaining({ date: "2026-02-28", name: "Synthetic R09 bakery", amount: "8.50", source: "csv_import" }),
+      before.rows[0],
+      expect.objectContaining({ date: "2026-04-03", name: "Synthetic R09 grocer", amount: "4.50", source: "csv_import" }),
+    ]);
+    const finalHistory = await history(accountId);
+    expect(finalHistory.slice(0, 2)).toEqual(attempted);
+    expect(finalHistory).toHaveLength(3);
+    expect(finalHistory[2]).toMatchObject({
+      id: posted.body.importId, batch_key: correctedBatchId, status: "completed", record_count: 2, imported_count: 2,
+      successful_count: 2, failed_count: 0,
+      row_outcomes: [
+        { ordinal: 1, outcome: "imported", transactionId: saved[2].id },
+        { ordinal: 2, outcome: "imported", transactionId: saved[0].id },
+      ],
+    });
   });
 
   it("replays a lost response once: opening 100, expense 10, income 20 ends at 110", async () => {
