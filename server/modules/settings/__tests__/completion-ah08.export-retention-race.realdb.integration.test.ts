@@ -101,13 +101,17 @@ vi.mock("../settings.privacy-export.files", async (importOriginal) => {
 });
 
 import {
-  personalExportRoot, publishStagedPersonalExportFile, removePersonalExportFile, stagePersonalExportFile,
+  personalExportRoot, publishStagedPersonalExportFile, stagePersonalExportFile,
 } from "../settings.privacy-export.files";
 import { buildClaimedExport, claimNextPersonalExport, setPersonalExportAutoStart } from "../settings.privacy-export.jobs";
 import { sweepPersonalExports } from "../settings.privacy-export.retention";
 import { requestPersonalExport } from "../settings.privacy-export.service";
 
 const originalDir = process.env.PERSONAL_EXPORT_DIR;
+const restoreEnvExportDir = (dir: string | undefined) => {
+  if (dir === undefined) delete process.env.PERSONAL_EXPORT_DIR;
+  else process.env.PERSONAL_EXPORT_DIR = dir;
+};
 const AGED_MS = 3 * 24 * 60 * 60 * 1000;
 // One deadline covers every wait of the overlap scenario; no single wait takes more than WAIT_CAP_MS of it.
 // The cleanup (rollback, then sweep drain) shares ONE reserve outside that deadline, and the test's own timeout
@@ -121,7 +125,6 @@ const RECOVERY_DEADLINE_MS = 10_000;
 const OVERLAP_TEST_TIMEOUT_MS = SCENARIO_BUDGET_MS + CLEANUP_RESERVE_MS + 20_000;
 const userIds: string[] = [];
 const householdIds: string[] = [];
-const exportIds: string[] = [];
 let scratch: string;
 
 async function owner(): Promise<{ id: string; householdId: string }> {
@@ -141,7 +144,6 @@ async function owner(): Promise<{ id: string; householdId: string }> {
 async function queued(): Promise<string> {
   const who = await owner();
   const item = await requestPersonalExport({ userId: who.id, householdId: who.householdId });
-  exportIds.push(item.id);
   return item.id;
 }
 
@@ -306,6 +308,31 @@ async function recoverUnsettledSweep(deadlineMs: number): Promise<void> {
   unsettledSweep = undefined;
 }
 
+interface OwnedFixture {
+  userIds: string[]; householdIds: string[];
+  /** The scratch directory this fixture created; PERSONAL_EXPORT_DIR points inside it until cleanup is done. */
+  scratchDir: string;
+  restoreExportDir: () => void;
+}
+
+/**
+ * Remove what the fixture owns. The export root stays pointed at the owned scratch directory through the whole
+ * cleanup (database rows, then the recursive removal of every file the fixture wrote there) and is restored
+ * only in the finally, so no cleanup step ever resolves the original or default root.
+ */
+async function destroyOwnedFixture(owned: OwnedFixture): Promise<void> {
+  try {
+    for (const id of owned.userIds) await db.delete(auditLogs).where(eq(auditLogs.userId, id));
+    for (const id of owned.userIds) await db.delete(dataExports).where(eq(dataExports.userId, id));
+    for (const id of owned.householdIds) await db.delete(householdMembers).where(eq(householdMembers.householdId, id));
+    for (const id of owned.householdIds) await db.delete(households).where(eq(households.id, id));
+    for (const id of owned.userIds) await db.delete(users).where(eq(users.id, id));
+    await fs.rm(owned.scratchDir, { recursive: true, force: true });
+  } finally {
+    owned.restoreExportDir();
+  }
+}
+
 /** The fixture's destructive cleanup runs only once no sweep of the fixture is running. */
 async function cleanupFixtureOrRefuse(destroy: () => Promise<void>, recoveryDeadlineMs: number): Promise<void> {
   await recoverUnsettledSweep(recoveryDeadlineMs);
@@ -439,15 +466,10 @@ describe("AH-08 orphan sweep versus a replacement claim", () => {
     // Fail closed: nothing destructive (env, rows, files, the export directory) runs while a sweep is unsettled.
     await cleanupFixtureOrRefuse(async () => {
       gate.reset();
-      if (originalDir === undefined) delete process.env.PERSONAL_EXPORT_DIR;
-      else process.env.PERSONAL_EXPORT_DIR = originalDir;
-      for (const id of exportIds) await removePersonalExportFile(id).catch(() => undefined);
-      for (const id of userIds) await db.delete(auditLogs).where(eq(auditLogs.userId, id));
-      for (const id of userIds) await db.delete(dataExports).where(eq(dataExports.userId, id));
-      for (const id of householdIds) await db.delete(householdMembers).where(eq(householdMembers.householdId, id));
-      for (const id of householdIds) await db.delete(households).where(eq(households.id, id));
-      for (const id of userIds) await db.delete(users).where(eq(users.id, id));
-      await fs.rm(scratch, { recursive: true, force: true });
+      await destroyOwnedFixture({
+        userIds, householdIds, scratchDir: scratch,
+        restoreExportDir: () => { restoreEnvExportDir(originalDir); },
+      });
     }, RECOVERY_DEADLINE_MS);
   });
 
@@ -641,6 +663,54 @@ describe("AH-08 orphan sweep versus a replacement claim", () => {
       await recoverUnsettledSweep(RECOVERY_DEADLINE_MS).catch(() => undefined);
     }
   }, OVERLAP_TEST_TIMEOUT_MS);
+
+  it("cleanup removes only the owned scratch root and never resolves the original export root", async () => {
+    const sentinelRoot = await fs.mkdtemp(path.join(os.tmpdir(), "pfa-retention-sentinel-"));
+    const ownedScratch = await fs.mkdtemp(path.join(os.tmpdir(), "pfa-retention-owned-"));
+    const suiteRoot = process.env.PERSONAL_EXPORT_DIR;
+    const sharedId = randomUUID();
+    const sentinelFile = path.join(sentinelRoot, `${sharedId}.zip`);
+    const ownedFile = path.join(ownedScratch, `${sharedId}.zip`);
+    try {
+      // The same export id exists in the original (sentinel) root and in the owned root.
+      await fs.writeFile(sentinelFile, "bytes of someone else's export in the original root");
+      await fs.writeFile(ownedFile, "bytes the fixture owns");
+      process.env.PERSONAL_EXPORT_DIR = ownedScratch;
+      let envDuringRestore: string | undefined;
+
+      await destroyOwnedFixture({
+        userIds: [], householdIds: [], scratchDir: ownedScratch,
+        restoreExportDir: () => { envDuringRestore = process.env.PERSONAL_EXPORT_DIR; restoreEnvExportDir(sentinelRoot); },
+      });
+
+      expect(await exists(sentinelFile)).toBe(true);
+      expect(await exists(ownedFile)).toBe(false);
+      expect(await exists(ownedScratch)).toBe(false);
+      // The owned root was still the export root when the restore ran, i.e. after every cleanup step.
+      expect(envDuringRestore).toBe(ownedScratch);
+      expect(process.env.PERSONAL_EXPORT_DIR).toBe(sentinelRoot);
+    } finally {
+      process.env.PERSONAL_EXPORT_DIR = suiteRoot;
+      await fs.rm(sentinelRoot, { recursive: true, force: true });
+      await fs.rm(ownedScratch, { recursive: true, force: true });
+    }
+  });
+
+  it("restores the export root even when a cleanup step fails", async () => {
+    const ownedScratch = await fs.mkdtemp(path.join(os.tmpdir(), "pfa-retention-owned-"));
+    const suiteRoot = process.env.PERSONAL_EXPORT_DIR;
+    let isRestored = false;
+    try {
+      await expect(destroyOwnedFixture({
+        userIds: ["not-a-uuid"], householdIds: [], scratchDir: ownedScratch,
+        restoreExportDir: () => { isRestored = true; },
+      })).rejects.toThrow();
+      expect(isRestored).toBe(true);
+    } finally {
+      process.env.PERSONAL_EXPORT_DIR = suiteRoot;
+      await fs.rm(ownedScratch, { recursive: true, force: true });
+    }
+  });
 
   it("stamps the publication time only after the archive is in place, while the claim still holds the row lock", async () => {
     const id = await queued();
