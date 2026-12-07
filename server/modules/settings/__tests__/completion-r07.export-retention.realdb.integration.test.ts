@@ -212,6 +212,69 @@ describe("R07.1 personal-export retention and leftovers", () => {
     expect(await fileExists(young)).toBe(true);
   });
 
+  it("removes an orphan behind ready, queued and running exports whose old staged bytes fill the batch", async () => {
+    // Past-grace files owned by a running, a queued and a ready export come first (oldest first) and fill a
+    // batch of two; the orphan is younger, so it sits behind all three.
+    const owned = [await storedExport(keeper.id, 6, "running"), await storedExport(keeper.id, 5, "queued"), await storedExport(keeper.id, 4)];
+    const orphan = randomUUID();
+    await writePersonalExportFile(orphan, Buffer.from("{}"));
+    await ageFile(orphan, 2);
+    const young = randomUUID();
+    await writePersonalExportFile(young, Buffer.from("{}"));
+    // The drain would build the queued export; reject it so the queued and running rows stay as they are.
+    vi.spyOn(db, "execute").mockRejectedValue(new Error("synthetic drain failure"));
+    vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    try {
+      const summary = await sweepPersonalExports({ batchLimit: 2 });
+
+      expect(summary).toMatchObject({ orphansRemoved: 1, failed: 1 }); // the one failure is the rejected drain
+      expect(await fileExists(orphan)).toBe(false);
+      for (const id of owned) expect(await fileExists(id)).toBe(true);
+      expect(await fileExists(young)).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      // Leave no queued row for a later drain to build, and no owned file behind.
+      await db.delete(dataExports).where(inArray(dataExports.id, owned.slice(0, 2)));
+      await Promise.all(owned.slice(0, 2).map(id => fs.rm(path.join(exportDir, `${id}.json`), { force: true })));
+    }
+  });
+
+  it("keeps making progress when the oldest removals keep failing: later orphans go within a bounded number of sweeps", async () => {
+    // Three orphans whose removal fails, older than two removable ones; the batch is two attempts a sweep.
+    const stuck = [randomUUID(), randomUUID(), randomUUID()];
+    const removable = [randomUUID(), randomUUID()];
+    const orphans = [...stuck, ...removable];
+    for (const [index, id] of orphans.entries()) {
+      await writePersonalExportFile(id, Buffer.from("{}"));
+      await ageFile(id, 6 - index); // 6, 5, 4, 3, 2 days: stuck are the oldest
+    }
+    const realUnlink = fsPromises.unlink.bind(fsPromises);
+    const blocked = vi.spyOn(fsPromises, "unlink").mockImplementation(async (target) => {
+      if (stuck.some(id => String(target).includes(id))) throw Object.assign(new Error("synthetic denied"), { code: "EACCES" });
+      return realUnlink(target);
+    });
+    vi.spyOn(logger, "error").mockImplementation(() => undefined);
+    const remaining = async () => (await Promise.all(orphans.map(async id => [id, await fileExists(id)] as const))).filter(([, there]) => there).map(([id]) => id);
+    try {
+      // Sweep 1 tries the two oldest and both fail; a fixed oldest-first scan would retry exactly them forever.
+      expect(await sweepPersonalExports({ batchLimit: 2 })).toMatchObject({ orphansRemoved: 0, failed: 2 });
+      // Sweep 2 moves past them: the third stuck file fails, the first removable one goes.
+      expect(await sweepPersonalExports({ batchLimit: 2 })).toMatchObject({ orphansRemoved: 1, failed: 1 });
+      // Sweep 3 removes the last removable file and spends the leftover budget retrying a failed one.
+      expect(await sweepPersonalExports({ batchLimit: 2 })).toMatchObject({ orphansRemoved: 1, failed: 1 });
+      expect((await remaining()).sort()).toEqual([...stuck].sort());
+
+      // Once the fault clears, the retried files go too, within ceil(3 / 2) more sweeps.
+      blocked.mockImplementation(async (target) => realUnlink(target));
+      expect(await sweepPersonalExports({ batchLimit: 2 })).toMatchObject({ orphansRemoved: 2, failed: 0 });
+      expect(await sweepPersonalExports({ batchLimit: 2 })).toMatchObject({ orphansRemoved: 1, failed: 0 });
+      expect(await remaining()).toEqual([]);
+    } finally {
+      vi.restoreAllMocks();
+      await Promise.all(orphans.map(id => fs.rm(path.join(exportDir, `${id}.json`), { force: true })));
+    }
+  });
+
   it("removes old files no ready export owns and keeps a file still being created", async () => {
     const orphan = randomUUID();
     await writePersonalExportFile(orphan, Buffer.from("{}"));

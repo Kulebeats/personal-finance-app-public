@@ -396,6 +396,11 @@ async function runPublicationOverlap(
   await writeAged(finalPath(id), "aged bytes left by an interrupted claim");
   const claim = (await claimNextPersonalExport())!;
   expect(claim.id).toBe(id);
+  // The sweep's candidate snapshot now leaves out every export that owns files (ready, queued or running), so an
+  // export that is still running is never a candidate. To keep exercising the LOCKED decision, the row reads as a
+  // non-owning one when the sweep takes its snapshot (a stale read standing in for any state change between the
+  // snapshot and the lock); the publication below then commits it back to ready under the row lock.
+  await pool.query("UPDATE data_exports SET status = 'failed' WHERE id = $1", [id]);
   const fresh = Buffer.from("bytes the replacement claim publishes");
 
   const remaining = deadlineIn(SCENARIO_BUDGET_MS);
