@@ -62,7 +62,7 @@ concurrency:
 jobs:
   quick:
     # Draft pull requests not into main; see the policy at the top of this file.
-    if: github.event_name == 'pull_request' && github.event.pull_request.draft && github.base_ref != 'main'
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft && github.base_ref != 'main' && !(github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/new13-v2-evidence-dec04')
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -239,6 +239,40 @@ jobs:
           echo "TEST_TARGET_MANIFEST=$TEST_TARGET_MANIFEST" >> "$GITHUB_ENV"
           node scripts/create-test-target.mjs "$TEST_TARGET_MANIFEST"
           npm run db:test:setup
+
+      - name: NEW-13 V2 signed evidence only (blocks Verify)
+        # This temporary evidence tree has no green Verify path, even without a label.
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail() { printf '::error::NEW-13 V2 %s\n' "$1" >&2; exit 1; }
+          operator=scripts/new13-v2-evidence.mjs
+          check_operator() {
+            local checksum
+            [[ -f "$operator" && ! -L "$operator" ]] || fail 'reporter is not a regular nonsymlink file'
+            checksum=$(sha256sum 2>/dev/null < "$operator") || fail 'reporter digest could not be read'
+            [[ "${checksum%% *}" == 'de1dd46d23cb082350f6b3caaf9e542b8e3147480f6e8ffbd4208dd0f806763a' ]] || fail 'reporter digest did not match'
+          }
+          check_operator
+          PFA_TEST_MODE=database node "$operator" guard >/dev/null 2>&1 ||
+            fail 'first opened draft, exact checkout, fixture or Verify target was not confirmed'
+          printf 'NEW-13 V2 reserved draft and marked Verify target confirmed\n'
+
+          umask 077
+          evidence=$(mktemp -d "$RUNNER_TEMP/new13-v2.XXXXXX" 2>/dev/null) || fail 'cannot create a private report directory'
+          trap 'rm -f -- "$evidence/report.json" 2>/dev/null; rmdir -- "$evidence" 2>/dev/null || true' EXIT
+          export NEW13_EVIDENCE_REPORT="$evidence/report.json"
+          suite=server/modules/budgets/__tests__/completion-fin06.shared-fx-resolver.realdb.integration.test.ts
+          check_operator
+          pattern=$(node "$operator" pattern 2>/dev/null) || fail 'cannot read the fixed selector'
+          status=0
+          check_operator
+          node scripts/run-protected-tests.mjs database vitest --server run \
+            "$GITHUB_WORKSPACE/$suite" --testNamePattern "$pattern" --retry=0 \
+            --reporter "$GITHUB_WORKSPACE/$operator" >/dev/null 2>&1 || status=$?
+          check_operator
+          node "$operator" receipt "$NEW13_EVIDENCE_REPORT" "$status" 2>/dev/null || fail 'selector receipt was not validated'
+          fail 'evidence only; this tree must not pass Verify or land'
 
       - name: Server tests (real Postgres, coverage-gated)
         # --coverage is what arms vitest's coverage.thresholds; without it the
