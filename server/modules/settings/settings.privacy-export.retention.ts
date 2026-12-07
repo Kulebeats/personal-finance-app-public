@@ -2,7 +2,8 @@
  * Personal-data export retention (R07.1, AH-08 P1-4; scheduled job
  * cleanup.personal-exports).
  *
- * - A ready export past PERSONAL_EXPORT_RETENTION_DAYS is retired in its own
+ * - A ready export past PERSONAL_EXPORT_RETENTION_DAYS (counted from its
+ *   publication, or from its creation for a legacy export without one) is retired in its own
  *   transaction: the row is locked and re-checked, marked `expired`, a DELETE
  *   audit row is written, and the file is removed inside the transaction, so a
  *   failed unlink rolls the row and the audit back for the next run.
@@ -23,7 +24,7 @@ import { db } from "../../db";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
 import { businessAuditService } from "../../services/BusinessAuditService";
 import { logger } from "../../utils/logger";
-import { PERSONAL_EXPORT_RETENTION_DAYS } from "./settings.privacy-export.service";
+import { PERSONAL_EXPORT_RETENTION_DAYS, isPastExportRetention } from "./settings.privacy-export.service";
 import { listPersonalExportFiles, removePersonalExportFile } from "./settings.privacy-export.files";
 import { drainPersonalExportQueue } from "./settings.privacy-export.jobs";
 
@@ -40,7 +41,7 @@ export type PersonalExportSweepSummary = {
   readonly failed: number;
 };
 
-const isPastRetention = sql`${dataExports.createdAt} <= now() - make_interval(days => ${PERSONAL_EXPORT_RETENTION_DAYS})`;
+const isPastRetention = isPastExportRetention;
 const isLivePersonalExport = and(eq(dataExports.exportType, PERSONAL_EXPORT_TYPE), eq(dataExports.status, "ready"));
 
 function errorCode(error: unknown): string {

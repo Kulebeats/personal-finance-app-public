@@ -18,6 +18,7 @@ import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
 import { removePersonalExportFile } from "../settings.privacy-export.files";
 import { drainPersonalExportQueue, setPersonalExportAutoStart } from "../settings.privacy-export.jobs";
+import { sweepPersonalExports } from "../settings.privacy-export.retention";
 
 const password = "SyntheticExportJobs123!";
 const householdId = randomUUID();
@@ -40,7 +41,7 @@ const readRow = async (id: string) => (await db.select().from(dataExports).where
 const audits = (id: string) => db.select().from(auditLogs)
   .where(and(eq(auditLogs.entityType, "data_export"), eq(auditLogs.entityId, id)));
 const listed = async () => (await request(app).get("/api/settings/privacy/exports").set("Cookie", cookie).expect(200)).body.data as
-  { id: string; status: string; downloadUrl: string | null }[];
+  { id: string; status: string; downloadUrl: string | null; expiresAt: string | null }[];
 const statusOf = async (id: string) => (await listed()).find(item => item.id === id)?.status;
 const download = (id: string) => request(app).get(`/api/settings/privacy/exports/${id}/download`).set("Cookie", cookie);
 
@@ -214,4 +215,22 @@ describe("AH-08 personal export job states", () => {
       await db.delete(users).where(eq(users.id, other));
     }
   });
+  it("publishes a job that sat queued past the retention window as ready for a full period", async () => {
+    const { id } = await enqueue();
+    // The worker was down for eight days: the request is older than the seven-day window.
+    await pool.query("UPDATE data_exports SET created_at = now() - interval '8 days' WHERE id = $1", [id]);
+
+    await drainPersonalExportQueue();
+    await sweepPersonalExports();
+
+    const item = (await listed()).find(entry => entry.id === id);
+    expect(item).toMatchObject({ status: "ready", downloadUrl: expect.any(String) });
+    // Expiry counts from publication: about seven days from now, not from the request.
+    const remainingDays = (Date.parse(item!.expiresAt!) - Date.now()) / 86_400_000;
+    expect(remainingDays).toBeGreaterThan(6.9);
+    expect(remainingDays).toBeLessThan(7.1);
+    await download(id).expect(200);
+    expect((await readRow(id)).status).toBe("ready");
+  });
+
 });

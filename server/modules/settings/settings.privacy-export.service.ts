@@ -51,6 +51,17 @@ const CONTENT_TYPES: Record<PersonalExportFileFormat, string> = {
 /** Days a ready export stays downloadable. */
 export const PERSONAL_EXPORT_RETENTION_DAYS = 7;
 
+/**
+ * The instant the retention period counts from. A job built by the worker records
+ * `publishedAt` in its manifest when it becomes ready, so a worker that runs late
+ * (the request sat queued) still publishes a file that can be downloaded for the
+ * full period. An export without it (a legacy ready export, written synchronously
+ * with its row) counts from its creation, exactly as before.
+ */
+export const exportExpiryBasis = sql`coalesce((${dataExports.parameters}->>'publishedAt')::timestamptz, ${dataExports.createdAt}::timestamptz)`;
+/** True once the retention period has passed (the basis above plus PERSONAL_EXPORT_RETENTION_DAYS). */
+export const isPastExportRetention = sql`${exportExpiryBasis} <= now() - make_interval(days => ${PERSONAL_EXPORT_RETENTION_DAYS})`;
+
 export class ExportExpiredError extends HttpError {
   readonly statusCode = 410;
   readonly code = "EXPORT_EXPIRED";
@@ -72,8 +83,8 @@ const listColumns = {
   recordCount: dataExports.recordCount, parameters: dataExports.parameters,
   // Computed in SQL so the column's time zone handling never shifts expiry.
   createdAt: sql<string | null>`to_char(${dataExports.createdAt}::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`,
-  expiresAt: sql<string | null>`to_char((${dataExports.createdAt}::timestamptz + make_interval(days => ${PERSONAL_EXPORT_RETENTION_DAYS})) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`,
-  isExpired: sql<boolean>`${dataExports.createdAt} <= now() - make_interval(days => ${PERSONAL_EXPORT_RETENTION_DAYS})`,
+  expiresAt: sql<string | null>`to_char((${exportExpiryBasis} + make_interval(days => ${PERSONAL_EXPORT_RETENTION_DAYS})) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`,
+  isExpired: sql<boolean>`${isPastExportRetention}`,
 };
 type ExportRow = { id: string; status: string | null; fileFormat: string; recordCount: number | null;
   parameters: unknown; createdAt: string | null; expiresAt: string | null; isExpired: boolean };

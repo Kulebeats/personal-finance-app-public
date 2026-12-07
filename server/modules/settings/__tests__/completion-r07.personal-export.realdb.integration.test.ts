@@ -235,7 +235,10 @@ describe("R07.1 personal-data export", () => {
 
   it("an expired export is refused with 410 without waiting on the captured transactions", async () => {
     const [row] = await db.select().from(dataExports).where(and(eq(dataExports.userId, member.id), eq(dataExports.exportType, "personal_data")));
-    await pool.query("UPDATE data_exports SET created_at = now() - interval '8 days' WHERE id = $1", [row.id]);
+    // Expiry counts from publication; age both so the export is past its window under either basis.
+    await pool.query(
+      "UPDATE data_exports SET created_at = now() - interval '8 days', parameters = parameters || jsonb_build_object('publishedAt', to_jsonb(now() - interval '8 days')) WHERE id = $1",
+      [row.id]);
     const locker = await pool.connect();
     try {
       await locker.query("BEGIN");

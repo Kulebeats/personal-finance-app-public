@@ -82,10 +82,13 @@ Browser ──HTTPS──> Render proxy (TLS) ──HTTP──> Web Service: nod
 
 Self-service exports (`POST /api/settings/privacy/export`) are durable jobs. The request answers
 `202` with a `queued` row and its audit row; a worker in the app builds one ZIP file per export
-(`running`, then `ready` or `failed`; the Settings page polls) and the file is served for 7 days.
+(`running`, then `ready` or `failed`; the Settings page polls) and the file is served for 7 days
+from the moment it is published (the manifest records `publishedAt`), so a request that waited in
+the queue still gets the full period. A ready export written before this change has no
+`publishedAt` and keeps counting from its creation.
 Each claim carries its own token, so a worker whose claim was reclaimed can neither publish nor
 settle the later attempt. A worker that dies leaves a `running` row; after 15 minutes it is
-requeued (at most 3 builds, then `failed`), and a timer rechecks when the youngest running claim
+requeued (at most 3 builds, then `failed`), and a timer rechecks when the earliest running claim
 goes stale, so a restart does not wait for the daily sweep. The boot drain and the daily sweep
 below also run queued exports, and any number of instances may do so. The file writers refuse a
 root inside `uploads/` (or reaching it through a link) themselves, so the rule holds for the
@@ -93,7 +96,7 @@ worker too: such an export ends `failed` (`storage_unavailable`). Bytes are stag
 only the claim owns and published by an atomic rename; cleanup after an unknown commit outcome
 reconciles under the export row's lock (the lock a publication holds until it commits), never
 removes a committed archive, touches the shared path only while its claim still owns the row and
-never touches another claim's staged bytes. The restart timer follows the earliest running claim.
+never touches another claim's staged bytes.
 The directory must be:
 
 - **Persistent across deploys and restarts.** A ready export whose file is gone can no longer
@@ -116,12 +119,14 @@ ownership and restart.
 **Retention job `cleanup.personal-exports`** (in-process scheduler, daily at 02:30 UTC,
 advisory lock key 111) deletes, in `PERSONAL_EXPORT_DIR`:
 
-- the file of every ready export older than 7 days. The row stays and is marked `expired`
+- the file of every ready export whose 7 days (from publication, or from creation for a legacy
+  export) have passed. The row stays and is marked `expired`
   (the user sees "Expired"; download answers 410), with one `DELETE` audit row
   (`entityType: data_export`, reason `retention`). If the file cannot be deleted, the row and
   audit roll back and the next run retries;
-- any `<uuid>.json` file older than 24 hours that no ready export owns, such as a file an
-  account erasure failed to remove after commit. Younger files are left alone, since they may
+- any export file older than 24 hours that no ready export owns: `<uuid>.zip`, a legacy
+  `<uuid>.json`, or a staged `<uuid>.<claim>.part` an interrupted claim left behind, such as a file
+  an account erasure failed to remove after commit. Younger files are left alone, since they may
   belong to an export being created. Eligibility is rechecked under the export row's lock (the
   lock a publication holds until it commits), so a worker on any instance that is staging or
   publishing bytes for a `queued` or `running` export is never raced; those files are left to the
