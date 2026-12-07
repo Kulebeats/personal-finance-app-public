@@ -31,32 +31,43 @@ async function isBlockedBy(writerPid: number): Promise<boolean> {
   return witness.blocked;
 }
 
+/** The contender's settlement, captured the moment it starts so a failure is never unhandled. */
+type Contender = { readonly runId: string | null; readonly error?: unknown };
+
 it("blocks a newer run of the period on a fenced write already in flight, then rejects the old run's next write", async () => {
   const period: ScheduledPeriod = { identity: `${NAME}@${SLOT.toISOString()}`, scheduledFor: SLOT };
   const oldRun = await startJobRun(NAME, period);
   expect(oldRun).toBeTruthy();
   const fence = { runId: oldRun!, isLeaseLost: () => false };
-  let supersede: Promise<string | null> | undefined;
-  let isSuperseded = false;
+  let contender: Promise<Contender> | undefined;
+  let isContenderSettled = false;
   let sawBlock = false;
 
-  await runUnderFence(fence, () => db.transaction(async (tx) => {
-    const { rows: [backend] } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
-    await assertJobRunCurrent(tx);
-    supersede = startJobRun(NAME, period).finally(() => { isSuperseded = true; });
-    // Observe the newer run's backend waiting on the lock this write holds, not a fixed delay.
-    const deadline = Date.now() + BLOCK_DEADLINE_MS;
-    while (!sawBlock && Date.now() < deadline) {
-      sawBlock = await isBlockedBy(backend.pid);
-      if (!sawBlock) await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-    }
-    expect(sawBlock, "the newer run waited on the in-flight write's journal row lock").toBe(true);
-    expect(isSuperseded).toBe(false);
-  }));
-  // Released: the newer run now makes progress and takes the period.
-  expect(await supersede).toBeTruthy();
-  expect(isSuperseded).toBe(true);
+  try {
+    await runUnderFence(fence, () => db.transaction(async (tx) => {
+      const { rows: [backend] } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      await assertJobRunCurrent(tx);
+      contender = startJobRun(NAME, period)
+        .then((runId): Contender => ({ runId }), (error: unknown): Contender => ({ runId: null, error }))
+        .finally(() => { isContenderSettled = true; });
+      // Observe the newer run's backend waiting on the lock this write holds, not a fixed delay.
+      const deadline = Date.now() + BLOCK_DEADLINE_MS;
+      while (!sawBlock && Date.now() < deadline) {
+        sawBlock = await isBlockedBy(backend.pid);
+        if (!sawBlock) await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+      }
+      expect(sawBlock, "the newer run waited on the in-flight write's journal row lock").toBe(true);
+      expect(isContenderSettled).toBe(false);
+    }));
+  } finally {
+    // Drain after the writer has committed or rolled back, never while it holds the row, so the
+    // contender cannot finish after teardown or reject unobserved, whichever assertion ended the test.
+    await contender;
+  }
 
+  // Released: the newer run now makes progress and takes the period.
+  expect(await contender).toMatchObject({ runId: expect.any(String) });
+  expect(isContenderSettled).toBe(true);
   await expect(runUnderFence(fence, () => db.transaction((tx) => assertJobRunCurrent(tx))))
     .rejects.toMatchObject({ code: "RUN_SUPERSEDED" });
 });

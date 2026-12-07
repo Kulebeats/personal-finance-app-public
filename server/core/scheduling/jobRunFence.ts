@@ -8,22 +8,27 @@ import { RunSupersededError } from "./jobJournal";
  * Financial write fencing for scheduled runs (OPS-013, R14.2).
  *
  * A run that lost its lock cannot be stopped, and the journal only rejects its
- * late close. The money it writes in between would still commit. A financial
- * write that a job makes therefore calls `assertJobRunCurrent` as the first
- * statement of its own transaction: the run's journal row is read `FOR KEY
- * SHARE`, and only a row still `running` passes. A newer run of the period
- * (startJobRun) takes the row `FOR UPDATE` before it closes it, so it waits for
- * every write already holding the fence and every later write finds the row
- * closed and is rejected before it changes anything.
+ * late close. The money it writes in between would still commit. The recurring
+ * materialization therefore calls `assertJobRunCurrent` in its own transaction,
+ * after the household and rule locks are held and before the first financial
+ * mutation: the run's journal row is read `FOR KEY SHARE`, only a row still
+ * `running` passes, and the lease is judged again once the row is held. A newer
+ * run of the same period (startJobRun) takes the row `FOR UPDATE` before it
+ * closes it, so it waits for writes already holding the fence, and every write
+ * that reaches the fence afterwards is rejected before it changes anything.
  *
- * What this guarantees, and what it does not: a run superseded by a newer run
- * of the SAME period, or one that lost its lease, commits no fenced write. A
- * later run of a different period selects different journal rows, so this is
- * not the durable generation counter or late-commit guarantee of R14.2, and
- * the occurrence idempotency of the write itself stays in force. Only the
- * recurring-materialization transaction is fenced; the goal reconciliation
- * that follows a committed occurrence (syncGoalsAfterCreate) runs in its own
- * transaction, is a derived recomputation, and is deliberately not fenced.
+ * What this guarantees, and what it does not. A write admitted before the lease
+ * was lost, or before the takeover took the row, can still finish while the
+ * same-period takeover waits for it; the fence stops later writes, it does not
+ * undo an admitted one. A run superseded by a newer run of the SAME period, or
+ * one that lost its lease, commits no further fenced write. A later run of a
+ * different period selects different journal rows, so this is not the durable
+ * cross-period generation counter or late-commit guarantee of R14.2; that stays
+ * open, and the occurrence idempotency of the write itself stays in force. Only
+ * the recurring-materialization transaction is fenced. The goal reconciliation
+ * after a committed occurrence (syncGoalsAfterCreate) runs in its own
+ * transaction and is deliberately not fenced; making it recoverable after a
+ * commit also stays open.
  *
  * The run's identity travels in an AsyncLocalStorage scope, so the many
  * callers between the job and the write are not changed. Outside a scheduled
