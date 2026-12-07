@@ -2,7 +2,9 @@ import { Suspense, useEffect, useState } from "react";
 import { ErrorBoundary } from "@/features/settings/components/ErrorBoundary";
 import { LoadingSection } from "@/features/settings/components/LoadingSection";
 import { SettingsCard } from "@/features/settings/components/SettingsCard";
+import { Button } from "@/components/ui/button";
 import { useHouseholdMembers, useProfile } from "@/hooks/use-settings";
+import { userErrorMessage } from "@/lib/errorCopy";
 import { SharedViewsCard } from "@/features/settings/saved-views/SharedViewsCard";
 import { AddMemberDialog } from "./components/AddMemberDialog";
 import { LeaveHouseholdButton } from "./components/LeaveHouseholdButton";
@@ -11,7 +13,10 @@ import { PendingInvitations } from "./components/PendingInvitations";
 import { RolePermissions } from "./components/RolePermissions";
 
 export default function MembersSection() {
-  const { data: members = [], isLoading } = useHouseholdMembers();
+  const membersQuery = useHouseholdMembers();
+  const { data: members = [], isLoading } = membersQuery;
+  // A failed first load is not an empty household: show the error, not "no members".
+  const hasLoadFailed = membersQuery.isError && membersQuery.data === undefined;
   const { data: profile } = useProfile();
   const [addMemberDialogOpen, setAddMemberDialogOpen] = useState(false);
 
@@ -66,7 +71,18 @@ export default function MembersSection() {
             )
           }
         >
-          <MemberList members={members} currentUserId={profile?.id} />
+          {hasLoadFailed ? (
+            <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
+              <span>
+                Could not load members. {userErrorMessage(membersQuery.error, "Please try again.")}
+              </span>
+              <Button variant="outline" size="sm" onClick={() => membersQuery.refetch()}>
+                Retry
+              </Button>
+            </div>
+          ) : (
+            <MemberList members={members} currentUserId={profile?.id} />
+          )}
 
           <PendingInvitations canManage={canManageRoles} />
 
