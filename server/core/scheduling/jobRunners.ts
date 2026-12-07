@@ -11,6 +11,7 @@ import { sweepOrphanMerchantLogos } from "../../modules/merchants/merchants.logo
 import { logger } from "../../utils/logger";
 import { processBudgetAlerts, processRecurringReminders } from "./householdNoticeRunners";
 import type { JobSummary, ScheduledPeriod } from "./jobJournal";
+import { isRunFenced } from "./jobRunFence";
 import { isWithinScheduledWindow } from "./schedulePeriod";
 
 /**
@@ -33,6 +34,7 @@ export async function processRecurringForAllHouseholds(): Promise<RecurringRunTo
       processed += result.created;
       failed += result.errors.length;
     } catch (error) {
+      if (isRunFenced(error)) throw error;
       logger.error("Failed to process recurring for household", { householdId: household.id, error });
       failed++;
     }

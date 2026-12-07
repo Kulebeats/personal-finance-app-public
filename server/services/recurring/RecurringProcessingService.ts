@@ -13,6 +13,7 @@ import { getErrorMessage } from "../../core/errors";
 import { logger } from "../../utils/logger";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
 import { isPostgresError } from "../../utils/postgresError";
+import { assertJobRunCurrent, isRunFenced } from "../../core/scheduling/jobRunFence";
 import { goalAccountAssignmentService } from "../GoalAccountAssignmentService";
 import { RecurringCreationService } from "./RecurringCreationService";
 import { recurringOccurrenceKey } from "./materializationKey";
@@ -167,6 +168,8 @@ export class RecurringProcessingService extends RecurringCreationService {
         // without a distributed cron lock (Redis is intentionally out of scope
         // for this packet).
         const materialize = async (tx: TransactionType, locked: RecurringTransaction | undefined, held?: LockedRecurringAudience) => {
+          // OPS-013: a scheduled run that was superseded or lost its lease commits nothing.
+          await assertJobRunCurrent(tx);
           // Conditional guard: only materialize if the rule is STILL due now that
           // we hold the lock. Mirrors findDue's due-ness predicate.
           if (
@@ -320,6 +323,8 @@ export class RecurringProcessingService extends RecurringCreationService {
         // "skipped" / "duplicate": the occurrence was already materialized or the
         // rule is no longer due — neither a creation nor an error.
       } catch (error: unknown) {
+        // A fenced-out run stops here; it is not one rule's failure to report and move past.
+        if (isRunFenced(error)) throw error;
         if (actor && error instanceof NotFoundError) continue; // No inaccessible ID/count/error escapes a stale selection.
         if (actor && (error instanceof ForbiddenError || error instanceof ConflictError)) throw error;
         if (actor) result.processed++;

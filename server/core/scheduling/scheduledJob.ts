@@ -5,6 +5,7 @@ import {
   finishJobRun, hasCompletedPeriod, renewJobRun, RUN_SUPERSEDED, startJobRun, type JobRunFinish, type JobSummary, type ScheduledPeriod,
   SCHEDULED_RUNNING_INDEX,
 } from "./jobJournal";
+import { runUnderFence } from "./jobRunFence";
 import { periodIdentity, scheduledSlotAtOrBefore } from "./schedulePeriod";
 
 export type { JobSummary } from "./jobJournal";
@@ -116,7 +117,9 @@ async function runJournaled(
   }
   if (runId === null) return { status: "skipped", reason: "PERIOD_DONE" };
   lease.onRenewed(() => deps.renewRun(runId));
-  const { outcome, error } = closeLost(await attempt(job, period), lease);
+  // The run's financial writes check this scope, so a superseded run cannot commit them (OPS-013).
+  const fence = { runId, isLeaseLost: lease.isLost };
+  const { outcome, error } = closeLost(await runUnderFence(fence, () => attempt(job, period)), lease);
   try {
     await deps.finishRun(runId, {
       isOk: outcome.status === "completed",
