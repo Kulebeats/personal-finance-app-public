@@ -16,9 +16,7 @@ import {
   accounts,
   households,
 } from "@shared/schema";
-import { getLatestFxRates as getFxRatesFromCalc } from "../../core/calculations";
 import { CalculationError } from "../../core/calculations/errors";
-import { Money } from "../../core/money";
 import { logger } from "../../utils/logger";
 import { buildDatedFlowFxRateExpr, buildFxRateExpr } from "./fxRateExpr";
 import { resolvedDatedFlowFxRate } from "../fx/resolvedFxRate";
@@ -52,64 +50,6 @@ export abstract class BaseReportRepository {
   }
 
   /**
-   * Convert amount using FX rates
-   * Uses Money class for precise decimal parsing (ISSUE-RPT-001 fix)
-   */
-  protected convertAmount(
-    amount: string | number | null | undefined,
-    currency: string,
-    baseCurrency: string,
-    fxRatesByCurrency: Map<string, number>
-  ): Money {
-    const normalizedBase = this.normalizeCurrency(baseCurrency) || "USD";
-    const normalizedCurrency =
-      this.normalizeCurrency(currency) || normalizedBase;
-
-    let parsed: Money;
-    try {
-      parsed = new Money(String(amount ?? "0"), normalizedCurrency);
-    } catch {
-      parsed = Money.zero(normalizedBase);
-    }
-
-    if (normalizedCurrency === normalizedBase) {
-      return new Money(parsed.amount, normalizedBase);
-    }
-
-    // SCP-321: fail closed on a missing rate — never silently use 1, which
-    // would corrupt the report total.
-    const fxRate = fxRatesByCurrency.get(normalizedCurrency);
-    if (fxRate === undefined) {
-      logger.error("Missing FX rate in report conversion", {
-        fromCurrency: normalizedCurrency,
-        toCurrency: normalizedBase,
-      });
-      throw new CalculationError(
-        "MISSING_FX_RATE",
-        { from: normalizedCurrency, to: normalizedBase },
-        `Exchange rate unavailable for ${normalizedCurrency} -> ${normalizedBase}`,
-      );
-    }
-    return new Money(parsed.amount.times(fxRate), normalizedBase);
-  }
-
-  /**
-   * Get latest FX rates - delegates to centralized calculation engine
-   */
-  protected async getLatestFxRates(
-    fromCurrencies: string[],
-    toCurrency: string,
-    householdId: string
-  ): Promise<Map<string, number>> {
-    const baseCurrency = this.normalizeCurrency(toCurrency) || "USD";
-    const normalizedCurrencies = fromCurrencies
-      .map((c) => this.normalizeCurrency(c))
-      .filter((c) => c.length > 0);
-
-    return getFxRatesFromCalc(normalizedCurrencies, baseCurrency, householdId);
-  }
-
-  /**
    * Get household's base currency
    */
   protected async getHouseholdCurrency(householdId: string, tx?: TransactionType): Promise<string> {
@@ -134,7 +74,10 @@ export abstract class BaseReportRepository {
    *
    * Delegates to the shared implementation in fxRateExpr.ts.
    *
-   * Dated flows use an eligible household override or provider observation.
+   * Dated flows (the default) use an eligible household override or provider
+   * observation valid on `dateExpr` (NEW-13). Only an explicit `asOf`
+   * valuation of a stored point-in-time balance (net-worth snapshots) takes
+   * the legacy valuation lookup, as every other balance valuation does.
    * A missing rate is never 1: any flow aggregate embedding the
    * expression MUST first call assertFxRatesAvailable for the same range so
    * the caller gets a typed 422, and a row that slips past the guard fails
@@ -146,12 +89,12 @@ export abstract class BaseReportRepository {
   protected buildFxRateExpr(
     currencyExpr: ReturnType<typeof sql>,
     baseCurrency: string,
-    dateExpr: ReturnType<typeof sql> | undefined,
+    dateExpr: ReturnType<typeof sql>,
     options: { householdId: string; nullOnMissing?: boolean; asOf?: boolean }
   ) {
-    return dateExpr && !options.asOf
-      ? buildDatedFlowFxRateExpr(currencyExpr, baseCurrency, dateExpr, options)
-      : buildFxRateExpr(currencyExpr, baseCurrency, dateExpr, options);
+    return options.asOf
+      ? buildFxRateExpr(currencyExpr, baseCurrency, dateExpr, options)
+      : buildDatedFlowFxRateExpr(currencyExpr, baseCurrency, dateExpr, options);
   }
 
   /**

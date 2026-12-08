@@ -6,14 +6,14 @@ import {
   households,
   investmentTransactions,
 } from "@shared/schema";
-import { eq, and, inArray, gte, asc, sql } from "drizzle-orm";
+import { eq, and, inArray, gt, gte, lte, asc, sql } from "drizzle-orm";
 import { subMonths, subYears } from "date-fns";
 import { visibleAccountPredicate } from "../core/authz/transaction-visibility";
 import { visibleInvestmentTransactionPredicate } from "../core/authz/investment-visibility";
 import { CalculationError } from "../core/calculations/errors";
 import { ForbiddenError } from "../core/errors";
 import type { HouseholdContext } from "../middleware/householdGuard";
-import { resolvedFxRate } from "../repositories/reports/fxRateExpr";
+import { resolvedDatedFlowFxRate } from "../repositories/fx/resolvedFxRate";
 import { buildPerformanceSeries, type PerformanceDataPoint, type PerformanceFlow } from "./InvestmentPerformanceSeries";
 
 export type TimeFrame = "1M" | "3M" | "YTD" | "1Y" | "ALL";
@@ -36,8 +36,10 @@ interface StoredFlow { date: string; type: string; amount: string; currency: str
 
 // A-08: account snapshots are stored in the household currency, so each flow
 // is expressed in it too: native when already in it; the dated ZMW amount
-// stored with the event when the household is ZMW; else the dated rate the
-// reports use. A flow with no rate makes the series unavailable (422).
+// stored with the event when the household is ZMW; else the trusted dated rate
+// the reports use (NEW-13): the household's override valid on the flow's date,
+// else a provider observation valid on it, never the legacy carry-forward
+// mirror. A flow with no rate makes the series unavailable (422).
 function flowInReportingCurrency(flow: StoredFlow, base: string): PerformanceFlow {
   const type = flow.type === "transfer_out" ? "transfer_out" : "transfer_in";
   if (flow.currency === base) return { date: flow.date, type, amount: flow.amount };
@@ -73,10 +75,18 @@ export class InvestmentPerformanceService {
         .orderBy(asc(accountBalanceSnapshots.date));
       if (snapshots.length === 0) return [];
 
+      // The series only counts a flow strictly after the first snapshot date and
+      // on or before the last (InvestmentPerformanceSeries.periodReturn), so only
+      // those flows are read and converted. A flow outside that window can never
+      // change a number, so its missing rate must not make the series a 422.
+      const firstSnapshotDate = snapshots[0].date;
+      const lastSnapshotDate = snapshots[snapshots.length - 1].date;
       const [household] = await tx.select({ currency: households.currency }).from(households)
         .where(eq(households.id, caller.householdId)).limit(1);
       const base = household?.currency || DEFAULT_CURRENCY;
-      const rate = resolvedFxRate(caller.householdId, sql`${investmentTransactions.currency}`, base, sql`${investmentTransactions.transactionDate}`);
+      if (firstSnapshotDate === lastSnapshotDate) return buildPerformanceSeries(snapshots, [], base);
+      const rate = resolvedDatedFlowFxRate(caller.householdId, sql`${investmentTransactions.currency}`, base,
+        sql`${investmentTransactions.transactionDate}`);
       const flows = await tx.select({
         date: investmentTransactions.transactionDate,
         type: investmentTransactions.type,
@@ -87,7 +97,8 @@ export class InvestmentPerformanceService {
       }).from(investmentTransactions).where(and(
         inArray(investmentTransactions.accountId, accountIds),
         inArray(investmentTransactions.type, CASH_FLOW_TYPES),
-        gte(investmentTransactions.transactionDate, startDate),
+        gt(investmentTransactions.transactionDate, firstSnapshotDate),
+        lte(investmentTransactions.transactionDate, lastSnapshotDate),
         visibleInvestmentTransactionPredicate(caller),
       ));
       return buildPerformanceSeries(snapshots, flows.map(flow => flowInReportingCurrency(flow, base)), base);

@@ -43,6 +43,9 @@ interface BaseBalance {
  * today. Another member's private account is never read. A visible account
  * with no rate fails closed with MISSING_FX_RATE - never a rate of 1, never a
  * silent skip, never a sum of mixed currencies.
+ * NEW-13: a balance is a point-in-time valuation, not a dated flow, so it
+ * keeps the valuation lookup that net worth uses; the dated-flow resolver
+ * would let these ratios disagree with it.
  */
 async function readBaseBalances(
   householdId: string,
