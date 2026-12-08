@@ -35,6 +35,8 @@ type ForecastPoint = { periodStart: string; isForecast?: boolean; expenses: { am
 
 const DAY_MS = 86_400_000;
 const utcDay = (offset: number) => new Date(Date.now() + offset * DAY_MS).toISOString().slice(0, 10);
+/** A calendar day offset from one captured day, so every seed shares one clock reading. */
+const shiftDay = (day: string, offset: number) => new Date(Date.parse(`${day}T00:00:00Z`) + offset * DAY_MS).toISOString().slice(0, 10);
 const nextMonthStart = (offset: number) => {
   const now = new Date();
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1 + offset, 1)).toISOString().slice(0, 10);
@@ -183,11 +185,14 @@ describe("A-37 / A-10: the cash-flow forecast counts a rule from its first due m
     await createRule({ name: "NEW-13 ZMW rent", amount: "100.00", nextDueDate: withDay(m1, 3) });
     await switchHouseholdTo("USD");
     // Two observations on different dates, both valid today: the later one prices it.
-    // Both stay valid through utcDay(2), so a UTC midnight between seeding and the
-    // request (the server reads its own today) cannot change which one wins.
-    await seedProviderQuote("0.04", utcDay(-2), utcDay(2));
-    await seedProviderQuote("0.03", utcDay(-1), utcDay(2));
-    await seedLegacyMirror(utcDay(0));
+    // All seeds derive from one captured day, and both observations stay valid
+    // through the next day (within the three-day observation limit), so a UTC
+    // midnight before the request (the server reads its own today) cannot change
+    // which one wins.
+    const today = utcDay(0);
+    await seedProviderQuote("0.04", shiftDay(today, -2), shiftDay(today, 1));
+    await seedProviderQuote("0.03", shiftDay(today, -1), shiftDay(today, 1));
+    await seedLegacyMirror(today);
 
     const provider = { [m1]: "3.00 USD", [m2]: "3.00 USD" };
     expect(await forecastExpenses(2)).toEqual(provider);
@@ -195,7 +200,7 @@ describe("A-37 / A-10: the cash-flow forecast counts a rule from its first due m
 
     await db.insert(householdFxRateOverrides).values({
       householdId: a, actorUserId: actors.get("owner")!.id, fromCurrency: "ZMW", toCurrency: "USD",
-      effectiveDate: utcDay(-1), validThrough: utcDay(60), rate: "0.05",
+      effectiveDate: shiftDay(today, -1), validThrough: shiftDay(today, 60), rate: "0.05",
     });
     expect(await forecastExpenses(2)).toEqual({ [m1]: "5.00 USD", [m2]: "5.00 USD" });
   });
@@ -204,12 +209,17 @@ describe("A-37 / A-10: the cash-flow forecast counts a rule from its first due m
     await expectNoForeignQuotes();
     await createRule({ name: "NEW-13 ZMW rent stale", amount: "100.00", nextDueDate: withDay(nextMonthStart(0), 3) });
     await switchHouseholdTo("USD");
-    await seedProviderQuote("0.04", utcDay(-6), utcDay(-3));
-    await seedLegacyMirror(utcDay(-1));
+    const today = utcDay(0);
+    await seedProviderQuote("0.04", shiftDay(today, -6), shiftDay(today, -3));
+    await seedLegacyMirror(shiftDay(today, -1));
 
     const response = await forecastResponse(2);
+    const afterRequest = utcDay(0);
     expect(response.status, JSON.stringify(response.body)).toBe(422);
-    expect(response.body.error).toMatchObject({ code: "MISSING_FX_RATE", details: { from: "ZMW", to: "USD", date: utcDay(0) } });
+    expect(response.body.error).toMatchObject({ code: "MISSING_FX_RATE", details: { from: "ZMW", to: "USD" } });
+    // The server's report date is its own today: the captured day, or the next
+    // one if a UTC midnight passed during the request.
+    expect([today, afterRequest]).toContain(response.body.error.details.date);
     expect(JSON.stringify(response.body)).not.toContain("50.00");
   });
 });
