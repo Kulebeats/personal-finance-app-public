@@ -797,7 +797,7 @@ describe("Budgets Integration Tests", () => {
         });
 
       expect(res.status, JSON.stringify(res.body)).toBe(400);
-      expect(res.body).toMatchObject({ success: false, error: { code: "VALIDATION_ERROR", details: [{ field: "toBudgetId" }] } });
+      expect(res.body).toMatchObject({ success: false, error: { code: "VALIDATION_ERROR", fields: [{ field: "toBudgetId" }] } });
       expect(await db.select().from(budgetPeriods).where(eq(budgetPeriods.budgetId, sourceBudgetId))).toEqual(periodsBefore);
       expect(await db.select({ id: auditLogs.id }).from(auditLogs)
         .where(and(eq(auditLogs.entityType, "budget"), eq(auditLogs.entityId, sourceBudgetId)))).toEqual(auditBefore);
