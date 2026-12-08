@@ -5,19 +5,25 @@
  *   - a run is journaled under the scheduler's name and period identity;
  *   - a period the scheduler already completed is not run again (200, PERIOD_DONE),
  *     so the door cannot post recurring transactions alongside the scheduler;
+ *   - a budget rollover period the scheduler already completed is not replayed
+ *     (200, PERIOD_DONE): no period, audit or second journal row (NEW-16);
  *   - jobs held back from the scheduler are refused (409 JOB_HELD).
  */
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { and, eq, inArray } from "drizzle-orm";
-import { accounts, households, jobs, recurringTransactions, transactions } from "@shared/schema";
+import {
+  accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, householdPreferences, households, jobs,
+  recurringTransactions, transactions,
+} from "@shared/schema";
 import { db, pool } from "../../db";
 import { SCHEDULER_LOCK_NAMESPACE } from "../../core/scheduling/advisoryLock";
 import { SCHEDULED_JOB_SPECS } from "../../core/scheduling/jobCatalog";
 import { SCHEDULED_RUN_PREFIX } from "../../core/scheduling/jobJournal";
 import { periodIdentity, scheduledSlotAtOrBefore } from "../../core/scheduling/schedulePeriod";
 import { recordRecurringDenomination } from "../../services/recurring/RecurringDenomination";
+import { budgetService } from "../../services/budget/BudgetService";
 import { getTestApp } from "../../__tests__/fixtures";
 
 const CRON_SECRET = "synthetic-cron-door-journal";
@@ -217,6 +223,64 @@ describe("the cron door shares the scheduler's lock and journal", () => {
       expect(await readBalances()).toEqual(balances);
     } finally {
       await db.delete(households).where(inArray(households.id, householdIds));
+    }
+  }, 60_000);
+
+  // NEW-16 / BGR-02: the mounted rollover door, for a period the scheduler
+  // already completed, runs nothing: no period row, no audit row, no second
+  // journal row. The control after it proves the seeded household is live: the
+  // same worker, called directly at the same instant, does create the carry.
+  it("does not replay budget rollover for a period the scheduler already completed", async () => {
+    vi.stubEnv("CRON_SECRET", CRON_SECRET);
+    const name = "budget.rollover";
+    const { identity, scheduledFor } = periodOf(name);
+    touched.push({ name, identity });
+    await clearPeriod(name, identity);
+    const householdId = randomUUID(), groupId = randomUUID(), categoryId = randomUUID(), budgetId = randomUUID();
+    const basis = new Date("2026-01-01T08:00:00Z");
+    const periods = () => db.select().from(budgetPeriods).where(eq(budgetPeriods.budgetId, budgetId));
+    const audits = () => db.select().from(auditLogs).where(eq(auditLogs.householdId, householdId));
+    const plan = () => db.select().from(budgets).where(eq(budgets.id, budgetId));
+    try {
+      await db.insert(households).values({ id: householdId, name: "Synthetic NEW-16 rollover door household", currency: "ZMW" });
+      await db.insert(householdPreferences).values({ householdId, autoRolloverBudget: true, rolloverPercentage: 100 });
+      await db.insert(categoryGroups).values({ id: groupId, householdId, name: "NEW-16 door group", type: "expenses",
+        budgetMode: "by_category", displayOrder: 0 });
+      await db.insert(categories).values({ id: categoryId, householdId, groupId, name: "NEW-16 door spending",
+        includeInBudget: true, displayOrder: 0 });
+      await db.insert(budgets).values({ id: budgetId, householdId, categoryId, name: "NEW-16 door rollover",
+        amount: "1000.00", currency: "ZMW", period: "monthly", rolloverEnabled: true, createdAt: basis, updatedAt: basis });
+      // The scheduler's completed run of this period, as jobJournal.ts writes it.
+      await db.insert(jobs).values({
+        name: `${SCHEDULED_RUN_PREFIX}${name}`, status: "completed", attempts: 1, maxAttempts: 1,
+        runAt: scheduledFor, startedAt: new Date(), completedAt: new Date(), idempotencyKey: identity,
+        payload: { scheduledFor: scheduledFor.toISOString() }, result: { createdCount: 0 },
+      });
+      const planBefore = await plan();
+
+      const response = await post("budget-rollover");
+
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({ success: true, jobs: [{ name, status: "skipped", reason: "PERIOD_DONE" }] });
+      expect((await journalRows(name, identity)).map(row => row.status)).toEqual(["completed"]);
+      expect(await periods()).toEqual([]);
+      expect(await audits()).toEqual([]);
+      expect(await plan()).toEqual(planBefore);
+
+      expect(await budgetService.processBudgetRollover(householdId, new Date())).toMatchObject({ created: 1, updated: 0, total: 1 });
+      const [carried] = await periods();
+      expect(carried).toMatchObject({ budgetId, currency: "ZMW" });
+      expect(carried.rolloverIn).not.toBe("0.00");
+      expect((await audits()).map(row => [row.entityType, row.entityId, row.action, row.userId]))
+        .toEqual([["budget_period", carried.id, "CREATE", null]]);
+    } finally {
+      await db.delete(budgetPeriods).where(eq(budgetPeriods.budgetId, budgetId));
+      await db.delete(auditLogs).where(eq(auditLogs.householdId, householdId));
+      await db.delete(budgets).where(eq(budgets.householdId, householdId));
+      await db.delete(categories).where(eq(categories.householdId, householdId));
+      await db.delete(categoryGroups).where(eq(categoryGroups.householdId, householdId));
+      await db.delete(householdPreferences).where(eq(householdPreferences.householdId, householdId));
+      await db.delete(households).where(eq(households.id, householdId));
     }
   }, 60_000);
 
