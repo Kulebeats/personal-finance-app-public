@@ -5,8 +5,10 @@
  * actually applied (`appliedDelta`, after the zero floor), so taking the
  * source away restores the exact prior progress instead of re-deriving it
  * from the source amount. A source in another currency is converted at the
- * household's rate for the source's own date (the R12 lookup); a missing
- * rate refuses the write with MISSING_FX_RATE, never a silent 1.
+ * trusted dated-flow rate for the source's own date (NEW-13: the household's
+ * eligible override, else an in-date provider observation; never the legacy
+ * fx_rates mirror); a missing rate refuses the write with MISSING_FX_RATE,
+ * never a silent 1.
  *
  * Callers own the transaction and must already hold the goal row FOR UPDATE.
  *
@@ -17,14 +19,28 @@ import { eq, sql } from "drizzle-orm";
 import { goalContributions, goals, transactionGoalLinks, type Goal, type TransactionGoalLink } from "@shared/schema";
 import { Money } from "../../core/money";
 import { CalculationError } from "../../core/calculations/errors";
-import { ConflictError } from "../../utils/errorHandler";
-import { resolvedFxRate } from "../../repositories/reports/fxRateExpr";
+import { ConflictError, ValidationError } from "../../utils/errorHandler";
+import { resolvedDatedFlowFxRate } from "../../repositories/fx/resolvedFxRate";
 import { buildGoalBalanceUpdate, calculatePercentComplete } from "../goalCalculations";
 import { householdToday } from "../householdCalendarToday";
 import { notificationService } from "../NotificationService";
 import type { TransactionType } from "../../utils/withTransaction";
 
 export type GoalLinkType = "contribution" | "spending";
+
+/** numeric(15,2): goal amounts, link amounts and applied deltas. */
+const GOAL_AMOUNT_LIMIT = "9999999999999.99";
+
+/**
+ * Refuses a goal amount the columns cannot hold, before any write, instead of
+ * letting PostgreSQL raise 22003 mid-transaction (a 500). The caller's
+ * transaction rolls back every earlier write with it.
+ */
+function assertStorableGoalAmount(amount: Money): void {
+  if (!amount.abs().gt(GOAL_AMOUNT_LIMIT)) return;
+  const message = "The goal amount is outside the supported range";
+  throw new ValidationError(message, [{ field: "amount", message }]);
+}
 /** Where a link's amount came from: the whole transaction, or an amount the user chose. */
 export type GoalAmountBasis = "transaction" | "explicit";
 
@@ -44,9 +60,12 @@ export interface GoalProgressWrite {
 }
 
 /**
- * Converts a source amount into the goal currency at the household's rate
- * for `date`. Throws CalculationError("MISSING_FX_RATE"), a 422, when no
- * household or shared rate covers that date.
+ * Converts a source amount into the goal currency at the exact trusted
+ * dated-flow rate for `date`; only the booked Money is rounded (to 2 places).
+ * `transaction_goal_links.fx_rate` (numeric(30,12), migration 0067) stores that
+ * same rate unrounded, so the receipt explains the booked amount. Throws
+ * CalculationError("MISSING_FX_RATE"), a 422, when neither an eligible
+ * household override nor a provider observation covers that date.
  */
 export async function toGoalCurrency(
   tx: TransactionType,
@@ -58,9 +77,13 @@ export async function toGoalCurrency(
   if (source.currency === goalCurrency) {
     return { goalAmount: new Money(source.toString(), goalCurrency), sourceAmount: source, fxRate: null };
   }
-  const rateExpr = resolvedFxRate(householdId, sql`${source.currency}::text`, goalCurrency, sql`${date}::date`);
-  const result = await tx.execute(sql`SELECT (${rateExpr})::text AS rate`);
-  const rate = (result.rows[0] as { rate: string | null } | undefined)?.rate ?? null;
+  const rateExpr = resolvedDatedFlowFxRate(householdId, sql`${source.currency}::text`, goalCurrency, sql`${date}::date`);
+  // The product is exact PostgreSQL numeric: Decimal's 20 significant digits
+  // could round a 12-place rate times a large amount before the cent rounding.
+  const result = await tx.execute(sql`SELECT chosen.rate::text AS rate, (${source.toFullString()}::numeric * chosen.rate)::text AS product
+    FROM (SELECT (${rateExpr}) AS rate) chosen`);
+  const row = result.rows[0] as { rate: string | null; product: string | null } | undefined;
+  const rate = row?.rate ?? null;
   if (rate === null) {
     throw new CalculationError(
       "MISSING_FX_RATE",
@@ -68,8 +91,10 @@ export async function toGoalCurrency(
       `Exchange rate unavailable for ${source.currency} -> ${goalCurrency} on ${date}`,
     );
   }
+  const goalAmount = new Money(new Money(row!.product!, goalCurrency).toString(), goalCurrency);
+  assertStorableGoalAmount(goalAmount);
   return {
-    goalAmount: new Money(source.multiply(rate).toString(), goalCurrency),
+    goalAmount,
     sourceAmount: source,
     fxRate: rate,
   };
@@ -135,6 +160,7 @@ export async function writeGoalProgress(
 ): Promise<GoalProgressWrite> {
   const previous = new Money(goal.currentAmount, goal.currency);
   const next = previous.add(delta);
+  assertStorableGoalAmount(next);
   // NEW-15: the saved forecast counts from the household's calendar date.
   const today = await householdToday(tx, goal.householdId);
   const [updated] = await tx

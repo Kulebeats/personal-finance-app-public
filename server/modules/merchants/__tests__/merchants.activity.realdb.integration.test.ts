@@ -16,11 +16,12 @@
 import request from "supertest";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { and, eq, gte, inArray, lte } from "drizzle-orm";
 import {
-  householdFxRateOverrides, householdMembers, households, merchants, transactions, users,
+  householdFxRateOverrides, householdMembers, households, merchants, providerFxQuotes, transactions, users,
 } from "@shared/schema";
 import { db } from "../../../db";
+import { providerFlowObservation } from "../../../testing/fixtures/provider-flow-observation";
 import {
   createSignedHousehold, insertAccount, type SignedHousehold,
 } from "../../../__tests__/signed-household-fixture";
@@ -128,6 +129,50 @@ describe("merchant analytics and transactions (real Postgres)", () => {
           { period: "2026-04", total: usd("10.00"), count: 1 },
         ],
       });
+    });
+
+    it("NEW-13F: keeps the header and average exact and rounds each emitted field once", async () => {
+      // A 12-place provider observation (GBP -> USD) for two dates no other row uses.
+      const days = ["2026-06-10", "2026-06-11"];
+      const clash = await db.select({ id: providerFxQuotes.id }).from(providerFxQuotes).where(and(
+        eq(providerFxQuotes.fromCurrency, "GBP"), eq(providerFxQuotes.toCurrency, "USD"),
+        lte(providerFxQuotes.effectiveDate, days[1]), gte(providerFxQuotes.validThrough, days[0]),
+      ));
+      expect(clash).toEqual([]);
+      const quoteIds = [randomUUID(), randomUUID()];
+      const gbpAccount = await insertAccount(fx, { currency: "GBP", name: "Synthetic sterling account" });
+      try {
+        const observe = (rate: string) => db.insert(providerFxQuotes).values(days.map((day, i) =>
+          providerFlowObservation({ id: quoteIds[i], fromCurrency: "GBP", toCurrency: "USD", rate, effectiveDate: day })));
+        const large = await insertMerchant(fx.householdId, "Synthetic Exact Large");
+        const pair = await insertMerchant(fx.householdId, "Synthetic Exact Pair");
+        await insertTxn("exactLarge", { merchantId: large, accountId: gbpAccount, currency: "GBP", amount: "1000000.01", date: days[0] });
+        await insertTxn("exactPair1", { merchantId: pair, accountId: gbpAccount, currency: "GBP", amount: "1.00", date: days[0] });
+        await insertTxn("exactPair2", { merchantId: pair, accountId: gbpAccount, currency: "GBP", amount: "1.00", date: days[1] });
+        const window = `startDate=${days[0]}&endDate=${days[1]}&groupBy=day`;
+
+        // 1000000.01 × 24.500099999999 = 24500100.24499999999999 → 24500100.24 in every field;
+        // a 20-digit Money step rounds it to 24500100.245 and shows .25.
+        await observe("24.500099999999");
+        const one = await analytics(large, window);
+        expect(one.status, one.text).toBe(200);
+        expect(one.body.data).toEqual({
+          totalSpent: usd("24500100.24"), transactionCount: 1, averageTransaction: usd("24500100.24"),
+          trend: [{ period: days[0], total: usd("24500100.24"), count: 1 }],
+        });
+
+        // Two GBP 1 at 2.124999999999: each day 2.12, the exact 4.249999999998 total 4.25, its average 2.12.
+        await db.delete(providerFxQuotes).where(inArray(providerFxQuotes.id, quoteIds));
+        await observe("2.124999999999");
+        const two = await analytics(pair, window);
+        expect(two.status, two.text).toBe(200);
+        expect(two.body.data).toEqual({
+          totalSpent: usd("4.25"), transactionCount: 2, averageTransaction: usd("2.12"),
+          trend: [{ period: days[0], total: usd("2.12"), count: 1 }, { period: days[1], total: usd("2.12"), count: 1 }],
+        });
+      } finally {
+        await db.delete(providerFxQuotes).where(inArray(providerFxQuotes.id, quoteIds));
+      }
     });
 
     it("groups the trend by day", async () => {

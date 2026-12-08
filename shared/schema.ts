@@ -2204,7 +2204,8 @@ export const transactionGoalLinks = pgTable("transaction_goal_links", {
   amountBasis: varchar("amount_basis", { length: 16 }),
   sourceAmount: decimal("source_amount", { precision: 15, scale: 2 }),
   sourceCurrency: varchar("source_currency", { length: 3 }),
-  fxRate: decimal("fx_rate", { precision: 20, scale: 10 }),
+  // 0067: as wide as a provider observation (30,12); also holds an 11-digit household override.
+  fxRate: decimal("fx_rate", { precision: 30, scale: 12 }),
   appliedDelta: decimal("applied_delta", { precision: 15, scale: 2 }),
 },
 (table) => ({

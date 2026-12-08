@@ -6,14 +6,18 @@ import { visibleTransactionPredicate } from "../../core/authz/transaction-visibi
 import { CalculationError } from "../../core/calculations/errors";
 import { Money, roundMoney } from "../../core/money";
 import type { HouseholdContext } from "../../middleware/householdGuard";
-import { providerFlowRate } from "../../repositories/reports/providerFxQuote";
+import { buildDatedFlowFxRateExpr } from "../../repositories/reports/fxRateExpr";
 
 export type DigestSpendGroup = { current: boolean; id: string | null; label: string; amount: string; total: string; missing: boolean };
 
-/** Both totals, ranked labels and rate checks use the same eligible split rows. */
+/**
+ * Both totals, ranked labels and rate checks use the same eligible split rows.
+ * Rates follow the manual recap (R12.1): the household's eligible override,
+ * else an in-date provider observation; a missing rate marks the group missing.
+ */
 export function digestSpendingQuery(actor: HouseholdContext, from: string, to: string, currency: string) {
-  const rate = providerFlowRate(sql`COALESCE(${transactions.currency}, ${accounts.currency})`,
-    currency, sql`${transactions.date}`);
+  const rate = buildDatedFlowFxRateExpr(sql`COALESCE(${transactions.currency}, ${accounts.currency})`,
+    currency, sql`${transactions.date}`, { householdId: actor.householdId, nullOnMissing: true });
   return sql`
     WITH expense AS (
       SELECT ${transactions.date} >= ${from}::date AS current,

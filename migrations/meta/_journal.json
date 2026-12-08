@@ -449,6 +449,13 @@
       "when": 1796193000877,
       "tag": "0066_c313_report_export_visibility",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1796676951010,
+      "tag": "0067_new13f_goal_link_fx_rate_width",
+      "breakpoints": true
     }
   ]
 }

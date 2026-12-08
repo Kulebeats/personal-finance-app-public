@@ -4,7 +4,8 @@ import { accounts, categories, merchants, transactions } from "@shared/schema";
 import { isCurrencyCode } from "@shared/denomination";
 import { db } from "../../db";
 import { Money } from "../../core/money";
-import { providerFlowRate } from "../../repositories/reports/providerFxQuote";
+import { exactAdd, exactDivide, exactProduct, exactSubtract, exactSum } from "../../core/money/exact-sum";
+import { buildDatedFlowFxRateExpr } from "../../repositories/reports/fxRateExpr";
 import { requireFinancialReadActor, transactionPrivacyFilters } from "./ai.privacy-filters";
 import type { CategoryTrendResult, MonthlyTrendResult, QueryContext, SpendingByCategoryResult, TopMerchantResult } from "./ai.types";
 
@@ -20,12 +21,11 @@ async function readFlowGroups(context: QueryContext, { from, to }: FlowRange, gr
   const labels = grouping.by === "category" ? categories : grouping.by === "merchant" ? merchants : undefined;
   const groupId = labels ? sql<string | null>`${labels.id}` : sql<string | null>`NULL`;
   const groupName = labels ? sql<string | null>`${labels.name}` : sql<string | null>`NULL`;
-  const rate = providerFlowRate(
-    sql`${transactions.currency}`,
-    context.currency,
-    sql`${transactions.date}`,
-    sql`transaction_timestamp()`,
-  );
+  // R12.1: the household's eligible override, else an in-date provider
+  // observation; neither may be recorded after this read began.
+  const rate = buildDatedFlowFxRateExpr(sql`${transactions.currency}`, context.currency, sql`${transactions.date}`, {
+    householdId: actor.householdId, nullOnMissing: true, observedBy: sql`transaction_timestamp()`,
+  });
   const query = db.select({
     groupId,
     groupName,
@@ -64,11 +64,13 @@ function converted(row: FlowGroup, currency: string): Money | null {
   const rate = new Money(row.rate);
   const native = new Money(row.total, row.sourceCurrency);
   if (!rate.amount.isFinite() || !rate.isPositive() || !native.amount.isFinite()) return null;
-  return new Money(native.multiply(rate.amount).amount, currency);
+  // NEW-13F: exact product and exact sums; each emitted field rounds once
+  // (the sanitizer's Money strings), never a 20-digit intermediate.
+  return exactProduct(native, row.rate, currency);
 }
 
 function add(total: Money | null, value: Money | null): Money | null {
-  return total && value ? total.add(value) : null;
+  return total && value ? exactAdd(total, value) : null;
 }
 
 /** Unknown values come first so a display limit cannot hide every missing group. */
@@ -125,7 +127,7 @@ export async function readMerchantSpending(context: QueryContext, range: FlowRan
     .slice(0, limit)
     .map(row => ({
       ...row,
-      avgTransactionAmount: row.totalSpent?.divide(row.transactionCount.toString()) ?? null,
+      avgTransactionAmount: row.totalSpent ? exactDivide(row.totalSpent, row.transactionCount) : null,
       ...(missing ? { rankingAvailability: "unavailable" as const } : {}),
     }));
 }
@@ -140,10 +142,10 @@ function direction(points: CategoryTrendResult["points"], currency: string): Cat
   const known = values.filter((value): value is Money => value !== null);
   if (known.length < 2) return "flat";
   const middle = Math.floor(known.length / 2);
-  const average = (items: Money[]) => items.reduce((sum, value) => sum.add(value), Money.zero(currency)).divide(items.length.toString());
+  const average = (items: Money[]) => exactDivide(exactSum(items, currency), items.length);
   const firstAvg = average(known.slice(0, middle));
   const secondAvg = average(known.slice(middle));
-  const change = percent(secondAvg.subtract(firstAvg), firstAvg);
+  const change = percent(exactSubtract(secondAvg, firstAvg), firstAvg);
   if (change > 10 || (firstAvg.isZero() && secondAvg.isPositive())) return "up";
   if (change < -10 || (firstAvg.isZero() && secondAvg.isNegative())) return "down";
   return "flat";
@@ -180,7 +182,7 @@ export async function readMonthlySummary(context: QueryContext, month: string, r
     .reduce<Money | null>((sum, row) => add(sum, converted(row, context.currency)), Money.zero(context.currency));
   const income = total("income");
   const expenses = total("expense");
-  const netSavings = income && expenses ? income.subtract(expenses) : null;
+  const netSavings = income && expenses ? exactSubtract(income, expenses) : null;
   const savingsRate = income && netSavings ? percent(netSavings, income) : null;
   return { month, income, expenses, netSavings, savingsRate };
 }

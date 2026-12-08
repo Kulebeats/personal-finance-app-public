@@ -48,13 +48,19 @@ export function buildFxRateExpr(
   );
 }
 
+/**
+ * The dated-flow counterpart of buildFxRateExpr: the household's eligible
+ * override, else an in-date provider observation, never the legacy mirror.
+ * `observedBy` excludes evidence recorded after that instant.
+ */
 export function buildDatedFlowFxRateExpr(
   currency: SQL,
   base: string,
   date: SQL,
-  options: { householdId: string; nullOnMissing?: boolean },
+  options: { householdId: string; nullOnMissing?: boolean; observedBy?: SQL },
 ): SQL {
-  return withMissingRate(currency, base, resolvedDatedFlowFxRate(options.householdId, currency, base, date), options.nullOnMissing);
+  const rate = resolvedDatedFlowFxRate(options.householdId, currency, base, date, options.observedBy);
+  return withMissingRate(currency, base, rate, options.nullOnMissing);
 }
 
 function withMissingRate(currencyExpr: SQL, baseCurrency: string, rate: SQL, nullOnMissing?: boolean): SQL {

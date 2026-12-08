@@ -1,0 +1,1 @@
+ALTER TABLE "transaction_goal_links" ALTER COLUMN "fx_rate" SET DATA TYPE numeric(30, 12);

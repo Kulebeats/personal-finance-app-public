@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, gte, inArray, lte } from "drizzle-orm";
 import { addMonths, format, subMonths } from "date-fns";
-import { accounts, categories, fxRates, householdFxRateOverrides, households, merchants, providerFxQuotes, transactions } from "@shared/schema";
+import { accounts, categories, fxRates, households, merchants, providerFxQuotes, transactions } from "@shared/schema";
 import { db } from "../../../db";
 import { calendarClock } from "../../../services/householdCalendarToday";
 import { aiCache } from "../ai.cache";
@@ -156,16 +156,16 @@ describe(`R6-01 / A-07 signed dated flows (USD/ZMW ${month}-13 through ${later})
       available(tool, await payload(tool, harness.fixture.member), false);
     });
 
-    it.each(["missing", "expired", "future", "editable only", "uncaptured unit"] as const)(
+    it.each(["missing", "expired", "future", "legacy mirror only", "uncaptured unit"] as const)(
       `${tool.name}: %s evidence leaves dependent figures unavailable, never zero or a partial total`, async evidence => {
         if (evidence === "expired") await quote("20", `${month}-13`, preceding);
         if (evidence === "future") await quote("26.50", later, later);
         if (evidence === "uncaptured unit") await quote("20");
-        if (evidence === "editable only") {
+        if (evidence === "legacy mirror only") {
+          // NEW-13 (R12.1): the household's own override is trusted evidence (see
+          // new13f.flow-readers-household-fx); the legacy fx_rates mirror never is.
           const id = randomUUID(); legacyRateIds.push(id);
           await db.insert(fxRates).values({ id, fromCurrency: "USD", toCurrency: "ZMW", rate: "999", date: day, source: "manual" });
-          await db.insert(householdFxRateOverrides).values({ householdId: harness.fixture.householdId, actorUserId: harness.fixture.owner.id,
-            fromCurrency: "USD", toCurrency: "ZMW", rate: "888", effectiveDate: preceding, validThrough: later });
         }
         await posting("10", { currency: evidence === "uncaptured unit" ? null : "USD" });
         await posting("50", { currency: "ZMW" });
@@ -176,6 +176,41 @@ describe(`R6-01 / A-07 signed dated flows (USD/ZMW ${month}-13 through ${later})
       },
     );
   }
+
+  it("NEW-13F: values a large posting at the exact product, past Decimal's 20 significant digits", async () => {
+    // USD 1000000.01 × 24.500099999999 = ZMW 24500100.24499999999999 → 24500100.24;
+    // one 20-digit intermediate rounds it to 24500100.245 and shows .25.
+    await quote("24.500099999999");
+    await posting("1000000.01");
+    const { owner } = harness.fixture;
+    const exact = "24500100.24";
+    expect(await payload(tools[0], owner)).toMatchObject({ categories: [{ amount: exact, count: 1 }], total: exact });
+    expect(await payload(tools[1], owner)).toMatchObject({ merchants: [{ totalSpent: exact, transactionCount: 1, avgAmount: exact }] });
+    expect(await payload(tools[2], owner)).toMatchObject({ trends: [{ points: [{ month, amount: exact }] }] });
+    expect(await payload(tools[3], owner)).toMatchObject({ expenses: exact, netSavings: `-${exact}` });
+  });
+
+  it("NEW-13F: sums exact products across dates and rounds each emitted field once", async () => {
+    // Two USD 1 postings at 2.124999999999: exactly 4.249999999998 → 4.25 in total
+    // (4.24 if each date group were rounded first); each posting alone is 2.12.
+    const { householdId, owner } = harness.fixture;
+    await quote("2.124999999999");
+    await quote("2.124999999999", later, later);
+    await posting("1"); await posting("1", { date: later });
+    expect(await payload(tools[0], owner)).toMatchObject({ categories: [{ amount: "4.25", count: 2 }], total: "4.25" });
+    expect(await payload(tools[1], owner)).toMatchObject({ merchants: [{ totalSpent: "4.25", transactionCount: 2, avgAmount: "2.12" }] });
+    expect(await payload(tools[2], owner)).toMatchObject({ trends: [{ points: [{ month, amount: "4.25" }] }] });
+    expect(await payload(tools[3], owner)).toMatchObject({ expenses: "4.25" });
+
+    // The same two dates in distinct categories: each row 2.12, the all-category total 4.25.
+    const second = randomUUID();
+    await db.insert(categories).values({ id: second, householdId, name: "A07 Exact second", displayOrder: 1 });
+    await db.update(transactions).set({ categoryId: second }).where(and(eq(transactions.householdId, householdId), eq(transactions.date, later)));
+    expect(await payload(tools[0], owner)).toMatchObject({
+      categories: [{ name: "A07 Exact second", amount: "2.12", count: 1 }, { name: "C308 Household category", amount: "2.12", count: 1 }],
+      total: "4.25",
+    });
+  });
 
   it("keeps priced sibling groups and months while withholding dependent totals, ranks and trends", async () => {
     const { householdId, member } = harness.fixture;

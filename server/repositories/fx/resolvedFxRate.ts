@@ -16,7 +16,9 @@ function onDateOf(dateExpr?: SQL): SQL {
   return dateExpr ?? sql`(transaction_timestamp() AT TIME ZONE 'UTC')::date`;
 }
 
-function householdRateRow(householdId: string, currencyExpr: SQL, baseCurrency: FxBaseCurrency, onDate: SQL): SQL {
+function householdRateRow(
+  householdId: string, currencyExpr: SQL, baseCurrency: FxBaseCurrency, onDate: SQL, observedBy?: SQL,
+): SQL {
   return sql`SELECT hfx_own.id, hfx_own.rate::numeric AS rate
      FROM ${householdFxRateOverrides} hfx_own
      WHERE hfx_own.household_id = ${householdId}::uuid
@@ -24,6 +26,7 @@ function householdRateRow(householdId: string, currencyExpr: SQL, baseCurrency: 
        AND hfx_own.to_currency = ${baseCurrency}::text
        AND hfx_own.effective_date <= ${onDate}
        AND hfx_own.valid_through >= ${onDate}
+       ${observedBy ? sql`AND hfx_own.recorded_at <= ${observedBy}` : sql``}
      ORDER BY hfx_own.effective_date DESC
      LIMIT 1`;
 }
@@ -79,15 +82,19 @@ export function providerFlowRateRow(currency: SQL, base: FxBaseCurrency, date: S
     LIMIT 1`;
 }
 
-/** A dated-flow rate with at most one source ID, for lateral joins and locks. */
+/**
+ * A dated-flow rate with at most one source ID, for lateral joins and locks.
+ * `observedBy` excludes evidence recorded after that instant (Thandi's cutoff).
+ */
 export function resolvedFxRateSource(
   householdId: string,
   currencyExpr: SQL,
   baseCurrency: FxBaseCurrency,
   dateExpr: SQL,
+  observedBy?: SQL,
 ): SQL {
-  const own = householdRateRow(householdId, currencyExpr, baseCurrency, dateExpr);
-  const provider = providerFlowRateRow(currencyExpr, baseCurrency, dateExpr);
+  const own = householdRateRow(householdId, currencyExpr, baseCurrency, dateExpr, observedBy);
+  const provider = providerFlowRateRow(currencyExpr, baseCurrency, dateExpr, observedBy);
   return sql`(SELECT usable.rate,
     CASE WHEN usable.rate IS NOT NULL THEN own.id END AS override_id,
     CASE WHEN usable.rate IS NOT NULL THEN provider.id END AS provider_quote_id
@@ -102,6 +109,7 @@ export function resolvedDatedFlowFxRate(
   currency: SQL,
   base: FxBaseCurrency,
   date: SQL,
+  observedBy?: SQL,
 ): SQL {
-  return sql`(SELECT chosen.rate FROM ${resolvedFxRateSource(householdId, currency, base, date)} chosen)`;
+  return sql`(SELECT chosen.rate FROM ${resolvedFxRateSource(householdId, currency, base, date, observedBy)} chosen)`;
 }

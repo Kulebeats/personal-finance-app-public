@@ -11,6 +11,7 @@
  */
 
 import { Money } from '../../core/money';
+import { exactAdd } from '../../core/money/exact-sum';
 import type {
   SpendingByCategoryResult,
   GoalStatusResult,
@@ -79,7 +80,7 @@ export function sanitizeSpendingData(
   // Include every category, even beyond the display limit. A missing group
   // withholds the total rather than silently leaving its contribution out.
   const total = data.reduce<Money | null>(
-    (sum, item) => sum && item.amount ? sum.add(item.amount) : null,
+    (sum, item) => sum && item.amount ? exactAdd(sum, item.amount) : null,
     Money.zero(currency),
   );
 
