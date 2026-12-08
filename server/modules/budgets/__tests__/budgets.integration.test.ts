@@ -778,9 +778,12 @@ describe("Budgets Integration Tests", () => {
       await db.delete(households).where(eq(households.id, otherHouseholdId));
     });
 
-    // TODO: API should validate and reject same-budget transfers
-    it("should handle move to same budget", async () => {
+    // NEW-32: a move to the same budget moves nothing, so it is refused.
+    it("rejects a move to the same budget without writing a period or audit row", async () => {
       const now = new Date();
+      const periodsBefore = await db.select().from(budgetPeriods).where(eq(budgetPeriods.budgetId, sourceBudgetId));
+      const auditBefore = await db.select({ id: auditLogs.id }).from(auditLogs)
+        .where(and(eq(auditLogs.entityType, "budget"), eq(auditLogs.entityId, sourceBudgetId)));
       const res = await request(app)
         .post("/api/budgets/move")
         .set("Cookie", authCookie)
@@ -793,9 +796,11 @@ describe("Budgets Integration Tests", () => {
           month: now.getMonth() + 1,
         });
 
-      // API currently accepts same-budget moves (no-op) - returns 200
-      // May be changed to reject with 400 in future
-      expect([200, 400, 500]).toContain(res.status);
+      expect(res.status, JSON.stringify(res.body)).toBe(400);
+      expect(res.body).toMatchObject({ success: false, error: { code: "VALIDATION_ERROR", details: [{ field: "toBudgetId" }] } });
+      expect(await db.select().from(budgetPeriods).where(eq(budgetPeriods.budgetId, sourceBudgetId))).toEqual(periodsBefore);
+      expect(await db.select({ id: auditLogs.id }).from(auditLogs)
+        .where(and(eq(auditLogs.entityType, "budget"), eq(auditLogs.entityId, sourceBudgetId)))).toEqual(auditBefore);
     });
 
     it("should reject move with negative amount", async () => {
