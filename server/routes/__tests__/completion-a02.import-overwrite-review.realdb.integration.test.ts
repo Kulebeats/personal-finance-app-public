@@ -160,4 +160,153 @@ describe("A-02 CSV-wins import removes only reviewed rows (real Postgres)", () =
     expect((await ledger(accountId)).live).toEqual(applied.live);
     expect(await preview(accountId, statement)).toEqual([]);
   });
+
+  it("rejects all CSV-wins effects when row 2 names an impossible calendar day", async () => {
+    const accountId = await newAccount();
+    const originalName = "Synthetic R09.1 reviewed purchase";
+    const originalId = await postManual(accountId, "2026-02-27", originalName, "7.50");
+    const retainedId = await postManual(accountId, "2026-03-03", "Synthetic R09.1 retained purchase", "1.00");
+
+    const capturePostingState = async () => ({
+      account: await db.select().from(accounts).where(eq(accounts.id, accountId)),
+      rows: await db.select().from(transactions).where(eq(transactions.accountId, accountId))
+        .orderBy(transactions.date, transactions.id),
+      merchants: await db.select().from(merchants).where(eq(merchants.householdId, householdId)).orderBy(merchants.id),
+      transactionAudits: (await pool.query<{ action: string }>(
+        "SELECT * FROM audit_logs WHERE entity_type='transaction' AND (household_id=$1 OR user_id=$2) ORDER BY id",
+        [householdId, userId],
+      )).rows,
+      outbox: await db.select().from(outboxEvents).where(eq(outboxEvents.householdId, householdId)).orderBy(outboxEvents.id),
+    });
+    const readHistory = async () => (await pool.query<{ error_log: string | null }>(
+      "SELECT * FROM data_imports WHERE account_id=$1 ORDER BY id", [accountId],
+    )).rows;
+    const readImportAudits = async () => (await db.select().from(auditLogs).where(eq(auditLogs.entityId, accountId)))
+      .filter(row => row.entityType === "transaction_import");
+
+    const before = await capturePostingState();
+    expect(before.account).toEqual([expect.objectContaining({ balance: "491.50", currency })]);
+    expect(before.rows).toEqual([
+      expect.objectContaining({
+        id: originalId, date: "2026-02-27", name: originalName, amount: "7.50", currency,
+        ownerUserId: userId, source: "manual", postingMode: "posted", postedBalanceDelta: "-7.50",
+        postedAccountIsAsset: true, deletedAt: null,
+      }),
+      expect.objectContaining({ id: retainedId, date: "2026-03-03", deletedAt: null }),
+    ]);
+    expect(await readHistory()).toEqual([]);
+    expect(await readImportAudits()).toEqual([]);
+
+    const rows = [
+      { Date: "2026-02-27", Amount: "-20.00", Merchant: "Synthetic R09.1 grocer", Currency: currency },
+      { Date: "2026-02-30", Amount: "-5.00", Merchant: "Synthetic R09.1 cafe", Currency: currency },
+    ];
+    const dateError = expect.objectContaining({
+      rowIndex: 2, field: "date", value: "2026-02-30", reason: expect.stringContaining("calendar day does not exist"),
+    });
+    const expectedRemoval = {
+      id: originalId, date: "2026-02-27", name: originalName, type: "expense",
+      amount: { amount: "7.50", currency }, version: expect.stringMatching(/^[0-9a-f]{64}$/),
+    };
+
+    // Preview and execute share the file, strategy, mapping and bound account currency.
+    const reviewedRequest = async (fileRows: typeof rows, batchId: string) => {
+      const draftBody = { ...body(accountId, fileRows), mapping: { ...mapping, currency: "Currency" } };
+      const { body: draft } = await auth(request(app).post("/api/import/preview")).send(draftBody).expect(200);
+      expect(draft.strategy).toBe("prioritize_csv");
+      expect(draft.accountCurrency).toBe(currency);
+      expect(draft.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+      expect(draft.removals).toEqual([expectedRemoval]);
+      const removals: Removal[] = draft.removals;
+      return {
+        draft,
+        executeBody: {
+          ...draftBody, batchId, previewCurrency: draft.accountCurrency,
+          reviewedRemovals: removals.map(({ id, version }) => ({ id, version })),
+        },
+      };
+    };
+
+    const batchId = randomUUID();
+    const mixed = await reviewedRequest(rows, batchId);
+    const validFirst = expect.objectContaining({
+      ordinal: 1, date: "2026-02-27", type: "expense", status: "new", merchant: rows[0].Merchant,
+    });
+    expect(mixed.draft.rows).toEqual([validFirst]);
+    expect(mixed.draft.errors).toEqual([dateError]);
+    expect(mixed.draft.counts).toEqual({ new: 1, failed: 1, duplicate: 0, candidate: 0, conflict: 0 });
+    expect(await capturePostingState()).toEqual(before);
+
+    const rejected = await auth(request(app).post("/api/import/execute")).send(mixed.executeBody).expect(200);
+    expect(rejected.body.errors).toEqual([dateError]);
+    expect(rejected.body.imported, "a reviewed CSV-wins file with an impossible day must import zero").toBe(0);
+    expect(rejected.body).toMatchObject({
+      importId: expect.any(String), duplicate: 0, skipped: 0, failed: 1, deleted: 0, replayed: false,
+    });
+    expect(await capturePostingState()).toEqual(before);
+
+    const failedHistory = await readHistory();
+    expect(failedHistory).toEqual([expect.objectContaining({
+      id: rejected.body.importId, account_id: accountId, household_id: householdId, user_id: userId,
+      batch_key: batchId, source: "global_csv", strategy: "prioritize_csv", status: "failed",
+      record_count: 2, successful_count: 0, imported_count: 0, failed_count: 1,
+      duplicate_count: 0, skipped_count: 0, deleted_count: 0, row_outcomes: [{ ordinal: 2, outcome: "failed" }],
+    })]);
+    expect(JSON.parse(failedHistory[0].error_log ?? "null")).toEqual([dateError]);
+    const failedAudits = await readImportAudits();
+    expect(failedAudits).toEqual([expect.objectContaining({
+      userId, householdId, action: "CREATE", details: expect.objectContaining({
+        source: "csv_import", newValue: expect.objectContaining({
+          accountId, importId: rejected.body.importId, strategy: "prioritize_csv", rowCount: 2, validRowCount: 1,
+          imported: 0, duplicate: 0, skipped: 0, failed: 1, deleted: 0, errorCount: 1,
+        }),
+      }),
+    })]);
+
+    // Correcting the date can change the reviewed range. Preview the corrected file anew before submitting it.
+    const correctedBatch = randomUUID();
+    const corrected = await reviewedRequest([rows[0], { ...rows[1], Date: "2026-02-28" }], correctedBatch);
+    expect(corrected.draft.rows).toEqual([
+      validFirst, expect.objectContaining({ ordinal: 2, date: "2026-02-28", status: "new" }),
+    ]);
+    expect(corrected.draft.errors).toEqual([]);
+    const posted = await auth(request(app).post("/api/import/execute")).send(corrected.executeBody).expect(200);
+    expect(posted.body).toMatchObject({
+      importId: expect.any(String), imported: 2, duplicate: 0, skipped: 0, failed: 0, deleted: 1,
+      replayed: false, errors: [],
+    });
+
+    const after = await capturePostingState();
+    expect(after.account).toEqual([expect.objectContaining({ balance: "474.00", currency })]);
+    expect(after.rows).toHaveLength(4);
+    expect(after.rows.find(row => row.id === originalId)).toMatchObject({
+      amount: "7.50", postedBalanceDelta: "-7.50", deletedAt: expect.any(Date),
+    });
+    expect(after.rows.find(row => row.id === retainedId)).toEqual(before.rows[1]);
+    expect(after.transactionAudits.filter(row => row.action === "DELETE")).toContainEqual(expect.objectContaining({
+      entity_id: originalId, user_id: userId, household_id: householdId,
+      details: expect.objectContaining({ source: "csv_import", importStrategy: "prioritize_csv",
+        oldValue: expect.objectContaining({ accountId, amount: "7.50", postedBalanceDelta: "-7.50" }),
+      }),
+    }));
+    expect(after.outbox.filter(row => row.eventType === "transaction.deleted" && row.aggregateId === originalId))
+      .toEqual([expect.objectContaining({ aggregateType: "transaction", householdId, payload: { id: originalId } })]);
+    const imported = after.rows.filter(row => row.source === "csv_import");
+    expect(imported).toEqual([
+      expect.objectContaining({ date: "2026-02-27", amount: "20.00", currency, name: rows[0].Merchant, deletedAt: null }),
+      expect.objectContaining({ date: "2026-02-28", amount: "5.00", currency, name: rows[1].Merchant, deletedAt: null }),
+    ]);
+    const finalHistory = await readHistory();
+    expect(finalHistory).toHaveLength(2);
+    expect(finalHistory).toEqual(expect.arrayContaining([
+      failedHistory[0],
+      expect.objectContaining({
+        id: posted.body.importId, batch_key: correctedBatch, status: "completed", imported_count: 2, deleted_count: 1,
+        row_outcomes: [
+          { ordinal: 1, outcome: "imported", transactionId: imported[0].id },
+          { ordinal: 2, outcome: "imported", transactionId: imported[1].id },
+        ],
+      }),
+    ]));
+  });
 });
