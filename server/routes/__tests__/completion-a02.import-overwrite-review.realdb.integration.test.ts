@@ -163,9 +163,9 @@ describe("A-02 CSV-wins import removes only reviewed rows (real Postgres)", () =
 
   it("rejects all CSV-wins effects when row 2 names an impossible calendar day", async () => {
     const accountId = await newAccount();
-    const originalName = "Synthetic R09.1 reviewed purchase";
+    const originalName = "Willow Ledger";
     const originalId = await postManual(accountId, "2026-02-27", originalName, "7.50");
-    const retainedId = await postManual(accountId, "2026-03-03", "Synthetic R09.1 retained purchase", "1.00");
+    const retainedId = await postManual(accountId, "2026-03-03", "Cedar Till", "1.00");
 
     const capturePostingState = async () => ({
       account: await db.select().from(accounts).where(eq(accounts.id, accountId)),
