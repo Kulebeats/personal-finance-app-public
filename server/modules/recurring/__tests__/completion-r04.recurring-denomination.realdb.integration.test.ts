@@ -178,11 +178,11 @@ describe("R04 recurring financial denomination receipts and explicit recovery", 
     const rule = await legacy(), expectedDefinition = await observedDefinition(rule.id);
     await db.update(recurringTransactions).set(change === "account" ? { accountId: ids.sharedAccount }
       : change === "amount" ? { amount: "9.50" } : { frequency: "weekly" }).where(eq(recurringTransactions.id, rule.id));
-    const before = await financialState(rule.id), audits = await db.select().from(auditLogs).where(eq(auditLogs.householdId, a));
+    const before = await financialState(rule.id), audits = await db.select().from(auditLogs).where(eq(auditLogs.householdId, a)).orderBy(auditLogs.id);
     await request(app).put(`/api/recurring/${rule.id}`).set("Cookie", cookie())
       .send({ confirmDenomination: true, expectedDefinition, amount: { amount: "19.50", currency: "ZMW" } }).expect(409);
     expect(await financialState(rule.id)).toEqual(before);
-    expect(await db.select().from(auditLogs).where(eq(auditLogs.householdId, a))).toEqual(audits);
+    expect(await db.select().from(auditLogs).where(eq(auditLogs.householdId, a)).orderBy(auditLogs.id)).toEqual(audits);
   });
 
   it("requires an observed definition for recovery and labels a legacy DTO's unit as unknown", async () => {
