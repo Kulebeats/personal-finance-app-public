@@ -13,7 +13,7 @@ import { visibleInvestmentTransactionPredicate } from "../core/authz/investment-
 import { CalculationError } from "../core/calculations/errors";
 import { ForbiddenError } from "../core/errors";
 import type { HouseholdContext } from "../middleware/householdGuard";
-import { resolvedFxRate } from "../repositories/reports/fxRateExpr";
+import { resolvedDatedFlowFxRate } from "../repositories/fx/resolvedFxRate";
 import { buildPerformanceSeries, type PerformanceDataPoint, type PerformanceFlow } from "./InvestmentPerformanceSeries";
 
 export type TimeFrame = "1M" | "3M" | "YTD" | "1Y" | "ALL";
@@ -36,8 +36,10 @@ interface StoredFlow { date: string; type: string; amount: string; currency: str
 
 // A-08: account snapshots are stored in the household currency, so each flow
 // is expressed in it too: native when already in it; the dated ZMW amount
-// stored with the event when the household is ZMW; else the dated rate the
-// reports use. A flow with no rate makes the series unavailable (422).
+// stored with the event when the household is ZMW; else the trusted dated rate
+// the reports use (NEW-13): the household's override valid on the flow's date,
+// else a provider observation valid on it, never the legacy carry-forward
+// mirror. A flow with no rate makes the series unavailable (422).
 function flowInReportingCurrency(flow: StoredFlow, base: string): PerformanceFlow {
   const type = flow.type === "transfer_out" ? "transfer_out" : "transfer_in";
   if (flow.currency === base) return { date: flow.date, type, amount: flow.amount };
@@ -76,7 +78,8 @@ export class InvestmentPerformanceService {
       const [household] = await tx.select({ currency: households.currency }).from(households)
         .where(eq(households.id, caller.householdId)).limit(1);
       const base = household?.currency || DEFAULT_CURRENCY;
-      const rate = resolvedFxRate(caller.householdId, sql`${investmentTransactions.currency}`, base, sql`${investmentTransactions.transactionDate}`);
+      const rate = resolvedDatedFlowFxRate(caller.householdId, sql`${investmentTransactions.currency}`, base,
+        sql`${investmentTransactions.transactionDate}`);
       const flows = await tx.select({
         date: investmentTransactions.transactionDate,
         type: investmentTransactions.type,

@@ -10,16 +10,24 @@
  *   a ZMW 100.00 rule is converted once at the household's dated rate, and
  *   the export carries the same unit. With no rate the forecast fails closed
  *   (422 MISSING_FX_RATE), never USD 100.00.
+ * - NEW-13: the rate is the trusted one valid today (UTC, the report date): its
+ *   own override first, else the latest provider observation valid today.
+ *   The legacy carry-forward mirror (fx_rates) is never read, so an expired
+ *   observation alone fails closed.
  *
  * Synthetic data only. The fixture household has no time zone, so its
  * calendar is UTC.
  */
+import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { parse } from "csv-parse/sync";
-import { eq } from "drizzle-orm";
+import { and, eq, gte, inArray, lte } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { dataExports, householdFxRateOverrides, households, recurringTransactions } from "@shared/schema";
+import {
+  dataExports, fxRates, householdFxRateOverrides, households, providerFxQuotes, recurringTransactions,
+} from "@shared/schema";
 import { db } from "../../../db";
+import { providerFlowObservation } from "../../../testing/fixtures/provider-flow-observation";
 import { a, actors, app, ids, resetAccountsAndMembership, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
 
 type Actor = "owner" | "member";
@@ -77,6 +85,33 @@ async function exportedForecastExpenses(months: number): Promise<Record<string, 
     .map(row => [row.periodStart, `${row.expenses} ${row.currency}`]));
 }
 
+const seededQuoteIds: string[] = [];
+const seededLegacyIds: string[] = [];
+
+/** A ZMW to USD provider observation, registered for cleanup before it is written. */
+async function seedProviderQuote(rate: string, effectiveDate: string, validThrough: string) {
+  const id = randomUUID();
+  seededQuoteIds.push(id);
+  await db.insert(providerFxQuotes).values(providerFlowObservation({
+    id, fromCurrency: "ZMW", toCurrency: "USD", rate, effectiveDate, validThrough,
+  }));
+}
+
+/** A legacy mirror row a carry-forward would pick up; the forecast must ignore it. */
+async function seedLegacyMirror(date: string) {
+  const id = randomUUID();
+  seededLegacyIds.push(id);
+  await db.insert(fxRates).values({ id, fromCurrency: "ZMW", toCurrency: "USD", rate: "0.5", date, source: "manual" });
+}
+
+async function expectNoForeignQuotes() {
+  const foreign = await db.select({ id: providerFxQuotes.id }).from(providerFxQuotes).where(and(
+    eq(providerFxQuotes.fromCurrency, "ZMW"), eq(providerFxQuotes.toCurrency, "USD"),
+    lte(providerFxQuotes.effectiveDate, utcDay(1)), gte(providerFxQuotes.validThrough, utcDay(-7)),
+  ));
+  expect(foreign).toEqual([]);
+}
+
 async function switchHouseholdTo(currency: string) {
   const response = await signed("put", "/api/household/general", "owner").send({ currency });
   expect(response.status, JSON.stringify(response.body)).toBe(200);
@@ -88,6 +123,8 @@ describe("A-37 / A-10: the cash-flow forecast counts a rule from its first due m
   afterEach(async () => {
     await db.delete(recurringTransactions).where(eq(recurringTransactions.householdId, a));
     await db.delete(householdFxRateOverrides).where(eq(householdFxRateOverrides.householdId, a));
+    if (seededQuoteIds.length) await db.delete(providerFxQuotes).where(inArray(providerFxQuotes.id, seededQuoteIds.splice(0)));
+    if (seededLegacyIds.length) await db.delete(fxRates).where(inArray(fxRates.id, seededLegacyIds.splice(0)));
     await db.delete(dataExports).where(eq(dataExports.householdId, a));
     await db.update(households).set({ currency: "ZMW" }).where(eq(households.id, a));
   });
@@ -138,5 +175,39 @@ describe("A-37 / A-10: the cash-flow forecast counts a rule from its first due m
       expect(response.body.error).toMatchObject({ code: "MISSING_FX_RATE", details: { from: "ZMW", to: "USD" } });
       expect(JSON.stringify(response.body)).not.toContain("100.00");
     }
+  });
+
+  it("NEW-13: converts at the latest provider observation valid today, never the legacy mirror; an override wins", async () => {
+    await expectNoForeignQuotes();
+    const [m1, m2] = [0, 1].map(nextMonthStart);
+    await createRule({ name: "NEW-13 ZMW rent", amount: "100.00", nextDueDate: withDay(m1, 3) });
+    await switchHouseholdTo("USD");
+    // Two observations on different dates, both valid today: the later one prices it.
+    await seedProviderQuote("0.04", utcDay(-2), utcDay(1));
+    await seedProviderQuote("0.03", utcDay(-1), utcDay(0));
+    await seedLegacyMirror(utcDay(0));
+
+    const provider = { [m1]: "3.00 USD", [m2]: "3.00 USD" };
+    expect(await forecastExpenses(2)).toEqual(provider);
+    expect(await exportedForecastExpenses(2)).toEqual(provider);
+
+    await db.insert(householdFxRateOverrides).values({
+      householdId: a, actorUserId: actors.get("owner")!.id, fromCurrency: "ZMW", toCurrency: "USD",
+      effectiveDate: utcDay(-1), validThrough: utcDay(60), rate: "0.05",
+    });
+    expect(await forecastExpenses(2)).toEqual({ [m1]: "5.00 USD", [m2]: "5.00 USD" });
+  });
+
+  it("NEW-13: an expired provider observation and the legacy mirror alone fail closed on today's date", async () => {
+    await expectNoForeignQuotes();
+    await createRule({ name: "NEW-13 ZMW rent stale", amount: "100.00", nextDueDate: withDay(nextMonthStart(0), 3) });
+    await switchHouseholdTo("USD");
+    await seedProviderQuote("0.04", utcDay(-6), utcDay(-3));
+    await seedLegacyMirror(utcDay(-1));
+
+    const response = await forecastResponse(2);
+    expect(response.status, JSON.stringify(response.body)).toBe(422);
+    expect(response.body.error).toMatchObject({ code: "MISSING_FX_RATE", details: { from: "ZMW", to: "USD", date: utcDay(0) } });
+    expect(JSON.stringify(response.body)).not.toContain("50.00");
   });
 });
