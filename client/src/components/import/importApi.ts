@@ -51,6 +51,28 @@ export interface ExecuteImportPayload extends ImportPreviewPayload {
   fileName?: string;
 }
 
+interface ImportRowError {
+  rowIndex: number;
+  field: string;
+  reason: string;
+  value?: string;
+}
+
+type VisibleImportRowError = Pick<ImportRowError, "rowIndex" | "field" | "reason">;
+
+/** Stored batch replays can contain older error records. Keep the rows the wizard can show. */
+export function visibleImportRowErrors(errors: unknown): VisibleImportRowError[] {
+  if (!Array.isArray(errors)) return [];
+  return errors.filter((entry: unknown): entry is VisibleImportRowError => {
+    if (typeof entry !== "object" || entry === null ||
+      !("rowIndex" in entry) || !("field" in entry) || !("reason" in entry)) return false;
+    const { rowIndex, field, reason } = entry;
+    return typeof rowIndex === "number" && Number.isSafeInteger(rowIndex) && rowIndex > 0 &&
+      typeof field === "string" && field.trim().length > 0 &&
+      typeof reason === "string" && reason.trim().length > 0;
+  });
+}
+
 /** Mirrors server/services/import/types.ts ExecuteImportResult. */
 export interface ImportExecutionResult {
   importId: string;
@@ -60,6 +82,7 @@ export interface ImportExecutionResult {
   skipped: number;
   failed: number;
   deleted: number;
+  errors?: unknown;
 }
 
 export type ImportPreviewStatus = "new" | "duplicate" | "candidate" | "conflict";
@@ -85,7 +108,7 @@ export interface ImportPreviewResult {
   dateFormat: ImportDateFormat;
   strategy: ImportStrategy;
   rows: ImportPreviewRow[];
-  errors: Array<{ rowIndex: number; field: string; reason: string; value?: string }>;
+  errors: ImportRowError[];
   counts: Record<ImportPreviewStatus | "failed", number>;
   /** Mirrors server/services/import/overwrite.ts OverwriteRemoval: what a "CSV wins" import removes. */
   removals: Array<ReviewedRemoval & { date: string; name: string; type: string; amount: { amount: string; currency: string } }>;

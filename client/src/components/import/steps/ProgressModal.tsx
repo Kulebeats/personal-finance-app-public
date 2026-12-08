@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useQueryClient } from "@tanstack/react-query";
 import { assertOperationLifetime, captureOperationLifetime } from "@/lib/operation-lifetime";
 import { invalidateImportQueries } from "@/lib/invalidate-import-queries";
-import { executeImport, referenceDisplaysFor, type ImportExecutionResult } from "../importApi";
+import { executeImport, referenceDisplaysFor, visibleImportRowErrors, type ImportExecutionResult } from "../importApi";
 import { previewImportDates } from "../datePreview";
 
 type ProgressStage =
@@ -35,7 +35,9 @@ export function ProgressModal() {
   } = useImportWizard();
 
   const [stage, setStage] = useState<ProgressStage>("uploading");
-  const [result, setResult] = useState<ImportExecutionResult | null>(null);
+  const [result, setResult] = useState<
+    (ImportExecutionResult & { errors: ReturnType<typeof visibleImportRowErrors> }) | null
+  >(null);
   const [error, setError] = useState<string | null>(null);
   const queryClient = useQueryClient();
 
@@ -80,8 +82,17 @@ export function ProgressModal() {
           await invalidateImportQueries(queryClient, operation);
           assertOperationLifetime(operation);
         });
-        setResult(data);
-        setStage("complete");
+        const errors = visibleImportRowErrors(data.errors);
+        const rejectedForDate =
+          payload.strategy === "prioritize_coppercoin" &&
+          data.imported === 0 &&
+          data.duplicate === 0 &&
+          data.skipped === 0 &&
+          data.deleted === 0 &&
+          data.failed > 0 &&
+          errors.some(({ field }) => field === "date");
+        setResult({ ...data, errors });
+        setStage(rejectedForDate ? "error" : "complete");
       } catch (err) {
         console.error(err);
         setError((err as Error).message);
@@ -167,7 +178,24 @@ export function ProgressModal() {
             <AlertCircle className="h-10 w-10 text-destructive" />
           </div>
           <h2 className="text-2xl font-bold">Import Failed</h2>
-          <p className="text-destructive max-w-md">{error}</p>
+          {result?.errors.length ? (
+            <div className="max-w-md space-y-2 text-destructive">
+              <p role="alert">No transactions were imported.</p>
+              <ul
+                aria-label="Rows with errors"
+                className="max-h-48 list-disc space-y-1 overflow-y-auto pl-5 text-left"
+                tabIndex={0}
+              >
+                {result.errors.map(({ rowIndex, field, reason }, index) => (
+                  <li key={`${rowIndex}:${field}:${index}`}>
+                    <span className="font-medium">Row {rowIndex}</span> — {reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <p className="text-destructive max-w-md">{error}</p>
+          )}
           <Button onClick={() => setStep("review")} variant="outline">
             Try Again
           </Button>

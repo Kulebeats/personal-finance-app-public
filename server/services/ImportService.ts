@@ -25,6 +25,7 @@ import {
 } from "./import/statement";
 import { readImportBatchForUpdate, recordImportBatch, replayImportBatch } from "./import/batch";
 import { accountImportKey, batchImportKey, withImportAdmission } from "./import/admission";
+import { checkImportCalendarDays } from "./import/parse";
 import { overwriteScopeOf, statementDigests } from "./import/overwrite";
 import { assertCandidatesReviewed } from "./import/candidateReview";
 import { ValidationError } from "../utils/errorHandler";
@@ -118,7 +119,10 @@ export class ImportService {
     // R2 P2: the preview's currency binds execute; the A-48 lock compare then holds it until the write.
     assertImportCurrency(options.previewCurrency, options.accountCurrency);
     const expectedCurrency = options.previewCurrency ?? options.accountCurrency;
-    const { fingerprint, statement, errors } = buildStatement(rows, options, targetAccountId);
+    const { fingerprint, statement, errors: parsedErrors } = buildStatement(rows, options, targetAccountId);
+    const { hasNonexistentCalendarDay, errors } = options.strategy === "prioritize_coppercoin"
+      ? checkImportCalendarDays(rows, parsedErrors, options.mapping.date, options.dateFormat)
+      : { hasNonexistentCalendarDay: false, errors: parsedErrors };
     // Even an all-failed statement can record a keyed result. Its validation
     // must still describe the denomination under which that result commits.
     const needsAccountLock = statement.length > 0 || expectedCurrency !== undefined;
@@ -149,14 +153,16 @@ export class ImportService {
       let minDateString: string | undefined;
       let maxDateString: string | undefined;
 
-      if (statement.length > 0) {
-        const dates = statement.map(({ row }) => row.dateString).sort();
+      // A fresh calendar refusal still records the attempt under the original account locks.
+      const postingStatement = hasNonexistentCalendarDay ? [] : statement;
+      if (postingStatement.length > 0) {
+        const dates = postingStatement.map(({ row }) => row.dateString).sort();
         minDateString = dates[0];
         maxDateString = dates[dates.length - 1];
 
         if (options.strategy === "prioritize_csv") {
           ({ account, deleted: counts.deleted } = await reverseImportOverwrite(tx, {
-            scope: overwriteScopeOf(statement, options.categoryMapping, actor, targetAccountId)!, actor,
+            scope: overwriteScopeOf(postingStatement, options.categoryMapping, actor, targetAccountId)!, actor,
             ipAddress: options.ipAddress, expectedCurrency, reviewedRemovals: options.reviewedRemovals ?? [],
           }));
         } else {
@@ -166,20 +172,20 @@ export class ImportService {
         account = await lockImportAccount(tx, actor, targetAccountId, expectedCurrency);
       }
 
-      const keys = statement.flatMap(matchKeys);
+      const keys = postingStatement.flatMap(matchKeys);
       const matches = keys.length ? await tx.select().from(transactions).where(and(
         eq(transactions.householdId, options.householdId), inArray(transactions.idempotencyKey, keys),
       )) : [];
       const byKey = new Map(matches.map(row => [row.idempotencyKey, row]));
       // R2-01: in "keep the ledger" mode only skips bound to their current candidate apply.
-      const rowSkips = options.strategy === "prioritize_coppercoin"
+      const rowSkips = options.strategy === "prioritize_coppercoin" && !hasNonexistentCalendarDay
         ? await assertCandidatesReviewed(tx, { householdId: options.householdId, userId: actor.userId, accountId: targetAccountId,
-          statement, byKey, skipOrdinals, skipRows, postRows })
+          statement: postingStatement, byKey, skipOrdinals, skipRows, postRows })
         : skipOrdinals;
       // Apply replacement income first so the asset overdraft guard sees the funds available in this batch.
       const ordered = account?.isAsset && options.strategy === "prioritize_csv"
-        ? [...statement].sort((a, b) => Number(b.row.type === "income") - Number(a.row.type === "income"))
-        : statement;
+        ? [...postingStatement].sort((a, b) => Number(b.row.type === "income") - Number(a.row.type === "income"))
+        : postingStatement;
       const seenKeys = new Set<string>();
       for (const item of ordered) {
         const { row, idempotencyKey } = item;
@@ -218,6 +224,7 @@ export class ImportService {
         source: "global_csv", identityVersion: GLOBAL_IMPORT_IDENTITY_VERSION, fingerprint: requestFingerprint,
         batchKey: options.batchKey, strategy: options.strategy, fileName: options.fileName,
         recordCount: rows.length, counts, errors, outcomes,
+        status: hasNonexistentCalendarDay ? "failed" : undefined,
       });
       await businessAuditService.logCreate({
         tx,

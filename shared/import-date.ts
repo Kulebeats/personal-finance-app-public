@@ -1,19 +1,21 @@
 /** CSV dates represent calendar days, never instants in the host timezone. */
 export const IMPORT_DATE_FORMATS = ["auto", "DD/MM/YYYY", "MM/DD/YYYY"] as const;
 export type ImportDateFormat = typeof IMPORT_DATE_FORMATS[number];
-export type ImportDateResult = { dateString: string; error?: never } |
-  { dateString?: never; error: string };
+type ValidImportDate = { dateString: string; error?: never };
+type InvalidImportDate = { dateString?: never; error: string };
+export type ImportDateResult = ValidImportDate | InvalidImportDate;
+type ClassifiedImportDateResult = ValidImportDate | (InvalidImportDate & { kind?: "nonexistent_calendar_day" });
 
 const MONTHS = ["january", "february", "march", "april", "may", "june",
   "july", "august", "september", "october", "november", "december"];
 
-function calendarDate(year: number, month: number, day: number): ImportDateResult {
+function calendarDate(year: number, month: number, day: number): ClassifiedImportDateResult {
   const date = new Date(0);
   // setUTCFullYear avoids Date.UTC's special interpretation of years 00–99.
   date.setUTCFullYear(year, month - 1, day);
   if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 ||
       date.getUTCDate() !== day) {
-    return { error: "Invalid date: the calendar day does not exist" };
+    return { error: "Invalid date: the calendar day does not exist", kind: "nonexistent_calendar_day" };
   }
   return { dateString: `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}` };
 }
@@ -25,22 +27,26 @@ function calendarDate(year: number, month: number, day: number): ImportDateResul
  * time/offset components. No local/native Date parser or product date bounds.
  * Explicit ordering applies to numeric year-last slash dates only.
  */
-export function normalizeImportDate(
+export function classifyImportDate(
   raw: string | undefined,
   dateFormat: ImportDateFormat = "auto",
-): ImportDateResult {
+): ClassifiedImportDateResult {
   const value = raw?.trim() ?? "";
   if (!value) return { error: "Date is required" };
   if (!IMPORT_DATE_FORMATS.includes(dateFormat)) return { error: "Unsupported date format" };
 
   const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?([Zz]|[+-]\d{2}:?\d{2})?)?$/.exec(value);
   if (iso) {
+    const day = calendarDate(+iso[1], +iso[2], +iso[3]);
     if (iso[4] !== undefined) {
       const offset = iso[8] && /^[+-](\d{2}):?(\d{2})$/.exec(iso[8]);
       if (+iso[4] > 23 || +iso[5] > 59 || +(iso[6] ?? 0) > 59 ||
-          (offset && (+offset[1] > 23 || +offset[2] > 59))) return { error: "Invalid date" };
+          (offset && (+offset[1] > 23 || +offset[2] > 59))) {
+        // Keep the original timestamp error while retaining any invalid calendar day.
+        return day.dateString === undefined ? { ...day, error: "Invalid date" } : { error: "Invalid date" };
+      }
     }
-    return calendarDate(+iso[1], +iso[2], +iso[3]);
+    return day;
   }
 
   const yearFirst = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(value);
@@ -66,6 +72,12 @@ export function normalizeImportDate(
     if (monthIndex >= 0) return calendarDate(+named[5], monthIndex + 1, +(named[2] ?? named[3]));
   }
   return { error: "Invalid date" };
+}
+
+/** Preserve the existing date or display-error shape for previews and account imports. */
+export function normalizeImportDate(raw: string | undefined, dateFormat: ImportDateFormat = "auto"): ImportDateResult {
+  const result = classifyImportDate(raw, dateFormat);
+  return result.dateString === undefined ? { error: result.error } : result;
 }
 
 /** Direct account APIs accept only normalized dates, independent of UI parsing. */

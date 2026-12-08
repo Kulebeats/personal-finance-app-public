@@ -7,7 +7,7 @@
  * These parse money for real ledger writes, so the strictness below is
  * deliberate: reject rather than coerce.
  */
-import { normalizeImportDate, type ImportDateFormat } from "@shared/import-date";
+import { classifyImportDate, normalizeImportDate, type ImportDateFormat } from "@shared/import-date";
 import { TEMPLATE_EXAMPLE_MARKERS } from "@shared/import-template";
 import { Money } from "../../core/money";
 import { applicableIssues, assertKnownColumns, indexIssues, mappedColumns, referenceDisplayIndex, type CellIssueIndex } from "./cellIssues";
@@ -92,20 +92,33 @@ export function parseImportDate(
   rowIndex: number,
   dateFormat: ImportDateFormat = "auto",
 ): { date?: Date; error?: ImportRowError } {
-  const original = rawValue?.trim() ?? "";
   const result = normalizeImportDate(rawValue, dateFormat);
   if (result.dateString === undefined) {
-    return {
-      error: {
-        rowIndex,
-        field: "date",
-        reason: result.error,
-        value: original || rawValue,
-      },
-    };
+    return { error: importDateError(rawValue, rowIndex, result.error) };
   }
 
   return { date: new Date(`${result.dateString}T00:00:00.000Z`) };
+}
+
+function importDateError(rawValue: string | undefined, rowIndex: number, reason: string): ImportRowError {
+  return { rowIndex, field: "date", reason, value: rawValue?.trim() || rawValue };
+}
+
+/** Row-level refusals can hide a calendar error without changing the parsed statement or row identities. */
+export function checkImportCalendarDays(
+  rows: Record<string, string>[], errors: ImportRowError[], dateColumn: string, dateFormat: ImportDateFormat = "auto",
+): { hasNonexistentCalendarDay: boolean; errors: ImportRowError[] } {
+  let hasNonexistentCalendarDay = false;
+  const additionalErrors: ImportRowError[] = [];
+  for (const { rowIndex, field } of errors) {
+    if (field === "amount") continue;
+    const rawValue = rows[rowIndex - 1]?.[dateColumn];
+    const date = classifyImportDate(rawValue, dateFormat);
+    if (date.dateString !== undefined || date.kind !== "nonexistent_calendar_day") continue;
+    hasNonexistentCalendarDay = true;
+    if (field === "row") additionalErrors.push(importDateError(rawValue, rowIndex, date.error));
+  }
+  return { hasNonexistentCalendarDay, errors: additionalErrors.length ? [...errors, ...additionalErrors] : errors };
 }
 
 type AmountResult = { amount?: Money; error?: ImportRowError };
