@@ -120,9 +120,9 @@ export class ImportService {
     assertImportCurrency(options.previewCurrency, options.accountCurrency);
     const expectedCurrency = options.previewCurrency ?? options.accountCurrency;
     const { fingerprint, statement, errors: parsedErrors } = buildStatement(rows, options, targetAccountId);
-    const { hasNonexistentCalendarDay, errors } = options.strategy === "prioritize_coppercoin"
-      ? checkImportCalendarDays(rows, parsedErrors, options.mapping.date, options.dateFormat)
-      : { hasNonexistentCalendarDay: false, errors: parsedErrors };
+    const { hasNonexistentCalendarDay, errors } =
+      checkImportCalendarDays(rows, parsedErrors, options.mapping.date, options.dateFormat);
+    const batchStatus = hasNonexistentCalendarDay ? "failed" : undefined;
     // Even an all-failed statement can record a keyed result. Its validation
     // must still describe the denomination under which that result commits.
     const needsAccountLock = statement.length > 0 || expectedCurrency !== undefined;
@@ -224,7 +224,7 @@ export class ImportService {
         source: "global_csv", identityVersion: GLOBAL_IMPORT_IDENTITY_VERSION, fingerprint: requestFingerprint,
         batchKey: options.batchKey, strategy: options.strategy, fileName: options.fileName,
         recordCount: rows.length, counts, errors, outcomes,
-        status: hasNonexistentCalendarDay ? "failed" : undefined,
+        status: batchStatus,
       });
       await businessAuditService.logCreate({
         tx,
@@ -242,6 +242,7 @@ export class ImportService {
           rowCount: rows.length,
           validRowCount: statement.length,
           statementDigest,
+          status: options.strategy === "prioritize_csv" ? batchStatus : undefined,
           ...counts,
           errorCount: errors.length,
           startDate: minDateString,
