@@ -202,4 +202,41 @@ describe("MerchantStatsCards", () => {
     const matches = screen.getAllByText("Last 365 days");
     expect(matches.some((el) => el.tagName === "P")).toBe(true);
   });
+  // Owner decision (9 Dec 2026): the header shows the exact total, with a note
+  // that the rounded rows may not add up to it.
+  it("shows the exact API total in its own unit, never through a JS number", () => {
+    render(
+      <MerchantStatsCards
+        analytics={{
+          totalSpent: { amount: "90071992547409.93", currency: "ZMW" },
+          transactionCount: 3,
+          averageTransaction: { amount: "30023997515803.31", currency: "ZMW" },
+        }}
+        last30={undefined}
+        last90={undefined}
+        last365={undefined}
+        onQuickRange={mockOnQuickRange}
+      />
+    );
+
+    const total = screen.getByText("Total spent").parentElement!.textContent ?? "";
+    expect(total).toContain("90,071,992,547,409.93");
+    expect(total).not.toContain("409.94");
+    expect(total).not.toContain("$");
+    expect(screen.getByText("Average").parentElement!.textContent).toContain("30,023,997,515,803.31");
+  });
+
+  it("says the transaction rows are rounded and may not add up to the total", () => {
+    render(
+      <MerchantStatsCards
+        analytics={{ totalSpent: "1000", transactionCount: 10, averageTransaction: "100" }}
+        last30={undefined}
+        last90={undefined}
+        last365={undefined}
+        onQuickRange={mockOnQuickRange}
+      />
+    );
+
+    expect(screen.getByText(/rows may not add up to it exactly/i)).toBeInTheDocument();
+  });
 });
