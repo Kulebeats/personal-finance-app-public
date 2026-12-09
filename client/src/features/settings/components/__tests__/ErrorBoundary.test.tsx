@@ -158,6 +158,15 @@ describe('ErrorFallback', () => {
     render(<ErrorFallback onRetry={() => {}} />);
     
     expect(screen.getByText(/we encountered an error/i)).toBeInTheDocument();
-    expect(screen.getByText(/please try again/i)).toBeInTheDocument();
+    expect(screen.getByText(/try again, or reload the page/i)).toBeInTheDocument();
+  });
+
+  // AH-13 (owner, 9 Dec 2026): no support channel exists, so the fallback
+  // must not send people to one; Retry is the recovery it offers.
+  it('promises no support contact', () => {
+    const { container } = render(<ErrorFallback sectionName="Profile" onRetry={() => {}} />);
+
+    expect(container.textContent ?? '').not.toMatch(/support/i);
+    expect(screen.getByRole('button', { name: /retry loading profile/i })).toBeInTheDocument();
   });
 });

@@ -89,8 +89,8 @@ export function ErrorFallback({ sectionName, onRetry }: ErrorFallbackProps) {
       </CardHeader>
       <CardContent className="space-y-4">
         <p className="text-sm text-muted-foreground">
-          We encountered an error while loading this section. 
-          Please try again or contact support if the problem persists.
+          We encountered an error while loading this section.
+          Try again, or reload the page.
         </p>
         <Button 
           onClick={onRetry}
