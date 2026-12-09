@@ -22,12 +22,13 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { parse } from "csv-parse/sync";
 import { and, eq, gte, inArray, lte } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   dataExports, fxRates, householdFxRateOverrides, households, providerFxQuotes, recurringTransactions,
 } from "@shared/schema";
 import { db } from "../../../db";
 import { providerFlowObservation } from "../../../testing/fixtures/provider-flow-observation";
+import { calendarClock } from "../../../services/householdCalendarToday";
 import { a, actors, app, ids, resetAccountsAndMembership, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
 
 type Actor = "owner" | "member";
@@ -221,5 +222,47 @@ describe("A-37 / A-10: the cash-flow forecast counts a rule from its first due m
     // one if a UTC midnight passed during the request.
     expect([today, afterRequest]).toContain(response.body.error.details.date);
     expect(JSON.stringify(response.body)).not.toContain("50.00");
+  });
+  // NEW-15: the rate date is today on the household's own calendar. At 23:00 UTC
+  // on 10 March 2026 it is already 11 March in Lusaka; each case seeds exactly
+  // one observation valid on one of those two dates.
+  const PINNED_INSTANT = new Date("2026-03-10T23:00:00Z");
+  const [UTC_DATE, LUSAKA_DATE] = ["2026-03-10", "2026-03-11"];
+  async function inLusakaAtPinnedInstant(check: () => Promise<void>) {
+    const foreign = await db.select({ id: providerFxQuotes.id }).from(providerFxQuotes).where(and(
+      eq(providerFxQuotes.fromCurrency, "ZMW"), eq(providerFxQuotes.toCurrency, "USD"),
+      lte(providerFxQuotes.effectiveDate, "2026-03-14"), gte(providerFxQuotes.validThrough, "2026-03-07"),
+    ));
+    expect(foreign).toEqual([]);
+    const [{ timeZone }] = await db.select({ timeZone: households.timeZone }).from(households).where(eq(households.id, a));
+    await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
+    const clock = vi.spyOn(calendarClock, "now").mockReturnValue(PINNED_INSTANT);
+    try {
+      await check();
+    } finally {
+      clock.mockRestore();
+      await db.update(households).set({ timeZone }).where(eq(households.id, a));
+    }
+  }
+
+  it("NEW-15: converts at the rate valid on the household's calendar date, not the UTC date", async () => {
+    await createRule({ name: "NEW-15 ZMW rent", amount: "100.00", nextDueDate: withDay(nextMonthStart(0), 3) });
+    await switchHouseholdTo("USD");
+    await seedProviderQuote("0.04", LUSAKA_DATE, LUSAKA_DATE);
+    await inLusakaAtPinnedInstant(async () => {
+      const [m1, m2] = [0, 1].map(nextMonthStart);
+      expect(await forecastExpenses(2)).toEqual({ [m1]: "4.00 USD", [m2]: "4.00 USD" });
+    });
+  });
+
+  it("NEW-15: a rate valid only on the UTC date fails closed on the household's calendar date", async () => {
+    await createRule({ name: "NEW-15 ZMW rent utc", amount: "100.00", nextDueDate: withDay(nextMonthStart(0), 3) });
+    await switchHouseholdTo("USD");
+    await seedProviderQuote("0.04", UTC_DATE, UTC_DATE);
+    await inLusakaAtPinnedInstant(async () => {
+      const response = await forecastResponse(2);
+      expect(response.status, JSON.stringify(response.body)).toBe(422);
+      expect(response.body.error).toMatchObject({ code: "MISSING_FX_RATE", details: { from: "ZMW", to: "USD", date: LUSAKA_DATE } });
+    });
   });
 });
