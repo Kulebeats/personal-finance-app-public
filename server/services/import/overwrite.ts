@@ -71,6 +71,7 @@ export async function selectOverwriteRemovals(reader: Reader, scope: OverwriteSc
   )) : [];
   const existingKeys = new Set(known.map(row => row.key));
   // A complete live retry must also leave purchases added since the first upload intact.
+  // A failed calendar attempt does not supersede the last applied overwrite.
   // A private account's import audit row has no household (P2-2), so the actor's own null-household
   // rows for this account count too.
   const auditScope = or(eq(auditLogs.householdId, scope.householdId),
@@ -78,7 +79,8 @@ export async function selectOverwriteRemovals(reader: Reader, scope: OverwriteSc
   const [previous] = await reader.select({ digest: sql<string>`${auditLogs.details}->'newValue'->>'statementDigest'` }).from(auditLogs)
     .where(and(auditScope, eq(auditLogs.entityType, "transaction_import"),
       eq(auditLogs.entityId, scope.accountId), eq(auditLogs.action, "CREATE"),
-      sql`${auditLogs.details}->'newValue'->>'strategy' = 'prioritize_csv'`))
+      sql`${auditLogs.details}->'newValue'->>'strategy' = 'prioritize_csv'`,
+      sql`${auditLogs.details}->'newValue'->>'status' is distinct from 'failed'`))
     .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id)).limit(1);
   const sameStatement = previous !== undefined && [scope.statementDigest, scope.priorStatementDigest].includes(previous.digest);
   const exactReplay = sameStatement && scope.keyGroups.every(group => group.some(key => existingKeys.has(key)));
