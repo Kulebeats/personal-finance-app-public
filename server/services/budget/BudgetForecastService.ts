@@ -208,12 +208,13 @@ export class BudgetForecastService extends BudgetCoreService {
       ]);
     }
 
-    // A move from a budget to itself nets to zero (subtract X, add X back
-    // to the same period row) - treat it as a no-op rather than performing
-    // two version-guarded updates against the same row, which would always
-    // conflict on the second write.
+    // NEW-32: a move from a budget to itself moves nothing, so it is refused
+    // (400) rather than reported as a successful move. It writes no period
+    // row and no audit row; the client already blocks it (MoveMoneyModal).
     if (fromBudget.id === toBudget.id) {
-      return { scope, months };
+      throw new ValidationError("Cannot move money to the same budget", [
+        { field: "toBudgetId", message: "Choose a different budget to move money to" },
+      ]);
     }
 
     // BUDGET-RACE-002: always lock the two budget-period rows in a
