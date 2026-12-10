@@ -5,6 +5,7 @@ import { createReadinessCheck, READINESS_TIMEOUT_MS, type ReadinessProbe } from 
 import { readScheduledJobsHealth, type ScheduledJobsHealth } from "../../core/scheduling/jobHealth";
 import { isSchedulerEnabled } from "../../core/scheduling/schedulerConfig";
 import { cronSecretMatches } from "../../core/scheduling/cronSecret";
+import { isRestorePending } from "../../core/restore/restorePending";
 import { createRedisReadinessProbe } from "./redis-readiness";
 
 // A full or abbreviated git SHA; anything else is reported as no revision.
@@ -116,8 +117,12 @@ export function createHealthController(
     // A dependency failure fails readiness (503). A stale or unreadable job
     // journal only degrades it: the deploy health check must not kill an
     // instance because a daily job is overdue (OPS-002).
-    const status = result.status === "unhealthy" ? "unhealthy" : jobsReport.status === "healthy" ? "healthy" : "degraded";
-    return { code: status === "unhealthy" ? 503 : 200,
+    // R19: a restored database awaiting the operator is never ready for traffic,
+    // and says so distinctly from an overdue job.
+    const status = result.status === "unhealthy" ? "unhealthy"
+      : isRestorePending() ? "restore_pending"
+      : jobsReport.status === "healthy" ? "healthy" : "degraded";
+    return { code: status === "unhealthy" || status === "restore_pending" ? 503 : 200,
       body: { status, revision: appRevision(), checks: result.checks, scheduledJobs: jobsReport } };
   };
   // Public readiness is the status only; the revision, checks and job times

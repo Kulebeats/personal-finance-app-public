@@ -27,6 +27,7 @@ import { initializeServices } from "./startup";
 import { stopScheduler } from "./scheduler";
 import { validateEnvOrThrow } from "./utils/validateEnv";
 import healthRoutes, { healthLimiter } from "./modules/health/health.routes";
+import { restorePendingGate } from "./core/restore/restorePending";
 import authEmailLinkRoutes from "./routes/auth-email-link";
 import { parsesOwnJsonBody } from "./middleware/importBody";
 
@@ -115,6 +116,9 @@ app.get("/healthz", healthLimiter, (_req: Request, res: Response) => {
     status: app.locals.isShuttingDown ? "shutting_down" : "ok",
   });
 });
+// R19: on a restored database, nothing but the probes above answers until the
+// operator lifts RESTORE_PENDING. Before sessions, so no session row is written.
+app.use(restorePendingGate);
 app.use(authEmailLinkRoutes);
 
 declare module "http" {

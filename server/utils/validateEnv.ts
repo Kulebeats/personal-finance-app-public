@@ -155,6 +155,9 @@ export const envSchema = z
     SCHEDULER_ENABLED: optionalFeatureVar(booleanFlagSchema),
     // HTTP cron trigger door (/api/cron/*). Absent => mounted.
     CRON_HTTP_ENABLED: optionalFeatureVar(booleanFlagSchema),
+    // R19 restore-pending mode (core/restore/restorePending.ts): "true" for the first start on a
+    // restored database. Anything but "true" or "false" refuses to boot, so a typo cannot leave it open.
+    RESTORE_PENDING: optionalFeatureVar(booleanFlagSchema),
 
     // Cron authentication secret - protects the HTTP cron routes and the
     // operator health view. Required in production (superRefine below). In

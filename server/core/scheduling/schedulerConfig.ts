@@ -6,16 +6,21 @@
  * Under NODE_ENV=test it is always off, whatever the flag says, so a stray
  * `.env` value can never start background financial work inside a test run.
  */
+import { isRestorePending } from "../restore/restorePending";
+
 /** Only the switches read here, so both process.env and a parsed env fit. */
 export type FlagEnv = {
   readonly NODE_ENV?: string;
   readonly SCHEDULER_ENABLED?: string;
   readonly CRON_HTTP_ENABLED?: string;
+  readonly RESTORE_PENDING?: string;
   readonly [key: string]: unknown;
 };
 
 export function isSchedulerEnabled(env: FlagEnv = process.env): boolean {
   if (env.NODE_ENV === "test") return false;
+  // R19: nothing scheduled runs against a restored database until the operator lifts the flag.
+  if (isRestorePending(env)) return false;
   if (env.SCHEDULER_ENABLED === "true") return true;
   if (env.SCHEDULER_ENABLED === "false") return false;
   return env.NODE_ENV === "production";
@@ -36,5 +41,6 @@ export function isSchedulerExpected(env: FlagEnv = process.env): boolean {
  * off. While it is mounted without CRON_SECRET, every request is refused.
  */
 export function isCronHttpEnabled(env: FlagEnv = process.env): boolean {
+  if (isRestorePending(env)) return false;
   return env.CRON_HTTP_ENABLED !== "false";
 }

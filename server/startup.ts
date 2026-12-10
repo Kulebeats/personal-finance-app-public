@@ -20,6 +20,7 @@ import { checkPersonalExportStorageAtBoot } from "./modules/settings/settings.pr
 import { startPersonalExportWorker } from "./modules/settings/settings.privacy-export.jobs";
 import { checkObjectStoreAtBoot } from "./core/storage/runtime";
 import { drainStoragePurgeItemsAtBoot } from "./modules/settings/settings.account-deletion.purge";
+import { isRestorePending } from "./core/restore/restorePending";
 
 /**
  * Initialize all core services.
@@ -47,17 +48,22 @@ export function initializeServices(): void {
     // unusable (requests then get 503). Never throws, so it cannot block boot.
     void checkPersonalExportStorageAtBoot();
 
-    // AH-08: finish exports a restart left queued, and requeue ones a dead worker left running.
-    startPersonalExportWorker();
-
     // Uploads (OPS-001): log a clear error now if the ObjectStore is misconfigured
     // or unwritable (uploads then answer 503). Never throws.
     void checkObjectStoreAtBoot();
 
-    // A-34: delete stored files an erasure recorded but a stopped process did
-    // not get to (FOR UPDATE SKIP LOCKED, so instances never double-process).
-    // Never throws. A periodic drain is a follow-up.
-    void drainStoragePurgeItemsAtBoot();
+    if (isRestorePending()) {
+      // R19: a restored database is checked and replayed before anything acts on it.
+      logger.warn("RESTORE_PENDING is set: background work is off and only health requests are served");
+    } else {
+      // AH-08: finish exports a restart left queued, and requeue ones a dead worker left running.
+      startPersonalExportWorker();
+
+      // A-34: delete stored files an erasure recorded but a stopped process did
+      // not get to (FOR UPDATE SKIP LOCKED, so instances never double-process).
+      // Never throws. A periodic drain is a follow-up.
+      void drainStoragePurgeItemsAtBoot();
+    }
 
     logger.info("Core services initialized successfully");
   } catch (error) {

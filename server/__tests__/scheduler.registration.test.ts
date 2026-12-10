@@ -119,4 +119,13 @@ describe("in-process scheduler registration", () => {
     expect(isSchedulerEnabled({ NODE_ENV: "development", SCHEDULER_ENABLED: "true" })).toBe(true);
     expect(isSchedulerEnabled({ NODE_ENV: "development" })).toBe(false);
   });
+
+  it("stays off, and the cron door unmounted, while RESTORE_PENDING is true, whatever the other flags say", async () => {
+    const { isSchedulerEnabled, isCronHttpEnabled } = await import("../core/scheduling/schedulerConfig");
+
+    expect(isSchedulerEnabled({ NODE_ENV: "production", SCHEDULER_ENABLED: "true", RESTORE_PENDING: "true" })).toBe(false);
+    expect(isCronHttpEnabled({ CRON_HTTP_ENABLED: "true", RESTORE_PENDING: "true" })).toBe(false);
+    expect(isSchedulerEnabled({ NODE_ENV: "production", RESTORE_PENDING: "false" })).toBe(true);
+    expect(isCronHttpEnabled({ RESTORE_PENDING: "false" })).toBe(true);
+  });
 });
