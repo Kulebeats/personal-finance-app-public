@@ -22,8 +22,9 @@ const render = readText("render.yaml");
 
 check(
   packageJson.scripts?.build ===
-    "vite build && esbuild server/index-prod.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/index.js",
-  "package.json must build both the Vite client and Express production bundle",
+    "vite build && esbuild server/index-prod.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/index.js" +
+      " && esbuild server/restore-replay.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/restore-replay.js",
+  "package.json must build the Vite client, the Express production bundle and the R19 restore replay command",
 );
 check(
   packageJson.scripts?.start === "node dist/index.js",
@@ -88,6 +89,10 @@ check(
 check(
   /- key: CRON_SECRET\r?\n\s+generateValue: true/.test(render),
   "render.yaml must generate CRON_SECRET (without it every /api/cron request is refused)",
+);
+check(
+  /- key: AUTHORITY_LOG_DIR\r?\n\s+value: \/var\/data\//.test(render),
+  "render.yaml must put AUTHORITY_LOG_DIR on the persistent disk (R19: without it a restore loses security changes)",
 );
 check(
   /- key: SCHEDULER_ENABLED\r?\n\s+value: "true"/.test(render),

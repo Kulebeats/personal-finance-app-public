@@ -34,6 +34,8 @@
  */
 
 import { startSmtpSink, type SmtpSink } from "./smtp-sink";
+import * as os from "node:os";
+import * as path from "node:path";
 
 export const PRODUCTION_PROFILE = "production";
 export const PRODUCTION_RUNTIME = "production";
@@ -112,6 +114,7 @@ function applyProductionRuntime(env: NodeJS.ProcessEnv, target?: ProfileTarget, 
   env.REDIS_URL = verifiedRedisUrl;
   env.TRUST_PROXY = "1";
   env.SCHEDULER_ENABLED = "false";
+  env.AUTHORITY_LOG_DIR ||= path.join(os.tmpdir(), `pfa-runtime-authority-${process.pid}`);
   env.WEBAUTHN_RP_ID = origin.hostname;
   env.WEBAUTHN_ORIGIN = origin.origin;
   return { profile: PRODUCTION_PROFILE, nodeEnv: env.NODE_ENV, client: "built", trustProxy: env.TRUST_PROXY };

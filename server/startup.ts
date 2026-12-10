@@ -21,6 +21,7 @@ import { startPersonalExportWorker } from "./modules/settings/settings.privacy-e
 import { checkObjectStoreAtBoot } from "./core/storage/runtime";
 import { drainStoragePurgeItemsAtBoot } from "./modules/settings/settings.account-deletion.purge";
 import { isRestorePending } from "./core/restore/restorePending";
+import { checkAuthorityLogAtBoot } from "./core/restore/authorityLog";
 
 /**
  * Initialize all core services.
@@ -51,6 +52,9 @@ export function initializeServices(): void {
     // Uploads (OPS-001): log a clear error now if the ObjectStore is misconfigured
     // or unwritable (uploads then answer 503). Never throws.
     void checkObjectStoreAtBoot();
+
+    // R19: the post-backup authority log must be writable, or security changes are refused.
+    void checkAuthorityLogAtBoot();
 
     if (isRestorePending()) {
       // R19: a restored database is checked and replayed before anything acts on it.

@@ -11,6 +11,7 @@ import { assertPasswordNotReused, recordPasswordInHistory } from "../auth/auth.p
 import { passwordPolicySchema } from "../auth/auth.password-policy";
 import { businessAuditService } from "../../services/BusinessAuditService";
 import { enqueueSecurityNotice } from "../../services/security-notice";
+import { recordAuthorityCommitted, recordAuthorityIntent } from "../../core/restore/authorityLog";
 
 export async function changeOwnPassword(req: Request, currentPassword: string, newPassword: string): Promise<void> {
   const policy = passwordPolicySchema.safeParse(newPassword);
@@ -19,7 +20,7 @@ export async function changeOwnPassword(req: Request, currentPassword: string, n
   if (!snapshot?.passwordHash) throw new UnauthorizedError("Authentication changed; sign in again");
   if (!await verifyPassword(currentPassword, snapshot.passwordHash)) throw new InvalidCredentialsError("Current password is incorrect");
   const newHash = await hashPassword(newPassword);
-  await withTransaction(async (tx) => {
+  const authorityId = await withTransaction(async (tx) => {
     const current = await lockCurrentSessionCredential(tx, snapshot, req.sessionID, req.session.securityGeneration);
     await assertPasswordNotReused(tx, current, newPassword);
     await recordPasswordInHistory(current.id, current.passwordHash, tx);
@@ -33,5 +34,8 @@ export async function changeOwnPassword(req: Request, currentPassword: string, n
       recipients: [current.email], action: "password_change", sessionsRevoked: true });
     await businessAuditService.logUpdate({ householdId: null, userId: current.id, entityType: "user", entityId: current.id,
       newValue: { action: "password_change", otherSessionsRevoked: true }, ipAddress: businessAuditService.getIpAddress(req), tx });
+    // R19: outside the database, so a restore cannot lose this change (fail-closed before commit).
+    return recordAuthorityIntent("password_changed", current.id);
   });
+  await recordAuthorityCommitted(authorityId, "password_changed", snapshot.id);
 }

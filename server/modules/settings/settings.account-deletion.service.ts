@@ -47,6 +47,7 @@ import {
 } from "./settings.account-deletion.files";
 import { drainErasurePurgeItems, recordPurgeItems } from "./settings.account-deletion.purge";
 import { lockUserMembership } from "../../repositories/householdMembershipLock";
+import { recordAuthorityCommitted, recordAuthorityIntent } from "../../core/restore/authorityLog";
 import {
   assertNoHousehold, assertSingleHousehold, lockHouseholdMembers, pickSuccessor, type LockedMember,
 } from "./settings.account-deletion.membership";
@@ -463,8 +464,11 @@ export async function eraseAccount(
       ipAddress: ctx.ipAddress,
     });
 
-    return { householdDeleted: outcome.householdDeleted };
+    // R19: outside the database, so a restore cannot bring the account back (fail-closed before commit).
+    const authorityId = await recordAuthorityIntent("account_erased", ctx.userId);
+    return { householdDeleted: outcome.householdDeleted, authorityId };
   });
+  await recordAuthorityCommitted(result.authorityId, "account_erased", ctx.userId);
 
   // The erasure is durable: stop the erased actor's in-flight Thandi provider
   // calls in this process (R17 follow-up); the exchange fence refuses any
@@ -478,5 +482,5 @@ export async function eraseAccount(
   await recordErasedFileFailures(ctx.userId, await drainErasurePurgeItems(purgeIds));
   await removeErasedExportFiles(exportIds);
 
-  return result;
+  return { householdDeleted: result.householdDeleted };
 }

@@ -45,6 +45,7 @@ import {
 import { sha256Hex } from "../../core/tokenHash";
 import type { User } from "@shared/schema";
 import { toPublicUserDto } from "./auth.dto";
+import { lockoutMessage } from "../../core/restore/restoreLock";
 
 // Re-export split services for backwards compatibility
 export { authEmailService } from "./auth.email.service";
@@ -276,11 +277,8 @@ export const authService = {
      * SECURITY: Account Lockout Check
      */
     if (user.lockedUntil && new Date() < new Date(user.lockedUntil)) {
-      const remainingMs = new Date(user.lockedUntil).getTime() - Date.now();
-      const remainingMinutes = Math.ceil(remainingMs / 60000);
-      throw new ForbiddenError(
-        `Account is temporarily locked. Try again in ${remainingMinutes} minute(s).`,
-      );
+      // R19: a restore's lock lasts until the password is reset (O4); a failed-login lock expires.
+      throw new ForbiddenError(lockoutMessage(user.lockedUntil));
     }
 
     // Verify password

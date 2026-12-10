@@ -158,6 +158,9 @@ export const envSchema = z
     // R19 restore-pending mode (core/restore/restorePending.ts): "true" for the first start on a
     // restored database. Anything but "true", "false" or blank (= unset, off) refuses to boot, so a typo cannot pass for off.
     RESTORE_PENDING: optionalFeatureVar(booleanFlagSchema),
+    // R19 post-backup authority log directory (core/restore/authorityLog.ts), on the host outside the
+    // database and its backups. Required in production: without it a restore loses security changes.
+    AUTHORITY_LOG_DIR: optionalFeatureVar(z.string().min(1)),
 
     // Cron authentication secret - protects the HTTP cron routes and the
     // operator health view. Required in production (superRefine below). In
@@ -181,6 +184,14 @@ export const envSchema = z
         path: ["CLIENT_URL"],
         message:
           "CLIENT_URL is required in production (used for CORS and secure cookies)",
+      });
+    }
+
+    if (env.NODE_ENV === "production" && !env.AUTHORITY_LOG_DIR) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["AUTHORITY_LOG_DIR"],
+        message: "AUTHORITY_LOG_DIR is required in production: a host directory outside the database where post-backup security changes are logged for restore replay",
       });
     }
 

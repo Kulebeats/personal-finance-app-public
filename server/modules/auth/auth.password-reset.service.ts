@@ -34,6 +34,7 @@ import { logger } from "../../utils/logger";
 import { ValidationError } from "../../core/errors";
 import { sha256Hex } from "../../core/tokenHash";
 import { enqueueSecurityNotice } from "../../services/security-notice";
+import { recordAuthorityCommitted, recordAuthorityIntent } from "../../core/restore/authorityLog";
 
 /** Reset links are valid for 60 minutes. */
 export const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
@@ -144,7 +145,7 @@ export const authPasswordResetService = {
     const tokenHash = sha256Hex(rawToken);
     const newPasswordHash = await hashPassword(newPassword);
 
-    const { userId } = await withTransaction(async (tx) => {
+    const { userId, authorityId } = await withTransaction(async (tx) => {
       // Resolve the subject, then use the same user-first lock order as every
       // other identity mutation before locking/consuming the token itself.
       const [candidate] = await tx
@@ -210,8 +211,10 @@ export const authPasswordResetService = {
       await enqueueSecurityNotice(tx, user, req, { eventType: "PASSWORD_RESET_COMPLETE", kind: "password_changed",
         recipients: [user.email], action: "password_reset", sessionsRevoked: true });
 
-      return { userId: user.id };
+      // R19: outside the database, so a restore cannot lose this change (fail-closed before commit).
+      return { userId: user.id, authorityId: await recordAuthorityIntent("password_changed", user.id) };
     });
+    await recordAuthorityCommitted(authorityId, "password_changed", userId);
 
     logger.info("Password reset completed", {
       userId: userId.substring(0, 8) + "...",

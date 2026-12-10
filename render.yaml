@@ -40,6 +40,10 @@ services:
       # POST /api/settings/privacy/export answers 503 if it is not writable.
       - key: PERSONAL_EXPORT_DIR
         value: /var/data/personal-exports
+      # R19 post-backup authority log (required in production). On the persistent disk,
+      # never inside the database or its backups. See docs/runbooks/deploy.md.
+      - key: AUTHORITY_LOG_DIR
+        value: /var/data/authority-log
       - key: NODE_VERSION
         value: 24.22.0
       - key: NODE_ENV

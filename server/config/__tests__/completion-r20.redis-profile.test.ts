@@ -190,6 +190,7 @@ describe("R20 admitted Redis application binding", () => {
       CLIENT_URL: "https://app.example.invalid",
       APP_URL: "https://app.example.invalid",
       CRON_SECRET: "synthetic-cron-secret-not-real-use",
+      AUTHORITY_LOG_DIR: "/var/data/authority-log",
       NODE_ENV: "production",
     });
 

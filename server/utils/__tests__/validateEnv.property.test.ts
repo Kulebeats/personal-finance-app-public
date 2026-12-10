@@ -26,6 +26,11 @@ describe("Property 19: Environment Validation at Startup", () => {
     const result = validateEnv({ DATABASE_URL: "postgresql://test:test@localhost:5432/db", SESSION_SECRET: "s".repeat(32), RESTORE_PENDING });
     expect(result.errors?.some(error => error.variable === "RESTORE_PENDING")).toBe(true);
   });
+  it("requires AUTHORITY_LOG_DIR in production, so a restore cannot silently lose security changes", () => {
+    const base = { DATABASE_URL: "postgresql://test:test@localhost:5432/db", SESSION_SECRET: "s".repeat(32) };
+    expect(validateEnv({ ...base, NODE_ENV: "production" }).errors?.some(error => error.variable === "AUTHORITY_LOG_DIR")).toBe(true);
+    expect(validateEnv({ ...base, NODE_ENV: "development" }).errors?.some(error => error.variable === "AUTHORITY_LOG_DIR") ?? false).toBe(false);
+  });
   it.each(["true", "false", ""])("accepts RESTORE_PENDING=%j (blank counts as unset, which is off)", RESTORE_PENDING => {
     const result = validateEnv({ DATABASE_URL: "postgresql://test:test@localhost:5432/db", SESSION_SECRET: "s".repeat(32), RESTORE_PENDING });
     expect(result.errors?.some(error => error.variable === "RESTORE_PENDING") ?? false).toBe(false);
@@ -64,6 +69,8 @@ describe("Property 19: Environment Validation at Startup", () => {
     APP_URL: fc.constant("https://app.example.invalid"),
     // Required in production while the HTTP cron routes are mounted (OPS-003).
     CRON_SECRET: fc.constant("synthetic-cron-secret-not-real-use"),
+    // Required in production: the R19 post-backup authority log.
+    AUTHORITY_LOG_DIR: fc.constant("/var/data/authority-log"),
   });
 
   it("accepts all valid environment configurations", () => {

@@ -343,6 +343,34 @@ scheduler, outbox processor or cron door) and answers every request except `/hea
   as a deliberate step of the recovery plan.
 - Lift it only after the restore checks and the post-backup replay: remove the variable and restart.
 
+### Post-backup replay (`AUTHORITY_LOG_DIR`)
+
+Password changes (including forgot-password resets) and account erasures append an ids-only line
+to `$AUTHORITY_LOG_DIR/authority-log.jsonl`, on the host and outside the database. Each line holds
+a record id, the phase, the kind, the user id and the time: no e-mail address and no password
+material. The line is written and fsynced before the change commits, so a change the log cannot
+record is refused. Keep the directory on persistent storage, never inside the database or its
+backup folder. Copy it off the host separately (off-site custody is an open owner decision).
+
+On the restored database, with the app held by `RESTORE_PENDING=true`:
+
+1. Rotate `SESSION_SECRET` in the environment first. Every old cookie then fails, whatever the database holds.
+2. Dry run: `node dist/restore-replay.js --since <backup time, ISO 8601> --confirm-session-secret-rotated --dry-run`.
+   Take the backup time from the backup's manifest. Records from up to 10 minutes before it also count.
+3. Run it again without `--dry-run`, and keep the JSON report as evidence. It:
+   - deletes every session row (everyone signs in again);
+   - sets `locked_until` to `9999-12-31` for each user whose password changed after the backup.
+     Login then asks for a reset, and only forgot-password clears it;
+   - erases again each account whose erasure committed after the backup.
+4. `unconfirmedErasureUserIds` lists erasures the log saw start but not commit. Decide each one;
+   the replay does not apply them.
+5. A second run changes nothing, so it is safe to repeat after an interruption.
+6. Remove `RESTORE_PENDING` and restart.
+
+A damaged line other than the last refuses the replay. A cut-short last line, from a crash
+mid-write, is dropped and reported as `tornTail`. If no security change was ever logged, the file
+may not exist: pass `--allow-missing-log` only once you have confirmed that.
+
 The governing targets are **RPO <=24h and RTO <=4h**, measured through complete joint
 DB/object recovery, security replay and verified readiness. These are requirements,
 not current achievements. See the [recovery policy](../policies/business-continuity-disaster-recovery.md)

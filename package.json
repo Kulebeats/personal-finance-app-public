@@ -22,7 +22,7 @@
     "dev": "tsx server/index-dev.ts",
     "start:fresh": "npx kill-port 5000 && npm run dev",
     "kill:port": "npx kill-port 5000",
-    "build": "vite build && esbuild server/index-prod.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/index.js",
+    "build": "vite build && esbuild server/index-prod.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/index.js && esbuild server/restore-replay.ts --platform=node --packages=external --bundle --format=esm --outfile=dist/restore-replay.js",
     "start": "node dist/index.js",
     "deploy:verify": "node scripts/verify-deploy-readiness.mjs",
     "check": "node scripts/check-runtime.mjs && node --max-old-space-size=4096 node_modules/typescript/bin/tsc && node scripts/check-no-storage-imports.mjs && node scripts/check-loc-limits.mjs && node scripts/check-node-tool-syntax.mjs && node scripts/tools/check-module-assessment-metadata.mjs && node scripts/tools/generate-module-assessment-status-report.mjs --check && node scripts/tools/check-w9-template-coverage.mjs && node scripts/tools/check-w10-worksheet-coverage.mjs",

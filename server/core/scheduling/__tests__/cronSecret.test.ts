@@ -21,6 +21,7 @@ const production = {
   NODE_ENV: "production", DATABASE_URL: "postgresql://synthetic@db.example.invalid/db",
   SESSION_SECRET: "synthetic-session-secret-not-real-use", CLIENT_URL: "https://app.example.invalid",
   APP_URL: "https://app.example.invalid", REDIS_URL: "rediss://redis.example.invalid:6380",
+  AUTHORITY_LOG_DIR: "/var/data/authority-log",
 };
 
 function check(header: unknown) {
