@@ -22,7 +22,7 @@ import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
 import { resolveObjectStoreConfiguration } from "../../storage/runtime";
 import { putUploadObject } from "../../storage/upload-objects";
-import { drainPersonalExportQueue, setPersonalExportAutoStart } from "../../../modules/settings/settings.privacy-export.jobs";
+import { setPersonalExportAutoStart } from "../../../modules/settings/settings.privacy-export.jobs";
 import { initializeServices } from "../../../startup";
 
 const password = "SyntheticRestorePending123!";
@@ -39,6 +39,7 @@ let scratch: string;
 let objectKey: string;
 let uploadName: string;
 let exportId: string;
+let cookie: string;
 
 const objectFile = (key: string) => {
   const configuration = resolveObjectStoreConfiguration(process.env);
@@ -48,6 +49,19 @@ const objectFile = (key: string) => {
 const exists = (file: string) => fs.access(file).then(() => true, () => false);
 const sessionRows = async () => Number((await pool.query('SELECT count(*)::int AS n FROM "session"')).rows[0].n);
 const settle = () => new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+const sessionExpiry = async () =>
+  (await pool.query(`SELECT expire FROM "session" WHERE sess->>'userId' = $1`, [userId])).rows.map((r) => String(r.expire));
+const exportStatus = async () =>
+  (await db.select({ status: dataExports.status }).from(dataExports).where(eq(dataExports.id, exportId)))[0]?.status;
+/** Waits until `done` holds or the settle window ends; returns whether it held. */
+async function within(done: () => Promise<boolean>): Promise<boolean> {
+  const deadline = Date.now() + SETTLE_MS * 3;
+  while (Date.now() < deadline) {
+    if (await done()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return done();
+}
 
 beforeAll(async () => {
   setPersonalExportAutoStart(false);
@@ -71,7 +85,7 @@ beforeAll(async () => {
 
   // A queued personal export: the export worker claims and builds it when it runs.
   const login = await request(app).post("/api/auth/login").send({ email, password }).expect(200);
-  const cookie = (login.headers["set-cookie"] as unknown as string[]).join("; ");
+  cookie = (login.headers["set-cookie"] as unknown as string[]).join("; ");
   await request(app).post("/api/settings/security/step-up").set("Cookie", cookie).send({ password }).expect(200);
   exportId = (await request(app).post("/api/settings/privacy/export").set("Cookie", cookie).send({}).expect(202)).body.data.id;
   setPersonalExportAutoStart(true);
@@ -81,7 +95,8 @@ afterEach(() => vi.unstubAllEnvs());
 
 afterAll(async () => {
   setPersonalExportAutoStart(false);
-  await drainPersonalExportQueue().catch(() => undefined);
+  // The positive control lets the worker build this suite's export; wait for it to finish before deleting.
+  await within(async () => !["queued", "running"].includes((await exportStatus()) ?? ""));
   await db.delete(storagePurgeItems).where(eq(storagePurgeItems.uploadName, uploadName));
   await db.delete(dataExports).where(eq(dataExports.userId, userId));
   await pool.query(`DELETE FROM "session" WHERE sess->>'userId' = $1`, [userId]);
@@ -107,13 +122,14 @@ describe("RESTORE_PENDING=true", () => {
     const [purge] = await db.select().from(storagePurgeItems).where(eq(storagePurgeItems.uploadName, uploadName));
     expect(purge).toMatchObject({ objectKey, attempts: 0, lastAttemptAt: null });
     expect(await exists(objectFile(objectKey))).toBe(true);
-    const [row] = await db.select({ status: dataExports.status }).from(dataExports).where(eq(dataExports.id, exportId));
-    expect(row.status).toBe("queued");
+    expect(await exportStatus()).toBe("queued");
   }, 30_000);
 
-  it("answers only health: every other request is 503 RESTORE_PENDING and no session is written", async () => {
+  it("answers only health: every other request is 503 RESTORE_PENDING and no session is written or touched", async () => {
     vi.stubEnv("RESTORE_PENDING", "true");
     const before = await sessionRows();
+    const expiryBefore = await sessionExpiry();
+    expect(expiryBefore).toHaveLength(1);
 
     await request(app).get("/healthz").expect(200);
     const ready = await request(app).get("/health/ready").expect(503);
@@ -125,12 +141,30 @@ describe("RESTORE_PENDING=true", () => {
       expect(response.body).toMatchObject({ success: false, error: { code: "RESTORE_PENDING" } });
       expect(response.headers["set-cookie"], `${method.toUpperCase()} ${url} sets no cookie`).toBeUndefined();
     }
+    // A session that existed before the restore is not admitted and its row is not touched.
+    const signedIn = await request(app).get("/api/auth/me").set("Cookie", cookie).expect(503);
+    expect(signedIn.body).toMatchObject({ success: false, error: { code: "RESTORE_PENDING" } });
+    expect(signedIn.headers["set-cookie"]).toBeUndefined();
+
     expect(await sessionRows()).toBe(before);
+    expect(await sessionExpiry()).toEqual(expiryBefore);
   });
 
   it("serves normally once the flag is lifted", async () => {
     await request(app).get("/api/csrf-token").expect(200);
+    await request(app).get("/api/auth/me").set("Cookie", cookie).expect(200);
     const ready = await request(app).get("/health/ready");
     expect(ready.body.status).not.toBe("restore_pending");
   });
+});
+
+describe("RESTORE_PENDING unset (positive control)", () => {
+  it("the same real boot drains the queued object and claims the queued export", async () => {
+    initializeServices();
+
+    expect(await within(async () =>
+      (await db.select().from(storagePurgeItems).where(eq(storagePurgeItems.uploadName, uploadName))).length === 0)).toBe(true);
+    expect(await exists(objectFile(objectKey))).toBe(false);
+    expect(await within(async () => (await exportStatus()) !== "queued")).toBe(true);
+  }, 30_000);
 });

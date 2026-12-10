@@ -322,6 +322,27 @@ validation, required dependency readiness or every possible failure cause.
    earlier binary exists, stay quarantined and forward-fix; there is no universal code-first
    or database-first rollback order that replaces this analysis.
 
+### Restore-pending start (`RESTORE_PENDING`)
+
+The first start on a restored database runs with `RESTORE_PENDING=true`. Until the operator
+removes it and restarts, the app does no background work (no storage purge drain, export worker,
+scheduler, outbox processor or cron door) and answers every request except `/health*` and
+`/healthz` with `503 RESTORE_PENDING`, before any session exists. Readiness reports
+`restore_pending` with **HTTP 503**, unlike `degraded`.
+
+- **A platform health check on `/health/ready` never passes in this mode.** That is intended:
+  the instance must not receive traffic. Start the restored instance outside the normal deploy
+  path (on a self-managed host, start the container directly with the flag set), and do not let
+  an automated deploy or rollback start a build without the flag against the restored database.
+  On a managed platform whose deploy waits for `/health/ready`, expect that deploy to time out;
+  check its rollback behaviour before relying on it.
+- Use `/healthz` (always 200 while the process is up) to see that the process is running.
+- `validateEnv` accepts only `true`, `false` or blank (blank is unset, which is off); any other
+  value stops the boot.
+- `npm run db:migrate` is not gated by the flag. Run migrations against a restored database only
+  as a deliberate step of the recovery plan.
+- Lift it only after the restore checks and the post-backup replay: remove the variable and restart.
+
 The governing targets are **RPO <=24h and RTO <=4h**, measured through complete joint
 DB/object recovery, security replay and verified readiness. These are requirements,
 not current achievements. See the [recovery policy](../policies/business-continuity-disaster-recovery.md)

@@ -3,7 +3,6 @@ import connectPgSimple from "connect-pg-simple";
 import type { PoolClient } from "pg";
 import { pool } from "../db";
 import { sessionIdentityHash } from "../services/session-identity";
-import { isRestorePending } from "../core/restore/restorePending";
 
 const PgSession = connectPgSimple(session);
 const identity = (data: SessionData) => data.userId || data.mfaPendingUserId;
@@ -82,8 +81,4 @@ export class GuardedSessionStore extends PgSession {
   }
 }
 
-// R19: no timed prune (a DELETE) against a restored database while RESTORE_PENDING is set.
-export const sessionStore = new GuardedSessionStore({
-  pool, tableName: "session", createTableIfMissing: false,
-  ...(isRestorePending() ? { pruneSessionInterval: false } : {}),
-});
+export const sessionStore = new GuardedSessionStore({ pool, tableName: "session", createTableIfMissing: false });

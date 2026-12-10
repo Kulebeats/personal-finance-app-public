@@ -8,12 +8,12 @@
  *   outbox processor (server/startup.ts, schedulerConfig.ts), and the cron door is not mounted;
  * - every request except the health probes answers 503 RESTORE_PENDING before a session exists,
  *   so nobody can sign in and no session row is written (server/app.ts);
- * - readiness reports `restore_pending` with 503;
- * - the session store does not prune expired sessions on a timer.
+ * - readiness reports `restore_pending` with 503, so a platform health check never marks the
+ *   instance ready (see docs/runbooks/deploy.md, "Restore-pending start").
  *
  * The operator lifts it by removing the variable and restarting, after the checks and the replay.
- * Only the exact value "true" turns it on; validateEnv refuses anything but "true" or "false", so a
- * typo cannot silently leave the barrier open.
+ * Only the exact value "true" turns it on; validateEnv refuses anything but "true", "false" or blank
+ * (blank counts as unset, which is off), so a typo such as "TRUE" or "1" stops the boot instead.
  */
 import type { NextFunction, Request, Response } from "express";
 

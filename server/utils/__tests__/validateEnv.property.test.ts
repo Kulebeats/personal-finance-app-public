@@ -22,6 +22,14 @@ describe("Property 19: Environment Validation at Startup", () => {
       NODE_ENV: "production", CLIENT_URL: "https://app.example.invalid", REDIS_URL: "redis://localhost:6379", APP_URL });
     expect(result.errors?.some(error => error.variable === "APP_URL")).toBe(true);
   });
+  it.each(["TRUE", "1", "yes", " true"])("refuses to boot with RESTORE_PENDING=%j, so a typo cannot leave the restore barrier open", RESTORE_PENDING => {
+    const result = validateEnv({ DATABASE_URL: "postgresql://test:test@localhost:5432/db", SESSION_SECRET: "s".repeat(32), RESTORE_PENDING });
+    expect(result.errors?.some(error => error.variable === "RESTORE_PENDING")).toBe(true);
+  });
+  it.each(["true", "false", ""])("accepts RESTORE_PENDING=%j (blank counts as unset, which is off)", RESTORE_PENDING => {
+    const result = validateEnv({ DATABASE_URL: "postgresql://test:test@localhost:5432/db", SESSION_SECRET: "s".repeat(32), RESTORE_PENDING });
+    expect(result.errors?.some(error => error.variable === "RESTORE_PENDING") ?? false).toBe(false);
+  });
   // Arbitrary for valid DATABASE_URL
   const validDatabaseUrl = fc.constantFrom(
     "postgres://user:pass@localhost:5432/db",
