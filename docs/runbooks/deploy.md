@@ -345,8 +345,8 @@ scheduler, outbox processor or cron door) and answers every request except `/hea
 
 ### Post-backup replay (`AUTHORITY_LOG_DIR`)
 
-Password changes (including forgot-password resets) and account erasures append an ids-only line
-to `$AUTHORITY_LOG_DIR/authority-log.jsonl`, on the host and outside the database. Each line holds
+Password changes (including forgot-password resets), confirmed e-mail address changes, two-step
+changes (enrol, disable, new backup codes) and account erasures append an ids-only line to `$AUTHORITY_LOG_DIR/authority-log.jsonl`, on the host and outside the database. Each line holds
 a record id, the phase, the kind, the user id and the time: no e-mail address and no password
 material. The line is written and fsynced before the change commits, so a change the log cannot
 record is refused. Keep the directory on persistent storage, never inside the database or its
@@ -359,8 +359,10 @@ On the restored database, with the app held by `RESTORE_PENDING=true`:
    Take the backup time from the backup's manifest. Records from up to 10 minutes before it also count.
 3. Run it again without `--dry-run`, and keep the JSON report as evidence. It:
    - deletes every session row (everyone signs in again);
-   - sets `locked_until` to `9999-12-31` for each user whose password changed after the backup.
-     Login then asks for a reset, and only forgot-password clears it;
+   - sets `locked_until` to `9999-12-31` for each user whose password, e-mail address or two-step
+     setting changed after the backup (the restore brought back the old one). Login then asks for
+     a reset, and only forgot-password clears it. A restored e-mail address receives that reset
+     link, and two-step must be set up again if the restore turned it off;
    - erases again each account whose erasure committed after the backup.
 4. `unconfirmedErasureUserIds` lists erasures the log saw start but not commit. Decide each one;
    the replay does not apply them.

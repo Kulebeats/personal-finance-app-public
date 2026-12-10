@@ -2,9 +2,9 @@
  * Post-backup authority log (R19, owner decisions O2/O4, 10 Dec 2026).
  *
  * A restore brings back the database as it was at the backup. Security facts decided after that
- * moment would be lost with it: a password someone changed because it leaked, an account its owner
- * erased. This log keeps those facts outside the database, as an append-only file on the host at
- * $AUTHORITY_LOG_DIR/authority-log.jsonl, so the replayer (restoreReplay.ts) can re-apply them
+ * moment would be lost with it: a password someone changed because it leaked, an e-mail address or
+ * two-step setting they changed, an account its owner erased. This log keeps those facts outside the
+ * database, as an append-only file on the host at $AUTHORITY_LOG_DIR/authority-log.jsonl, so the replayer (restoreReplay.ts) can re-apply them
  * before the restored database admits anyone.
  *
  * Each line holds only a record id, the phase, the kind, the user id and the time: no e-mail
@@ -31,7 +31,7 @@ const authorityRecordSchema = z.object({
   v: z.literal(1),
   id: z.string().min(1),
   phase: z.enum(["intent", "committed"]),
-  kind: z.enum(["password_changed", "account_erased"]),
+  kind: z.enum(["password_changed", "email_changed", "mfa_changed", "account_erased"]),
   userId: z.string().min(1),
   at: z.string().refine((value) => !Number.isNaN(Date.parse(value)), "at must be an ISO time"),
 }).strict();
@@ -115,8 +115,11 @@ function safeJson(line: string): unknown {
   try { return JSON.parse(line); } catch { return undefined; }
 }
 
+/** Changes a restore would silently undo: the user is locked until forgot-password (owner decisions O4 and 10 Dec). */
+const LOCKING_KINDS: ReadonlySet<AuthorityKind> = new Set(["password_changed", "email_changed", "mfa_changed"]);
+
 export interface AuthorityReplayPlan {
-  /** Users whose password changed after the backup: locked until they use forgot-password. */
+  /** Users whose password, e-mail address or two-step changed after the backup: locked until forgot-password. */
   lockUserIds: string[];
   /** Users whose erasure committed after the backup: erased again. */
   eraseUserIds: string[];
@@ -131,7 +134,7 @@ export function planAuthorityReplay(records: readonly AuthorityRecord[], since: 
   const unique = (ids: string[]) => [...new Set(ids)];
   const erasures = intents.filter((r) => r.kind === "account_erased");
   return {
-    lockUserIds: unique(intents.filter((r) => r.kind === "password_changed").map((r) => r.userId)),
+    lockUserIds: unique(intents.filter((r) => LOCKING_KINDS.has(r.kind)).map((r) => r.userId)),
     eraseUserIds: unique(erasures.filter((r) => committed.has(r.id)).map((r) => r.userId)),
     unconfirmedErasureUserIds: unique(erasures.filter((r) => !committed.has(r.id)).map((r) => r.userId)),
   };

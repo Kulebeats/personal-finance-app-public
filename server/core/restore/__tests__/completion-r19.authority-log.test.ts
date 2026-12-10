@@ -93,6 +93,16 @@ describe("replay plan", () => {
     expect(plan.lockUserIds).toEqual(["u-committed", "u-intent-only"]);
   });
 
+  it("also locks users whose e-mail address or two-step changed after the backup", () => {
+    const plan = planAuthorityReplay([
+      rec({ id: "m1", kind: "email_changed", userId: "u-email" }),
+      rec({ id: "m2", kind: "mfa_changed", userId: "u-mfa" }),
+      rec({ id: "m3", kind: "mfa_changed", userId: "u-mfa" }),
+    ], since);
+    expect(plan.lockUserIds).toEqual(["u-email", "u-mfa"]);
+    expect(plan.eraseUserIds).toEqual([]);
+  });
+
   it("re-erases only committed erasures and reports unconfirmed ones", () => {
     const plan = planAuthorityReplay([
       rec({ id: "e1", kind: "account_erased", userId: "u-erased" }),

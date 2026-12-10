@@ -12,6 +12,7 @@ import { isUserEmailUniqueViolation } from "../utils/postgresError";
 import { withTransaction } from "../utils/withTransaction";
 import { lockCurrentSessionCredential } from "./session-identity";
 import { enqueueSecurityNotice } from "./security-notice";
+import { recordAuthorityCommitted, recordAuthorityIntent } from "../core/restore/authorityLog";
 
 const invalidToken = () => new ValidationError("Invalid or expired verification link");
 const live = (user: typeof users.$inferSelect | undefined) => user && !user.erasedAt && !user.passwordHash.startsWith("!erased!");
@@ -32,7 +33,7 @@ export async function consumeEmailVerificationToken(token: string, options: { in
   const tokenHash = sha256Hex(token);
   const [candidate] = await db.select({ id: users.id }).from(users).where(eq(users.emailVerificationToken, tokenHash)).limit(1);
   if (!candidate) throw invalidToken();
-  return withTransaction(async (tx) => {
+  const outcome = await withTransaction(async (tx) => {
     const [current] = await tx.select().from(users).where(eq(users.id, candidate.id)).for("update");
     if (!live(current) || current.emailVerificationToken !== tokenHash || !current.emailVerificationExpiry || current.emailVerificationExpiry.getTime() <= Date.now()) throw invalidToken();
     const changing = current.pendingEmail !== null;
@@ -51,7 +52,9 @@ export async function consumeEmailVerificationToken(token: string, options: { in
       await tx.insert(securityAuditLogs).values({ eventType: "EMAIL_VERIFIED", userId: current.id,
         details: { action: "email_verified" }, ipAddress: options.request?.ip || null, userAgent: options.request?.headers["user-agent"] || null });
     }
-    return changing;
+    // R19: a restore would bring back the old address; replay locks this user (owner decision, 10 Dec).
+    const authorityId = changing ? await recordAuthorityIntent("email_changed", current.id) : null;
+    return { changing, authorityId, userId: current.id };
   }).catch((error: unknown) => {
     // The transaction has rolled back before the uniqueness error is translated.
     if (isUserEmailUniqueViolation(error)) {
@@ -59,6 +62,8 @@ export async function consumeEmailVerificationToken(token: string, options: { in
     }
     throw error;
   });
+  await recordAuthorityCommitted(outcome.authorityId, "email_changed", outcome.userId);
+  return outcome.changing;
 }
 
 export async function requestEmailChange(req: Request, newEmail: string, password: string) {

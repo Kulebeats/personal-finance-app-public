@@ -14,6 +14,10 @@ import { db, pool } from "../../../db";
 import { users } from "@shared/schema";
 import * as auth from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { AUTHORITY_LOG_FILE, parseAuthorityLog } from "../../../core/restore/authorityLog";
 
 const mailbox = vi.hoisted(() => [] as Array<{ email: string; code: string }>);
 vi.mock("../../../services/emailService", async (importOriginal) => {
@@ -123,6 +127,24 @@ describe("R06.1 MFA enrolment, backup codes and disable (real HTTP, real Postgre
     await request(app).post(`${base}/enable/confirm`).set("Cookie", user.cookie).send({ code }).expect(401);
     expect((await stored(user.id)).mfa_enabled).toBe(false);
     expect(await auditCount(user.id, "MFA_ENABLED")).toBe(0);
+  });
+
+  it("R19: enabling and disabling each write an mfa_changed line to the post-backup authority log", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pfa-r06-authority-"));
+    vi.stubEnv("AUTHORITY_LOG_DIR", dir);
+    try {
+      const user = await newUser();
+      await enable(user);
+      await request(app).post("/api/settings/security/step-up").set("Cookie", user.cookie).send({ password }).expect(200);
+      await request(app).post(`${base}/disable`).set("Cookie", user.cookie)
+        .send({ password, code: await managementCode(user, "disable") }).expect(200);
+      const { records } = parseAuthorityLog(await fs.readFile(path.join(dir, AUTHORITY_LOG_FILE), "utf8"));
+      expect(records.filter((r) => r.userId === user.id).map((r) => `${r.kind}:${r.phase}`))
+        .toEqual(["mfa_changed:intent", "mfa_changed:committed", "mfa_changed:intent", "mfa_changed:committed"]);
+    } finally {
+      vi.unstubAllEnvs();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("the right code enables MFA, returns hashed-at-rest codes once, and cannot be replayed", async () => {

@@ -33,6 +33,7 @@ import { lockCurrentSessionCredential } from "../../services/session-identity";
 import { isEmailServiceConfigured, sendMfaCodeEmail } from "../../services/emailService";
 import { AuditEventType, auditService } from "../../services/AuditService";
 import { generateBackupCodes, generateMfaCode, MFA_CODE_TTL_MS } from "../../routes/security.mfa.utils";
+import { recordAuthorityCommitted, recordAuthorityIntent } from "../../core/restore/authorityLog";
 
 /** Whether the operation expects MFA to be on (disable, regenerate) or off (enrol). */
 type MfaState = "on" | "off";
@@ -125,12 +126,15 @@ async function proveCode(req: Request, snapshot: User, code: string, purpose: Mf
 /** Consume exactly the proven code and apply `change` in one locked transaction. */
 async function consumeCodeAndApply(req: Request, snapshot: User, expected: MfaState,
   change: (tx: TransactionType, current: User) => Promise<void>): Promise<void> {
-  await withTransaction(async (tx) => {
+  const authorityId = await withTransaction(async (tx) => {
     const current = await lockCurrentSessionCredential(tx, snapshot, req.sessionID, req.session.securityGeneration);
     if (!isCodeLive(current) || current.mfaCode !== snapshot.mfaCode) throw invalidCode();
     assertState(current, expected);
     await change(tx, current);
+    // R19: a restore would bring back the old two-step state; replay locks this user (owner decision, 10 Dec).
+    return recordAuthorityIntent("mfa_changed", current.id);
   });
+  await recordAuthorityCommitted(authorityId, "mfa_changed", snapshot.id);
 }
 
 async function newBackupCodes(): Promise<{ plain: string[]; hashed: string[] }> {

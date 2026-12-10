@@ -101,6 +101,20 @@ describe("recording", () => {
     expect(raw).not.toContain(changer.email);
     expect(raw).not.toContain(changed);
   }, 30_000);
+
+
+  it("records a confirmed e-mail change, and nothing for an initial verification", async () => {
+    vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
+    const token = randomUUID();
+    await pool.query("UPDATE users SET pending_email = $2, email_verification_token = $3, email_verification_expiry = now() + interval '1 hour' WHERE id = $1",
+      [leaver.id, `moved-${leaver.id}@example.invalid`, createHash("sha256").update(token).digest("hex")]);
+
+    await request(app).post("/api/settings/security/email/verify").send({ token }).expect(200);
+
+    const records = (await readRecords()).filter((r) => r.userId === leaver.id);
+    expect(records.map((r) => `${r.kind}:${r.phase}`)).toEqual(["email_changed:intent", "email_changed:committed"]);
+    leaver.email = (await userRow(leaver.id)).email;
+  }, 30_000);
 });
 
 describe("replay on the restored database", () => {
@@ -130,7 +144,9 @@ describe("replay on the restored database", () => {
 
     const report = await replayAuthorityLog({ since, sessionSecretRotated: true });
 
-    expect(report).toMatchObject({ locked: [changer.id], erased: [leaver.id], alreadyErased: [], missingUsers: [], unconfirmedErasureUserIds: [] });
+    // The leaver changed e-mail before erasing: locked first, then erased.
+    expect([...report.locked].sort()).toEqual([changer.id, leaver.id].sort());
+    expect(report).toMatchObject({ erased: [leaver.id], alreadyErased: [], missingUsers: [], unconfirmedErasureUserIds: [] });
     expect(report.sessionsDeleted).toBeGreaterThan(0);
     expect(await sessionCount()).toBe(0);
     expect((await userRow(changer.id)).lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
