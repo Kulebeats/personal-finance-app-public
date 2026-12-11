@@ -239,7 +239,8 @@ describe("replay on the restored database", () => {
     expect(JSON.stringify((await login(mover.email, password).expect(403)).body)).toContain(RESTORE_HOLD_MESSAGE.slice(0, 30));
     vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
     const verified = { mailboxVerifiedBy: "synthetic call ref 1" };
-    await expect(releaseRestoreHold({ userId: changer.id, ...verified })).rejects.toThrow(/not held/);
+    // A reset-locked user has no held log entry: refused before the account is touched.
+    await expect(releaseRestoreHold({ userId: changer.id, ...verified })).rejects.toThrow(/no entry that holds/);
     await expect(releaseRestoreHold({ userId: mover.id, email: changer.email.toUpperCase(), ...verified })).rejects.toThrow(/already uses/);
     await expect(releaseRestoreHold({ userId: mover.id, mailboxVerifiedBy: "" })).rejects.toThrow(/mailbox-verified-by/);
 
