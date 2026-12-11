@@ -35,6 +35,7 @@
 
 import { startSmtpSink, type SmtpSink } from "./smtp-sink";
 import * as os from "node:os";
+import { mkdirSync } from "node:fs";
 import * as path from "node:path";
 
 export const PRODUCTION_PROFILE = "production";
@@ -114,7 +115,11 @@ function applyProductionRuntime(env: NodeJS.ProcessEnv, target?: ProfileTarget, 
   env.REDIS_URL = verifiedRedisUrl;
   env.TRUST_PROXY = "1";
   env.SCHEDULER_ENABLED = "false";
-  env.AUTHORITY_LOG_DIR ||= path.join(os.tmpdir(), `pfa-runtime-authority-${process.pid}`);
+  if (!env.AUTHORITY_LOG_DIR) {
+    // The app never creates the directory (a missing mount must fail), so the harness does.
+    env.AUTHORITY_LOG_DIR = path.join(os.tmpdir(), `pfa-runtime-authority-${process.pid}`);
+    mkdirSync(env.AUTHORITY_LOG_DIR, { recursive: true, mode: 0o700 });
+  }
   env.WEBAUTHN_RP_ID = origin.hostname;
   env.WEBAUTHN_ORIGIN = origin.origin;
   return { profile: PRODUCTION_PROFILE, nodeEnv: env.NODE_ENV, client: "built", trustProxy: env.TRUST_PROXY };

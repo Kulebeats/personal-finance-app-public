@@ -8,12 +8,14 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   AUTHORITY_LOG_FILE,
+  authorityLogProblem,
   parseAuthorityLog,
   planAuthorityReplay,
   recordAuthorityCommitted,
   recordAuthorityIntent,
   type AuthorityRecord,
 } from "../authorityLog";
+import { parseReplayArgs } from "../replayArgs";
 
 let dir: string;
 const env = () => ({ AUTHORITY_LOG_DIR: dir });
@@ -66,15 +68,57 @@ describe("parsing", () => {
     v: 1, id: "a", phase: "intent", kind: "password_changed", userId: USER, at: "2026-12-10T08:00:00.000Z", ...record,
   });
 
-  it("tolerates a torn final line from a crash mid-write", () => {
-    const parsed = parseAuthorityLog(`${line({})}\n{"v":1,"id":"b","pha`);
+  it("skips and reports writes a crash cut short, wherever they are", () => {
+    const parsed = parseAuthorityLog(`{"v":1,"id":"b","pha\n${line({})}\n{"v":1,"id":"c`);
     expect(parsed.records).toHaveLength(1);
-    expect(parsed.tornTail).toBe(true);
+    expect(parsed.tornLines).toEqual([1, 3]);
   });
 
-  it("refuses a malformed line that is not the last", () => {
-    expect(() => parseAuthorityLog(`not json\n${line({})}\n`)).toThrow(/line 1/);
+  it("refuses a line that is JSON but not a valid record", () => {
     expect(() => parseAuthorityLog(`${line({ kind: "role_changed" as never })}\n${line({})}\n`)).toThrow(/line 1/);
+    expect(() => parseAuthorityLog(`${line({})}\n{"v":1}\n`)).toThrow(/line 2/);
+  });
+
+  it("a record appended after a cut-short write stays whole", async () => {
+    await fs.writeFile(path.join(dir, AUTHORITY_LOG_FILE), '{"v":1,"id":"torn","pha');
+    await recordAuthorityIntent("mfa_changed", USER, env());
+    const parsed = parseAuthorityLog(await readLog());
+    expect(parsed.tornLines).toEqual([1]);
+    expect(parsed.records.map((r) => r.kind)).toEqual(["mfa_changed"]);
+  });
+});
+
+describe("where the log may live", () => {
+  it("never creates the directory: a missing mount refuses the change", async () => {
+    const missing = path.join(dir, "not-mounted");
+    await expect(recordAuthorityIntent("password_changed", USER, { AUTHORITY_LOG_DIR: missing })).rejects.toMatchObject({ statusCode: 503 });
+    await expect(fs.access(missing)).rejects.toThrow();
+    expect(await authorityLogProblem({ AUTHORITY_LOG_DIR: missing })).toMatch(/not writable/);
+  });
+
+  it("refuses a relative path and a path inside uploads/", async () => {
+    expect(await authorityLogProblem({ AUTHORITY_LOG_DIR: "authority-log" })).toMatch(/absolute/);
+    expect(await authorityLogProblem({ AUTHORITY_LOG_DIR: path.join(process.cwd(), "uploads", "log") })).toMatch(/uploads/);
+  });
+
+  it("accepts an existing writable absolute directory", async () => {
+    expect(await authorityLogProblem(env())).toBeNull();
+  });
+});
+
+describe("replay arguments", () => {
+  it("refuses an unknown flag, so a typo never turns a dry run live", () => {
+    expect(() => parseReplayArgs(["--since", "2026-12-10T07:20:21Z", "--dryrun"])).toThrow(/Unknown argument/);
+  });
+
+  it("refuses a missing or zone-less --since", () => {
+    expect(() => parseReplayArgs(["--dry-run"])).toThrow(/--since/);
+    expect(() => parseReplayArgs(["--since", "2026-12-10T07:20:21"])).toThrow(/--since/);
+  });
+
+  it("reads every known flag", () => {
+    expect(parseReplayArgs(["--since", "2026-12-10T07:20:21+02:00", "--dry-run", "--confirm-session-secret-rotated", "--erase-unconfirmed"]))
+      .toEqual({ since: new Date("2026-12-10T05:20:21Z"), dryRun: true, sessionSecretRotated: true, eraseUnconfirmed: true, allowMissingLog: false });
   });
 });
 
@@ -111,6 +155,8 @@ describe("replay plan", () => {
     ], since);
     expect(plan.eraseUserIds).toEqual(["u-erased"]);
     expect(plan.unconfirmedErasureUserIds).toEqual(["u-unconfirmed"]);
+    // Its commit may have happened with only the line lost: the account stays shut until decided.
+    expect(plan.lockUserIds).toEqual(["u-unconfirmed"]);
   });
 
   it("counts records written shortly before the backup time, inside the clock margin", () => {

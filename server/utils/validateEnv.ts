@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isAbsolute } from "node:path";
 import { assertRequiredJobCapabilities, productionRedis } from "../config/redis";
 import { databaseTlsIssues } from "../dbSsl";
 import { publicAuthOrigin } from "../core/public-auth-link";
@@ -160,7 +161,7 @@ export const envSchema = z
     RESTORE_PENDING: optionalFeatureVar(booleanFlagSchema),
     // R19 post-backup authority log directory (core/restore/authorityLog.ts), on the host outside the
     // database and its backups. Required in production: without it a restore loses security changes.
-    AUTHORITY_LOG_DIR: optionalFeatureVar(z.string().min(1)),
+    AUTHORITY_LOG_DIR: optionalFeatureVar(z.string().min(1).refine(isAbsolute, "AUTHORITY_LOG_DIR must be an absolute path")),
 
     // Cron authentication secret - protects the HTTP cron routes and the
     // operator health view. Required in production (superRefine below). In

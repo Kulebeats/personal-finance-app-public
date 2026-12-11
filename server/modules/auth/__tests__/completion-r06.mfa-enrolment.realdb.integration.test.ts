@@ -129,18 +129,20 @@ describe("R06.1 MFA enrolment, backup codes and disable (real HTTP, real Postgre
     expect(await auditCount(user.id, "MFA_ENABLED")).toBe(0);
   });
 
-  it("R19: enabling and disabling each write an mfa_changed line to the post-backup authority log", async () => {
+  it("R19: enabling, regenerating backup codes and disabling each write an mfa_changed line to the post-backup authority log", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pfa-r06-authority-"));
     vi.stubEnv("AUTHORITY_LOG_DIR", dir);
     try {
       const user = await newUser();
       await enable(user);
+      await request(app).post(`${base}/backup-codes/regenerate`).set("Cookie", user.cookie)
+        .send({ code: await managementCode(user, "regenerate") }).expect(200);
       await request(app).post("/api/settings/security/step-up").set("Cookie", user.cookie).send({ password }).expect(200);
       await request(app).post(`${base}/disable`).set("Cookie", user.cookie)
         .send({ password, code: await managementCode(user, "disable") }).expect(200);
       const { records } = parseAuthorityLog(await fs.readFile(path.join(dir, AUTHORITY_LOG_FILE), "utf8"));
       expect(records.filter((r) => r.userId === user.id).map((r) => `${r.kind}:${r.phase}`))
-        .toEqual(["mfa_changed:intent", "mfa_changed:committed", "mfa_changed:intent", "mfa_changed:committed"]);
+        .toEqual(Array.from({ length: 3 }, () => ["mfa_changed:intent", "mfa_changed:committed"]).flat());
     } finally {
       vi.unstubAllEnvs();
       await fs.rm(dir, { recursive: true, force: true });

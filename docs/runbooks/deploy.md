@@ -346,32 +346,58 @@ scheduler, outbox processor or cron door) and answers every request except `/hea
 ### Post-backup replay (`AUTHORITY_LOG_DIR`)
 
 Password changes (including forgot-password resets), confirmed e-mail address changes, two-step
-changes (enrol, disable, new backup codes) and account erasures append an ids-only line to `$AUTHORITY_LOG_DIR/authority-log.jsonl`, on the host and outside the database. Each line holds
+changes (enrol, disable, new backup codes) and account erasures append an ids-only line to
+`$AUTHORITY_LOG_DIR/authority-log.jsonl`, on the host and outside the database. Each line holds
 a record id, the phase, the kind, the user id and the time: no e-mail address and no password
 material. The line is written and fsynced before the change commits, so a change the log cannot
-record is refused. Keep the directory on persistent storage, never inside the database or its
-backup folder. Copy it off the host separately (off-site custody is an open owner decision).
+record is refused with 503.
 
-On the restored database, with the app held by `RESTORE_PENDING=true`:
+- **Where it lives:** an absolute path on persistent storage that already exists. The app never
+  creates it, so a missing mount fails instead of logging to disk a deploy throws away. Never put
+  it inside the database's backup folder, `uploads/` or the object store; the app refuses the last
+  two. Readiness is `unhealthy` while the log cannot be written.
+- **Off-site copy:** copy the folder off the host separately (off-site custody is an open owner
+  decision).
 
-1. Rotate `SESSION_SECRET` in the environment first. Every old cookie then fails, whatever the database holds.
-2. Dry run: `node dist/restore-replay.js --since <backup time, ISO 8601> --confirm-session-secret-rotated --dry-run`.
-   Take the backup time from the backup's manifest. Records from up to 10 minutes before it also count.
+On the restored database, with the app held by `RESTORE_PENDING=true`, **before admission**:
+
+1. Rotate `SESSION_SECRET` in the environment first. Every old cookie then fails, whatever the
+   database holds.
+2. Dry run: `node dist/restore-replay.js --since <dump START time> --confirm-session-secret-rotated --dry-run`.
+   - `--since` is when the backup's dump **started**, with a zone, for example
+     `2026-12-10T07:20:21Z`. `backup.sh` stamps the file name at the start. Records from up to
+     10 minutes before it also count.
+   - Unknown flags, a zone-less time and a future time are refused, and nothing changes.
+   - The dry run shows who would be locked and who erased. `erasurePreview` gives each erasure's
+     household and member count; `householdMembers: 1` means the household is deleted too.
 3. Run it again without `--dry-run`, and keep the JSON report as evidence. It:
    - deletes every session row (everyone signs in again);
+   - voids every challenge the restore brought back: pending e-mail changes and their links,
+     e-mailed two-step codes, and unused password-reset links;
    - sets `locked_until` to `9999-12-31` for each user whose password, e-mail address or two-step
-     setting changed after the backup (the restore brought back the old one). Login then asks for
-     a reset, and only forgot-password clears it. A restored e-mail address receives that reset
-     link, and two-step must be set up again if the restore turned it off;
-   - erases again each account whose erasure committed after the backup.
-4. `unconfirmedErasureUserIds` lists erasures the log saw start but not commit. Decide each one;
-   the replay does not apply them.
-5. A second run changes nothing, so it is safe to repeat after an interruption.
+     setting changed after the backup, and writes an `ACCOUNT_LOCKED` security audit row
+     (`reason: restore_replay`). Login then asks for a reset. Only forgot-password clears the
+     lock: admin unlock refuses it with `409 RESTORE_LOCK`, and e-mail links are refused while it holds;
+   - erases again each account whose erasure committed after the backup. One failed erasure does
+     not stop the others. It is listed in `erasureFailures`, and the command exits 1.
+4. `unconfirmedErasureUserIds` lists erasures the log saw start but not commit. The commit may
+   have happened with only its line lost, so those accounts are locked meanwhile. Decide each one.
+   `--erase-unconfirmed` erases all of them on a later run.
+5. Before admission a second run changes nothing, so it is safe to repeat after an interruption.
+   **Never run it after admission:** a user who has since reset would be locked again, because
+   the reset is itself logged after the backup time.
 6. Remove `RESTORE_PENDING` and restart.
 
-A damaged line other than the last refuses the replay. A cut-short last line, from a crash
-mid-write, is dropped and reported as `tornTail`. If no security change was ever logged, the file
-may not exist: pass `--allow-missing-log` only once you have confirmed that.
+**Users who changed e-mail after the backup.** The restore brought back their old address. Their
+reset link and e-mailed two-step codes go to that old mailbox. If they no longer control it,
+confirm who they are out of band. An operator then sets the address they now use, in the database,
+before they reset. If the restore turned their two-step off, they set it up again.
+
+**Damaged or cut-short log lines.** A line that is not JSON at all is a write a crash cut short.
+Such a write never committed, because its intent precedes the commit. It is skipped and listed in
+`tornLines`, and the next write starts on a fresh line. A line that is JSON but not a valid record
+refuses the replay. If no security change was ever logged, the file may not exist: pass
+`--allow-missing-log` only once you have confirmed that.
 
 The governing targets are **RPO <=24h and RTO <=4h**, measured through complete joint
 DB/object recovery, security replay and verified readiness. These are requirements,

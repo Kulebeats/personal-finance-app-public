@@ -13,6 +13,7 @@ import { withTransaction } from "../utils/withTransaction";
 import { lockCurrentSessionCredential } from "./session-identity";
 import { enqueueSecurityNotice } from "./security-notice";
 import { recordAuthorityCommitted, recordAuthorityIntent } from "../core/restore/authorityLog";
+import { isRestoreLock } from "../core/restore/restoreLock";
 
 const invalidToken = () => new ValidationError("Invalid or expired verification link");
 const live = (user: typeof users.$inferSelect | undefined) => user && !user.erasedAt && !user.passwordHash.startsWith("!erased!");
@@ -35,6 +36,8 @@ export async function consumeEmailVerificationToken(token: string, options: { in
   if (!candidate) throw invalidToken();
   const outcome = await withTransaction(async (tx) => {
     const [current] = await tx.select().from(users).where(eq(users.id, candidate.id)).for("update");
+    // R19: a restore-locked account changes nothing by link until its owner resets the password.
+    if (isRestoreLock(current.lockedUntil)) throw invalidToken();
     if (!live(current) || current.emailVerificationToken !== tokenHash || !current.emailVerificationExpiry || current.emailVerificationExpiry.getTime() <= Date.now()) throw invalidToken();
     const changing = current.pendingEmail !== null;
     if (changing && (options.initialOnly || !options.request)) throw invalidToken();

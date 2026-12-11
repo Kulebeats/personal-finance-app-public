@@ -6,6 +6,7 @@ import { readScheduledJobsHealth, type ScheduledJobsHealth } from "../../core/sc
 import { isSchedulerEnabled } from "../../core/scheduling/schedulerConfig";
 import { cronSecretMatches } from "../../core/scheduling/cronSecret";
 import { isRestorePending } from "../../core/restore/restorePending";
+import { authorityLogPath, authorityLogProblem } from "../../core/restore/authorityLog";
 import { createRedisReadinessProbe } from "./redis-readiness";
 
 // A full or abbreviated git SHA; anything else is reported as no revision.
@@ -16,6 +17,12 @@ const databaseProbe: ReadinessProbe = async () => {
   // pg supports per-query query_timeout; @types/pg only declares it on clients.
   const query = { text: "SELECT 1", query_timeout: 1000 };
   await pool.query(query);
+};
+
+// R19: a deploy whose authority log volume is missing or unwritable must never turn ready.
+const authorityLogProbe: ReadinessProbe = async () => {
+  const problem = await authorityLogProblem();
+  if (problem) throw new Error(problem);
 };
 
 const requiredJobsProbe: ReadinessProbe = async () => {
@@ -99,6 +106,7 @@ export function createHealthController(
     database: ReadinessProbe;
     cache: ReadinessProbe;
     requiredJobs?: ReadinessProbe;
+    authorityLog?: ReadinessProbe;
     scheduledJobs?: () => Promise<ScheduledJobsHealth>;
   } = { database: databaseProbe, cache: cacheProbe },
 ) {
@@ -106,6 +114,7 @@ export function createHealthController(
   const check = createReadinessCheck({
     ...dependencyProbes,
     requiredJobs: probes.requiredJobs ?? requiredJobsProbe,
+    ...(probes.authorityLog || authorityLogPath() ? { authorityLog: probes.authorityLog ?? authorityLogProbe } : {}),
   });
   const getLive = (_req: Request, res: Response) => res.status(200).json({ status: "healthy" });
   const draining = { code: 503, body: { status: "unhealthy", checks: { shutdown: { status: "unhealthy" } } } } as const;

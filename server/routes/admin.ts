@@ -28,6 +28,7 @@ import { z } from "zod";
 import type { Request, Response } from "express";
 import { businessAuditService } from "../services/BusinessAuditService";
 import { grantSystemRole, revokeSystemRole, type RoleChangeRequest } from "../services/admin/systemRoleService";
+import { isRestoreLock } from "../core/restore/restoreLock";
 
 /**
  * GET /api/admin/system-roles
@@ -325,6 +326,15 @@ router.post("/users/:id/unlock", requireSuperAdmin(), async (req, res) => {
       return res.status(404).json({
         success: false,
         error: { code: "NOT_FOUND", message: "User not found" },
+      });
+    }
+
+    // R19: a restore lock (O4) protects a possibly leaked restored password; only the user's own
+    // forgot-password reset may lift it.
+    if (isRestoreLock(user.lockedUntil)) {
+      return res.status(409).json({
+        success: false,
+        error: { code: "RESTORE_LOCK", message: "This account was locked by a restore. The user must reset their password with Forgot password." },
       });
     }
 

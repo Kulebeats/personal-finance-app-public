@@ -14,14 +14,16 @@
  *   cannot be written, the call throws and the change rolls back: a security change the log cannot
  *   record is refused rather than made unrecoverable.
  * - `committed` is appended after the commit, best effort. The replayer treats an intent without
- *   a committed line by kind: a password change still locks (harmless if it rolled back), an
- *   erasure is reported to the operator and not applied.
+ *   a committed line by kind: a change still locks the user (harmless if it rolled back), and an
+ *   erasure also locks the account and is reported for the operator to decide.
  */
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
 import { logger } from "../../utils/logger";
+import { ServiceUnavailableError } from "../errors/ServiceUnavailableError";
+import { resolveObjectStoreConfiguration } from "../storage/runtime";
 
 export const AUTHORITY_LOG_FILE = "authority-log.jsonl";
 /** Records this long before the backup time still count: host clocks and the backup's own cut drift. */
@@ -45,16 +47,27 @@ export function authorityLogPath(env: AuthorityEnv = process.env): string | null
   return typeof dir === "string" && dir.trim() !== "" ? path.join(dir, AUTHORITY_LOG_FILE) : null;
 }
 
+const UNAVAILABLE = "Security changes are temporarily unavailable. Please try again later.";
+
 // One writer at a time in this process, so lines never interleave and stay in order.
 let writeChain: Promise<unknown> = Promise.resolve();
 
+/**
+ * Append one line and fsync it. The directory is never created here: a missing directory means
+ * the volume is not mounted, and the log must not quietly land on disk that a deploy discards.
+ * A line a crash cut short is closed with a newline first, so it cannot swallow this record.
+ */
 async function appendLine(file: string, record: AuthorityRecord): Promise<void> {
   const write = writeChain.then(async () => {
-    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-    const handle = await fs.open(file, "a", 0o600);
+    const handle = await fs.open(file, "a+", 0o600);
     try {
-      await handle.write(`${JSON.stringify(record)}\n`);
+      const { size } = await handle.stat();
+      const last = size > 0 ? (await handle.read(Buffer.alloc(1), 0, 1, size - 1)).buffer.toString("utf8") : "\n";
+      const bytes = Buffer.from(`${last === "\n" ? "" : "\n"}${JSON.stringify(record)}\n`, "utf8");
+      const { bytesWritten } = await handle.write(bytes, 0, bytes.length);
+      if (bytesWritten !== bytes.length) throw Object.assign(new Error("short write"), { code: "ESHORTWRITE" });
       await handle.sync();
+      if (size === 0) await syncDirectory(path.dirname(file));
     } finally {
       await handle.close();
     }
@@ -63,19 +76,32 @@ async function appendLine(file: string, record: AuthorityRecord): Promise<void> 
   return write;
 }
 
+/** A new file's directory entry is durable only once the directory itself is synced (Linux). */
+async function syncDirectory(dir: string): Promise<void> {
+  const handle = await fs.open(dir, "r").catch(() => null);
+  if (!handle) return;
+  try { await handle.sync(); } catch { /* not supported on this platform (Windows) */ } finally { await handle.close(); }
+}
+
 const newRecord = (id: string, phase: AuthorityRecord["phase"], kind: AuthorityKind, userId: string): AuthorityRecord =>
   ({ v: 1, id, phase, kind, userId, at: new Date().toISOString() });
 
 /**
  * Call inside the transaction, after its writes and before it commits. Returns the record id to
  * pass to recordAuthorityCommitted, or null when no log is configured (development and tests;
- * validateEnv requires one in production). Throws when the log cannot be written.
+ * validateEnv requires one in production). When the log cannot be written it throws a 503, and
+ * the change rolls back.
  */
 export async function recordAuthorityIntent(kind: AuthorityKind, userId: string, env: AuthorityEnv = process.env): Promise<string | null> {
   const file = authorityLogPath(env);
   if (!file) return null;
   const id = randomUUID();
-  await appendLine(file, newRecord(id, "intent", kind, userId));
+  try {
+    await appendLine(file, newRecord(id, "intent", kind, userId));
+  } catch (error) {
+    logger.error("Authority log could not be written; the security change is refused", { kind, code: (error as NodeJS.ErrnoException).code });
+    throw new ServiceUnavailableError(UNAVAILABLE);
+  }
   return id;
 }
 
@@ -94,21 +120,29 @@ export async function recordAuthorityCommitted(
   }
 }
 
+export interface ParsedAuthorityLog {
+  records: AuthorityRecord[];
+  /** Line numbers of writes a crash cut short (not JSON). Such a write never committed: its intent preceded the commit. */
+  tornLines: number[];
+}
+
 /**
- * Parse the whole log. A final line without its newline is a write a crash cut short: it is
- * dropped and reported. Any other unreadable line means the log is damaged, and replay must stop.
+ * Parse the whole log. A line that is not JSON at all is a write a crash cut short: it is skipped
+ * and reported. A line that is JSON but not a valid record means the log is damaged or forged,
+ * and replay must stop.
  */
-export function parseAuthorityLog(text: string): { records: AuthorityRecord[]; tornTail: boolean } {
-  const lines = text.split("\n");
-  const tail = lines.pop() ?? "";
-  const records = lines.map((line, index) => {
-    const parsed = authorityRecordSchema.safeParse(safeJson(line));
+export function parseAuthorityLog(text: string): ParsedAuthorityLog {
+  const records: AuthorityRecord[] = [];
+  const tornLines: number[] = [];
+  text.split("\n").forEach((line, index) => {
+    if (line === "") return;
+    const json = safeJson(line);
+    if (json === undefined) { tornLines.push(index + 1); return; }
+    const parsed = authorityRecordSchema.safeParse(json);
     if (!parsed.success) throw new Error(`Authority log is damaged at line ${index + 1}; replay refused`);
-    return parsed.data;
+    records.push(parsed.data);
   });
-  if (tail === "") return { records, tornTail: false };
-  const last = authorityRecordSchema.safeParse(safeJson(tail));
-  return last.success ? { records: [...records, last.data], tornTail: false } : { records, tornTail: true };
+  return { records, tornLines };
 }
 
 function safeJson(line: string): unknown {
@@ -123,7 +157,7 @@ export interface AuthorityReplayPlan {
   lockUserIds: string[];
   /** Users whose erasure committed after the backup: erased again. */
   eraseUserIds: string[];
-  /** Erasures with an intent but no committed line: the operator decides. */
+  /** Erasures with an intent but no committed line: locked meanwhile; the operator decides. */
   unconfirmedErasureUserIds: string[];
 }
 
@@ -133,23 +167,41 @@ export function planAuthorityReplay(records: readonly AuthorityRecord[], since: 
   const intents = records.filter((r) => r.phase === "intent" && Date.parse(r.at) >= cutoff);
   const unique = (ids: string[]) => [...new Set(ids)];
   const erasures = intents.filter((r) => r.kind === "account_erased");
+  const eraseUserIds = unique(erasures.filter((r) => committed.has(r.id)).map((r) => r.userId));
+  // The commit may have happened and only its line been lost: keep the account shut until decided.
+  const unconfirmed = unique(erasures.filter((r) => !committed.has(r.id)).map((r) => r.userId)).filter((id) => !eraseUserIds.includes(id));
   return {
-    lockUserIds: unique(intents.filter((r) => LOCKING_KINDS.has(r.kind)).map((r) => r.userId)),
-    eraseUserIds: unique(erasures.filter((r) => committed.has(r.id)).map((r) => r.userId)),
-    unconfirmedErasureUserIds: unique(erasures.filter((r) => !committed.has(r.id)).map((r) => r.userId)),
+    lockUserIds: unique([...intents.filter((r) => LOCKING_KINDS.has(r.kind)).map((r) => r.userId), ...unconfirmed]),
+    eraseUserIds,
+    unconfirmedErasureUserIds: unconfirmed,
   };
 }
 
-/** Boot check: say clearly now if the log cannot be written, because every password change and erasure would be refused. */
-export async function checkAuthorityLogAtBoot(env: AuthorityEnv = process.env): Promise<void> {
+/**
+ * Why the configured log cannot be used, or null. Shared by the boot check and readiness, so a
+ * deploy whose log volume is missing never turns ready. The directory must already exist and be
+ * absolute, and must not sit inside uploads or the object store, which an object restore rewinds.
+ */
+export async function authorityLogProblem(env: AuthorityEnv = process.env): Promise<string | null> {
   const file = authorityLogPath(env);
-  if (!file) return;
+  if (!file) return null;
+  const dir = path.dirname(file);
+  if (!path.isAbsolute(dir)) return "AUTHORITY_LOG_DIR must be an absolute path";
+  const inside = (root: string) => { const rel = path.relative(path.resolve(root), path.resolve(dir)); return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel)); };
+  if (inside(path.join(process.cwd(), "uploads"))) return "AUTHORITY_LOG_DIR must not be inside uploads/";
+  const store = resolveObjectStoreConfiguration(process.env);
+  if (store.driver === "local" && inside(store.root)) return "AUTHORITY_LOG_DIR must not be inside the object store";
   try {
-    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-    await fs.access(path.dirname(file), fs.constants.W_OK);
+    const handle = await fs.open(file, "a", 0o600);
+    await handle.close();
+    return null;
   } catch (error) {
-    logger.error("Authority log directory is not writable: password changes and account erasure will be refused", {
-      code: (error as NodeJS.ErrnoException).code,
-    });
+    return `AUTHORITY_LOG_DIR is not writable (${(error as NodeJS.ErrnoException).code ?? "error"})`;
   }
+}
+
+/** Boot check: say clearly now if the log cannot be written, because every security change would be refused. */
+export async function checkAuthorityLogAtBoot(env: AuthorityEnv = process.env): Promise<void> {
+  const problem = await authorityLogProblem(env).catch((error: Error) => error.message);
+  if (problem) logger.error("Authority log unusable: password, e-mail and two-step changes and erasure will be refused", { problem });
 }

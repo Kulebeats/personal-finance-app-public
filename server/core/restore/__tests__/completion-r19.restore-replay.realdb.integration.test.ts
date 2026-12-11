@@ -13,10 +13,11 @@ import * as path from "node:path";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq, inArray, sql } from "drizzle-orm";
-import { householdMembers, households, users } from "@shared/schema";
+import { householdMembers, households, securityAuditLogs, systemRoles, userSystemRoles, users } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
+import { createSignedHousehold, type SignedHousehold } from "../../../__tests__/signed-household-fixture";
 import { AUTHORITY_LOG_FILE, parseAuthorityLog, recordAuthorityCommitted, recordAuthorityIntent } from "../authorityLog";
 import { replayAuthorityLog } from "../restoreReplay";
 import { RESTORE_LOCK_MESSAGE, RESTORE_LOCK_UNTIL } from "../restoreLock";
@@ -28,11 +29,18 @@ const changer = { id: randomUUID(), householdId: randomUUID(), email: "" };
 const leaver = { id: randomUUID(), householdId: randomUUID(), email: "" };
 let app: Awaited<ReturnType<typeof getTestApp>>;
 let scratch: string;
+let admin: SignedHousehold | undefined;
 
 const logFile = () => path.join(scratch, AUTHORITY_LOG_FILE);
 const readRecords = async () => parseAuthorityLog(await fs.readFile(logFile(), "utf8")).records;
 const userRow = async (id: string) => (await db.select().from(users).where(eq(users.id, id)))[0];
 const sessionCount = async () => Number((await pool.query('SELECT count(*)::int AS n FROM "session"')).rows[0].n);
+const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+/** Stage a pending e-mail change with a known link token, as a restore could bring one back. */
+async function stagePendingEmailChange(userId: string, token: string): Promise<void> {
+  await pool.query("UPDATE users SET pending_email = $2, email_verification_token = $3, email_verification_expiry = now() + interval '1 hour' WHERE id = $1",
+    [userId, `taken-${randomUUID()}@example.invalid`, sha256(token)]);
+}
 const login = (email: string, secret: string) => request(app).post("/api/auth/login").send({ email, password: secret });
 
 async function seedUser(user: typeof changer, label: string): Promise<void> {
@@ -67,7 +75,9 @@ afterAll(async () => {
   await db.execute(sql`DELETE FROM audit_logs WHERE user_id IN (${changer.id}, ${leaver.id})`).catch(() => undefined);
   await db.execute(sql`DELETE FROM security_audit_logs WHERE user_id IN (${changer.id}, ${leaver.id})`).catch(() => undefined);
   await db.execute(sql`DELETE FROM outbox_events WHERE payload->>'userId' IN (${changer.id}, ${leaver.id})`).catch(() => undefined);
-  await db.delete(users).where(inArray(users.id, ids)).catch(() => undefined);
+  await db.delete(securityAuditLogs).where(inArray(securityAuditLogs.targetUserId, ids));
+  await db.delete(users).where(inArray(users.id, ids));
+  if (admin) await admin.cleanup(async () => { await db.delete(userSystemRoles).where(eq(userSystemRoles.userId, admin!.userId)); });
   await db.delete(households).where(inArray(households.id, [changer.householdId, leaver.householdId]));
   await fs.rm(scratch, { recursive: true, force: true });
 }, 60_000);
@@ -106,8 +116,7 @@ describe("recording", () => {
   it("records a confirmed e-mail change, and nothing for an initial verification", async () => {
     vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
     const token = randomUUID();
-    await pool.query("UPDATE users SET pending_email = $2, email_verification_token = $3, email_verification_expiry = now() + interval '1 hour' WHERE id = $1",
-      [leaver.id, `moved-${leaver.id}@example.invalid`, createHash("sha256").update(token).digest("hex")]);
+    await stagePendingEmailChange(leaver.id, token);
 
     await request(app).post("/api/settings/security/email/verify").send({ token }).expect(200);
 
@@ -138,9 +147,12 @@ describe("replay on the restored database", () => {
     await expect(replayAuthorityLog({ since, sessionSecretRotated: false })).rejects.toThrow(/SESSION_SECRET/);
   });
 
-  it("signs everyone out, locks the changed password until reset, and erases the account again", async () => {
+  it("signs everyone out, voids restored links, locks the changed users until reset, and erases the account again", async () => {
     vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
     vi.stubEnv("RESTORE_PENDING", "true");
+    // An attacker's e-mail change from before the backup, which the user's later password change had cleared.
+    const restoredLink = randomUUID();
+    await stagePendingEmailChange(changer.id, restoredLink);
 
     const report = await replayAuthorityLog({ since, sessionSecretRotated: true });
 
@@ -151,6 +163,17 @@ describe("replay on the restored database", () => {
     expect(await sessionCount()).toBe(0);
     expect((await userRow(changer.id)).lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
     expect((await userRow(leaver.id)).erasedAt).not.toBeNull();
+    expect(report.erasureFailures).toEqual([]);
+
+    expect(report.challengesVoided.pendingEmailChanges).toBeGreaterThanOrEqual(1);
+    expect((await userRow(changer.id)).pendingEmail).toBeNull();
+    await request(app).post("/api/settings/security/email/verify").send({ token: restoredLink }).expect(400);
+
+    const audits = await db.select().from(securityAuditLogs).where(eq(securityAuditLogs.targetUserId, changer.id));
+    expect(audits.filter((row) => row.eventType === "ACCOUNT_LOCKED" && (row.details as { reason?: string })?.reason === "restore_replay")).toHaveLength(1);
+    // The re-erasure ran the real erasure, which logs itself.
+    const erasures = (await readRecords()).filter((r) => r.userId === leaver.id && r.kind === "account_erased");
+    expect(erasures.map((r) => r.phase)).toEqual(["intent", "committed", "intent", "committed"]);
   }, 60_000);
 
   it("changes nothing on a second run", async () => {
@@ -163,14 +186,36 @@ describe("replay on the restored database", () => {
     expect((await userRow(changer.id)).lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
   }, 60_000);
 
-  it("refuses the locked user's password, even the right one, until forgot-password clears the lock", async () => {
+  it("an administrator cannot lift a restore lock", async () => {
+    admin = await createSignedHousehold("replay-admin");
+    await db.insert(systemRoles).values({ name: "super_admin" }).onConflictDoNothing();
+    const [{ id: roleId }] = await db.select({ id: systemRoles.id }).from(systemRoles).where(eq(systemRoles.name, "super_admin"));
+    await db.insert(userSystemRoles).values({ userId: admin.userId, roleId });
+
+    const response = await request(admin.app).post(`/api/admin/users/${changer.id}/unlock`).set(admin.headers)
+      .send({ reason: "Synthetic test of the restore lock" }).expect(409);
+
+    expect(response.body).toMatchObject({ success: false, error: { code: "RESTORE_LOCK" } });
+    expect((await userRow(changer.id)).lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
+  }, 60_000);
+
+  it("refuses the locked user's password, even the right one, and any e-mail link, until forgot-password clears the lock", async () => {
     const refused = await login(changer.email, changed).expect(403);
     expect(JSON.stringify(refused.body)).toContain(RESTORE_LOCK_MESSAGE.slice(0, 30));
+    const lateLink = randomUUID();
+    await stagePendingEmailChange(changer.id, lateLink);
+    await request(app).post("/api/settings/security/email/verify").send({ token: lateLink }).expect(400);
+    await pool.query("UPDATE users SET pending_email = NULL, email_verification_token = NULL, email_verification_expiry = NULL WHERE id = $1", [changer.id]);
 
     const token = randomUUID();
+    vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
+    const before = (await readRecords()).length;
     await pool.query("INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '1 hour')",
-      [changer.id, createHash("sha256").update(token).digest("hex")]);
+      [changer.id, sha256(token)]);
     await request(app).post("/api/auth/reset-password").send({ token, newPassword: recovered }).expect(200);
+    // The reset is itself a post-backup password change for the next restore.
+    expect((await readRecords()).slice(before).map((r) => `${r.userId === changer.id}:${r.kind}:${r.phase}`))
+      .toEqual(["true:password_changed:intent", "true:password_changed:committed"]);
 
     expect((await userRow(changer.id)).lockedUntil).toBeNull();
     await login(changer.email, recovered).expect(200);
