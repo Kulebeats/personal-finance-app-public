@@ -74,7 +74,7 @@ afterAll(async () => {
 
 async function changePassword(cookie: string, from: string, to: string) {
   await request(app).post("/api/settings/security/step-up").set("Cookie", cookie).send({ password: from }).expect(200);
-  return request(app).put("/api/settings/security/password").set("Cookie", cookie).send({ currentPassword: from, newPassword: to });
+  return request(app).put("/api/settings/security/password").set("Cookie", cookie).send({ currentPassword: from, newPassword: to, confirmPassword: to });
 }
 
 describe("recording", () => {
