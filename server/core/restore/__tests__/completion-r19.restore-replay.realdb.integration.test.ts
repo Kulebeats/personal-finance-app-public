@@ -13,7 +13,8 @@ import * as path from "node:path";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { householdMembers, households, securityAuditLogs, systemRoles, userSystemRoles, users } from "@shared/schema";
+import { householdMembers, households, securityAuditLogs, systemRoles, userPushSubscriptions, userSystemRoles, users } from "@shared/schema";
+import { isDispatchableSubscription } from "../../../services/notification/push-subscriptions";
 import { db, pool } from "../../../db";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
@@ -83,6 +84,7 @@ afterAll(async () => {
   await pool.query(`DELETE FROM "session" WHERE sess->>'userId' = ANY($1)`, [ids]);
   await db.execute(sql`DELETE FROM password_reset_tokens WHERE user_id IN ${ids}`);
   await db.execute(sql`DELETE FROM password_history WHERE user_id IN ${ids}`);
+  await db.delete(userPushSubscriptions).where(inArray(userPushSubscriptions.userId, ids));
   await db.delete(householdMembers).where(inArray(householdMembers.userId, ids));
   await db.execute(sql`DELETE FROM audit_logs WHERE user_id IN ${ids}`);
   await db.execute(sql`DELETE FROM outbox_events WHERE payload->>'userId' IN ${ids}`);
@@ -173,6 +175,13 @@ describe("replay on the restored database", () => {
     // An attacker's e-mail change from before the backup, which the user's later password change had cleared.
     const restoredLink = randomUUID();
     await stagePendingEmailChange(changer.id, restoredLink);
+    // A device the user removed after the backup (its session gone), and a row saved before sessions were recorded.
+    const revokedDevice = { endpoint: `https://fcm.googleapis.com/fcm/send/revoked-${randomUUID()}`, keys: { p256dh: "synthetic-p256dh", auth: "synthetic-auth" } };
+    const legacyDevice = { endpoint: `https://fcm.googleapis.com/fcm/send/legacy-${randomUUID()}`, keys: { p256dh: "synthetic-p256dh", auth: "synthetic-auth" } };
+    await db.insert(userPushSubscriptions).values([
+      { userId: changer.id, ...revokedDevice, sessionIdHash: sha256(`revoked-${randomUUID()}`) },
+      { userId: mover.id, ...legacyDevice, sessionIdHash: null },
+    ]);
 
     const report = await replayAuthorityLog({ since, sessionSecretRotated: true });
 
@@ -186,6 +195,11 @@ describe("replay on the restored database", () => {
     expect((await userRow(doubter.id)).erasedAt).toBeNull();
     expect(report.sessionsDeleted).toBeGreaterThan(0);
     expect(await sessionCount()).toBe(0);
+    expect(report.pushSubscriptionsRemoved).toBeGreaterThanOrEqual(2);
+    expect(await db.select().from(userPushSubscriptions).where(inArray(userPushSubscriptions.userId, [changer.id, mover.id]))).toEqual([]);
+    // Synthetic no-delivery evidence: neither restored device may be sent to.
+    expect(await isDispatchableSubscription(changer.id, revokedDevice)).toBe(false);
+    expect(await isDispatchableSubscription(mover.id, legacyDevice)).toBe(false);
     expect((await userRow(changer.id)).lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
     expect((await userRow(leaver.id)).erasedAt).not.toBeNull();
     expect(report.erasureFailures).toEqual([]);
@@ -214,7 +228,9 @@ describe("replay on the restored database", () => {
 
     const report = await replayAuthorityLog({ since, sessionSecretRotated: true });
 
-    expect(report).toMatchObject({ outcome: "unresolved", sessionsDeleted: 0, locked: [], held: [], erased: [], alreadyErased: [leaver.id] });
+    expect(report).toMatchObject({
+      outcome: "unresolved", sessionsDeleted: 0, pushSubscriptionsRemoved: 0, locked: [], held: [], erased: [], alreadyErased: [leaver.id],
+    });
     expect(await stamps()).toEqual(stampsBefore);
     expect(await audits()).toBe(auditsBefore);
     expect((await userRow(changer.id)).lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());

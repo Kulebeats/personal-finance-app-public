@@ -5,6 +5,9 @@
  * is held by RESTORE_PENDING=true. It re-applies what the authority log (authorityLog.ts) recorded
  * after the backup time, and signs everyone out:
  * - O5: every session row is deleted. The operator must already have rotated SESSION_SECRET.
+ *   Every push subscription goes too, as sign-out removes a device's subscription: the restore
+ *   would otherwise bring back devices removed after the backup (Codex HOLD 11 Dec). Browsers
+ *   register again when their user signs in.
  * - Every challenge the restore brought back is voided: pending e-mail changes and their links,
  *   e-mailed two-step codes, unused password-reset links. They predate decisions the restore lost.
  * - O4: a user whose password or two-step changed after the backup is locked until forgot-password;
@@ -57,6 +60,7 @@ export interface ReplayReport {
   records: number;
   tornLines: number[];
   sessionsDeleted: number;
+  pushSubscriptionsRemoved: number;
   challengesVoided: { pendingEmailChanges: number; mfaCodes: number; passwordResetLinks: number };
   /** Newly locked until forgot-password by this run. */
   locked: string[];
@@ -114,7 +118,7 @@ export async function replayAuthorityLog(options: ReplayOptions): Promise<Replay
   const toErase = [...new Set([...plan.eraseUserIds, ...decided])];
   const dryRun = options.dryRun === true;
   const report: ReplayReport = {
-    outcome: "complete", dryRun, since: options.since.toISOString(), records: records.length, tornLines, sessionsDeleted: 0,
+    outcome: "complete", dryRun, since: options.since.toISOString(), records: records.length, tornLines, sessionsDeleted: 0, pushSubscriptionsRemoved: 0,
     challengesVoided: { pendingEmailChanges: 0, mfaCodes: 0, passwordResetLinks: 0 },
     locked: [], held: [], erased: [], alreadyErased: [], erasureFailures: [], erasurePreview: [], missingUsers: [],
     unconfirmedErasureUserIds: plan.unconfirmedErasureUserIds, unresolvedErasureUserIds: [],
@@ -141,6 +145,7 @@ export async function replayAuthorityLog(options: ReplayOptions): Promise<Replay
 
   if (dryRun) {
     report.sessionsDeleted = Number((await db.execute(sql`SELECT count(*)::int AS n FROM "session"`)).rows[0]?.n ?? 0);
+    report.pushSubscriptionsRemoved = Number((await db.execute(sql`SELECT count(*)::int AS n FROM user_push_subscriptions`)).rows[0]?.n ?? 0);
     report.held = holdIds.filter(unheld);
     report.locked = lockIds.filter(unlocked);
     report.erased = toErase.filter(live);
@@ -190,6 +195,7 @@ async function applySignOutAndLocks(holdIds: string[], lockIds: string[], since:
     // O5: nobody stays signed in across a restore. The rotated secret already voids every cookie.
     report.sessionsDeleted = (await tx.execute(sql`DELETE FROM "session"`)).rowCount ?? 0;
     await tx.execute(sql`DELETE FROM user_sessions`);
+    report.pushSubscriptionsRemoved = (await tx.execute(sql`DELETE FROM user_push_subscriptions`)).rowCount ?? 0;
     report.challengesVoided = {
       pendingEmailChanges: (await tx.execute(sql`UPDATE users SET pending_email = NULL, email_verification_token = NULL,
         email_verification_expiry = NULL WHERE pending_email IS NOT NULL`)).rowCount ?? 0,
