@@ -374,24 +374,38 @@ On the restored database, with the app held by `RESTORE_PENDING=true`, **before 
    - deletes every session row (everyone signs in again);
    - voids every challenge the restore brought back: pending e-mail changes and their links,
      e-mailed two-step codes, and unused password-reset links;
-   - sets `locked_until` to `9999-12-31` for each user whose password, e-mail address or two-step
-     setting changed after the backup, and writes an `ACCOUNT_LOCKED` security audit row
-     (`reason: restore_replay`). Login then asks for a reset. Only forgot-password clears the
-     lock: admin unlock refuses it with `409 RESTORE_LOCK`, and e-mail links are refused while it holds;
-   - erases again each account whose erasure committed after the backup. One failed erasure does
-     not stop the others. It is listed in `erasureFailures`, and the command exits 1.
-4. `unconfirmedErasureUserIds` lists erasures the log saw start but not commit. The commit may
-   have happened with only its line lost, so those accounts are locked meanwhile. Decide each one.
-   `--erase-unconfirmed` erases all of them on a later run.
-5. Before admission a second run changes nothing, so it is safe to repeat after an interruption.
-   **Never run it after admission:** a user who has since reset would be locked again, because
-   the reset is itself logged after the backup time.
+   - **locks until reset** each user whose password or two-step setting changed after the
+     backup. Login asks for a reset, and only the user's own forgot-password clears it;
+   - **holds for an operator** each user whose e-mail address changed after the backup, and
+     each erasure the log saw start but not commit. Login says the account is on hold. Forgot-
+     password sends nothing, because the restored address may no longer be theirs;
+   - writes an `ACCOUNT_LOCKED` security audit row for each new lock or hold
+     (`reason: restore_replay` or `restore_replay_hold`). Admin unlock refuses both with
+     `409 RESTORE_LOCK`, and e-mail links are refused while either holds;
+   - erases again each account whose erasure committed after the backup. One failed erasure
+     does not stop the others; it is listed in `erasureFailures`.
+4. Read `outcome`, which is also the exit code:
+   - `complete` (exit 0): admit.
+   - `unresolved` (exit 2): `unresolvedErasureUserIds` lists erasures that may have committed.
+     **Do not admit yet.** Decide each one from trusted evidence (the user's request, support
+     records). To apply it, rerun with `--erase-unconfirmed <userId>` (repeat the flag per user).
+     To keep the account, release it (below). Then rerun until `complete`.
+   - `failed` (exit 1): an erasure failed. Fix the cause and rerun.
+5. Every write applies only to state not yet applied, so a second run writes no lock, timestamp
+   or audit row again. Rerunning after an interruption is safe. **Never run it after admission:**
+   it would sign everyone out again.
 6. Remove `RESTORE_PENDING` and restart.
 
-**Users who changed e-mail after the backup.** The restore brought back their old address. Their
-reset link and e-mailed two-step codes go to that old mailbox. If they no longer control it,
-confirm who they are out of band. An operator then sets the address they now use, in the database,
-before they reset. If the restore turned their two-step off, they set it up again.
+**Releasing a held account.** Before or after admission, once you have confirmed who the user is
+out of band:
+
+    node dist/restore-replay.js --release-user <userId> [--email <the address they use now>]
+
+The hold becomes the ordinary reset lock, so the user still proves control of the mailbox with
+forgot-password. Give `--email` when their address changed after the backup and the restored one
+is no longer theirs. It sets the checked address, which is recorded in the authority log like any
+address change. The release writes `ACCOUNT_UNLOCKED` (`reason: restore_release`). If the restore
+turned their two-step off, they set it up again.
 
 **Damaged or cut-short log lines.** A line that is not JSON at all is a write a crash cut short.
 Such a write never committed, because its intent precedes the commit. It is skipped and listed in

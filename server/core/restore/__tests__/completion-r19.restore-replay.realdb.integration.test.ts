@@ -20,13 +20,19 @@ import { getTestApp } from "../../../__tests__/fixtures";
 import { createSignedHousehold, type SignedHousehold } from "../../../__tests__/signed-household-fixture";
 import { AUTHORITY_LOG_FILE, parseAuthorityLog, recordAuthorityCommitted, recordAuthorityIntent } from "../authorityLog";
 import { replayAuthorityLog } from "../restoreReplay";
-import { RESTORE_LOCK_MESSAGE, RESTORE_LOCK_UNTIL } from "../restoreLock";
+import { RESTORE_HOLD_MESSAGE, RESTORE_HOLD_UNTIL, RESTORE_LOCK_MESSAGE, RESTORE_LOCK_UNTIL } from "../restoreLock";
+import { releaseRestoreHold } from "../restoreRelease";
 
 const password = "SyntheticReplayFirst123!";
 const changed = "SyntheticReplaySecond456!";
 const recovered = "SyntheticReplayThird789!";
 const changer = { id: randomUUID(), householdId: randomUUID(), email: "" };
 const leaver = { id: randomUUID(), householdId: randomUUID(), email: "" };
+/** Changed address after the backup: held for an operator. */
+const mover = { id: randomUUID(), householdId: randomUUID(), email: "" };
+/** Erasure the log saw start but not commit: held; the operator decides. */
+const doubter = { id: randomUUID(), householdId: randomUUID(), email: "" };
+const everyone = [changer, leaver, mover, doubter];
 let app: Awaited<ReturnType<typeof getTestApp>>;
 let scratch: string;
 let admin: SignedHousehold | undefined;
@@ -62,23 +68,25 @@ beforeAll(async () => {
   scratch = await fs.mkdtemp(path.join(os.tmpdir(), "pfa-authority-replay-"));
   await seedUser(changer, "changer");
   await seedUser(leaver, "leaver");
+  await seedUser(mover, "mover");
+  await seedUser(doubter, "doubter");
 }, 60_000);
 
 afterEach(() => vi.unstubAllEnvs());
 
 afterAll(async () => {
-  const ids = [changer.id, leaver.id];
+  const ids = everyone.map((user) => user.id);
   await pool.query(`DELETE FROM "session" WHERE sess->>'userId' = ANY($1)`, [ids]);
-  await db.execute(sql`DELETE FROM password_reset_tokens WHERE user_id IN (${changer.id}, ${leaver.id})`);
-  await db.execute(sql`DELETE FROM password_history WHERE user_id IN (${changer.id}, ${leaver.id})`);
+  await db.execute(sql`DELETE FROM password_reset_tokens WHERE user_id IN ${ids}`);
+  await db.execute(sql`DELETE FROM password_history WHERE user_id IN ${ids}`);
   await db.delete(householdMembers).where(inArray(householdMembers.userId, ids));
-  await db.execute(sql`DELETE FROM audit_logs WHERE user_id IN (${changer.id}, ${leaver.id})`).catch(() => undefined);
-  await db.execute(sql`DELETE FROM security_audit_logs WHERE user_id IN (${changer.id}, ${leaver.id})`).catch(() => undefined);
-  await db.execute(sql`DELETE FROM outbox_events WHERE payload->>'userId' IN (${changer.id}, ${leaver.id})`).catch(() => undefined);
+  await db.execute(sql`DELETE FROM audit_logs WHERE user_id IN ${ids}`);
+  await db.execute(sql`DELETE FROM outbox_events WHERE payload->>'userId' IN ${ids}`);
+  await db.delete(securityAuditLogs).where(inArray(securityAuditLogs.userId, ids));
   await db.delete(securityAuditLogs).where(inArray(securityAuditLogs.targetUserId, ids));
   await db.delete(users).where(inArray(users.id, ids));
   if (admin) await admin.cleanup(async () => { await db.delete(userSystemRoles).where(eq(userSystemRoles.userId, admin!.userId)); });
-  await db.delete(households).where(inArray(households.id, [changer.householdId, leaver.householdId]));
+  await db.delete(households).where(inArray(households.id, everyone.map((user) => user.householdId)));
   await fs.rm(scratch, { recursive: true, force: true });
 }, 60_000);
 
@@ -135,6 +143,9 @@ describe("replay on the restored database", () => {
     vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
     const id = await recordAuthorityIntent("account_erased", leaver.id);
     await recordAuthorityCommitted(id, "account_erased", leaver.id);
+    const moved = await recordAuthorityIntent("email_changed", mover.id);
+    await recordAuthorityCommitted(moved, "email_changed", mover.id);
+    await recordAuthorityIntent("account_erased", doubter.id);
     vi.unstubAllEnvs();
     await signIn(leaver.email, password);
     expect(await sessionCount()).toBeGreaterThan(0);
@@ -147,7 +158,7 @@ describe("replay on the restored database", () => {
     await expect(replayAuthorityLog({ since, sessionSecretRotated: false })).rejects.toThrow(/SESSION_SECRET/);
   });
 
-  it("signs everyone out, voids restored links, locks the changed users until reset, and erases the account again", async () => {
+  it("signs everyone out, voids restored links, locks or holds the changed users, erases again, and ends unresolved", async () => {
     vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
     vi.stubEnv("RESTORE_PENDING", "true");
     // An attacker's e-mail change from before the backup, which the user's later password change had cleared.
@@ -156,9 +167,15 @@ describe("replay on the restored database", () => {
 
     const report = await replayAuthorityLog({ since, sessionSecretRotated: true });
 
-    // The leaver changed e-mail before erasing: locked first, then erased.
-    expect([...report.locked].sort()).toEqual([changer.id, leaver.id].sort());
-    expect(report).toMatchObject({ erased: [leaver.id], alreadyErased: [], missingUsers: [], unconfirmedErasureUserIds: [] });
+    // The leaver changed e-mail before erasing: held first, then erased.
+    expect(report.locked).toEqual([changer.id]);
+    expect([...report.held].sort()).toEqual([leaver.id, mover.id, doubter.id].sort());
+    expect(report).toMatchObject({
+      outcome: "unresolved", erased: [leaver.id], alreadyErased: [], missingUsers: [],
+      unconfirmedErasureUserIds: [doubter.id], unresolvedErasureUserIds: [doubter.id],
+    });
+    expect((await userRow(mover.id)).lockedUntil?.getTime()).toBe(RESTORE_HOLD_UNTIL.getTime());
+    expect((await userRow(doubter.id)).erasedAt).toBeNull();
     expect(report.sessionsDeleted).toBeGreaterThan(0);
     expect(await sessionCount()).toBe(0);
     expect((await userRow(changer.id)).lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
@@ -177,14 +194,58 @@ describe("replay on the restored database", () => {
     expect(erasures.map((r) => r.phase)).toEqual(["intent", "committed", "intent", "committed"]);
   }, 60_000);
 
-  it("changes nothing on a second run", async () => {
+  it("writes nothing on a second run: no lock, timestamp or audit row", async () => {
     vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
     vi.stubEnv("RESTORE_PENDING", "true");
+    const ids = [changer.id, mover.id, doubter.id];
+    const stamps = async () => (await db.select({ id: users.id, updatedAt: users.updatedAt }).from(users).where(inArray(users.id, ids)))
+      .map((row) => `${row.id}:${row.updatedAt?.getTime()}`).sort();
+    const audits = async () => (await db.select({ id: securityAuditLogs.id }).from(securityAuditLogs)
+      .where(inArray(securityAuditLogs.targetUserId, ids))).length;
+    const [stampsBefore, auditsBefore] = [await stamps(), await audits()];
 
     const report = await replayAuthorityLog({ since, sessionSecretRotated: true });
 
-    expect(report).toMatchObject({ sessionsDeleted: 0, erased: [], alreadyErased: [leaver.id] });
+    expect(report).toMatchObject({ outcome: "unresolved", sessionsDeleted: 0, locked: [], held: [], erased: [], alreadyErased: [leaver.id] });
+    expect(await stamps()).toEqual(stampsBefore);
+    expect(await audits()).toBe(auditsBefore);
     expect((await userRow(changer.id)).lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
+  }, 60_000);
+
+  it("erases only the unconfirmed erasures the operator names, and then ends complete", async () => {
+    vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
+    vi.stubEnv("RESTORE_PENDING", "true");
+    await expect(replayAuthorityLog({ since, sessionSecretRotated: true, eraseUnconfirmed: [changer.id] }))
+      .rejects.toThrow(/no unconfirmed erasure/);
+
+    const report = await replayAuthorityLog({ since, sessionSecretRotated: true, eraseUnconfirmed: [doubter.id] });
+
+    expect(report).toMatchObject({ outcome: "complete", erased: [doubter.id], unresolvedErasureUserIds: [], erasureFailures: [] });
+    expect((await userRow(doubter.id)).erasedAt).not.toBeNull();
+  }, 60_000);
+
+  it("a held user gets no reset link and a hold message, until an operator releases them to a checked address", async () => {
+    const tokens = async () => Number((await pool.query("SELECT count(*)::int AS n FROM password_reset_tokens WHERE user_id = $1", [mover.id])).rows[0].n);
+    await request(app).post("/api/auth/forgot-password").send({ email: mover.email }).expect(200);
+    expect(await tokens()).toBe(0);
+    expect(JSON.stringify((await login(mover.email, password).expect(403)).body)).toContain(RESTORE_HOLD_MESSAGE.slice(0, 30));
+    await expect(releaseRestoreHold({ userId: changer.id })).rejects.toThrow(/not held/);
+    await expect(releaseRestoreHold({ userId: mover.id, email: changer.email.toUpperCase() })).rejects.toThrow(/already uses/);
+
+    vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
+    const before = (await readRecords()).length;
+    const checked = `checked-${mover.id}@example.invalid`;
+    expect(await releaseRestoreHold({ userId: mover.id, email: checked })).toEqual({ released: mover.id, addressChanged: true });
+
+    const row = await userRow(mover.id);
+    expect(row).toMatchObject({ email: checked, emailVerified: true });
+    expect(row.lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
+    expect((await readRecords()).slice(before).map((r) => `${r.userId === mover.id}:${r.kind}:${r.phase}`))
+      .toEqual(["true:email_changed:intent", "true:email_changed:committed"]);
+    const unlocked = await db.select().from(securityAuditLogs).where(eq(securityAuditLogs.targetUserId, mover.id));
+    expect(unlocked.filter((audit) => audit.eventType === "ACCOUNT_UNLOCKED")).toHaveLength(1);
+    await request(app).post("/api/auth/forgot-password").send({ email: checked }).expect(200);
+    expect(await tokens()).toBe(1);
   }, 60_000);
 
   it("an administrator cannot lift a restore lock", async () => {

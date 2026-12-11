@@ -35,6 +35,7 @@ import { ValidationError } from "../../core/errors";
 import { sha256Hex } from "../../core/tokenHash";
 import { enqueueSecurityNotice } from "../../services/security-notice";
 import { recordAuthorityCommitted, recordAuthorityIntent } from "../../core/restore/authorityLog";
+import { isRestoreHold } from "../../core/restore/restoreLock";
 
 /** Reset links are valid for 60 minutes. */
 export const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
@@ -85,6 +86,8 @@ export const authPasswordResetService = {
     const issued = await withTransaction(async (tx) => {
       const [current] = await tx.select().from(users).where(eq(users.id, user.id)).for("update");
       if (!current || current.erasedAt || current.passwordHash.startsWith("!erased!") || current.email !== user.email) return;
+      // R19: an operator hold means the restored address may not be the owner's; send it nothing.
+      if (isRestoreHold(current.lockedUntil)) return;
       // Invalidate any previous outstanding tokens for this user.
       await tx
         .update(passwordResetTokens)
@@ -156,7 +159,9 @@ export const authPasswordResetService = {
       if (!candidate) throw new ValidationError(GENERIC_TOKEN_ERROR);
 
       const [user] = await tx.select().from(users).where(eq(users.id, candidate.userId)).for("update").limit(1);
-      if (!user || user.erasedAt || user.passwordHash.startsWith("!erased!")) throw new ValidationError(GENERIC_TOKEN_ERROR);
+      if (!user || user.erasedAt || user.passwordHash.startsWith("!erased!") || isRestoreHold(user.lockedUntil)) {
+        throw new ValidationError(GENERIC_TOKEN_ERROR);
+      }
       const [tokenRow] = await tx.select().from(passwordResetTokens).where(eq(passwordResetTokens.id, candidate.id)).for("update").limit(1);
 
       if (

@@ -1,27 +1,36 @@
 /**
- * Operator command for the R19 post-backup replay (core/restore/restoreReplay.ts). Built to
- * dist/restore-replay.js and run in the app's container on the restored database, with the app
- * held by RESTORE_PENDING=true and SESSION_SECRET already rotated:
+ * Operator command for the R19 restore (core/restore/restoreReplay.ts, restoreRelease.ts). Built
+ * to dist/restore-replay.js and run in the app's container on the restored database.
  *
+ * Replay, with the app held by RESTORE_PENDING=true and SESSION_SECRET already rotated:
  *   node dist/restore-replay.js --since <dump start, ISO with zone> --confirm-session-secret-rotated
- *     [--dry-run] [--erase-unconfirmed] [--allow-missing-log]
+ *     [--dry-run] [--allow-missing-log] [--erase-unconfirmed <userId>]...
+ * Release one held account after checking trusted evidence:
+ *   node dist/restore-replay.js --release-user <userId> [--email <address the user uses now>]
  *
- * Prints one JSON report. Exits 1 on a refusal (nothing changed), a failure, or any failed erasure.
- * See docs/runbooks/deploy.md, "Restore-pending start".
+ * Prints one JSON report. Exit 0: complete. Exit 2: unresolved, an unconfirmed erasure still waits
+ * for the operator; do not admit. Exit 1: refused (nothing changed), failed, or an erasure failed.
+ * See docs/runbooks/deploy.md, "Post-backup replay".
  */
 import "dotenv/config";
 import { pool } from "./db";
 import { ReplayRefusedError, replayAuthorityLog } from "./core/restore/restoreReplay";
+import { releaseRestoreHold } from "./core/restore/restoreRelease";
 import { parseReplayArgs } from "./core/restore/replayArgs";
 
 async function main(args: readonly string[]): Promise<number> {
   try {
-    const report = await replayAuthorityLog(parseReplayArgs(args));
+    const parsed = parseReplayArgs(args);
+    if (parsed.mode === "release") {
+      process.stdout.write(`${JSON.stringify(await releaseRestoreHold(parsed), null, 2)}\n`);
+      return 0;
+    }
+    const report = await replayAuthorityLog(parsed);
+    // The report always prints; the exit code says whether the operator may admit.
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-    // The report always prints; a failed erasure still makes the command fail.
-    return report.erasureFailures.length === 0 ? 0 : 1;
+    return { complete: 0, unresolved: 2, failed: 1 }[report.outcome];
   } catch (error) {
-    const refused = error instanceof ReplayRefusedError || /damaged|Unknown argument|--since/.test(String((error as Error).message));
+    const refused = error instanceof ReplayRefusedError || /damaged|Unknown argument|--since|needs a value|on its own/.test(String((error as Error).message));
     process.stderr.write(`${refused ? "Replay refused" : "Replay failed"}: ${(error as Error).message}\n`);
     return 1;
   } finally {

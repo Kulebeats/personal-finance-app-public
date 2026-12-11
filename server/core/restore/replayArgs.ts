@@ -1,11 +1,14 @@
 /**
- * Strict flags for the replay command (server/restore-replay.ts). A typo must never turn a dry
+ * Strict flags for the restore command (server/restore-replay.ts). A typo must never turn a dry
  * run into a live one, so any flag not listed here refuses the whole command.
+ *
+ *   replay:  --since <time> --confirm-session-secret-rotated [--dry-run] [--allow-missing-log]
+ *            [--erase-unconfirmed <userId>]...
+ *   release: --release-user <userId> [--email <address>]
  */
-const BOOLEAN_FLAGS = {
+const REPLAY_FLAGS = {
   "--confirm-session-secret-rotated": "sessionSecretRotated",
   "--allow-missing-log": "allowMissingLog",
-  "--erase-unconfirmed": "eraseUnconfirmed",
   "--dry-run": "dryRun",
 } as const;
 
@@ -13,29 +16,41 @@ const BOOLEAN_FLAGS = {
 const ZONED_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
 
 export interface ReplayArgs {
+  mode: "replay";
   since: Date;
   sessionSecretRotated: boolean;
   allowMissingLog: boolean;
-  eraseUnconfirmed: boolean;
   dryRun: boolean;
+  eraseUnconfirmed: string[];
+}
+export interface ReleaseArgs { mode: "release"; userId: string; email?: string }
+
+function valueAfter(args: readonly string[], i: number, flag: string): string {
+  const value = args[i + 1];
+  if (value === undefined || value.startsWith("--")) throw new Error(`${flag} needs a value; nothing was changed`);
+  return value;
 }
 
-export function parseReplayArgs(args: readonly string[]): ReplayArgs {
-  const parsed: ReplayArgs = { since: new Date(Number.NaN), sessionSecretRotated: false, allowMissingLog: false, eraseUnconfirmed: false, dryRun: false };
+export function parseReplayArgs(args: readonly string[]): ReplayArgs | ReleaseArgs {
+  const replay: ReplayArgs = { mode: "replay", since: new Date(Number.NaN), sessionSecretRotated: false, allowMissingLog: false, dryRun: false, eraseUnconfirmed: [] };
   let sinceText: string | undefined;
+  let release: { userId?: string; email?: string } | undefined;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    if (arg === "--since") {
-      sinceText = args[i + 1];
-      i += 1;
-    } else if (arg in BOOLEAN_FLAGS) {
-      parsed[BOOLEAN_FLAGS[arg as keyof typeof BOOLEAN_FLAGS]] = true;
-    } else {
-      throw new Error(`Unknown argument ${JSON.stringify(arg)}; nothing was changed`);
-    }
+    if (arg === "--since") { sinceText = valueAfter(args, i, arg); i += 1; }
+    else if (arg === "--erase-unconfirmed") { replay.eraseUnconfirmed.push(valueAfter(args, i, arg)); i += 1; }
+    else if (arg === "--release-user") { release = { ...release, userId: valueAfter(args, i, arg) }; i += 1; }
+    else if (arg === "--email") { release = { ...release, email: valueAfter(args, i, arg) }; i += 1; }
+    else if (arg in REPLAY_FLAGS) replay[REPLAY_FLAGS[arg as keyof typeof REPLAY_FLAGS]] = true;
+    else throw new Error(`Unknown argument ${JSON.stringify(arg)}; nothing was changed`);
+  }
+  if (release) {
+    const mixed = sinceText !== undefined || replay.eraseUnconfirmed.length > 0 || Object.values(REPLAY_FLAGS).some((key) => replay[key]);
+    if (!release.userId || mixed) throw new Error("--release-user <userId> [--email <address>] is used on its own; nothing was changed");
+    return { mode: "release", userId: release.userId, ...(release.email ? { email: release.email } : {}) };
   }
   if (!sinceText || !ZONED_ISO.test(sinceText)) {
     throw new Error("--since <backup dump start, ISO 8601 with a zone, e.g. 2026-12-10T07:20:21Z> is required");
   }
-  return { ...parsed, since: new Date(sinceText) };
+  return { ...replay, since: new Date(sinceText) };
 }

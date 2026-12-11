@@ -76,11 +76,15 @@ async function appendLine(file: string, record: AuthorityRecord): Promise<void> 
   return write;
 }
 
-/** A new file's directory entry is durable only once the directory itself is synced (Linux). */
+/**
+ * A new file's directory entry is durable only once the directory itself is synced. Windows cannot
+ * open a directory for sync, so it is skipped there (development only; production runs on Linux).
+ * Anywhere else a failure throws: the first intent is not durable, so the change must not commit.
+ */
 async function syncDirectory(dir: string): Promise<void> {
-  const handle = await fs.open(dir, "r").catch(() => null);
-  if (!handle) return;
-  try { await handle.sync(); } catch { /* not supported on this platform (Windows) */ } finally { await handle.close(); }
+  if (process.platform === "win32") return;
+  const handle = await fs.open(dir, "r");
+  try { await handle.sync(); } finally { await handle.close(); }
 }
 
 const newRecord = (id: string, phase: AuthorityRecord["phase"], kind: AuthorityKind, userId: string): AuthorityRecord =>
@@ -149,15 +153,22 @@ function safeJson(line: string): unknown {
   try { return JSON.parse(line); } catch { return undefined; }
 }
 
-/** Changes a restore would silently undo: the user is locked until forgot-password (owner decisions O4 and 10 Dec). */
-const LOCKING_KINDS: ReadonlySet<AuthorityKind> = new Set(["password_changed", "email_changed", "mfa_changed"]);
+/** Changes a restore undoes where a reset link to the restored address still proves control: reset lock (O4). */
+const RESETTABLE_KINDS: ReadonlySet<AuthorityKind> = new Set(["password_changed", "mfa_changed"]);
+/**
+ * Changes where it does not: the restored address may be one the user gave up, so its mailbox may
+ * belong to someone else. These users are held for an operator (Codex HOLD 11 Dec).
+ */
+const HELD_KINDS: ReadonlySet<AuthorityKind> = new Set(["email_changed"]);
 
 export interface AuthorityReplayPlan {
-  /** Users whose password, e-mail address or two-step changed after the backup: locked until forgot-password. */
+  /** Users whose password or two-step changed after the backup: locked until forgot-password. */
   lockUserIds: string[];
+  /** Users held for an operator: an address changed after the backup, or an unconfirmed erasure. */
+  holdUserIds: string[];
   /** Users whose erasure committed after the backup: erased again. */
   eraseUserIds: string[];
-  /** Erasures with an intent but no committed line: locked meanwhile; the operator decides. */
+  /** Erasures with an intent but no committed line: held; the operator decides from trusted evidence. */
   unconfirmedErasureUserIds: string[];
 }
 
@@ -166,12 +177,15 @@ export function planAuthorityReplay(records: readonly AuthorityRecord[], since: 
   const committed = new Set(records.filter((r) => r.phase === "committed").map((r) => r.id));
   const intents = records.filter((r) => r.phase === "intent" && Date.parse(r.at) >= cutoff);
   const unique = (ids: string[]) => [...new Set(ids)];
+  const usersOf = (kinds: ReadonlySet<AuthorityKind>) => unique(intents.filter((r) => kinds.has(r.kind)).map((r) => r.userId));
   const erasures = intents.filter((r) => r.kind === "account_erased");
   const eraseUserIds = unique(erasures.filter((r) => committed.has(r.id)).map((r) => r.userId));
   // The commit may have happened and only its line been lost: keep the account shut until decided.
   const unconfirmed = unique(erasures.filter((r) => !committed.has(r.id)).map((r) => r.userId)).filter((id) => !eraseUserIds.includes(id));
+  const holdUserIds = unique([...usersOf(HELD_KINDS), ...unconfirmed]);
   return {
-    lockUserIds: unique([...intents.filter((r) => LOCKING_KINDS.has(r.kind)).map((r) => r.userId), ...unconfirmed]),
+    lockUserIds: usersOf(RESETTABLE_KINDS).filter((id) => !holdUserIds.includes(id)),
+    holdUserIds,
     eraseUserIds,
     unconfirmedErasureUserIds: unconfirmed,
   };

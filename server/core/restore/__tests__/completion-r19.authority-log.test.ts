@@ -116,9 +116,19 @@ describe("replay arguments", () => {
     expect(() => parseReplayArgs(["--since", "2026-12-10T07:20:21"])).toThrow(/--since/);
   });
 
-  it("reads every known flag", () => {
-    expect(parseReplayArgs(["--since", "2026-12-10T07:20:21+02:00", "--dry-run", "--confirm-session-secret-rotated", "--erase-unconfirmed"]))
-      .toEqual({ since: new Date("2026-12-10T05:20:21Z"), dryRun: true, sessionSecretRotated: true, eraseUnconfirmed: true, allowMissingLog: false });
+  it("reads every replay flag; --erase-unconfirmed names each user", () => {
+    expect(parseReplayArgs(["--since", "2026-12-10T07:20:21+02:00", "--dry-run", "--confirm-session-secret-rotated",
+      "--erase-unconfirmed", "u-1", "--erase-unconfirmed", "u-2"]))
+      .toEqual({ mode: "replay", since: new Date("2026-12-10T05:20:21Z"), dryRun: true, sessionSecretRotated: true,
+        eraseUnconfirmed: ["u-1", "u-2"], allowMissingLog: false });
+    expect(() => parseReplayArgs(["--since", "2026-12-10T07:20:21Z", "--erase-unconfirmed"])).toThrow(/needs a value/);
+  });
+
+  it("release runs on its own and never mixes with replay flags", () => {
+    expect(parseReplayArgs(["--release-user", "u-1", "--email", "a@example.invalid"]))
+      .toEqual({ mode: "release", userId: "u-1", email: "a@example.invalid" });
+    expect(() => parseReplayArgs(["--release-user", "u-1", "--dry-run"])).toThrow(/on its own/);
+    expect(() => parseReplayArgs(["--email", "a@example.invalid"])).toThrow(/on its own/);
   });
 });
 
@@ -137,13 +147,16 @@ describe("replay plan", () => {
     expect(plan.lockUserIds).toEqual(["u-committed", "u-intent-only"]);
   });
 
-  it("also locks users whose e-mail address or two-step changed after the backup", () => {
+  it("locks two-step changers until reset, and holds address changers for an operator", () => {
     const plan = planAuthorityReplay([
       rec({ id: "m1", kind: "email_changed", userId: "u-email" }),
       rec({ id: "m2", kind: "mfa_changed", userId: "u-mfa" }),
       rec({ id: "m3", kind: "mfa_changed", userId: "u-mfa" }),
+      rec({ id: "m4", kind: "password_changed", userId: "u-email" }),
     ], since);
-    expect(plan.lockUserIds).toEqual(["u-email", "u-mfa"]);
+    expect(plan.lockUserIds).toEqual(["u-mfa"]);
+    // A reset link to the restored address would not prove control; the hold is the stricter lock.
+    expect(plan.holdUserIds).toEqual(["u-email"]);
     expect(plan.eraseUserIds).toEqual([]);
   });
 
@@ -156,7 +169,8 @@ describe("replay plan", () => {
     expect(plan.eraseUserIds).toEqual(["u-erased"]);
     expect(plan.unconfirmedErasureUserIds).toEqual(["u-unconfirmed"]);
     // Its commit may have happened with only the line lost: the account stays shut until decided.
-    expect(plan.lockUserIds).toEqual(["u-unconfirmed"]);
+    expect(plan.holdUserIds).toEqual(["u-unconfirmed"]);
+    expect(plan.lockUserIds).toEqual([]);
   });
 
   it("counts records written shortly before the backup time, inside the clock margin", () => {
