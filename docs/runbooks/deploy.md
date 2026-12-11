@@ -399,12 +399,19 @@ On the restored database, with the app held by `RESTORE_PENDING=true`, **before 
 **Releasing a held account.** Before or after admission, once you have confirmed who the user is
 out of band:
 
-    node dist/restore-replay.js --release-user <userId> [--email <the address they use now>]
+    node dist/restore-replay.js --release-user <userId> --mailbox-verified-by <check reference> [--email <the address they use now>]
 
 The hold becomes the ordinary reset lock, so the user still proves control of the mailbox with
-forgot-password. Give `--email` when their address changed after the backup and the restored one
-is no longer theirs. It sets the checked address, which is recorded in the authority log like any
-address change. The release writes `ACCOUNT_UNLOCKED` (`reason: restore_release`). If the restore
+forgot-password.
+- `--mailbox-verified-by` is required. It names your out-of-band check that the user controls
+  the mailbox the reset will go to: a ticket or call reference, never the address. Without
+  `--email` that mailbox is the restored address, so the check must cover it.
+- Give `--email` when their address changed after the backup and the restored one is no longer
+  theirs. It sets the checked address, which is recorded in the authority log like any address
+  change.
+- The release writes `ACCOUNT_UNLOCKED` (`reason: restore_release`), naming the authority log
+  records it resolves. The replay holds the user again only for records a release has not named,
+  so an older reset lock never counts as a decision. If the restore
 turned their two-step off, they set it up again.
 
 **Damaged or cut-short log lines.** A line that is not JSON at all is a write a crash cut short.

@@ -125,9 +125,10 @@ describe("replay arguments", () => {
   });
 
   it("release runs on its own and never mixes with replay flags", () => {
-    expect(parseReplayArgs(["--release-user", "u-1", "--email", "a@example.invalid"]))
-      .toEqual({ mode: "release", userId: "u-1", email: "a@example.invalid" });
-    expect(() => parseReplayArgs(["--release-user", "u-1", "--dry-run"])).toThrow(/on its own/);
+    expect(parseReplayArgs(["--release-user", "u-1", "--mailbox-verified-by", "call 11 Dec", "--email", "a@example.invalid"]))
+      .toEqual({ mode: "release", userId: "u-1", mailboxVerifiedBy: "call 11 Dec", email: "a@example.invalid" });
+    expect(() => parseReplayArgs(["--release-user", "u-1"])).toThrow(/mailbox-verified-by/);
+    expect(() => parseReplayArgs(["--release-user", "u-1", "--mailbox-verified-by", "call", "--dry-run"])).toThrow(/on its own/);
     expect(() => parseReplayArgs(["--email", "a@example.invalid"])).toThrow(/on its own/);
   });
 });

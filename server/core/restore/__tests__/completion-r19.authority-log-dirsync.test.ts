@@ -4,7 +4,7 @@
  */
 import * as os from "node:os";
 import * as path from "node:path";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // The log directory's open is simulated, so the result is the same on Windows and Linux.
@@ -22,13 +22,17 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...actual, open, default: { ...actual, open } };
 });
 
-const { recordAuthorityIntent } = await import("../authorityLog");
+
+let recordAuthorityIntent: typeof import("../authorityLog").recordAuthorityIntent;
 const realPlatform = process.platform;
 let dir: string;
 
 beforeEach(async () => {
   dir = await mkdtemp(path.join(os.tmpdir(), "pfa-authority-dirsync-"));
   Object.assign(directory, { path: dir, fail: false, opens: 0 });
+  // A fresh module per test: each test starts as a new process that has synced nothing.
+  vi.resetModules();
+  ({ recordAuthorityIntent } = await import("../authorityLog"));
   Object.defineProperty(process, "platform", { value: "linux" });
 });
 
@@ -38,18 +42,33 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-describe("first-record directory sync", () => {
+describe("directory entry sync", () => {
   it("refuses the change with 503 when the directory entry cannot be synced", async () => {
     directory.fail = true;
     await expect(recordAuthorityIntent("password_changed", "user-1", { AUTHORITY_LOG_DIR: dir }))
       .rejects.toMatchObject({ statusCode: 503 });
   });
 
-  it("syncs only for the first record: later records do not reopen the directory", async () => {
+  it("after a failed first sync, the retry syncs again even though the file now holds a line", async () => {
+    directory.fail = true;
+    await expect(recordAuthorityIntent("password_changed", "user-1", { AUTHORITY_LOG_DIR: dir })).rejects.toMatchObject({ statusCode: 503 });
+    expect((await readFile(path.join(dir, "authority-log.jsonl"), "utf8")).length).toBeGreaterThan(0);
+    directory.fail = false;
+
+    await expect(recordAuthorityIntent("password_changed", "user-1", { AUTHORITY_LOG_DIR: dir })).resolves.toEqual(expect.any(String));
+
+    expect(directory.opens).toBe(2);
+  });
+
+  it("syncs once per process: later records do not reopen the directory, a restart does", async () => {
     await recordAuthorityIntent("password_changed", "user-1", { AUTHORITY_LOG_DIR: dir });
-    expect(directory.opens).toBe(1);
     directory.fail = true;
     await expect(recordAuthorityIntent("mfa_changed", "user-1", { AUTHORITY_LOG_DIR: dir })).resolves.toEqual(expect.any(String));
     expect(directory.opens).toBe(1);
+
+    vi.resetModules();
+    const restarted = await import("../authorityLog");
+    await expect(restarted.recordAuthorityIntent("mfa_changed", "user-1", { AUTHORITY_LOG_DIR: dir })).rejects.toMatchObject({ statusCode: 503 });
+    expect(directory.opens).toBe(2);
   });
 });

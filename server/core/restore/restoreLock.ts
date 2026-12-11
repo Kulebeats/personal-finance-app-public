@@ -13,6 +13,9 @@
 export const RESTORE_LOCK_UNTIL = new Date("9999-12-31T00:00:00.000Z");
 export const RESTORE_HOLD_UNTIL = new Date("9999-12-30T00:00:00.000Z");
 
+/** The security-audit reason an operator release writes; its `resolves` lists the log record ids. */
+export const RESTORE_RELEASE_REASON = "restore_release";
+
 export const RESTORE_LOCK_MESSAGE =
   "For your security, please set a new password: use \"Forgot password\" on the sign-in page.";
 export const RESTORE_HOLD_MESSAGE =

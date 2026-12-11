@@ -13,19 +13,23 @@
  * - An account erased after the backup is erased again through the real erasure. An erasure the
  *   log saw start but not commit is held, and the run ends "unresolved" until the operator either
  *   names it with --erase-unconfirmed or releases it (restoreRelease.ts) on trusted evidence.
+ * - A hold is resolved only by an operator release that names its log record ids (an
+ *   ACCOUNT_UNLOCKED restore_release audit row), never by the account's lock value: a hold
+ *   replaces an older reset or failed-login lock.
  *
  * Every write applies only to state not yet applied, so a second run changes nothing: no lock,
  * timestamp or audit row is written again. Never run it after admission: sessions would be lost.
  */
 import * as fs from "node:fs/promises";
-import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { z } from "zod";
+import { and, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { householdMembers, securityAuditLogs, users } from "@shared/schema";
 import { db } from "../../db";
 import { withTransaction } from "../../utils/withTransaction";
 import { eraseAccount } from "../../modules/settings/settings.account-deletion.service";
-import { authorityLogPath, parseAuthorityLog, planAuthorityReplay, type AuthorityEnv, type AuthorityReplayPlan } from "./authorityLog";
+import { authorityLogPath, parseAuthorityLog, planAuthorityReplay, type AuthorityEnv } from "./authorityLog";
 import { isRestorePending } from "./restorePending";
-import { isRestoreLock, RESTORE_HOLD_UNTIL, RESTORE_LOCK_UNTIL } from "./restoreLock";
+import { isRestoreHold, isRestoreLock, RESTORE_HOLD_UNTIL, RESTORE_LOCK_UNTIL, RESTORE_RELEASE_REASON } from "./restoreLock";
 
 export interface ReplayOptions {
   /** When the restored backup's dump STARTED (from its manifest). */
@@ -70,7 +74,7 @@ export interface ReplayReport {
 
 export class ReplayRefusedError extends Error {}
 
-async function readLog(file: string | null, allowMissing: boolean): Promise<string> {
+export async function readLog(file: string | null, allowMissing: boolean): Promise<string> {
   if (!file) throw new ReplayRefusedError("AUTHORITY_LOG_DIR is not set; replay needs the authority log");
   try {
     return await fs.readFile(file, "utf8");
@@ -115,7 +119,15 @@ export async function replayAuthorityLog(options: ReplayOptions): Promise<Replay
     unconfirmedErasureUserIds: plan.unconfirmedErasureUserIds, unresolvedErasureUserIds: [],
   };
 
-  const named = [...new Set([...plan.lockUserIds, ...plan.holdUserIds, ...toErase])];
+  const resolved = await releasedRecordIds(plan.holdUserIds);
+  const unresolvedHolds = plan.holds.filter((hold) => !resolved.has(hold.recordId));
+  const holdIds = [...new Set(unresolvedHolds.map((hold) => hold.userId))];
+  // A released hold leaves the ordinary reset lock, which the release already set.
+  const lockIds = [...new Set([...plan.lockUserIds, ...plan.holdUserIds.filter((id) => !holdIds.includes(id))])];
+  const awaitingDecision = (ids: string[]) => ids.filter((id) =>
+    unresolvedHolds.some((hold) => hold.userId === id && hold.reason === "unconfirmed_erasure") && !decided.includes(id));
+
+  const named = [...new Set([...lockIds, ...holdIds, ...toErase])];
   const known = named.length === 0 ? [] : await db.select({ id: users.id, erasedAt: users.erasedAt, email: users.email, lockedUntil: users.lockedUntil })
     .from(users).where(inArray(users.id, named));
   const byId = new Map(known.map((row) => [row.id, row]));
@@ -124,21 +136,22 @@ export async function replayAuthorityLog(options: ReplayOptions): Promise<Replay
   const live = (id: string) => byId.has(id) && !byId.get(id)!.erasedAt;
 
   const unlocked = (id: string) => live(id) && !isRestoreLock(byId.get(id)!.lockedUntil);
+  const unheld = (id: string) => live(id) && !isRestoreHold(byId.get(id)!.lockedUntil);
 
   if (dryRun) {
     report.sessionsDeleted = Number((await db.execute(sql`SELECT count(*)::int AS n FROM "session"`)).rows[0]?.n ?? 0);
-    report.held = plan.holdUserIds.filter(unlocked);
-    report.locked = plan.lockUserIds.filter(unlocked);
+    report.held = holdIds.filter(unheld);
+    report.locked = lockIds.filter(unlocked);
     report.erased = toErase.filter(live);
     report.alreadyErased = toErase.filter((id) => byId.get(id)?.erasedAt);
     report.erasurePreview = await Promise.all(report.erased.map(previewErasure));
-    report.unresolvedErasureUserIds = plan.unconfirmedErasureUserIds.filter((id) => live(id) && !decided.includes(id));
+    report.unresolvedErasureUserIds = awaitingDecision(plan.unconfirmedErasureUserIds.filter(live));
     return withOutcome(report);
   }
 
-  await applySignOutAndLocks(plan, options.since, report);
+  await applySignOutAndLocks(holdIds, lockIds, options.since, report);
   for (const userId of toErase) await eraseAgain(userId, byId.get(userId), report);
-  report.unresolvedErasureUserIds = await stillHeld(plan.unconfirmedErasureUserIds);
+  report.unresolvedErasureUserIds = awaitingDecision(await liveIds(plan.unconfirmedErasureUserIds));
   return withOutcome(report);
 }
 
@@ -147,18 +160,31 @@ const withOutcome = (report: ReplayReport): ReplayReport => ({
   outcome: report.erasureFailures.length > 0 ? "failed" : report.unresolvedErasureUserIds.length > 0 ? "unresolved" : "complete",
 });
 
-/** Unconfirmed erasures not erased and still under the operator hold after this run. */
-async function stillHeld(ids: string[]): Promise<string[]> {
+async function liveIds(ids: string[]): Promise<string[]> {
   if (ids.length === 0) return [];
-  const rows = await db.select({ id: users.id }).from(users)
-    .where(and(inArray(users.id, ids), isNull(users.erasedAt), eq(users.lockedUntil, RESTORE_HOLD_UNTIL)));
+  const rows = await db.select({ id: users.id }).from(users).where(and(inArray(users.id, ids), isNull(users.erasedAt)));
   return rows.map((row) => row.id);
 }
 
-/** Only users not already under a restore lock: a second run writes no lock, timestamp or audit row. */
-const notRestoreLocked = () => or(isNull(users.lockedUntil), lt(users.lockedUntil, RESTORE_HOLD_UNTIL));
+const recordIdsSchema = z.array(z.string().min(1));
 
-async function applySignOutAndLocks(plan: AuthorityReplayPlan, since: Date, report: ReplayReport): Promise<void> {
+/** Log record ids an operator release resolved (restoreRelease.ts writes them into its audit row). */
+async function releasedRecordIds(userIds: string[]): Promise<Set<string>> {
+  if (userIds.length === 0) return new Set();
+  const rows = await db.select({ details: securityAuditLogs.details }).from(securityAuditLogs)
+    .where(and(inArray(securityAuditLogs.targetUserId, userIds), eq(securityAuditLogs.eventType, "ACCOUNT_UNLOCKED")));
+  return new Set(rows.flatMap(({ details }) => {
+    if (details?.reason !== RESTORE_RELEASE_REASON) return [];
+    const ids = recordIdsSchema.safeParse(details.resolves);
+    return ids.success ? ids.data : [];
+  }));
+}
+
+/** Second runs write nothing: a reset lock skips any restore lock; a hold skips only an existing hold. */
+const notRestoreLocked = () => or(isNull(users.lockedUntil), lt(users.lockedUntil, RESTORE_HOLD_UNTIL));
+const notHeld = () => or(isNull(users.lockedUntil), ne(users.lockedUntil, RESTORE_HOLD_UNTIL));
+
+async function applySignOutAndLocks(holdIds: string[], lockIds: string[], since: Date, report: ReplayReport): Promise<void> {
   await withTransaction(async (tx) => {
     // O5: nobody stays signed in across a restore. The rotated secret already voids every cookie.
     report.sessionsDeleted = (await tx.execute(sql`DELETE FROM "session"`)).rowCount ?? 0;
@@ -170,10 +196,10 @@ async function applySignOutAndLocks(plan: AuthorityReplayPlan, since: Date, repo
       passwordResetLinks: (await tx.execute(sql`UPDATE password_reset_tokens SET used_at = now() WHERE used_at IS NULL`)).rowCount ?? 0,
     };
     // The hold first: a user in both sets gets the stricter lock.
-    const apply = async (ids: string[], until: Date, reason: string): Promise<string[]> => {
+    const apply = async (ids: string[], until: Date, reason: string, unapplied: typeof notHeld): Promise<string[]> => {
       if (ids.length === 0) return [];
       const rows = await tx.update(users).set({ lockedUntil: until, updatedAt: new Date() })
-        .where(and(inArray(users.id, ids), isNull(users.erasedAt), notRestoreLocked())).returning({ id: users.id });
+        .where(and(inArray(users.id, ids), isNull(users.erasedAt), unapplied())).returning({ id: users.id });
       if (rows.length > 0) {
         await tx.insert(securityAuditLogs).values(rows.map(({ id }) => ({
           eventType: "ACCOUNT_LOCKED", userId: null, targetUserId: id, details: { reason, backupTime: since.toISOString() },
@@ -181,8 +207,8 @@ async function applySignOutAndLocks(plan: AuthorityReplayPlan, since: Date, repo
       }
       return rows.map((row) => row.id);
     };
-    report.held = await apply(plan.holdUserIds, RESTORE_HOLD_UNTIL, "restore_replay_hold");
-    report.locked = await apply(plan.lockUserIds, RESTORE_LOCK_UNTIL, "restore_replay");
+    report.held = await apply(holdIds, RESTORE_HOLD_UNTIL, "restore_replay_hold", notHeld);
+    report.locked = await apply(lockIds, RESTORE_LOCK_UNTIL, "restore_replay", notRestoreLocked);
   });
 }
 

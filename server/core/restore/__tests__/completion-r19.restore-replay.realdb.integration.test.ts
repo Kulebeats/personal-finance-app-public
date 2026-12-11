@@ -147,6 +147,8 @@ describe("replay on the restored database", () => {
     await recordAuthorityCommitted(moved, "email_changed", mover.id);
     await recordAuthorityIntent("account_erased", doubter.id);
     vi.unstubAllEnvs();
+    // An older reset lock must not stand in for the hold the address change needs.
+    await db.update(users).set({ lockedUntil: RESTORE_LOCK_UNTIL }).where(eq(users.id, mover.id));
     await signIn(leaver.email, password);
     expect(await sessionCount()).toBeGreaterThan(0);
   }, 30_000);
@@ -229,23 +231,36 @@ describe("replay on the restored database", () => {
     await request(app).post("/api/auth/forgot-password").send({ email: mover.email }).expect(200);
     expect(await tokens()).toBe(0);
     expect(JSON.stringify((await login(mover.email, password).expect(403)).body)).toContain(RESTORE_HOLD_MESSAGE.slice(0, 30));
-    await expect(releaseRestoreHold({ userId: changer.id })).rejects.toThrow(/not held/);
-    await expect(releaseRestoreHold({ userId: mover.id, email: changer.email.toUpperCase() })).rejects.toThrow(/already uses/);
-
     vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
+    const verified = { mailboxVerifiedBy: "synthetic call ref 1" };
+    await expect(releaseRestoreHold({ userId: changer.id, ...verified })).rejects.toThrow(/not held/);
+    await expect(releaseRestoreHold({ userId: mover.id, email: changer.email.toUpperCase(), ...verified })).rejects.toThrow(/already uses/);
+    await expect(releaseRestoreHold({ userId: mover.id, mailboxVerifiedBy: "" })).rejects.toThrow(/mailbox-verified-by/);
+
     const before = (await readRecords()).length;
     const checked = `checked-${mover.id}@example.invalid`;
-    expect(await releaseRestoreHold({ userId: mover.id, email: checked })).toEqual({ released: mover.id, addressChanged: true });
+    expect(await releaseRestoreHold({ userId: mover.id, email: checked, ...verified }))
+      .toEqual({ released: mover.id, addressChanged: true, resolvedRecords: 1 });
 
     const row = await userRow(mover.id);
     expect(row).toMatchObject({ email: checked, emailVerified: true });
     expect(row.lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
     expect((await readRecords()).slice(before).map((r) => `${r.userId === mover.id}:${r.kind}:${r.phase}`))
       .toEqual(["true:email_changed:intent", "true:email_changed:committed"]);
-    const unlocked = await db.select().from(securityAuditLogs).where(eq(securityAuditLogs.targetUserId, mover.id));
-    expect(unlocked.filter((audit) => audit.eventType === "ACCOUNT_UNLOCKED")).toHaveLength(1);
+    const unlocked = (await db.select().from(securityAuditLogs).where(eq(securityAuditLogs.targetUserId, mover.id)))
+      .filter((audit) => audit.eventType === "ACCOUNT_UNLOCKED");
+    expect(unlocked).toHaveLength(1);
+    expect(unlocked[0].details).toMatchObject({ reason: "restore_release", mailboxVerifiedBy: "synthetic call ref 1", addressChanged: true });
+    expect((unlocked[0].details as { resolves: string[] }).resolves).toHaveLength(2);
     await request(app).post("/api/auth/forgot-password").send({ email: checked }).expect(200);
     expect(await tokens()).toBe(1);
+
+    // The release binds to the log entries it resolved: a rerun does not hold the user again,
+    // not even for the address change the release itself logged.
+    vi.stubEnv("RESTORE_PENDING", "true");
+    const rerun = await replayAuthorityLog({ since, sessionSecretRotated: true });
+    expect(rerun).toMatchObject({ outcome: "complete", held: [], locked: [] });
+    expect((await userRow(mover.id)).lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
   }, 60_000);
 
   it("an administrator cannot lift a restore lock", async () => {

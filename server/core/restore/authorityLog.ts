@@ -51,6 +51,11 @@ const UNAVAILABLE = "Security changes are temporarily unavailable. Please try ag
 
 // One writer at a time in this process, so lines never interleave and stay in order.
 let writeChain: Promise<unknown> = Promise.resolve();
+/**
+ * Directories whose entry this process has seen synced. File size proves nothing (a failed first
+ * attempt still leaves its line behind), so every process syncs once, and retries until it works.
+ */
+const syncedDirectories = new Set<string>();
 
 /**
  * Append one line and fsync it. The directory is never created here: a missing directory means
@@ -67,7 +72,11 @@ async function appendLine(file: string, record: AuthorityRecord): Promise<void> 
       const { bytesWritten } = await handle.write(bytes, 0, bytes.length);
       if (bytesWritten !== bytes.length) throw Object.assign(new Error("short write"), { code: "ESHORTWRITE" });
       await handle.sync();
-      if (size === 0) await syncDirectory(path.dirname(file));
+      const dir = path.dirname(file);
+      if (!syncedDirectories.has(dir)) {
+        await syncDirectory(dir);
+        syncedDirectories.add(dir);
+      }
     } finally {
       await handle.close();
     }
@@ -161,11 +170,16 @@ const RESETTABLE_KINDS: ReadonlySet<AuthorityKind> = new Set(["password_changed"
  */
 const HELD_KINDS: ReadonlySet<AuthorityKind> = new Set(["email_changed"]);
 
+/** One log entry that holds its user for an operator. A release resolves it by this record id. */
+export interface AuthorityHold { userId: string; recordId: string; reason: "email_changed" | "unconfirmed_erasure" }
+
 export interface AuthorityReplayPlan {
   /** Users whose password or two-step changed after the backup: locked until forgot-password. */
   lockUserIds: string[];
   /** Users held for an operator: an address changed after the backup, or an unconfirmed erasure. */
   holdUserIds: string[];
+  /** The entries behind each hold, so an operator's release binds to the events it resolved. */
+  holds: AuthorityHold[];
   /** Users whose erasure committed after the backup: erased again. */
   eraseUserIds: string[];
   /** Erasures with an intent but no committed line: held; the operator decides from trusted evidence. */
@@ -182,10 +196,16 @@ export function planAuthorityReplay(records: readonly AuthorityRecord[], since: 
   const eraseUserIds = unique(erasures.filter((r) => committed.has(r.id)).map((r) => r.userId));
   // The commit may have happened and only its line been lost: keep the account shut until decided.
   const unconfirmed = unique(erasures.filter((r) => !committed.has(r.id)).map((r) => r.userId)).filter((id) => !eraseUserIds.includes(id));
-  const holdUserIds = unique([...usersOf(HELD_KINDS), ...unconfirmed]);
+  const holds: AuthorityHold[] = [
+    ...intents.filter((r) => HELD_KINDS.has(r.kind)).map((r) => ({ userId: r.userId, recordId: r.id, reason: "email_changed" as const })),
+    ...erasures.filter((r) => !committed.has(r.id) && unconfirmed.includes(r.userId))
+      .map((r) => ({ userId: r.userId, recordId: r.id, reason: "unconfirmed_erasure" as const })),
+  ];
+  const holdUserIds = unique(holds.map((hold) => hold.userId));
   return {
     lockUserIds: usersOf(RESETTABLE_KINDS).filter((id) => !holdUserIds.includes(id)),
     holdUserIds,
+    holds,
     eraseUserIds,
     unconfirmedErasureUserIds: unconfirmed,
   };
