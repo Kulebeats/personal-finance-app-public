@@ -399,7 +399,8 @@ On the restored database, with the app held by `RESTORE_PENDING=true`, **before 
 **Releasing a held account.** Before or after admission, once you have confirmed who the user is
 out of band:
 
-    node dist/restore-replay.js --release-user <userId> --mailbox-verified-by <check reference> [--email <the address they use now>]
+    node dist/restore-replay.js --release-user <userId> --mailbox-verified-by <check reference> \
+      [--email <the address they use now>] [--keep-erasure <recordId>]... [--erasure-evidence <reference>]
 
 The hold becomes the ordinary reset lock, so the user still proves control of the mailbox with
 forgot-password.
@@ -409,9 +410,15 @@ forgot-password.
 - Give `--email` when their address changed after the backup and the restored one is no longer
   theirs. It sets the checked address, which is recorded in the authority log like any address
   change.
-- The release writes `ACCOUNT_UNLOCKED` (`reason: restore_release`), naming the authority log
-  records it resolves. The replay holds the user again only for records a release has not named,
-  so an older reset lock never counts as a decision. If the restore
+- A mailbox check never settles an uncertain erasure. For each erasure the log saw start but not
+  commit, decide separately from trusted evidence. To keep the account, name the record id (from
+  the replay's dry run or the log) in `--keep-erasure`, with `--erasure-evidence` for that
+  decision. To apply it, use the replay's `--erase-unconfirmed` instead.
+- The release refuses, changing nothing, when the log is missing, holds no entry for the user, or
+  any uncertain erasure of theirs is left undecided.
+- The release writes `ACCOUNT_UNLOCKED` (`reason: restore_release`), listing each settled log
+  entry with its decision and evidence. The replay matches them by user, entry and decision, so an
+  older reset lock never counts as a decision. If the restore
 turned their two-step off, they set it up again.
 
 **Damaged or cut-short log lines.** A line that is not JSON at all is a write a crash cut short.

@@ -12,7 +12,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { householdMembers, households, securityAuditLogs, systemRoles, userSystemRoles, users } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { hashPassword } from "../../../auth";
@@ -32,7 +32,10 @@ const leaver = { id: randomUUID(), householdId: randomUUID(), email: "" };
 const mover = { id: randomUUID(), householdId: randomUUID(), email: "" };
 /** Erasure the log saw start but not commit: held; the operator decides. */
 const doubter = { id: randomUUID(), householdId: randomUUID(), email: "" };
-const everyone = [changer, leaver, mover, doubter];
+/** Both: an address change and an erasure that may have committed. A mailbox check settles only the first. */
+const mixed = { id: randomUUID(), householdId: randomUUID(), email: "" };
+let mixedErasureId = "";
+const everyone = [changer, leaver, mover, doubter, mixed];
 let app: Awaited<ReturnType<typeof getTestApp>>;
 let scratch: string;
 let admin: SignedHousehold | undefined;
@@ -70,6 +73,7 @@ beforeAll(async () => {
   await seedUser(leaver, "leaver");
   await seedUser(mover, "mover");
   await seedUser(doubter, "doubter");
+  await seedUser(mixed, "mixed");
 }, 60_000);
 
 afterEach(() => vi.unstubAllEnvs());
@@ -146,6 +150,9 @@ describe("replay on the restored database", () => {
     const moved = await recordAuthorityIntent("email_changed", mover.id);
     await recordAuthorityCommitted(moved, "email_changed", mover.id);
     await recordAuthorityIntent("account_erased", doubter.id);
+    const mixedMove = await recordAuthorityIntent("email_changed", mixed.id);
+    await recordAuthorityCommitted(mixedMove, "email_changed", mixed.id);
+    mixedErasureId = (await recordAuthorityIntent("account_erased", mixed.id))!;
     vi.unstubAllEnvs();
     // An older reset lock must not stand in for the hold the address change needs.
     await db.update(users).set({ lockedUntil: RESTORE_LOCK_UNTIL }).where(eq(users.id, mover.id));
@@ -171,11 +178,10 @@ describe("replay on the restored database", () => {
 
     // The leaver changed e-mail before erasing: held first, then erased.
     expect(report.locked).toEqual([changer.id]);
-    expect([...report.held].sort()).toEqual([leaver.id, mover.id, doubter.id].sort());
-    expect(report).toMatchObject({
-      outcome: "unresolved", erased: [leaver.id], alreadyErased: [], missingUsers: [],
-      unconfirmedErasureUserIds: [doubter.id], unresolvedErasureUserIds: [doubter.id],
-    });
+    expect([...report.held].sort()).toEqual([leaver.id, mover.id, doubter.id, mixed.id].sort());
+    expect(report).toMatchObject({ outcome: "unresolved", erased: [leaver.id], alreadyErased: [], missingUsers: [] });
+    expect([...report.unconfirmedErasureUserIds].sort()).toEqual([doubter.id, mixed.id].sort());
+    expect([...report.unresolvedErasureUserIds].sort()).toEqual([doubter.id, mixed.id].sort());
     expect((await userRow(mover.id)).lockedUntil?.getTime()).toBe(RESTORE_HOLD_UNTIL.getTime());
     expect((await userRow(doubter.id)).erasedAt).toBeNull();
     expect(report.sessionsDeleted).toBeGreaterThan(0);
@@ -199,7 +205,7 @@ describe("replay on the restored database", () => {
   it("writes nothing on a second run: no lock, timestamp or audit row", async () => {
     vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
     vi.stubEnv("RESTORE_PENDING", "true");
-    const ids = [changer.id, mover.id, doubter.id];
+    const ids = [changer.id, mover.id, doubter.id, mixed.id];
     const stamps = async () => (await db.select({ id: users.id, updatedAt: users.updatedAt }).from(users).where(inArray(users.id, ids)))
       .map((row) => `${row.id}:${row.updatedAt?.getTime()}`).sort();
     const audits = async () => (await db.select({ id: securityAuditLogs.id }).from(securityAuditLogs)
@@ -214,7 +220,7 @@ describe("replay on the restored database", () => {
     expect((await userRow(changer.id)).lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
   }, 60_000);
 
-  it("erases only the unconfirmed erasures the operator names, and then ends complete", async () => {
+  it("erases only the unconfirmed erasures the operator names", async () => {
     vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
     vi.stubEnv("RESTORE_PENDING", "true");
     await expect(replayAuthorityLog({ since, sessionSecretRotated: true, eraseUnconfirmed: [changer.id] }))
@@ -222,7 +228,7 @@ describe("replay on the restored database", () => {
 
     const report = await replayAuthorityLog({ since, sessionSecretRotated: true, eraseUnconfirmed: [doubter.id] });
 
-    expect(report).toMatchObject({ outcome: "complete", erased: [doubter.id], unresolvedErasureUserIds: [], erasureFailures: [] });
+    expect(report).toMatchObject({ outcome: "unresolved", erased: [doubter.id], unresolvedErasureUserIds: [mixed.id], erasureFailures: [] });
     expect((await userRow(doubter.id)).erasedAt).not.toBeNull();
   }, 60_000);
 
@@ -240,7 +246,7 @@ describe("replay on the restored database", () => {
     const before = (await readRecords()).length;
     const checked = `checked-${mover.id}@example.invalid`;
     expect(await releaseRestoreHold({ userId: mover.id, email: checked, ...verified }))
-      .toEqual({ released: mover.id, addressChanged: true, resolvedRecords: 1 });
+      .toEqual({ released: mover.id, addressChanged: true, settled: 1 });
 
     const row = await userRow(mover.id);
     expect(row).toMatchObject({ email: checked, emailVerified: true });
@@ -250,8 +256,10 @@ describe("replay on the restored database", () => {
     const unlocked = (await db.select().from(securityAuditLogs).where(eq(securityAuditLogs.targetUserId, mover.id)))
       .filter((audit) => audit.eventType === "ACCOUNT_UNLOCKED");
     expect(unlocked).toHaveLength(1);
-    expect(unlocked[0].details).toMatchObject({ reason: "restore_release", mailboxVerifiedBy: "synthetic call ref 1", addressChanged: true });
-    expect((unlocked[0].details as { resolves: string[] }).resolves).toHaveLength(2);
+    expect(unlocked[0].details).toMatchObject({ reason: "restore_release", addressChanged: true });
+    const settledEntries = (unlocked[0].details as { settled: { decision: string; evidence: string }[] }).settled;
+    expect(settledEntries.map((entry) => `${entry.decision}:${entry.evidence}`))
+      .toEqual(["mailbox_verified:synthetic call ref 1", "mailbox_verified:synthetic call ref 1"]);
     await request(app).post("/api/auth/forgot-password").send({ email: checked }).expect(200);
     expect(await tokens()).toBe(1);
 
@@ -259,8 +267,39 @@ describe("replay on the restored database", () => {
     // not even for the address change the release itself logged.
     vi.stubEnv("RESTORE_PENDING", "true");
     const rerun = await replayAuthorityLog({ since, sessionSecretRotated: true });
-    expect(rerun).toMatchObject({ outcome: "complete", held: [], locked: [] });
+    expect(rerun).toMatchObject({ outcome: "unresolved", unresolvedErasureUserIds: [mixed.id], held: [], locked: [] });
     expect((await userRow(mover.id)).lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
+  }, 60_000);
+
+  it("a mailbox check never settles an uncertain erasure; only an event-bound erasure decision does", async () => {
+    const unlockRows = async () => (await db.select({ id: securityAuditLogs.id }).from(securityAuditLogs)
+      .where(and(eq(securityAuditLogs.targetUserId, mixed.id), eq(securityAuditLogs.eventType, "ACCOUNT_UNLOCKED")))).length;
+    const unchanged = async () => {
+      expect((await userRow(mixed.id)).lockedUntil?.getTime()).toBe(RESTORE_HOLD_UNTIL.getTime());
+      expect(await unlockRows()).toBe(0);
+    };
+    const mailbox = { mailboxVerifiedBy: "synthetic call ref 2" };
+
+    // No authority log: refused, nothing changes.
+    vi.stubEnv("AUTHORITY_LOG_DIR", path.join(scratch, "empty"));
+    await fs.mkdir(path.join(scratch, "empty"), { recursive: true });
+    await expect(releaseRestoreHold({ userId: mixed.id, ...mailbox })).rejects.toThrow(/unreadable/);
+    await unchanged();
+
+    vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
+    await expect(releaseRestoreHold({ userId: mixed.id, ...mailbox })).rejects.toThrow(/still undecided/);
+    await expect(releaseRestoreHold({ userId: mixed.id, ...mailbox, keepErasures: [randomUUID()], erasureEvidence: "synthetic ticket 7" }))
+      .rejects.toThrow(/names no unconfirmed erasure/);
+    await expect(releaseRestoreHold({ userId: mixed.id, ...mailbox, keepErasures: [mixedErasureId] })).rejects.toThrow(/erasure-evidence/);
+    await unchanged();
+
+    expect(await releaseRestoreHold({ userId: mixed.id, ...mailbox, keepErasures: [mixedErasureId], erasureEvidence: "synthetic ticket 7" }))
+      .toEqual({ released: mixed.id, addressChanged: false, settled: 2 });
+
+    vi.stubEnv("RESTORE_PENDING", "true");
+    const rerun = await replayAuthorityLog({ since, sessionSecretRotated: true });
+    expect(rerun).toMatchObject({ outcome: "complete", unresolvedErasureUserIds: [], held: [], locked: [] });
+    expect((await userRow(mixed.id)).lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
   }, 60_000);
 
   it("an administrator cannot lift a restore lock", async () => {

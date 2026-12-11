@@ -5,6 +5,7 @@
  *   replay:  --since <time> --confirm-session-secret-rotated [--dry-run] [--allow-missing-log]
  *            [--erase-unconfirmed <userId>]...
  *   release: --release-user <userId> --mailbox-verified-by <check reference> [--email <address>]
+ *            [--keep-erasure <recordId>]... [--erasure-evidence <reference>]
  */
 const REPLAY_FLAGS = {
   "--confirm-session-secret-rotated": "sessionSecretRotated",
@@ -23,7 +24,9 @@ export interface ReplayArgs {
   dryRun: boolean;
   eraseUnconfirmed: string[];
 }
-export interface ReleaseArgs { mode: "release"; userId: string; mailboxVerifiedBy: string; email?: string }
+export interface ReleaseArgs {
+  mode: "release"; userId: string; mailboxVerifiedBy: string; email?: string; keepErasures: string[]; erasureEvidence?: string;
+}
 
 function valueAfter(args: readonly string[], i: number, flag: string): string {
   const value = args[i + 1];
@@ -34,7 +37,7 @@ function valueAfter(args: readonly string[], i: number, flag: string): string {
 export function parseReplayArgs(args: readonly string[]): ReplayArgs | ReleaseArgs {
   const replay: ReplayArgs = { mode: "replay", since: new Date(Number.NaN), sessionSecretRotated: false, allowMissingLog: false, dryRun: false, eraseUnconfirmed: [] };
   let sinceText: string | undefined;
-  let release: { userId?: string; email?: string; mailboxVerifiedBy?: string } | undefined;
+  let release: { userId?: string; email?: string; mailboxVerifiedBy?: string; erasureEvidence?: string; keepErasures?: string[] } | undefined;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === "--since") { sinceText = valueAfter(args, i, arg); i += 1; }
@@ -42,6 +45,8 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs | ReleaseAr
     else if (arg === "--release-user") { release = { ...release, userId: valueAfter(args, i, arg) }; i += 1; }
     else if (arg === "--email") { release = { ...release, email: valueAfter(args, i, arg) }; i += 1; }
     else if (arg === "--mailbox-verified-by") { release = { ...release, mailboxVerifiedBy: valueAfter(args, i, arg) }; i += 1; }
+    else if (arg === "--erasure-evidence") { release = { ...release, erasureEvidence: valueAfter(args, i, arg) }; i += 1; }
+    else if (arg === "--keep-erasure") { release = { ...release, keepErasures: [...(release?.keepErasures ?? []), valueAfter(args, i, arg)] }; i += 1; }
     else if (arg in REPLAY_FLAGS) replay[REPLAY_FLAGS[arg as keyof typeof REPLAY_FLAGS]] = true;
     else throw new Error(`Unknown argument ${JSON.stringify(arg)}; nothing was changed`);
   }
@@ -50,7 +55,10 @@ export function parseReplayArgs(args: readonly string[]): ReplayArgs | ReleaseAr
     if (!release.userId || !release.mailboxVerifiedBy || mixed) {
       throw new Error("--release-user <userId> --mailbox-verified-by <reference> [--email <address>] is used on its own; nothing was changed");
     }
-    return { mode: "release", userId: release.userId, mailboxVerifiedBy: release.mailboxVerifiedBy, ...(release.email ? { email: release.email } : {}) };
+    return {
+      mode: "release", userId: release.userId, mailboxVerifiedBy: release.mailboxVerifiedBy, keepErasures: release.keepErasures ?? [],
+      ...(release.email ? { email: release.email } : {}), ...(release.erasureEvidence ? { erasureEvidence: release.erasureEvidence } : {}),
+    };
   }
   if (!sinceText || !ZONED_ISO.test(sinceText)) {
     throw new Error("--since <backup dump start, ISO 8601 with a zone, e.g. 2026-12-10T07:20:21Z> is required");

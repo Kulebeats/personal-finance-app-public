@@ -7,7 +7,7 @@
  *     [--dry-run] [--allow-missing-log] [--erase-unconfirmed <userId>]...
  * Release one held account after checking trusted evidence:
  *   node dist/restore-replay.js --release-user <userId> --mailbox-verified-by <check reference>
- *     [--email <address the user uses now>]
+ *     [--email <address the user uses now>] [--keep-erasure <recordId>]... [--erasure-evidence <reference>]
  *
  * Prints one JSON report. Exit 0: complete. Exit 2: unresolved, an unconfirmed erasure still waits
  * for the operator; do not admit. Exit 1: refused (nothing changed), failed, or an erasure failed.

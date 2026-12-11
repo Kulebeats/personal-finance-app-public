@@ -13,9 +13,9 @@
  * - An account erased after the backup is erased again through the real erasure. An erasure the
  *   log saw start but not commit is held, and the run ends "unresolved" until the operator either
  *   names it with --erase-unconfirmed or releases it (restoreRelease.ts) on trusted evidence.
- * - A hold is resolved only by an operator release that names its log record ids (an
- *   ACCOUNT_UNLOCKED restore_release audit row), never by the account's lock value: a hold
- *   replaces an older reset or failed-login lock.
+ * - A hold entry is settled only by an operator release that names that user, that log record and
+ *   the decision its kind needs (an ACCOUNT_UNLOCKED restore_release audit row), never by the
+ *   account's lock value: a hold replaces an older reset or failed-login lock.
  *
  * Every write applies only to state not yet applied, so a second run changes nothing: no lock,
  * timestamp or audit row is written again. Never run it after admission: sessions would be lost.
@@ -29,6 +29,7 @@ import { withTransaction } from "../../utils/withTransaction";
 import { eraseAccount } from "../../modules/settings/settings.account-deletion.service";
 import { authorityLogPath, parseAuthorityLog, planAuthorityReplay, type AuthorityEnv } from "./authorityLog";
 import { isRestorePending } from "./restorePending";
+import { DECISION_FOR, settlementSchema } from "./restoreSettlement";
 import { isRestoreHold, isRestoreLock, RESTORE_HOLD_UNTIL, RESTORE_LOCK_UNTIL, RESTORE_RELEASE_REASON } from "./restoreLock";
 
 export interface ReplayOptions {
@@ -119,8 +120,8 @@ export async function replayAuthorityLog(options: ReplayOptions): Promise<Replay
     unconfirmedErasureUserIds: plan.unconfirmedErasureUserIds, unresolvedErasureUserIds: [],
   };
 
-  const resolved = await releasedRecordIds(plan.holdUserIds);
-  const unresolvedHolds = plan.holds.filter((hold) => !resolved.has(hold.recordId));
+  const settled = await settledHolds(plan.holdUserIds);
+  const unresolvedHolds = plan.holds.filter((hold) => !settled.has(`${hold.userId}:${hold.recordId}:${DECISION_FOR[hold.reason]}`));
   const holdIds = [...new Set(unresolvedHolds.map((hold) => hold.userId))];
   // A released hold leaves the ordinary reset lock, which the release already set.
   const lockIds = [...new Set([...plan.lockUserIds, ...plan.holdUserIds.filter((id) => !holdIds.includes(id))])];
@@ -166,17 +167,17 @@ async function liveIds(ids: string[]): Promise<string[]> {
   return rows.map((row) => row.id);
 }
 
-const recordIdsSchema = z.array(z.string().min(1));
+const settlementsSchema = z.array(settlementSchema);
 
-/** Log record ids an operator release resolved (restoreRelease.ts writes them into its audit row). */
-async function releasedRecordIds(userIds: string[]): Promise<Set<string>> {
+/** "user:record:decision" for every entry an operator release settled (restoreRelease.ts). */
+async function settledHolds(userIds: string[]): Promise<Set<string>> {
   if (userIds.length === 0) return new Set();
-  const rows = await db.select({ details: securityAuditLogs.details }).from(securityAuditLogs)
+  const rows = await db.select({ userId: securityAuditLogs.targetUserId, details: securityAuditLogs.details }).from(securityAuditLogs)
     .where(and(inArray(securityAuditLogs.targetUserId, userIds), eq(securityAuditLogs.eventType, "ACCOUNT_UNLOCKED")));
-  return new Set(rows.flatMap(({ details }) => {
+  return new Set(rows.flatMap(({ userId, details }) => {
     if (details?.reason !== RESTORE_RELEASE_REASON) return [];
-    const ids = recordIdsSchema.safeParse(details.resolves);
-    return ids.success ? ids.data : [];
+    const settled = settlementsSchema.safeParse(details.settled);
+    return settled.success ? settled.data.map((entry) => `${userId}:${entry.recordId}:${entry.decision}`) : [];
   }));
 }
 
