@@ -167,6 +167,7 @@ describe("replay on the restored database", () => {
 
     expect(report.challengesVoided.pendingEmailChanges).toBeGreaterThanOrEqual(1);
     expect((await userRow(changer.id)).pendingEmail).toBeNull();
+    vi.stubEnv("RESTORE_PENDING", "false"); // admission: the restored link must now be dead
     await request(app).post("/api/settings/security/email/verify").send({ token: restoredLink }).expect(400);
 
     const audits = await db.select().from(securityAuditLogs).where(eq(securityAuditLogs.targetUserId, changer.id));
