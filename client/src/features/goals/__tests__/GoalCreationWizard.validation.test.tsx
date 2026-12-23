@@ -142,9 +142,16 @@ describe("Goal creation allocation calendar", () => {
     await Promise.resolve();
   });
 
-  function openAllocation(targetDate: string) {
-    const wizard = <GoalCreationWizard open initialType="save_up" onClose={mocks.close} />;
-    const tree = () => <HouseholdCalendarZone>{wizard}</HouseholdCalendarZone>;
+  function targetDateRefusal(message: string) {
+    return Object.assign(new Error("Invalid target date"), {
+      code: "VALIDATION_ERROR", fields: [{ field: "targetDate", message }],
+    });
+  }
+
+  function openAllocation(targetDate: string, startDate = "") {
+    const tree = () => (
+      <HouseholdCalendarZone><GoalCreationWizard open initialType="save_up" onClose={mocks.close} /></HouseholdCalendarZone>
+    );
     const view = render(tree());
     const dialog = () => within(screen.getByRole("dialog", { name: "Create a goal" }));
 
@@ -154,6 +161,7 @@ describe("Goal creation allocation calendar", () => {
     const dateInput = dialog().getByLabelText("Target date (optional)");
     fireEvent.change(dateInput, { target: { value: targetDate } });
     expect(dateInput).toHaveValue(targetDate);
+    if (startDate) fireEvent.change(dialog().getByLabelText("Start date (optional)"), { target: { value: startDate } });
     fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
 
     expect(dialog().queryByRole("alert")).not.toBeInTheDocument();
@@ -227,9 +235,7 @@ describe("Goal creation allocation calendar", () => {
     vi.setSystemTime(new Date("2026-04-15T12:00:00Z"));
     mocks.accounts = [{ id: "reserve", name: "Savings", type: "cash", currency: "ZMW", balance: "250" }];
     const message = "Choose a date after today in the household calendar.";
-    mocks.create.mockRejectedValueOnce(Object.assign(new Error("Invalid target date"), {
-      code: "VALIDATION_ERROR", fields: [{ field: "targetDate", message }],
-    }));
+    mocks.create.mockRejectedValueOnce(targetDateRefusal(message));
     const { dialog } = openAllocation("2026-04-16");
     const user = userEvent.setup();
     await user.click(dialog().getByRole("combobox"));
@@ -251,6 +257,83 @@ describe("Goal creation allocation calendar", () => {
     expect(mocks.assign).toHaveBeenCalledExactlyOnceWith({
       goalId: "created-goal", data: expect.objectContaining({ accountId: "reserve", assignmentType: "full_balance" }),
     });
+  });
+
+  it("clears a Save Up target refusal when only the start date is corrected", async () => {
+    const message = "Must be after start date";
+    mocks.create.mockRejectedValueOnce(targetDateRefusal(message));
+    const { dialog } = openAllocation("2026-04-20", "2026-04-22");
+    const user = userEvent.setup();
+    await user.click(dialog().getByRole("button", { name: "Create goal" }));
+    expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ startDate: "2026-04-22", targetDate: "2026-04-20" }));
+
+    const date = await screen.findByLabelText("Target date (optional)");
+    expect(date).toHaveAccessibleDescription(message);
+    fireEvent.change(screen.getByLabelText("Start date (optional)"), { target: { value: "2026-04-18" } });
+
+    expect(date).toHaveValue("2026-04-20");
+    expect(date).not.toHaveAttribute("aria-invalid");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(dialog().getByRole("button", { name: "Continue" }));
+    await user.click(dialog().getByRole("button", { name: "Create goal" }));
+    await waitFor(() => expect(mocks.close).toHaveBeenCalledTimes(1));
+    expect(mocks.create).toHaveBeenLastCalledWith(expect.objectContaining({ startDate: "2026-04-18", targetDate: "2026-04-20" }));
+  });
+
+  it("shows an Investment target refusal delivered through the mutation callback", async () => {
+    const message = "Choose a date after today in the household calendar.";
+    render(<HouseholdCalendarZone><GoalCreationWizard open initialType="investment" onClose={mocks.close} /></HouseholdCalendarZone>);
+    const target = screen.getByLabelText("Target date");
+    fireEvent.change(screen.getByLabelText("Goal name"), { target: { value: "Invest" } });
+    fireEvent.change(screen.getByLabelText("Target amount"), { target: { value: "500" } });
+    fireEvent.change(target, { target: { value: "2026-04-20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create goal" }));
+
+    expect(mocks.create).toHaveBeenCalledWith(
+      expect.objectContaining({ targetDate: "2026-04-20" }),
+      expect.objectContaining({ onError: expect.any(Function) }),
+    );
+    const callbacks = mocks.create.mock.calls[0][1] as { onError: (error: Error) => void };
+    await act(async () => { callbacks.onError(targetDateRefusal(message)); });
+
+    expect(screen.getByRole("alert")).toHaveFocus();
+    expect(target).toHaveAccessibleDescription(message);
+    expect(mocks.close).not.toHaveBeenCalled();
+    fireEvent.change(target, { target: { value: "2026-04-21" } });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Goal name")).toHaveValue("Invest");
+  });
+
+  it("keeps the new tab and its focus when a pending Save Up date refusal arrives", async () => {
+    let refuseSubmission!: (reason: Error) => void;
+    const pending = new Promise<never>((_resolve, reject) => { refuseSubmission = reject; });
+    mocks.create.mockReturnValueOnce(pending);
+    const { dialog, refreshHousehold } = openAllocation("2026-04-20");
+    const user = userEvent.setup();
+    await user.click(dialog().getByRole("button", { name: "Create goal" }));
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+    mocks.pending = true;
+    refreshHousehold();
+    expect(dialog().getByRole("button", { name: "Creating..." })).toBeDisabled();
+
+    const investmentTab = dialog().getByRole("tab", { name: "Investment" });
+    await user.click(investmentTab);
+    expect(investmentTab).toHaveAttribute("aria-selected", "true");
+    const investmentName = dialog().getByLabelText("Goal name");
+    investmentName.focus();
+
+    mocks.pending = false;
+    await act(async () => { refuseSubmission(targetDateRefusal("Choose a date after today in the household calendar.")); });
+    expect(investmentTab).toHaveAttribute("aria-selected", "true");
+    expect(investmentName).toHaveFocus();
+    expect(investmentName).not.toHaveAttribute("aria-invalid");
+    expect(dialog().queryByRole("alert")).not.toBeInTheDocument();
+    expect(mocks.assign).not.toHaveBeenCalled();
+    expect(mocks.close).not.toHaveBeenCalled();
+
+    await user.click(dialog().getByRole("tab", { name: "Save Up" }));
+    expect(allocationValues(dialog).months).toBe("1");
+    expect(dialog().queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("uses saved Lusaka April as today for a May 15 target at the March UTC boundary", () => {
