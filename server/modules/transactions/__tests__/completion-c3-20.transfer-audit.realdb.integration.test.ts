@@ -17,7 +17,7 @@ type Pair = { outflow: { id: string; transferTransactionId: string }; inflow: { 
 type Shape = "shared" | "private source" | "private destination";
 
 let owner: SignedHousehold | undefined;
-let peer: Actor | undefined;
+let peerUserId: string | undefined;
 const actor = () => owner!;
 const legsOf = (pair: Pair) => [pair.outflow.id, pair.inflow.id];
 
@@ -27,9 +27,10 @@ async function createPeer(): Promise<Actor> {
   const { app, householdId } = actor();
   await db.insert(users).values({ id: userId, email, username: `c320-peer-${userId}`,
     passwordHash: await hashPassword(password), emailVerified: true });
+  peerUserId = userId;
   await db.insert(householdMembers).values({ householdId, userId, role: "member" });
   const login = await request(app).post("/api/auth/login").send({ email, password }).expect(200);
-  peer = { app, householdId, userId, headers: {
+  const peer = { app, householdId, userId, headers: {
     Cookie: (login.headers["set-cookie"] as unknown as string[]).join("; "),
     "X-Capital-Subject": userId, "X-Capital-Household": householdId,
   } };
@@ -61,7 +62,7 @@ function remove(id: string, by = actor() as Actor) {
 
 async function snapshot(reader: Pick<typeof db, "select"> = db, ids: string[] = []) {
   const { householdId, userId } = actor();
-  const usersInFixture = peer ? [userId, peer.userId] : [userId];
+  const usersInFixture = peerUserId ? [userId, peerUserId] : [userId];
   return {
     accounts: await reader.select().from(accounts).where(eq(accounts.householdId, householdId)).orderBy(accounts.id),
     legs: await reader.select().from(transactions).where(eq(transactions.householdId, householdId)).orderBy(transactions.id),
@@ -79,6 +80,15 @@ async function snapshot(reader: Pick<typeof db, "select"> = db, ids: string[] = 
 }
 
 type State = Awaited<ReturnType<typeof snapshot>>;
+
+function expectPairResponse(data: unknown, pair: Pair, body: Terms) {
+  const common = { transferTransactionId: pair.outflow.transferTransactionId,
+    name: body.name, date: body.date, notes: body.notes, amount: body.amount };
+  expect(data).toMatchObject({
+    outflow: { ...common, id: pair.outflow.id, accountId: body.fromAccountId, transferAccountId: body.toAccountId },
+    inflow: { ...common, id: pair.inflow.id, accountId: body.toAccountId, transferAccountId: body.fromAccountId },
+  });
+}
 
 function expectAudit(state: State, action: "CREATE" | "UPDATE" | "DELETE", id: string,
   by: Actor, isPrivate: boolean, details: object) {
@@ -131,14 +141,14 @@ function effectEvents(state: State, action: string, pair: Pair) {
 async function failAfterSecondPublish(pair: Pair, action: "updated" | "deleted", mutate: () => request.Test) {
   const ids = legsOf(pair), attempted: string[] = [];
   const publish = outboxEventService.publish.bind(outboxEventService);
-  let staged: State | undefined;
+  const beforeFault: { state?: State } = {};
   const fault = vi.spyOn(outboxEventService, "publish").mockImplementation(async (event, tx) => {
     const inserted = await publish(event, tx);
     if (event.eventType === `transaction.${action}` && ids.includes(event.aggregateId)) {
       attempted.push(inserted.id);
       if (attempted.length === 2) {
         if (!tx) throw new Error("Expected the real transfer transaction at second event publish");
-        staged = await snapshot(tx, ids);
+        beforeFault.state = await snapshot(tx, ids);
         throw new Error("Synthetic failure after both transfer mutation events were inserted");
       }
     }
@@ -147,11 +157,12 @@ async function failAfterSecondPublish(pair: Pair, action: "updated" | "deleted",
   try {
     await mutate().expect(500);
   } finally { fault.mockRestore(); }
+  const staged = beforeFault.state;
   if (!staged) throw new Error("The signed mutation did not reach the staged second-event readback");
   expect(effectEvents(staged, action, pair).map(row => row.id).sort()).toEqual(attempted.sort());
   const after = await snapshot(db, ids);
   expect(after.events.filter(row => attempted.includes(row.id))).toEqual([]);
-  return { staged: staged as State, after, attempted };
+  return { staged, after, attempted };
 }
 
 async function expectVisible(by: Actor, id: string, status: number) {
@@ -166,17 +177,21 @@ describe("C3-20 signed transfer audit audience and atomic accounting", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    await owner?.cleanup(async () => {
-      if (!peer) return;
-      const { userId } = peer;
-      await db.delete(auditLogs).where(eq(auditLogs.userId, userId));
-      await pool.query('DELETE FROM "session" WHERE sess->>\'userId\'=$1', [userId]);
-      await pool.query("DELETE FROM security_audit_logs WHERE user_id=$1 OR target_user_id=$1", [userId]);
-      await db.delete(householdMembers).where(eq(householdMembers.userId, userId));
-      await db.delete(users).where(eq(users.id, userId));
-    });
-    owner = undefined;
-    peer = undefined;
+    try {
+      // Keep both legs and the protected intent on the same household cascade.
+      await owner?.cleanup(async () => {
+        const userId = peerUserId;
+        if (!userId) return;
+        await db.delete(auditLogs).where(eq(auditLogs.userId, userId));
+        await pool.query('DELETE FROM "session" WHERE sess->>\'userId\'=$1', [userId]);
+        await pool.query("DELETE FROM security_audit_logs WHERE user_id=$1 OR target_user_id=$1", [userId]);
+        await db.delete(householdMembers).where(eq(householdMembers.userId, userId));
+        await db.delete(users).where(eq(users.id, userId));
+      }, true);
+    } finally {
+      owner = undefined;
+      peerUserId = undefined;
+    }
   });
 
   const transitions: [Shape, Shape][] = [
@@ -209,7 +224,8 @@ describe("C3-20 signed transfer audit audience and atomic accounting", () => {
       expect(event.payload).toEqual({ id: event.aggregateId, accountId, type: "transfer", amount: "100.00" });
     }
     const duplicate = await post(original, key).expect(200);
-    expect(duplicate.body).toMatchObject({ isDuplicate: true, data: pair });
+    expect(duplicate.body.isDuplicate).toBe(true);
+    expectPairResponse(duplicate.body.data, pair, original);
     expect(await snapshot(db, legsOf(pair))).toEqual(created);
 
     const privateAudit = beforeShape !== "shared" || afterShape !== "shared";
@@ -219,7 +235,7 @@ describe("C3-20 signed transfer audit audience and atomic accounting", () => {
     const { staged, after, attempted } = await failAfterSecondPublish(pair, "updated", mutate);
     expect(after).toEqual(baseline);
     const updated = await mutate().expect(200);
-    expect(updated.body.data).toMatchObject(pair);
+    expectPairResponse(updated.body.data, pair, changed);
     const committed = await snapshot(db, legsOf(pair));
     for (const state of [staged, committed]) {
       expectPair(state, pair, changed);
@@ -238,7 +254,9 @@ describe("C3-20 signed transfer audit audience and atomic accounting", () => {
       expect(state.events.filter(row => row.eventType === "transaction.created")).toEqual(initialEvents);
     }
     expect(committed.events.filter(row => attempted.includes(row.id))).toEqual([]);
-    expect((await post(original, key).expect(200)).body).toMatchObject({ isDuplicate: true, data: pair });
+    const replay = await post(original, key).expect(200);
+    expect(replay.body.isDuplicate).toBe(true);
+    expectPairResponse(replay.body.data, pair, changed);
     expect(await snapshot(db, legsOf(pair))).toEqual(committed);
   }, 30_000);
 
@@ -294,7 +312,7 @@ describe("C3-20 signed transfer audit audience and atomic accounting", () => {
       date: "2026-01-12", name: "Later locked transfer", notes: "Later matching evidence" };
     const readVisible = transactionRepository.findByIdWithVisibility.bind(transactionRepository);
     let observedStale = false;
-    let afterEdit: State | undefined;
+    const interveningEdit: { state?: State } = {};
     const witness = vi.spyOn(transactionRepository, "findByIdWithVisibility").mockImplementation(async (...args) => {
       const visible = await readVisible(...args);
       if (!observedStale && args[0] === pair.inflow.id && args[2] === actor().userId) {
@@ -303,12 +321,13 @@ describe("C3-20 signed transfer audit audience and atomic accounting", () => {
         // Let the real signed pair edit commit before returning the earlier
         // read to the delete service, which has yet to take the pair locks.
         await edit(pair.outflow.id, changed).expect(200);
-        afterEdit = await snapshot(db, legsOf(pair));
+        interveningEdit.state = await snapshot(db, legsOf(pair));
       }
       return visible;
     });
     try { await remove(pair.inflow.id).expect(200); } finally { witness.mockRestore(); }
     expect(observedStale).toBe(true);
+    const afterEdit = interveningEdit.state;
     if (!afterEdit) throw new Error("The intervening signed transfer edit did not commit");
     expectPair(afterEdit, pair, changed, "375.00", "ZMW");
     expectBalances(afterEdit, changed.fromAccountId, changed.toAccountId, "875.00", "375.00");
@@ -340,6 +359,65 @@ describe("C3-20 signed transfer audit audience and atomic accounting", () => {
     } });
   }, 30_000);
 
+  it("refuses unilateral transfer privacy changes and keeps a shared-leg edit actor-only when its mate is private", async () => {
+    const original = terms(await newAccount(true), await newAccount(false));
+    const key = randomUUID(), pair: Pair = (await post(original, key).expect(201)).body.data;
+    const ids = legsOf(pair), selectedId = pair.outflow.id, mateId = pair.inflow.id;
+    const putLeg = (by: Actor, id: string, body: { isPrivate?: boolean; notes?: string }) =>
+      request(by.app).put(`/api/transactions/${id}`).set(by.headers).send(body);
+    const expectRefusedPrivacyChange = async (isPrivate: boolean) => {
+      const response = await putLeg(actor(), mateId, { isPrivate }).expect(400);
+      expect(response.body.error.message).toBe("Transfer privacy requires its paired workflow");
+    };
+
+    const shared = await snapshot(db, ids);
+    await expectRefusedPrivacyChange(true);
+    expect(await snapshot(db, ids)).toEqual(shared);
+
+    // Model a retained private leg on shared accounts. Neither transfer HTTP
+    // mutation accepts a unilateral privacy toggle.
+    await db.update(transactions).set({ isPrivate: true }).where(eq(transactions.id, mateId));
+    const member = await createPeer();
+    await expectVisible(member, selectedId, 200);
+    await expectVisible(member, mateId, 404);
+    await expectVisible(actor(), mateId, 200);
+    const privateMate = await snapshot(db, ids);
+    expect(privateMate.accounts.every(row => row.isPrivate === false)).toBe(true);
+    expect(privateMate.legs.find(row => row.id === selectedId)?.isPrivate).toBe(false);
+    expect(privateMate.legs.find(row => row.id === mateId)?.isPrivate).toBe(true);
+    await expectRefusedPrivacyChange(false);
+    await edit(selectedId, original, member).expect(404);
+    await remove(selectedId, member).expect(404);
+    expect(await snapshot(db, ids)).toEqual(privateMate);
+
+    const notes = "Signed peer metadata on the shared leg";
+    const updated = await putLeg(member, selectedId, { notes }).expect(200);
+    expect(updated.body.data).toMatchObject({ id: selectedId, isPrivate: false, notes, amount: original.amount });
+    const committed = await snapshot(db, ids);
+    expect(committed.accounts).toEqual(privateMate.accounts);
+    expect(committed.receipts).toEqual(privateMate.receipts);
+    expect(committed.legs.find(row => row.id === mateId)).toMatchObject({ isPrivate: true, notes: original.notes });
+    expect(committed.legs.find(row => row.id === selectedId)).toMatchObject({ isPrivate: false, notes });
+    expectAudit(committed, "UPDATE", selectedId, member, true, { changes: {
+      notes: { before: original.notes, after: notes },
+    } });
+    const event = committed.events.filter(row => row.eventType === "transaction.updated");
+    expect(event).toMatchObject([{ aggregateId: selectedId, householdId: actor().householdId,
+      payload: { id: selectedId, changes: ["notes"] } }]);
+    await expectVisible(member, mateId, 404);
+
+    await remove(selectedId).expect(200);
+    const deleted = await snapshot(db, ids);
+    expect(deleted.legs).toHaveLength(2);
+    expect(deleted.legs.every(row => row.deletedAt instanceof Date)).toBe(true);
+    expectBalances(deleted, original.fromAccountId, original.toAccountId, "1000.00", "0.00");
+    expect(deleted.receipts).toEqual(committed.receipts);
+    expectAudit(deleted, "DELETE", selectedId, actor(), true, { isTransfer: true, oldValue: {
+      amount: "100.00", accountId: original.fromAccountId, description: original.name, categoryId: null, date: original.date,
+    } });
+    effectEvents(deleted, "deleted", pair);
+  }, 30_000);
+
   it.each([false, true])("rejects an audit-only synthetic legacy replay marker (actor-only=%s)", async actorOnly => {
     // Build a real unkeyed, posted pair. Model an older writer by assigning a
     // key without creating original-intent evidence or changing its timestamps.
@@ -353,7 +431,9 @@ describe("C3-20 signed transfer audit audience and atomic accounting", () => {
     expect(legacy.legs.every(row => row.updatedAt.getTime() === row.createdAt.getTime())).toBe(true);
     expectPair(legacy, pair, original);
     expect(legacy.audits.filter(row => row.action === "UPDATE")).toEqual([]);
-    expect((await post(original, key).expect(200)).body).toMatchObject({ isDuplicate: true, data: pair });
+    const replay = await post(original, key).expect(200);
+    expect(replay.body.isDuplicate).toBe(true);
+    expectPairResponse(replay.body.data, pair, original);
     expect(await snapshot(db, ids)).toEqual(legacy);
 
     // Explicit synthetic legacy witness: only an UPDATE marker on the other
