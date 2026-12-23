@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import {
   accounts, auditLogs, grzBondPayments, grzBonds, householdMembers, households,
-  merchants, outboxEvents, securityAuditLogs, session, transactions, users,
+  merchants, outboxEvents, securityAuditLogs, session, transactions, transactionSplits, users,
 } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { hashPassword } from "../../../auth";
@@ -186,6 +186,33 @@ describe("R04 signed summary composes projected coupon metadata with ordinary ca
     await db.update(households).set({ currency: reportingCurrency }).where(eq(households.id, householdId));
     try {
       const window = { startDate: date, endDate: date };
+      // Real coupon cash is income. Exercise its merchant filter with the
+      // signed owner, who would otherwise see the entire ledger transaction.
+      const spending = (merchantId: string) => request(app).get("/api/reports/spending/breakdown")
+        .set(headers("owner")).query({ from: date, to: date, scope: "household", groupBy: "category", type: "income", merchantId });
+      const withheldSpending = await spending(couponMerchantId).expect(200);
+      expect(withheldSpending.body.data).toMatchObject({
+        range: { baseCurrency: reportingCurrency },
+        total: { amount: "0.00", currency: reportingCurrency }, items: [],
+      });
+      const [couponSplit] = await db.insert(transactionSplits).values({
+        transactionId: couponCashId, merchantId: couponMerchantId, amount: "34.00",
+      }).returning({ id: transactionSplits.id });
+      try {
+        const withheldSplit = await spending(couponMerchantId).expect(200);
+        expect(withheldSplit.body.data).toMatchObject({
+          total: { amount: "0.00", currency: reportingCurrency }, items: [],
+        });
+      } finally {
+        await db.delete(transactionSplits).where(eq(transactionSplits.id, couponSplit.id));
+      }
+      const visibleSpending = await spending(ordinaryMerchantId).expect(422);
+      expect(visibleSpending.body).toMatchObject({
+        success: false,
+        error: { code: "MISSING_FX_RATE", details: { from: "ZMW", to: reportingCurrency, date } },
+      });
+      expect(visibleSpending.body.data).toBeUndefined();
+
       for (const role of ["owner", "member"] as const) {
         const list = (id: string, extra = {}) => request(app).get(`/api/merchants/${id}/transactions`)
           .set(headers(role)).query({ ...window, limit: 2, ...extra });

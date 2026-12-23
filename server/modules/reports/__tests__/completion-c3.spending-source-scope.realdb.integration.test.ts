@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { parse } from "csv-parse/sync";
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { transactions, transactionSplits, transactionTags } from "@shared/schema";
+import { auditLogs, dataExports, transactions, transactionSplits, transactionTags } from "@shared/schema";
 import type { ReportsSpendingBreakdownResponse } from "@shared/reports";
 import { createSignedHousehold, insertAccount, type SignedHousehold } from "../../../__tests__/signed-household-fixture";
 import { db } from "../../../db";
@@ -173,6 +173,74 @@ describe("C3 spending reports keep effective attribution in the transaction's ho
     });
     expect(await breakdown(peer, accountDay, "category")).toMatchObject({
       total: money("13.00"), items: [{ label: "Uncategorized", value: money("13.00") }],
+    });
+  });
+
+  it("refuses unknown booked units only for visible, matching splits in JSON and CSV", async () => {
+    const date = "2026-10-15";
+    const merchantId = await createMerchant(reader, "Legacy spending merchant", "Legacy class");
+    const differentMerchant = await createMerchant(reader, "Separate legacy merchant", "Other class");
+    const memberAccount = await insertAccount(reader, { ownerUserId: peer.userId, isPrivate: true });
+    const hiddenAccount = await insertAccount(reader, { hideTransactions: true });
+    const retiredAccount = await insertAccount(reader, { deletedAt: new Date() });
+    const row = { householdId: reader.householdId, accountId: readerAccount, ownerUserId: reader.userId,
+      date, type: "expense" as const, name: "Legacy split posting", currency: null, amount: "9.00" };
+    const [privateAccount, privateTransaction, hidden, retired, other] = await db.insert(transactions).values([
+      { ...row, accountId: memberAccount, ownerUserId: peer.userId },
+      { ...row, isPrivate: true, ownerUserId: peer.userId },
+      { ...row, accountId: hiddenAccount },
+      { ...row, accountId: retiredAccount },
+      { ...row, merchantId },
+    ]).returning({ id: transactions.id });
+    await db.insert(transactionSplits).values([
+      ...[privateAccount, privateTransaction, hidden, retired].map(({ id }) =>
+        ({ transactionId: id, merchantId, amount: "9.00" })),
+      { transactionId: other.id, merchantId: differentMerchant, amount: "9.00" },
+    ]);
+
+    expect(await breakdown(reader, date, "category", { merchantId })).toMatchObject({
+      range: { baseCurrency: "ZMW" }, total: money("0.00"), items: [],
+    });
+
+    const category = await createExpenseCategory(reader, "Recognizable legacy split");
+    const [known] = await db.insert(transactions).values({ ...row, currency: "zmw" }).returning({ id: transactions.id });
+    const [unknown] = await db.insert(transactions).values({ ...row, amount: "1.00" }).returning({ id: transactions.id });
+    await db.insert(transactionSplits).values([
+      { transactionId: known.id, merchantId, categoryId: category.categoryId, amount: "9.00" },
+      { transactionId: unknown.id, merchantId, amount: "1.00" },
+    ]);
+    const expected = { success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } };
+    // The storage check requires three characters, so use a padded blank.
+    for (const currency of [null, "   ", "U1D"]) {
+      await db.update(transactions).set({ currency }).where(eq(transactions.id, unknown.id));
+      const response = await request(reader.app).get("/api/reports/spending/breakdown").set(reader.headers)
+        .query({ from: date, to: date, scope: "household", groupBy: "category", merchantId, limit: "1" })
+        .expect(422);
+      expect(response.body).toMatchObject(expected);
+      expect(response.body.error.details).toBeUndefined();
+      expect(response.body.data).toBeUndefined();
+    }
+
+    const csv = await post(reader, "/api/reports/exports", {
+      reportType: "spending", format: "csv", scope: "household", groupBy: "category",
+      startDate: date, endDate: date, merchantId,
+    }).expect(422);
+    expect(csv.body).toMatchObject(expected);
+    expect(csv.body.error.details).toBeUndefined();
+    expect(csv.body.data).toBeUndefined();
+    const jobs = await db.select().from(dataExports).where(and(
+      eq(dataExports.householdId, reader.householdId), eq(dataExports.dateRangeStart, date),
+    ));
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ status: "failed", fileUrl: null, recordCount: null });
+    const publications = await db.select({ id: auditLogs.id }).from(auditLogs).where(and(
+      eq(auditLogs.entityType, "data_export"), eq(auditLogs.entityId, jobs[0].id),
+    ));
+    expect(publications).toEqual([]);
+
+    await db.delete(transactions).where(eq(transactions.id, unknown.id));
+    expect(await breakdown(reader, date, "category", { merchantId })).toMatchObject({
+      total: money("9.00"), items: [{ entityId: category.categoryId, value: money("9.00"), percent: 100 }],
     });
   });
 
