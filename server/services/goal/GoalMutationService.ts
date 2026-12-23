@@ -124,25 +124,23 @@ export class GoalMutationService extends GoalQueryService {
         }
       }
 
-      // NEW-15: an undated goal starts on the household's calendar date, and forecasts count from it.
-      const today = await householdToday(db, householdId);
-      assertFutureGoalTarget(data.targetDate, today);
-      const startDate = data.startDate ?? today;
-      const goal: InsertGoal = {
-        ...data,
-        householdId,
-        createdBy: userId,
-        currentAmount: data.currentAmount ?? "0", // Money handles string "0" naturally when loaded
-        startDate,
-      };
-
-      goal.status = calculateStatus(goal as Goal, undefined, today);
-      const monthlyProjection = calculateMonthlyProjection(goal as Goal, today);
-      goal.monthlyProjection = monthlyProjection?.toString() ?? null;
-      goal.projectedCompletionDate = calculateProjectedCompletion(goal as Goal, today, monthlyProjection);
-
       const created = await withTransaction(async tx => {
         await lockAccountHousehold(tx, householdId);
+        // A wait for the write lock can cross household midnight.
+        const today = await householdToday(tx, householdId);
+        assertFutureGoalTarget(data.targetDate, today);
+        const goal: InsertGoal = {
+          ...data,
+          householdId,
+          createdBy: userId,
+          currentAmount: data.currentAmount ?? "0", // Money handles string "0" naturally when loaded
+          startDate: data.startDate ?? today,
+        };
+
+        goal.status = calculateStatus(goal as Goal, undefined, today);
+        const monthlyProjection = calculateMonthlyProjection(goal as Goal, today);
+        goal.monthlyProjection = monthlyProjection?.toString() ?? null;
+        goal.projectedCompletionDate = calculateProjectedCompletion(goal as Goal, today, monthlyProjection);
         return insertGoalWithAudit(tx, goal, userId, audit);
       });
 
@@ -172,27 +170,6 @@ export class GoalMutationService extends GoalQueryService {
         throw new ValidationError("Inflation rate must be between 0 and 100");
       }
 
-      // NEW-15: an undated goal starts on the household's calendar date, and forecasts count from it.
-      const today = await householdToday(db, householdId);
-      assertFutureGoalTarget(data.targetDate, today);
-      const startDate = data.startDate ?? today;
-      const progressSource = data.progressSource ?? "holdings";
-      const goal: InsertGoal = {
-        ...data,
-        householdId,
-        createdBy: userId,
-        currentAmount: data.currentAmount ?? "0",
-        startDate,
-        expectedReturn: expectedReturn.toFixed(2),
-        inflationRate: inflationRate.toFixed(2),
-        progressSource,
-      };
-
-      goal.status = calculateStatus(goal as Goal, undefined, today);
-      const monthlyProjection = calculateMonthlyProjection(goal as Goal, today);
-      goal.monthlyProjection = monthlyProjection?.toString() ?? null;
-      goal.projectedCompletionDate = calculateProjectedCompletion(goal as Goal, today, monthlyProjection);
-
       const linkedAccountId = data.linkedAccountId;
       const created = await withTransaction(async tx => {
         await lockAccountHousehold(tx, householdId);
@@ -200,6 +177,23 @@ export class GoalMutationService extends GoalQueryService {
           const editor = await lockGoalEditor(tx, householdId, userId, actor);
           await lockGoalAccount(tx, linkedAccountId, householdId, "investment", editor);
         }
+        const today = await householdToday(tx, householdId);
+        assertFutureGoalTarget(data.targetDate, today);
+        const goal: InsertGoal = {
+          ...data,
+          householdId,
+          createdBy: userId,
+          currentAmount: data.currentAmount ?? "0",
+          startDate: data.startDate ?? today,
+          expectedReturn: expectedReturn.toFixed(2),
+          inflationRate: inflationRate.toFixed(2),
+          progressSource: data.progressSource ?? "holdings",
+        };
+
+        goal.status = calculateStatus(goal as Goal, undefined, today);
+        const monthlyProjection = calculateMonthlyProjection(goal as Goal, today);
+        goal.monthlyProjection = monthlyProjection?.toString() ?? null;
+        goal.projectedCompletionDate = calculateProjectedCompletion(goal as Goal, today, monthlyProjection);
         return insertGoalWithAudit(tx, goal, userId, audit);
       });
 
