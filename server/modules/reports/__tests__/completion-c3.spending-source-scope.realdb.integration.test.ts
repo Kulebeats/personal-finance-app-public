@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parse } from "csv-parse/sync";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { auditLogs, dataExports, transactions, transactionSplits, transactionTags } from "@shared/schema";
@@ -244,6 +244,94 @@ describe("C3 spending reports keep effective attribution in the transaction's ho
     });
   });
 
+  it("checks every eligible merchant-group entry before ranking and selected CSV publication", async () => {
+    const date = "2026-10-16";
+    const selected = await createMerchant(reader, "Ranked USD merchant", "Ranked class");
+    const second = await createMerchant(reader, "Other rated merchant", "Other rated class");
+    const unknown = await createMerchant(reader, "Unselected legacy merchant", "Unselected class");
+    const foreign = await createMerchant(peer, "Foreign selected identity", "Foreign class");
+    const usd = await insertAccount(reader, { currency: "USD" });
+    const hidden = await insertAccount(reader, { hideTransactions: true });
+    const privateAccount = await insertAccount(reader, { ownerUserId: peer.userId, isPrivate: true });
+    const retired = await insertAccount(reader, { deletedAt: new Date() });
+    await post(reader, "/api/investments/fx-rates", {
+      fromCurrency: "USD", toCurrency: "ZMW", rate: "2.50", date, validThrough: date,
+    }).expect(201);
+    await post(reader, "/api/transactions", {
+      accountId: usd, date, type: "expense", name: "Rated split expense", amount: money("8.00", "USD"),
+      idempotencyKey: randomUUID(), merchantId: second, splits: [
+        { merchantId: selected, amount: money("6.00", "USD") },
+        { amount: money("2.00", "USD") },
+      ],
+    }).expect(201);
+    const legacy = { householdId: reader.householdId, accountId: readerAccount, ownerUserId: reader.userId,
+      date, type: "expense" as const, name: "Unpriced legacy source", currency: null, amount: "1.00", merchantId: unknown };
+    await db.insert(transactions).values([
+      { ...legacy, accountId: hidden }, { ...legacy, accountId: retired },
+      { ...legacy, accountId: privateAccount, ownerUserId: peer.userId },
+      { ...legacy, isPrivate: true, ownerUserId: peer.userId },
+      { ...legacy, type: "income" },
+    ]);
+    expect(await breakdown(reader, date, "merchant")).toMatchObject({
+      total: money("20.00"),
+      items: [{ entityId: selected, value: money("15.00") }, { entityId: second, value: money("5.00") }],
+    });
+    expect(await breakdown(reader, date, "merchantCategory")).toMatchObject({
+      total: money("20.00"),
+      items: [{ label: "Ranked class", value: money("15.00") }, { label: "Other rated class", value: money("5.00") }],
+    });
+
+    const csvRequest = { reportType: "spending", format: "csv", scope: "household", groupBy: "merchant",
+      startDate: date, endDate: date, limit: 10 };
+    const download = (id: string) => request(reader.app).get("/api/reports/exports/" + id + "?download=true").set(reader.headers);
+    const selectedIds = [second, foreign, selected, second];
+    const created = await post(reader, "/api/reports/exports", { ...csvRequest, merchantViewIds: selectedIds }).expect(200);
+    expect(created.body.data).toMatchObject({ status: "completed", recordCount: 2 });
+    const artifactId: string = created.body.data.id;
+    const csv = await download(artifactId).expect(200).expect("Content-Type", /text\/csv/);
+    expect(parse(csv.text, { columns: true })).toEqual([
+      { groupBy: "merchant", label: "Other rated merchant", amount: "5.00", currency: "ZMW", percent: "25" },
+      { groupBy: "merchant", label: "Ranked USD merchant", amount: "15.00", currency: "ZMW", percent: "75" },
+    ]);
+    const selectedOnly = await post(reader, "/api/reports/exports", {
+      ...csvRequest, merchantViewIds: [selected], merchantViewPercentBase: "selected",
+    }).expect(200);
+    expect(selectedOnly.body.data).toMatchObject({ status: "completed", recordCount: 1 });
+    const selectedCsv = await download(selectedOnly.body.data.id).expect(200);
+    expect(parse(selectedCsv.text, { columns: true })).toEqual([
+      { groupBy: "merchant", label: "Ranked USD merchant", amount: "15.00", currency: "ZMW", percent: "100" },
+    ]);
+
+    const [unpriced] = await db.insert(transactions).values(legacy).returning({ id: transactions.id });
+    await db.insert(transactionSplits).values({ transactionId: unpriced.id, amount: "1.00", merchantId: unknown });
+    const expectUnavailable = (response: request.Response) => {
+      expect(response.body).toMatchObject({ success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } });
+      expect(response.body.error.details).toBeUndefined();
+      expect(response.body.data).toBeUndefined();
+    };
+    for (const groupBy of ["merchant", "merchantCategory"]) {
+      expectUnavailable(await request(reader.app).get("/api/reports/spending/breakdown").set(reader.headers)
+        .query({ from: date, to: date, scope: "household", groupBy, limit: 1 }).expect(422));
+    }
+    for (const merchantViewIds of [[selected], []]) {
+      expectUnavailable(await post(reader, "/api/reports/exports", { ...csvRequest, merchantViewIds }).expect(422));
+    }
+    const refusedDownload = await download(artifactId).expect(422);
+    expectUnavailable(refusedDownload);
+    expect(refusedDownload.headers["content-disposition"]).toBeUndefined();
+    expect(refusedDownload.headers["content-type"]).toMatch(/application\/json/);
+    const jobs = await db.select().from(dataExports).where(and(
+      eq(dataExports.householdId, reader.householdId), eq(dataExports.dateRangeStart, date),
+    ));
+    const failed = jobs.filter(job => job.status === "failed");
+    expect(jobs).toHaveLength(4);
+    expect(failed).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({ fileUrl: null, recordCount: null })));
+    const publications = await db.select({ entityId: auditLogs.entityId, action: auditLogs.action }).from(auditLogs)
+      .where(and(eq(auditLogs.entityType, "data_export"), inArray(auditLogs.entityId, jobs.map(job => job.id))));
+    expect(publications.filter(entry => entry.entityId === artifactId).map(entry => entry.action).sort()).toEqual(["CREATE", "PROCESS"]);
+    expect(publications.filter(entry => failed.some(job => job.id === entry.entityId))).toEqual([]);
+  });
+
   it("requires rates only for eligible spending entries in JSON and CSV", async () => {
     const { rows: quotes } = await db.execute(sql`
       SELECT 1 FROM public.household_fx_rate_overrides
@@ -314,5 +402,12 @@ describe("C3 spending reports keep effective attribution in the transaction's ho
       ...csvRequest, merchantId: otherMerchant,
     }).expect(422);
     expect(failedExport.body).toEqual(missing.body);
+    const grouped = await request(reader.app).get("/api/reports/spending/breakdown").set(reader.headers)
+      .query({ from: rateDay, to: rateDay, scope: "household", groupBy: "merchantCategory" }).expect(422);
+    expect(grouped.body).toEqual(missing.body);
+    const selectedCsv = await post(reader, "/api/reports/exports", {
+      ...csvRequest, limit: 10, merchantViewIds: [selectedMerchant],
+    }).expect(422);
+    expect(selectedCsv.body).toEqual(missing.body);
   });
 });
