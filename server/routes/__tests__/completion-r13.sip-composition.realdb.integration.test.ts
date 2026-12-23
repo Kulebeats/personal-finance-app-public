@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { expectPendingSipAuditDelta } from "./sip-pending-audit.fixture";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq, inArray, or } from "drizzle-orm";
@@ -39,9 +40,10 @@ async function confirmFill(
   const before = await effects();
   expect(await processDueInvestments()).toMatchObject({ success: 0, held: 1, failed: 0 });
   const held = await effects();
-  for (const field of ["holdings", "activity", "lots", "disposals", "accounts", "cash", "logs", "openings", "audits", "proofs"] as const) {
+  for (const field of ["holdings", "activity", "lots", "disposals", "accounts", "cash", "logs", "openings", "proofs"] as const) {
     expect(held[field], `Held materialization changed ${field}`).toEqual(before[field]);
   }
+  expectPendingSipAuditDelta(before.audits, held.audits, [{ planId, originalDueDate: dueDate, householdId: a }]);
   const logs = await db.select().from(recurringExecutionLog).where(eq(recurringExecutionLog.recurringInvestmentId, planId));
   expect(logs).toEqual([]);
   expect(held.occurrences.filter(row => row.planId === planId)).toMatchObject([{

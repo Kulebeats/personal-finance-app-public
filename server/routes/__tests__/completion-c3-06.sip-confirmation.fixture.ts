@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { SIP_PENDING_OCCURRENCE_EVENT } from "./sip-pending-audit.fixture";
 import request from "supertest";
 import type { Express } from "express";
-import { eq, inArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import {
   accounts, auditLogs, householdMembers, investmentTransactions, outboxEvents,
   recurringInvestments, securityAuditLogs, users,
@@ -165,6 +166,17 @@ async function operationalRows(key: keyof typeof operationalQueries, householdId
   return present.rows[0].name ? (await pool.query<Row>(source.query, [householdIds])).rows : [];
 }
 
+function fixturePendingSipAudits(householdIds: string[]) {
+  const planIds = db.select({ id: recurringInvestments.id }).from(recurringInvestments)
+    .where(inArray(recurringInvestments.householdId, householdIds));
+  return and(
+    eq(auditLogs.entityType, "recurring_investment"),
+    eq(auditLogs.action, "PROCESS"),
+    eq(sql<string>`${auditLogs.details}->>'event'`, SIP_PENDING_OCCURRENCE_EVENT),
+    inArray(auditLogs.entityId, planIds),
+  );
+}
+
 export async function confirmationSnapshot(fixture: ConfirmationFixture) {
   const householdIds = [fixture.homeHouseholdId, fixture.otherHouseholdId];
   const actorIds = [fixture.home.id, fixture.peer.id, fixture.other.id];
@@ -180,7 +192,7 @@ export async function confirmationSnapshot(fixture: ConfirmationFixture) {
       from investment_purchase_authorization_proofs p
       join investment_transactions t on t.id=p.purchase_id where t.household_id=any($1::uuid[]) order by p.purchase_id`, [householdIds])).rows,
     audits: await db.select().from(auditLogs).where(or(
-      inArray(auditLogs.householdId, householdIds), inArray(auditLogs.userId, actorIds),
+      inArray(auditLogs.householdId, householdIds), inArray(auditLogs.userId, actorIds), fixturePendingSipAudits(householdIds),
     )).orderBy(auditLogs.id),
     fences: await operationalRows("fences", householdIds),
     occurrences: await operationalRows("occurrences", householdIds),
@@ -202,9 +214,11 @@ export async function transferOwnershipToPeer(app: Express, fixture: Confirmatio
 
 export async function cleanConfirmationFixture(fixture: ConfirmationFixture) {
   const actors = [fixture.home.id, fixture.peer.id, fixture.other.id];
+  const householdIds = [fixture.homeHouseholdId, fixture.otherHouseholdId];
   await db.delete(auditLogs).where(or(
     inArray(auditLogs.userId, actors),
-    inArray(auditLogs.householdId, [fixture.homeHouseholdId, fixture.otherHouseholdId]),
+    inArray(auditLogs.householdId, householdIds),
+    fixturePendingSipAudits(householdIds),
   ));
   await db.delete(securityAuditLogs).where(or(
     eq(securityAuditLogs.userId, fixture.peer.id), eq(securityAuditLogs.targetUserId, fixture.peer.id),
