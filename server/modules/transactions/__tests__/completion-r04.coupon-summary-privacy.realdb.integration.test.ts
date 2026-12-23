@@ -12,6 +12,7 @@ import {
 import { db, pool } from "../../../db";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
+import { resolvedDatedFlowFxRate } from "../../../repositories/fx/resolvedFxRate";
 
 const householdId = randomUUID(), cashAccountId = randomUUID(), custodyId = randomUUID();
 const couponMerchantId = randomUUID(), ordinaryMerchantId = randomUUID();
@@ -170,6 +171,51 @@ describe("R04 signed summary composes projected coupon metadata with ordinary ca
       const result = await summary(role).expect(200);
       expectAmounts(result.body.data, 3, "41.25", "2.00", "39.25");
       expect(result.body.data).toMatchObject({ largestIncome: money("34.00"), largestExpense: money("2.00"), firstTransactionDate: date, lastTransactionDate: date });
+    }
+  });
+
+  it("applies coupon merchant visibility before checking whether the reporting currency can price the cash", async () => {
+    // Both real cash postings are in ZMW. Give the shared household a
+    // reporting unit with no eligible rate on the existing fixture date.
+    const reportingCurrency = "CAD";
+    const rate = await db.execute<{ rate: string | null }>(sql`
+      SELECT ${resolvedDatedFlowFxRate(householdId, sql`'ZMW'::text`, reportingCurrency, sql`${date}::date`)} AS rate
+    `);
+    expect(rate.rows).toEqual([{ rate: null }]);
+
+    await db.update(households).set({ currency: reportingCurrency }).where(eq(households.id, householdId));
+    try {
+      const window = { startDate: date, endDate: date };
+      for (const role of ["owner", "member"] as const) {
+        const list = (id: string, extra = {}) => request(app).get(`/api/merchants/${id}/transactions`)
+          .set(headers(role)).query({ ...window, limit: 2, ...extra });
+        for (const extra of [{}, { minAmount: "0.01" }]) {
+          const withheld = await list(couponMerchantId, extra).expect(200);
+          expect(withheld.body).toMatchObject({
+            success: true,
+            data: { transactions: [], pagination: { limit: 2, offset: 0, count: 0 } },
+          });
+          expect(withheld.body.error).toBeUndefined();
+        }
+
+        const analytics = await request(app).get(`/api/merchants/${couponMerchantId}/analytics`)
+          .set(headers(role)).query(window).expect(200);
+        expect(analytics.body.data).toEqual({
+          totalSpent: { amount: "0.00", currency: reportingCurrency },
+          transactionCount: 0,
+          averageTransaction: { amount: "0.00", currency: reportingCurrency },
+          trend: [],
+        });
+
+        const ordinary = await list(ordinaryMerchantId).expect(422);
+        expect(ordinary.body).toMatchObject({
+          success: false,
+          error: { code: "MISSING_FX_RATE", details: { from: "ZMW", to: reportingCurrency, date } },
+        });
+        expect(ordinary.body.data).toBeUndefined();
+      }
+    } finally {
+      await db.update(households).set({ currency: "ZMW" }).where(eq(households.id, householdId));
     }
   });
 
