@@ -7,7 +7,7 @@ import {
   users, userLoginHistory, passwordHistory, userPushSubscriptions,
   userQuietHours, csdAccounts, userTwoFactorAuth, userAIPreferences,
   userPreferences, userDisplaySettings, userNotificationPreferences, notifications, passwordResetTokens, investmentOpeningOperationReceipts, investmentHoldingDeletionReceipts,
-  investmentManualTradeReceipts, weeklyRecapFeedback,
+  investmentManualTradeReceipts, transactionRefundLinks, weeklyRecapFeedback,
 } from "@shared/schema";
 export async function anonymiseUser(
   tx: TransactionType,
@@ -42,6 +42,9 @@ export async function anonymiseUser(
   // words. In a shared household the tombstone keeps the user row, so the
   // FK cascade never runs; delete it here, in every household.
   await tx.delete(weeklyRecapFeedback).where(eq(weeklyRecapFeedback.userId, userId));
+  // FIN-06: the same tombstone keeps linked_by's ON DELETE SET NULL from running.
+  // A shared refund link stays, because it changes the household's budgets; who made it does not.
+  await tx.update(transactionRefundLinks).set({ linkedBy: null }).where(eq(transactionRefundLinks.linkedBy, userId));
 
   await tx
     .update(users)

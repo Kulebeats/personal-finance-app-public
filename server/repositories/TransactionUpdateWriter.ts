@@ -13,6 +13,7 @@ import { assertOrdinaryPrivacyOwner } from "../core/authz/ordinary-transaction-p
 import { identifiedCouponCashForAudit } from "../services/grz/couponCashDescription";
 import { reapplyEditedSourceLinks } from "../services/goal/GoalLinkSourceSync";
 import { hasPrivateTransferComponent } from "./TransferAuditAudience";
+import { guardLinkedRefundEdit } from "./TransactionRefundGuard";
 import {
   applyTransactionSplitUpdate,
   type SplitAuditSnapshot,
@@ -250,6 +251,7 @@ export async function writeTransactionUpdate(
   if (economicChanged && data.currency !== undefined && data.currency !== before.currency) {
     throw new ValidationError("Source currency is immutable", [{ field: "currency", message: "Use a paired FX transfer or reconciliation" }]);
   }
+  await guardLinkedRefundEdit(tx, { before, data, sourceAccount, targetAccount, actorUserId: options?.actor?.userId ?? null });
   const oldEffect = economicChanged && sourceAccount ? await resolvePostingEffect(tx, sourceAccount, before) : undefined;
   const receipt = oldEffect && targetAccount ? buildPostingReceipt(targetAccount, {
     ...before, source: before.source,

@@ -18,6 +18,7 @@ export { EmailVerificationRequiredError } from "./EmailVerificationRequiredError
 export { MfaEnrolmentRequiredError, MfaRequiredError } from "./MfaErrors";
 export { ForbiddenError as AuthorizationError } from "./ForbiddenError";
 export { ConflictError } from "./ConflictError";
+export { RefundExceedsOriginalError, RefundLinkedError, RefundPrivacyMismatchError } from "./RefundLinkErrors";
 export { RateLimitError } from "./RateLimitError";
 export { InternalError } from "./InternalError";
 export { ServiceUnavailableError } from "./ServiceUnavailableError";
