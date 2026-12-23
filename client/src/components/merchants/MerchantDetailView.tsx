@@ -201,6 +201,7 @@ export function MerchantDetailView({
         {/* Transactions List */}
         <MerchantTransactionsList
           transactions={data.formattedTransactions}
+          unavailable={data.transactionsUnavailable}
           page={state.page}
           onPageChange={actions.setPage}
           onExport={actions.handleExport}

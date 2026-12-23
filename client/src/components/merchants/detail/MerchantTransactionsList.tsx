@@ -3,9 +3,9 @@
  */
 
 import { Button } from "@/components/ui/button";
-import { useSettings } from "@/hooks/use-settings";
 import { formatCurrency } from "@/lib/format";
-import { toMoneyNumber, type MoneyValue } from "@/lib/money";
+import { type MoneyValue } from "@/lib/money";
+import { formatSpendingMoney } from "@/components/weekly-recap/formatSpendingMoney";
 
 interface Transaction {
   id: string;
@@ -16,6 +16,7 @@ interface Transaction {
 
 interface MerchantTransactionsListProps {
   transactions: Transaction[];
+  unavailable?: boolean;
   page: number;
   onPageChange: (page: number) => void;
   onExport: () => void;
@@ -24,13 +25,12 @@ interface MerchantTransactionsListProps {
 
 export function MerchantTransactionsList({
   transactions,
+  unavailable = false,
   page,
   onPageChange,
   onExport,
   onViewAll,
 }: MerchantTransactionsListProps) {
-  const { currency } = useSettings();
-
   return (
     <div className="mt-6">
       <div className="flex items-center justify-between mb-2">
@@ -45,7 +45,9 @@ export function MerchantTransactionsList({
         </div>
       </div>
       <div className="divide-y rounded border">
-        {transactions.length ? (
+        {unavailable ? (
+          <p role="alert" className="p-4 text-sm text-muted-foreground">Unable to load merchant transactions.</p>
+        ) : transactions.length ? (
           transactions.map((tx) => (
             <div
               key={tx.id}
@@ -56,7 +58,7 @@ export function MerchantTransactionsList({
                 <p className="text-xs text-muted-foreground">{tx.date}</p>
               </div>
               <div className="font-mono">
-                {formatCurrency(toMoneyNumber(tx.amount || 0), currency)}
+                {formatSpendingMoney(typeof tx.amount === "object" ? tx.amount : undefined, formatCurrency)}
               </div>
             </div>
           ))
@@ -80,7 +82,7 @@ export function MerchantTransactionsList({
           variant="outline"
           size="sm"
           onClick={() => onPageChange(page + 1)}
-          disabled={transactions.length < 10}
+          disabled={unavailable || transactions.length < 10}
         >
           Next
         </Button>

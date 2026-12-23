@@ -39,7 +39,7 @@ export function useMerchantDetailState(merchantId: string | null) {
 
   const { data: categoryData } = useCategories();
   const { data: details } = useMerchantDetails(merchantId || undefined);
-  const { data: analytics } = useMerchantAnalytics(merchantId || undefined, {
+  const analytics = useMerchantAnalytics(merchantId || undefined, {
     startDate,
     endDate,
     groupBy,
@@ -78,7 +78,7 @@ export function useMerchantDetailState(merchantId: string | null) {
     return parseMoneyInputNumber(transactionMaxAmount) ?? undefined;
   }, [transactionMaxAmount]);
 
-  const { data: transactions } = useMerchantTransactions(
+  const { data: transactions, isError: transactionsUnavailable } = useMerchantTransactions(
     merchantId || undefined,
     {
       limit: 10,
@@ -160,11 +160,12 @@ export function useMerchantDetailState(merchantId: string | null) {
     data: {
       merchant,
       aliases,
-      analytics,
-      last30: last30.data,
-      last90: last90.data,
-      last365: last365.data,
+      analytics: analytics.isError ? undefined : analytics.data,
+      last30: last30.isError ? undefined : last30.data,
+      last90: last90.isError ? undefined : last90.data,
+      last365: last365.isError ? undefined : last365.data,
       formattedTransactions,
+      ...(transactionsUnavailable ? { transactionsUnavailable } : {}),
       breakdownItems,
       categoryOptions,
     },
