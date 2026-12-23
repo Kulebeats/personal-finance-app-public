@@ -31,6 +31,7 @@ import { TransferCreateRequest, type TransferPosting, directTransferTerms, readP
 import { isPostgresError } from "../utils/postgresError";
 import { buildPostingReceipt, readPostingEffect } from "./TransactionPostingEffect";
 import { hasPrivateTransferComponent } from "./TransferAuditAudience";
+import { assertTransactionWriteDate, latestTransactionWriteDate } from "../services/transaction/writeDateHorizon";
 
 export { requireTransferPair, requireTransferVisibility } from "./TransferReplay";
 
@@ -125,6 +126,10 @@ export class TransactionTransferRepository {
           (lockedFrom.currency !== lockedTo.currency && (!commonData.destinationAmount || !commonData.destinationCurrency))) {
         throw new ValidationError("Transfer account denominations changed", [{ field: "currency", message: "Refresh the transfer quote" }]);
       }
+      // An established replay above can still return its original pair after a calendar change.
+      const latestDate = await latestTransactionWriteDate(tx, actor.householdId);
+      assertTransactionWriteDate(commonData.date, latestDate);
+
       const outgoing = buildPostingReceipt(lockedFrom, { type: "transfer", amount: String(amount), currency: lockedFrom.currency, isTransferIn: false });
       const incoming = buildPostingReceipt(lockedTo, { type: "transfer", amount: inflowAmount, currency: lockedTo.currency, isTransferIn: true });
       if (lockedFrom.isAsset) {
