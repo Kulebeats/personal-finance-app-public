@@ -42,14 +42,16 @@ export async function createAuthorizedReportExport(actor: HouseholdContext, sess
     if (!row) throw new Error("Failed to create export");
     return { record: row, revision, budgetRecognitionDate };
   }, { aggregatePhase: isTransactions ? undefined : "reservation" });
+  const ownedExport = and(eq(dataExports.id, record.id), eq(dataExports.householdId, actor.householdId),
+    eq(dataExports.userId, actor.userId));
+  const pendingExport = and(ownedExport, eq(dataExports.status, "pending"));
   const lockCurrentExport = async (tx: TransactionType) => {
-    const [current] = await tx.select().from(dataExports).where(and(
-      eq(dataExports.id, record.id), eq(dataExports.householdId, actor.householdId), eq(dataExports.userId, actor.userId),
-      revision === null ? eq(dataExports.status, "pending") : undefined,
-    )).for("update");
+    const [current] = await tx.select().from(dataExports)
+      .where(revision === null ? pendingExport : ownedExport).for("update");
     if (!current) throw new ForbiddenError("Report access unavailable");
     return current;
   };
+  let verifiedSourceError: TransactionCsvSourceFailure["sourceError"];
   try {
     // Aggregate repositories build in their own transactions between authority checks.
     const candidate = revision === null ? null : await captureAggregateResult(
@@ -84,22 +86,24 @@ export async function createAuthorizedReportExport(actor: HouseholdContext, sess
       await assertBudgetExportRecognitionDate(tx, actor.householdId, budgetRecognitionDate);
       return { ok: true, value: toExportItem(completed, actor.userId) };
     }, { aggregatePhase: revision === null ? undefined : "publication" });
-    if ("sourceError" in result) {
-      await withReportExportAuthority(actor, session, async (tx, role) => {
-        assertScope(role);
-        const current = await lockCurrentExport(tx);
-        assertCurrentExportIntent(record, current);
-        await assertReportExportVisibility(tx, actor.householdId, result.revision);
-      }, { aggregatePhase: "publication" });
-      throw result.sourceError;
+    if (!("sourceError" in result)) {
+      if (!result.ok) throw result.error;
+      return result.value;
     }
-    if (!result.ok) throw result.error;
-    return result.value;
+    await withReportExportAuthority(actor, session, async (tx, role) => {
+      assertScope(role);
+      const current = await lockCurrentExport(tx);
+      assertCurrentExportIntent(record, current);
+      await assertReportExportVisibility(tx, actor.householdId, result.revision);
+      const [failed] = await tx.update(dataExports).set({ status: "failed" }).where(pendingExport)
+        .returning({ status: dataExports.status });
+      if (failed?.status !== "failed") throw new ReportExportVisibilityConflict();
+    }, { aggregatePhase: "publication" });
+    verifiedSourceError = result.sourceError;
   } catch (error) {
-    await db.update(dataExports).set({ status: "failed" }).where(and(
-      eq(dataExports.id, record.id), eq(dataExports.householdId, actor.householdId),
-      eq(dataExports.userId, actor.userId), eq(dataExports.status, "pending"),
-    ));
+    await db.update(dataExports).set({ status: "failed" }).where(pendingExport);
     throw error;
   }
+  // The verified failure is already committed, so it needs no cleanup write.
+  throw verifiedSourceError;
 }
