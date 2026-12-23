@@ -144,6 +144,35 @@ describe("NEW-32 market refresh audit (real DB)", () => {
       expect(Number(row.details.rate)).toBe(20);
     });
 
+    it("audits an out-of-order observation once without replacing the newer rate", async () => {
+      vi.setSystemTime(new Date(`${monday}T16:00:00Z`));
+      expect(await marketDataService.updateFXRates()).toEqual({ success: true, rate: 20 });
+
+      const earlier = new Date(`${monday}T10:00:00Z`);
+      const operator = { userId: actors.get("owner")!.id };
+      quote.mockResolvedValue({ symbol: "USDZMW=X", regularMarketTime: earlier, regularMarketPrice: 18 });
+      expect(await marketDataService.updateFXRates(operator)).toEqual({ success: true, rate: 20 });
+      expect(await marketDataService.updateFXRates(operator)).toEqual({ success: true, rate: 20 });
+
+      const quotes = await db.select().from(providerFxQuotes).where(identity).orderBy(providerFxQuotes.quotedAt);
+      expect(quotes.map(({ quotedAt }) => quotedAt)).toEqual([earlier, observed]);
+      const [older, latest] = quotes;
+      expect(await auditRows("fx_rate", older.id)).toMatchObject([{
+        action: "UPDATE",
+        user_id: operator.userId,
+        household_id: null,
+        details: { pair: "USD/ZMW", provider: older.provider, rate: older.rate, effectiveDate: monday },
+      }]);
+      expect(await auditRows("fx_rate", latest.id)).toMatchObject([{
+        action: "UPDATE",
+        user_id: null,
+        household_id: null,
+        details: { pair: "USD/ZMW", provider: latest.provider, rate: latest.rate, effectiveDate: monday },
+      }]);
+      const mirrors = await db.select().from(fxRates).where(mirror);
+      expect(mirrors.map(({ rate }) => rate)).toEqual(["20.0000"]);
+    });
+
     it("rolls the provider quote and the rate mirror back when the audit insert fails", async () => {
       await blockAudit("fx_rate");
       expect(await marketDataService.updateFXRates()).toEqual({ success: false, rate: null });
