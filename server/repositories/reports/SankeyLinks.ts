@@ -28,6 +28,16 @@ import {
   type CategoryTotal,
 } from "./SankeyNodes";
 
+// Legacy split or category foreign keys may point outside this household.
+const allocationCategoryJoin = and(
+  sql`${categories.id} = ${allocationCategoryId}`,
+  eq(categories.householdId, transactions.householdId),
+);
+const allocationGroupJoin = and(
+  eq(categoryGroups.id, categories.groupId),
+  eq(categoryGroups.householdId, transactions.householdId),
+);
+
 function sankeyFxRate(filters: SankeyFilters) {
   return buildDatedFlowFxRateExpr(
     sankeyBookedCurrency,
@@ -76,8 +86,8 @@ export async function buildIncomeToExpenseGroups(
     .from(transactions)
     .leftJoin(accounts, eq(accounts.id, transactions.accountId))
     .leftJoin(transactionSplits, splitAllocationJoin) // NEW-14: one row per split
-    .leftJoin(categories, sql`${categories.id} = ${allocationCategoryId}`)
-    .leftJoin(categoryGroups, eq(categoryGroups.id, categories.groupId))
+    .leftJoin(categories, allocationCategoryJoin)
+    .leftJoin(categoryGroups, allocationGroupJoin)
     .where(and(...baseConditions, expenseTypeCondition));
 
   const totalIncome = calculateTotalIncome(incomeRows, filters.baseCurrency);
@@ -163,8 +173,8 @@ export async function buildAccountToExpenseGroups(
     .from(transactions)
     .leftJoin(accounts, eq(accounts.id, transactions.accountId))
     .leftJoin(transactionSplits, splitAllocationJoin) // NEW-14: one row per split
-    .leftJoin(categories, sql`${categories.id} = ${allocationCategoryId}`)
-    .leftJoin(categoryGroups, eq(categoryGroups.id, categories.groupId))
+    .leftJoin(categories, allocationCategoryJoin)
+    .leftJoin(categoryGroups, allocationGroupJoin)
     .where(and(...baseConditions, expenseTypeCondition));
 
   const totalIncome = calculateTotalIncome(incomeRows, filters.baseCurrency);
@@ -255,8 +265,8 @@ export async function buildIncomeToCategories(
     .from(transactions)
     .leftJoin(accounts, eq(accounts.id, transactions.accountId))
     .leftJoin(transactionSplits, splitAllocationJoin) // NEW-14: one row per split
-    .leftJoin(categories, sql`${categories.id} = ${allocationCategoryId}`)
-    .leftJoin(categoryGroups, eq(categoryGroups.id, categories.groupId))
+    .leftJoin(categories, allocationCategoryJoin)
+    .leftJoin(categoryGroups, allocationGroupJoin)
     .where(and(...baseConditions, expenseTypeCondition));
 
   const totalIncome = calculateTotalIncome(incomeRows, filters.baseCurrency);

@@ -16,6 +16,8 @@
  */
 
 import { db } from "../../db";
+import { ForbiddenError } from "../../core/errors";
+import { readAccountActor } from "../AccountReadAudience";
 import type { TransactionType } from "../../utils/withTransaction";
 import { BaseReportRepository } from "./BaseReportRepository";
 import { SpendingReportRepository } from "./SpendingReportRepository";
@@ -397,13 +399,15 @@ export class CompositeReportRepository extends BaseReportRepository {
   }
 
   async getSankey(householdId: string, query: QueryWithUser<ReportsSankeyQuery>): Promise<ReportsSankeyResponse> {
-    return db.transaction(tx => this.readSankey(householdId, query, tx), {
+    const { userId } = query;
+    if (!userId) throw new ForbiddenError("Report access unavailable");
+    return db.transaction(tx => this.readSankey(householdId, query, userId, tx), {
       isolationLevel: "repeatable read", accessMode: "read only",
     });
   }
 
   private async readSankey(
-    householdId: string, query: QueryWithUser<ReportsSankeyQuery>, tx: TransactionType,
+    householdId: string, query: ReportsSankeyQuery, userId: string, tx: TransactionType,
   ): Promise<ReportsSankeyResponse> {
     const {
       mode = "income_to_expense_groups",
@@ -411,14 +415,20 @@ export class CompositeReportRepository extends BaseReportRepository {
       includeSavingsNode = true,
     } = query;
 
+    const { role } = await readAccountActor(tx, householdId, userId, "financial.read");
+    const canReadHousehold = role === "owner" || role === "admin";
+    const scope = query.scope ?? (canReadHousehold ? "household" : "mine");
+    if (scope === "household" && !canReadHousehold) {
+      throw new ForbiddenError("Household scope requires admin or owner role");
+    }
     const baseCurrency = await requireSankeyReportingCurrency(tx, householdId);
     const filters: SankeyFilters = {
       householdId,
       from: query.from,
       to: query.to,
       baseCurrency,
-      scope: query.scope ?? "household",
-      userId: query.userId,
+      scope,
+      userId,
       includePending: query.includePending ?? false,
       includeTransfers: query.includeTransfers ?? false,
     };

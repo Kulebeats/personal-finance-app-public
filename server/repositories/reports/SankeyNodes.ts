@@ -60,6 +60,7 @@ export function buildSankeyBaseConditions(filters: SankeyFilters) {
   const conditions = [
     eq(transactions.householdId, filters.householdId),
     eq(accounts.householdId, filters.householdId),
+    isNull(accounts.deletedAt),
     eq(transactions.isExcludedFromReports, false),
     isNull(transactions.deletedAt),
     gte(transactions.date, filters.from),
