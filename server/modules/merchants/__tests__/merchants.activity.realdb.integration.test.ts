@@ -16,11 +16,12 @@
 import request from "supertest";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { and, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import {
   householdFxRateOverrides, householdMembers, households, merchants, providerFxQuotes, transactions, users,
 } from "@shared/schema";
 import { db } from "../../../db";
+import { resolvedDatedFlowFxRate } from "../../../repositories/fx/resolvedFxRate";
 import { providerFlowObservation } from "../../../testing/fixtures/provider-flow-observation";
 import {
   createSignedHousehold, insertAccount, type SignedHousehold,
@@ -240,6 +241,42 @@ describe("merchant analytics and transactions (real Postgres)", () => {
       expect(large.body.data.transactions.map((row: { id: string }) => row.id)).toEqual([ids.march2]);
     });
 
+    it("paginates and compares booked amounts without pricing an invisible unquoted posting", async () => {
+      const merchant = await insertMerchant(fx.householdId, "Synthetic Scoped Amount Merchant");
+      const hiddenDate = "2026-03-12";
+      const rate = await db.execute<{ rate: string | null }>(sql`
+        SELECT ${resolvedDatedFlowFxRate(fx.householdId, sql`'XTS'::text`, "USD", sql`${hiddenDate}::date`)} AS rate
+      `);
+      expect(rate.rows).toEqual([{ rate: null }]);
+
+      const domestic = await insertTxn("scopedAmountUSD", {
+        merchantId: merchant, amount: "5.00", date: "2026-03-10",
+      });
+      const converted = await insertTxn("scopedAmountZMW", {
+        merchantId: merchant, accountId: zmwAccount, currency: "ZMW", amount: "200.00", date: "2026-03-11",
+      });
+      await insertTxn("unquotedPrivateAmount", {
+        merchantId: merchant, ownerUserId: otherMemberId, isPrivate: true,
+        currency: "XTS", amount: "900.00", date: hiddenDate,
+      });
+
+      const usdRow = expect.objectContaining({ id: domestic, amount: usd("5.00") });
+      const zmwRow = expect.objectContaining({ id: converted, amount: usd("10.00") });
+      const pages = [
+        { query: "limit=1&offset=0", offset: 0, count: 2, rows: [zmwRow] },
+        { query: "limit=1&offset=1", offset: 1, count: 2, rows: [usdRow] },
+        { query: "limit=1&minAmount=5.01", offset: 0, count: 1, rows: [zmwRow] },
+        { query: "limit=1&maxAmount=9.99", offset: 0, count: 1, rows: [usdRow] },
+        { query: "limit=1&offset=1&minAmount=5.00&maxAmount=10.00", offset: 1, count: 2, rows: [usdRow] },
+        { query: "limit=1&offset=2&minAmount=5.00&maxAmount=10.00", offset: 2, count: 2, rows: [] },
+      ];
+      for (const { query, offset, count, rows } of pages) {
+        const page = await merchantTransactions(merchant, query).expect(200);
+        expect(page.body.data.pagination, query).toEqual({ limit: 1, offset, count });
+        expect(page.body.data.transactions, query).toEqual(rows);
+      }
+    });
+
     it("is 404 for another household's merchant and 400 for an invalid query", async () => {
       expect((await merchantTransactions(otherHouseholdMerchantId)).status).toBe(404);
       expect((await merchantTransactions(merchantId, "limit=0")).status).toBe(400);
@@ -324,9 +361,14 @@ describe("merchant analytics and transactions (real Postgres)", () => {
       expect(stats.status).toBe(422);
       expect(stats.body.error).toMatchObject({ code: "MISSING_FX_RATE", details: { from: "XTS", to: "USD" } });
 
-      const list = await merchantTransactions(noRate);
-      expect(list.status).toBe(422);
-      expect(list.body.error.code).toBe("MISSING_FX_RATE");
+      for (const query of ["", "minAmount=0.01", "maxAmount=0"]) {
+        const list = await merchantTransactions(noRate, query).expect(422);
+        expect(list.body).toMatchObject({
+          success: false,
+          error: { code: "MISSING_FX_RATE", details: { from: "XTS", to: "USD", date: "2026-03-10" } },
+        });
+        expect(list.body.data).toBeUndefined();
+      }
     });
   });
 
