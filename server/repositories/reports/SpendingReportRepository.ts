@@ -188,7 +188,7 @@ export class SpendingReportRepository extends BaseReportRepository {
       ${groupingJoins}
       WHERE et.household_id = ${householdId}::uuid
         AND et.type::text = ${type}::text
-        AND et.is_excluded_from_reports = FALSE
+        AND et.is_excluded_from_reports = FALSE ${snapshot?.activeAccountsOnly ? sql`AND a.deleted_at IS NULL` : sql``}
         AND et.date >= ${from}::date
         AND et.date <= ${to}::date
         ${merchantFilter}

@@ -12,6 +12,7 @@ import { sendEmail } from "../../../services/emailService";
 import { sendWeeklyRecapEmail } from "../weekly-recap.email.service";
 import { weeklyRecapService } from "../weekly-recap.service";
 import { householdRepository } from "../../../repositories/HouseholdRepository";
+import { analyticsService } from "../../../services/AnalyticsService";
 import * as captureFacts from "../../../jobs/snapshotProvenance";
 import * as worthReader from "../recap-worth.reader";
 import * as fxRepository from "../../../core/calculations/currency/fxRates";
@@ -337,16 +338,68 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
     expect(await capturedRows()).toEqual(rowsBefore);
   });
 
+  it.each(["private", "retired"] as const)("refreshes third-week spending after custody becomes %s during the first spending read", async state => {
+    const viewer = actors.get("member")!;
+    const owner = actors.get("owner")!;
+    const history = () => request(app).get("/api/weekly-recap/history").set("Cookie", viewer.cookie);
+    await db.delete(transactions).where(inArray(transactions.id, [ids.sharedTx, ids.privateTx]));
+    const before = await history().expect(200);
+    const firstWeek = before.body.data.history[0];
+    const thirdWeek = before.body.data.history[2];
+    const expenseIds = [randomUUID(), randomUUID()];
+    await db.update(accounts).set({ isPrivate: false }).where(eq(accounts.id, ids.privateAccount));
+    await db.insert(transactions).values([
+      { id: expenseIds[0], accountId: ids.sharedAccount, amount: "17.23", currency: "ZMW" },
+      { id: expenseIds[1], accountId: ids.privateAccount, amount: "873.42", currency: state === "private" ? "ZMW" : "ISK" },
+    ].map(expense => ({
+      ...expense, householdId: a, ownerUserId: owner.id, date: thirdWeek.weekStart,
+      name: "Synthetic third-week expense", type: "expense" as const, isPrivate: false,
+    })));
+
+    try {
+      const visible = await history().expect(200);
+      const visibleSpending = state === "private"
+        ? { spending: 890.65, spendingMoney: { amount: "890.65", currency: "ZMW" } }
+        : { spending: null, spendingMoney: null, spendingUnavailableReason: "MISSING_FX_RATE" };
+      expect(visible.body.data.history[2].summary).toMatchObject(visibleSpending);
+
+      const read = analyticsService.getSpendingBreakdown.bind(analyticsService);
+      const withdraw = vi.fn(async () => {
+        await db.update(accounts).set(state === "private" ? { isPrivate: true } : { deletedAt: new Date() })
+          .where(eq(accounts.id, ids.privateAccount));
+      });
+      vi.spyOn(analyticsService, "getSpendingBreakdown").mockImplementationOnce(async (...args) => {
+        const spending = await read(...args);
+        expect(args[2]).toMatchObject({ from: firstWeek.weekStart, to: firstWeek.weekEnd });
+        await withdraw();
+        return spending;
+      });
+
+      const published = await history().expect(200);
+      expect(withdraw).toHaveBeenCalledOnce();
+      expect(published.body.data.history[2]).toMatchObject({
+        weekStart: thirdWeek.weekStart,
+        weekEnd: thirdWeek.weekEnd,
+        summary: { spending: 17.23, spendingMoney: { amount: "17.23", currency: "ZMW" } },
+      });
+      expect(published.body.data.history[2].summary).not.toHaveProperty("spendingUnavailableReason");
+      expect(JSON.stringify(published.body.data.history)).not.toContain("890.65");
+      expect(await householdRepository.findMember(a, viewer.id)).toMatchObject({ role: "member" });
+    } finally {
+      await db.delete(transactions).where(inArray(transactions.id, expenseIds));
+    }
+  });
+
   it("rechecks account privacy in the final history projection while membership stays active", async () => {
     await db.update(accounts).set({ isPrivate: false }).where(eq(accounts.id, ids.privateAccount));
-    const project = worthReader.readRecipientWorthBatch;
-    const recheck = vi.spyOn(worthReader, "readRecipientWorthBatch").mockImplementationOnce(async (...args) => {
+    const project = worthReader.projectRecipientWorth;
+    const recheck = vi.spyOn(worthReader, "projectRecipientWorth").mockImplementationOnce(async (...args) => {
       await db.update(accounts).set({ isPrivate: true }).where(eq(accounts.id, ids.privateAccount));
       return project(...args);
     });
 
     const response = await request(app).get("/api/weekly-recap/history").set("Cookie", actors.get("member")!.cookie).expect(200);
-    expect(recheck).toHaveBeenCalledOnce();
+    expect(recheck).toHaveBeenCalledTimes(2);
     const serialized = JSON.stringify(response.body.data.history);
     expect(serialized).not.toContain("5211.12");
     expect(serialized).not.toContain("4900");

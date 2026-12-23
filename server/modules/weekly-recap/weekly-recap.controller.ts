@@ -11,7 +11,6 @@ import { Request, Response, NextFunction } from "express";
 import { requireRecapRecipient, weeklyRecapService } from "./weekly-recap.service";
 import { logger } from "../../utils/logger";
 import { z } from "zod";
-import type { WeeklyRecapHistoryData } from "@shared/weekly-recap";
 import { businessAuditService } from "../../services/BusinessAuditService";
 import { resolveRequestHousehold } from "../../core/authz/session-preconditions";
 import { ValidationError } from "../../core/errors";
@@ -21,7 +20,7 @@ import {
   weeklyRecapQuerySchema,
   generateRecapSchema,
 } from "./weekly-recap.validation";
-import { readRecipientWorth, readRecipientWorthBatch } from "./recap-worth.reader";
+import { readRecipientWorth } from "./recap-worth.reader";
 import { parseRecapWeek, readRecapCalendar, recentWeeks, weekContaining, type RecapWeek } from "./recap-week";
 import { feedbackSchema, recordRecapFeedback } from "./weekly-recap.feedback";
 
@@ -180,18 +179,8 @@ export const weeklyRecapController = {
       }
 
       const weeks = recentWeeks(await readRecapCalendar(householdId, userId), HISTORY_WEEKS);
-      const spending = await weeklyRecapService.getHistorySpending(householdId, userId, weeks);
-      await requireRecapRecipient(householdId, userId);
-      const worth = await readRecipientWorthBatch(householdId, userId, weeks);
-
-      const data: WeeklyRecapHistoryData = {
-        history: weeks.map(({ from, to }, index) => ({
-          weekStart: from,
-          weekEnd: to,
-          summary: { netWorth: worth[index], ...spending[index] },
-        })),
-      };
-      return success(res, data);
+      const history = await weeklyRecapService.getHistory(householdId, userId, weeks);
+      return success(res, history);
     } catch (error) {
       next(error);
     }

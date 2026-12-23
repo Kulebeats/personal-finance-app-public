@@ -17,6 +17,7 @@ export type QueryWithUser<T> = T & { userId?: string };
 export type SpendingBreakdownSnapshot = {
   tx: TransactionType;
   currency: string;
+  activeAccountsOnly?: boolean;
 };
 
 /**
