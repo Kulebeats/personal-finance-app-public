@@ -8,7 +8,7 @@ import type { BudgetRecalculationApplyInput } from "@shared/budget-recalculation
 import type { BudgetRecalculationPreview } from "@shared/budget-recalculation-preview";
 import {
   accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, dataExports, fxRates,
-  householdMembers, households, netWorthSnapshots, recurringTransactions, transactions, users,
+  householdMembers, households, merchants, netWorthSnapshots, recurringTransactions, transactions, users,
 } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { hashPassword } from "../../../auth";
@@ -594,18 +594,18 @@ describe("C3-13 signed non-transaction financial export capability", () => {
     }
   });
 
-  describe("creator transaction CSV source errors against current custody", () => {
+  describe("CSV creation and download errors against current custody", () => {
     const date = "2026-10-19";
     const rate = { from: "XTS", to: "ZMW", date };
     const terms: ExportReportInput = {
       ...input("spending"), reportType: "transactions", scope: "household",
       startDate: date, endDate: date, accountId: ids.sharedAccount,
     };
-    const submit = () => signed(request(app).post("/api/reports/exports"), "admin").send(terms);
+    const submit = (requested: ExportReportInput = terms) => signed(request(app).post("/api/reports/exports"), "admin").send(requested);
     const fetchCsv = (artifactId: string) =>
       signed(request(app).get(`/api/reports/exports/${artifactId}?download=true`), "admin");
 
-    async function submitWithFailedTransitionWitness(adminId: string) {
+    async function submitWithFailedTransitionWitness(adminId: string, requested: ExportReportInput = terms) {
       const statesInPublication: Array<Pick<typeof dataExports.$inferSelect, "status" | "fileUrl" | "recordCount">[]> = [];
       const authorize = reportExportAuthority.withReportExportAuthority;
       const authority = vi.spyOn(reportExportAuthority, "withReportExportAuthority")
@@ -617,14 +617,15 @@ describe("C3-13 signed non-transaction financial export capability", () => {
               status: dataExports.status, fileUrl: dataExports.fileUrl, recordCount: dataExports.recordCount,
             }).from(dataExports).where(and(
               eq(dataExports.householdId, a), eq(dataExports.userId, adminId),
-              eq(dataExports.exportType, "transactions"), eq(dataExports.dateRangeStart, date),
+              eq(dataExports.exportType, requested.reportType), eq(dataExports.dateRangeStart, requested.startDate),
+              eq(dataExports.dateRangeEnd, requested.endDate),
             )));
           }
           return result;
         }, options));
       const outsideTransaction = vi.spyOn(db, "update");
       try {
-        const response = await submit().expect(422).expect("Content-Type", /application\/json/);
+        const response = await submit(requested).expect(422).expect("Content-Type", /application\/json/);
         expect.soft(statesInPublication).toEqual([[{ status: "failed", fileUrl: null, recordCount: null }]]);
         expect.soft(outsideTransaction.mock.calls.filter(([table]) => table === dataExports)).toHaveLength(0);
         return response;
@@ -633,6 +634,49 @@ describe("C3-13 signed non-transaction financial export capability", () => {
         authority.mockRestore();
       }
     }
+
+    async function assertMissingRate() {
+      const { rows } = await db.execute<{ rate: string | null }>(sql`
+        SELECT ${resolvedDatedFlowFxRate(a, sql`${rate.from}::text`, rate.to, sql`${date}::date`)} AS rate
+      `);
+      expect(rows).toEqual([{ rate: null }]);
+    }
+
+    it("commits a merchant spending FX refusal inside publication authority", async () => {
+      const adminId = actors.get("admin")!.id;
+      const merchant = await signed(request(app).post("/api/merchants"), "owner")
+        .send({ name: "Synthetic aggregate FX merchant", category: "Shopping" }).expect(201);
+      const merchantId = merchant.body.data.merchant.id as string;
+      try {
+        const purchase = await signed(request(app).post("/api/transactions"), "owner").send({
+          accountId: ids.sharedAccount, merchantId, name: "Synthetic aggregate FX expense", date, type: "expense",
+          amount: { amount: "42.57", currency: "ZMW" }, isPrivate: false, idempotencyKey: randomUUID(),
+        }).expect(201);
+        const transactionId = purchase.body.data.id as string;
+        await assertMissingRate();
+        const [legacy] = await db.update(transactions).set({ currency: rate.from })
+          .where(and(eq(transactions.id, transactionId), eq(transactions.householdId, a)))
+          .returning({ merchantId: transactions.merchantId, date: transactions.date, currency: transactions.currency });
+        expect(legacy).toEqual({ merchantId, date, currency: rate.from });
+        const before = await exportState(adminId);
+
+        const response = await submitWithFailedTransitionWitness(adminId, {
+          ...terms, reportType: "spending", groupBy: "merchant", merchantId,
+        });
+
+        expect(response.body).toMatchObject({ success: false, error: { code: "MISSING_FX_RATE", details: rate } });
+        expect(response.body.data).toBeUndefined();
+        expect(response.headers["content-disposition"]).toBeUndefined();
+        const after = await exportState(adminId);
+        const jobs = after.jobs.filter(job => !before.jobs.some(old => old.id === job.id));
+        expect(jobs).toEqual([expect.objectContaining({
+          export_type: "spending", status: "failed", file_url: null, record_count: null,
+        })]);
+        expect(after.publicationAudits).toEqual(before.publicationAudits);
+      } finally {
+        await db.delete(merchants).where(and(eq(merchants.id, merchantId), eq(merchants.householdId, a)));
+      }
+    }, 30_000);
 
     it.each([
       { action: "create", code: "MISSING_FX_RATE", currency: rate.from },
@@ -661,12 +705,7 @@ describe("C3-13 signed non-transaction financial export capability", () => {
       const begin = () => artifactId ? fetchCsv(artifactId) : submit();
 
       // Model an old ledger row whose booked unit is unknown or has no quote.
-      if (currency !== null) {
-        const { rows } = await db.execute<{ rate: string | null }>(sql`
-          SELECT ${resolvedDatedFlowFxRate(a, sql`${rate.from}::text`, rate.to, sql`${date}::date`)} AS rate
-        `);
-        expect(rows).toEqual([{ rate: null }]);
-      }
+      if (currency !== null) await assertMissingRate();
       await db.update(transactions).set({ currency }).where(and(eq(transactions.id, transactionId), eq(transactions.householdId, a)));
       const before = await exportState(adminId);
 
