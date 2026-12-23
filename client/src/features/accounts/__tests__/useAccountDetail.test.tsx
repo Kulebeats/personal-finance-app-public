@@ -64,14 +64,22 @@ describe("useAccountDetail", () => {
       isLoading: false,
     });
 
-    const { result } = renderHook(() => useAccountDetail("acc-123"), {
-      wrapper: Wrapper,
+    // Simulate a browser west of UTC without relying on the CI worker's zone.
+    const format = Date.prototype.toLocaleDateString;
+    const westCoast = vi.spyOn(Date.prototype, "toLocaleDateString").mockImplementation(function (this: Date, locales, options) {
+      return format.call(this, locales, { timeZone: "America/Los_Angeles", ...options });
     });
+    try {
+      const { result } = renderHook(() => useAccountDetail("acc-123"), { wrapper: Wrapper });
 
-    expect(result.current.balanceHistory).toHaveLength(2);
-    expect(result.current.chartData).toHaveLength(2);
-    expect(result.current.chartData[0]).toHaveProperty("date");
-    expect(result.current.chartData[0]).toHaveProperty("value");
+      expect(result.current.balanceHistory).toHaveLength(2);
+      expect(result.current.chartData).toEqual([
+        { date: "Jan 1", value: 4000 },
+        { date: "Jan 2", value: 5000 },
+      ]);
+    } finally {
+      westCoast.mockRestore();
+    }
   });
 
   it("should return transactions array", () => {
