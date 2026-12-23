@@ -48,7 +48,7 @@ const getDeviceIcon = (deviceType: string | null) => {
 };
 
 export function SessionsCard() {
-  const { data: sessions, isLoading } = useSessions();
+  const { data: sessions, isLoading, isError, isFetching, refetch } = useSessions();
   const revokeSession = useRevokeSession();
   const revokeAllOther = useRevokeAllOtherSessions();
 
@@ -72,7 +72,7 @@ export function SessionsCard() {
       title="Active Sessions"
       description="Manage your logged-in devices"
       action={
-        sessions && sessions.length > 1 ? (
+        !isError && sessions && sessions.length > 1 ? (
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <Button variant="outline" size="sm">
@@ -102,7 +102,14 @@ export function SessionsCard() {
         ) : null
       }
     >
-      {!sessions || sessions.length === 0 ? (
+      {isError ? (
+        <div className="space-y-2">
+          <p role="alert" className="text-sm text-destructive">Active sessions could not be loaded.</p>
+          <Button variant="outline" size="sm" disabled={isFetching} onClick={() => { void refetch(); }}>
+            Retry loading sessions
+          </Button>
+        </div>
+      ) : !sessions || sessions.length === 0 ? (
         <p className="text-sm text-muted-foreground py-4">
           No active sessions found.
         </p>
@@ -136,13 +143,14 @@ export function SessionsCard() {
                   variant="secondary"
                   className="bg-green-100 text-green-800"
                 >
-                  Current
+                  Trusted
                 </Badge>
               )}
               {!session.isTrusted && (
                 <Button
                   variant="ghost"
                   size="sm"
+                  aria-label={`Revoke session for ${session.browser || "Unknown Browser"} on ${session.os || "Unknown OS"}`}
                   onClick={() => revokeSession.mutate(session.id)}
                   disabled={revokeSession.isPending}
                 >

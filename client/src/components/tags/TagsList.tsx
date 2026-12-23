@@ -32,6 +32,8 @@ export function TagsList() {
   const [mergeDialogOpen, setMergeDialogOpen] = useState(false);
   const [selectedForMerge, setSelectedForMerge] = useState<string[]>([]);
   const [targetTagId, setTargetTagId] = useState<string>("");
+  const selectedTargetTagId = selectedForMerge.includes(targetTagId) && tags?.some(tag => tag.id === targetTagId)
+    ? targetTagId : "";
 
   const handleEdit = (tag: Tag) => {
     setEditingTag(tag);
@@ -64,14 +66,13 @@ export function TagsList() {
   };
 
   const handleMerge = async () => {
-    if (selectedForMerge.length === 0 || !targetTagId) return;
-    const sourceIds = selectedForMerge.filter((id) => id !== targetTagId);
-    if (sourceIds.length === 0) return;
+    if (selectedForMerge.length < 2 || !selectedTargetTagId || mergeTags.isPending) return;
+    const sourceIds = selectedForMerge.filter((id) => id !== selectedTargetTagId);
 
     try {
       await mergeTags.mutateAsync({
         sourceTagIds: sourceIds,
-        targetTagId,
+        targetTagId: selectedTargetTagId,
       });
       setMergeDialogOpen(false);
       setSelectedForMerge([]);
@@ -82,6 +83,7 @@ export function TagsList() {
   };
 
   const toggleMergeSelection = (tagId: string) => {
+    if (tagId === targetTagId) setTargetTagId("");
     setSelectedForMerge((prev) =>
       prev.includes(tagId)
         ? prev.filter((id) => id !== tagId)
@@ -183,7 +185,7 @@ export function TagsList() {
         onOpenChange={setMergeDialogOpen}
         selectedForMerge={selectedForMerge}
         onToggleSelection={toggleMergeSelection}
-        targetTagId={targetTagId}
+        targetTagId={selectedTargetTagId}
         onTargetTagChange={setTargetTagId}
         isPending={mergeTags.isPending}
         onMerge={handleMerge}

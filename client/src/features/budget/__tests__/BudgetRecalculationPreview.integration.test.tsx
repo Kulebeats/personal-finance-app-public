@@ -161,9 +161,13 @@ describe("FIN-07 months without a limit remain unbudgeted on the original page",
     mount(); fireEvent.click(screen.getByRole("button", { name: "Forecast" }));
     fireEvent.click(await screen.findByRole("button", { name: "Unbudgeted" }));
     fireEvent.change(screen.getByLabelText("Budget Amount"), { target: { value: "211.45" } });
-    expect(screen.getByLabelText("Currency")).toHaveValue(""); expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    const currency = screen.getByLabelText("Currency");
+    expect(currency).toHaveValue("");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(currency).toHaveFocus();
+    expect(currency).toHaveAccessibleDescription("Enter a three-letter currency code, such as ZMW.");
     expect(mocks.forecast).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText("Currency"), { target: { value: "USD" } });
+    fireEvent.change(currency, { target: { value: "USD" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(mocks.forecast).toHaveBeenCalledWith({ id: ids.budget, data: { year: 2027, month: 2,
       amount: { amount: "211.45", currency: "USD" }, applyScope: "this_month", months: undefined } }, expect.objectContaining({ onSuccess: expect.any(Function) }));
