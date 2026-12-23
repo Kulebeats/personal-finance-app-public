@@ -11,7 +11,7 @@ import { Request, Response, NextFunction } from "express";
 import { requireRecapRecipient, weeklyRecapService } from "./weekly-recap.service";
 import { logger } from "../../utils/logger";
 import { z } from "zod";
-import type { MoneyDto } from "@shared/money";
+import type { WeeklyRecapHistoryData } from "@shared/weekly-recap";
 import { businessAuditService } from "../../services/BusinessAuditService";
 import { resolveRequestHousehold } from "../../core/authz/session-preconditions";
 import { ValidationError } from "../../core/errors";
@@ -179,41 +179,19 @@ export const weeklyRecapController = {
         });
       }
 
-      const history: Array<{
-        weekStart: string;
-        weekEnd: string;
-        summary: {
-          netWorth: Awaited<
-            ReturnType<typeof weeklyRecapService.getRecap>
-          >["netWorth"];
-          spending: number;
-          spendingMoney?: MoneyDto;
-        };
-      }> = [];
       const weeks = recentWeeks(await readRecapCalendar(householdId, userId), HISTORY_WEEKS);
+      const spending = await weeklyRecapService.getHistorySpending(householdId, userId, weeks);
+      await requireRecapRecipient(householdId, userId);
+      const worth = await readRecipientWorthBatch(householdId, userId, weeks);
 
-      for (const { from, to } of weeks) {
-        const recap = await weeklyRecapService.getRecap(
-          householdId,
-          userId,
-          from,
-          to
-        );
-        history.push({
+      const data: WeeklyRecapHistoryData = {
+        history: weeks.map(({ from, to }, index) => ({
           weekStart: from,
           weekEnd: to,
-          summary: {
-            netWorth: recap.netWorth,
-            spending: recap.spending?.total || 0,
-            spendingMoney: recap.spending?.totalMoney,
-          },
-        });
-      }
-
-      await requireRecapRecipient(householdId, userId);
-      const worth = await readRecipientWorthBatch(householdId, userId, history.map(item => ({ from: item.weekStart, to: item.weekEnd })));
-      history.forEach((item, index) => { item.summary.netWorth = worth[index]; });
-      return success(res, { history });
+          summary: { netWorth: worth[index], ...spending[index] },
+        })),
+      };
+      return success(res, data);
     } catch (error) {
       next(error);
     }

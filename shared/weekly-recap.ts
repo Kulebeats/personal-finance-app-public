@@ -186,6 +186,19 @@ export interface WeeklyRecapResponse {
   data: WeeklyRecapData;
 }
 
+/** A missing exchange rate withholds both representations of the total. */
+export type RecapHistorySpending =
+  | { spending: number; spendingMoney?: MoneyDto }
+  | { spending: null; spendingMoney: null; spendingUnavailableReason: "MISSING_FX_RATE" };
+
+export interface WeeklyRecapHistoryData {
+  history: Array<{
+    weekStart: string;
+    weekEnd: string;
+    summary: { netWorth: NetWorthData } & RecapHistorySpending;
+  }>;
+}
+
 // ============================================================================
 // Feedback Types
 // ============================================================================
