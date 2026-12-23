@@ -4,7 +4,7 @@
  * Modal wizard for creating goals (save_up, pay_down, investment).
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -50,6 +50,8 @@ import {
 import { GoalValidationSummary } from "./GoalValidationSummary";
 import { saveUpRequiredErrors, payDownRequiredErrors, investmentRequiredErrors } from "./goalRequiredFields";
 
+type GoalDates = Pick<SaveUpGoalDraft, "startDate" | "targetDate">;
+
 export function GoalCreationWizard({
   open,
   onClose,
@@ -72,10 +74,12 @@ export function GoalCreationWizard({
 
   const [goalType, setGoalType] = useState<GoalType>(initialType ?? "save_up");
   const [validationAttempt, setValidationAttempt] = useState(0);
-  const [rejectedDate, setRejectedDate] = useState<{ field: string; value: string; message: string } | null>(null);
+  const [dateRefusal, setDateRefusal] = useState<string | null>(null);
+  const dateSubmission = useRef<symbol | null>(null);
   useEffect(() => {
+    dateSubmission.current = null;
     setValidationAttempt(0);
-    setRejectedDate(null);
+    setDateRefusal(null);
   }, [open]);
   const [saveUpDraft, setSaveUpDraft] =
     useState<SaveUpGoalDraft>(DEFAULT_SAVE_UP);
@@ -167,15 +171,40 @@ export function GoalCreationWizard({
     return errors;
   };
 
-  const showTargetDateRefusal = (error: unknown) => {
-    if (!dateField) return;
-    const fields = (error as ApiError | null)?.fields;
-    if (!Array.isArray(fields)) return;
-    const refusal = fields.find(field => field?.field === "targetDate" && typeof field.message === "string");
-    if (!refusal) return;
-    setRejectedDate({ field: dateField, value: targetDate, message: refusal.message });
-    if (goalType === "save_up") setSaveUpStep("details");
-    setValidationAttempt(value => value + 1);
+  const clearDateFeedback = () => {
+    dateSubmission.current = null;
+    setDateRefusal(null);
+  };
+
+  const clearFeedbackForDateChange = (previous: GoalDates, next: GoalDates) => {
+    if (previous.startDate !== next.startDate || previous.targetDate !== next.targetDate) {
+      clearDateFeedback();
+    }
+  };
+
+  const handleSaveUpChange = (next: SaveUpGoalDraft) => {
+    clearFeedbackForDateChange(saveUpDraft, next);
+    setSaveUpDraft(next);
+  };
+
+  const handleInvestmentChange = (next: InvestmentGoalDraft) => {
+    clearFeedbackForDateChange(investmentDraft, next);
+    setInvestmentDraft(next);
+  };
+
+  const captureDateRefusal = () => {
+    const submission = Symbol();
+    dateSubmission.current = submission;
+    return (error: unknown) => {
+      if (dateSubmission.current !== submission) return;
+      const fields = (error as ApiError | null)?.fields;
+      if (!Array.isArray(fields)) return;
+      const refusal = fields.find(field => field?.field === "targetDate" && typeof field.message === "string");
+      if (!refusal) return;
+      setDateRefusal(refusal.message);
+      if (goalType === "save_up") setSaveUpStep("details");
+      setValidationAttempt(value => value + 1);
+    };
   };
 
   const handleSubmit = async () => {
@@ -186,7 +215,7 @@ export function GoalCreationWizard({
       setValidationAttempt(value => value + 1);
       return;
     }
-    setRejectedDate(null);
+    clearDateFeedback();
     const currency = defaultCurrency || "ZMW";
 
     if (goalType === "save_up") {
@@ -196,6 +225,7 @@ export function GoalCreationWizard({
       }
 
       const payload = buildSaveUpPayload(saveUpDraft, currency);
+      const showDateRefusal = captureDateRefusal();
 
       try {
         const created = await createGoal.mutateAsync(payload);
@@ -211,7 +241,7 @@ export function GoalCreationWizard({
         }
         onClose();
       } catch (error) {
-        showTargetDateRefusal(error);
+        showDateRefusal(error);
       }
       return;
     }
@@ -220,7 +250,7 @@ export function GoalCreationWizard({
       const payload = buildInvestmentPayload(investmentDraft, currency);
       createGoal.mutate(payload, {
         onSuccess: () => onClose(),
-        onError: showTargetDateRefusal,
+        onError: captureDateRefusal(),
       });
       return;
     }
@@ -232,8 +262,8 @@ export function GoalCreationWizard({
   };
 
   const errors = getFieldErrors(today);
-  if (rejectedDate && rejectedDate.field === dateField && rejectedDate.value === targetDate) {
-    errors[rejectedDate.field] = rejectedDate.message;
+  if (dateField && dateRefusal && !errors[dateField]) {
+    errors[dateField] = dateRefusal;
   }
   const visibleErrors = validationAttempt ? errors : {};
 
@@ -248,7 +278,11 @@ export function GoalCreationWizard({
 
         <Tabs
           value={goalType}
-          onValueChange={(val) => { setGoalType(val as GoalType); setValidationAttempt(0); }}
+          onValueChange={(val) => {
+            clearDateFeedback();
+            setGoalType(val as GoalType);
+            setValidationAttempt(0);
+          }}
         >
           <TabsList className="grid w-full grid-cols-3">
             <TabsTrigger value="save_up">Save Up</TabsTrigger>
@@ -257,7 +291,7 @@ export function GoalCreationWizard({
           </TabsList>
           <TabsContent value="save_up" className="mt-4">
             {saveUpStep === "details" ? (
-              <SaveUpGoalForm value={saveUpDraft} onChange={setSaveUpDraft} errors={visibleErrors} />
+              <SaveUpGoalForm value={saveUpDraft} onChange={handleSaveUpChange} errors={visibleErrors} />
             ) : (
               <GoalAssignmentStep
                 accounts={accounts}
@@ -285,7 +319,7 @@ export function GoalCreationWizard({
           <TabsContent value="investment" className="mt-4">
             <InvestmentGoalForm
               value={investmentDraft}
-              onChange={setInvestmentDraft}
+              onChange={handleInvestmentChange}
               accounts={investmentAccounts}
               errors={visibleErrors}
             />
