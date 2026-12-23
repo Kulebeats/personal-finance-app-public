@@ -5,14 +5,17 @@ import { db } from "../db";
 import { ForbiddenError, NotFoundError, ValidationError } from "../core/errors";
 import { Money } from "../core/money";
 import { accountExportAuditCte } from "./AccountExportAudit";
+import { accountBalanceHistoryStartDate, accountBalanceHistoryToday } from "../services/account/accountBalanceHistoryCalendar";
 
 /** History and the current-only fallback share their containing account's grant. */
 export async function readAccountBalanceHistory(
-  accountId: string, householdId: string, userId: string, from: string, to: string,
+  accountId: string, householdId: string, userId: string, dateRange: string,
   capability: "financial.read" | "financial.export" = "financial.read",
   auditExport = false,
 ) {
   if (!z.string().uuid().safeParse(accountId).success) throw new ValidationError("Invalid account ID");
+  const to = await accountBalanceHistoryToday(db, householdId);
+  const from = accountBalanceHistoryStartDate(dateRange, to);
   const roles = capability === "financial.export" ? ["owner", "admin", "member"] as const
     : ["owner", "admin", "member", "view_only", "professional"] as const;
   type Result = { allowed: boolean; visible: boolean; balance: string | null; rows: Array<{ date: string; balance: string }> };
