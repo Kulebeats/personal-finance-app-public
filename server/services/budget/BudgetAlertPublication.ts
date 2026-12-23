@@ -1,5 +1,5 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { accounts, budgetPeriods, budgets, categories, categoryGroups, householdFxRateOverrides, householdMembers, householdPreferences, households, notifications, providerFxQuotes, transactions, transactionSplits, userNotificationPreferences, userPushSubscriptions, users, type Notification } from "@shared/schema";
+import { accounts, budgetPeriods, budgets, categories, categoryGroups, householdFxRateOverrides, householdMembers, householdPreferences, households, notifications, providerFxQuotes, transactionRefundLinks, transactions, transactionSplits, userNotificationPreferences, userPushSubscriptions, users, type Notification } from "@shared/schema";
 import { NOTIFICATION_TYPES, type NotificationType } from "@shared/notificationTypes";
 import { db } from "../../db";
 import { isHouseholdRole } from "../../core/authz/capabilities";
@@ -45,6 +45,9 @@ async function withCurrentCrossing<T>(userId: string, householdId: string, year:
       await tx.select({ id: categories.id }).from(categories).where(inArray(categories.id, targets.categories)).orderBy(categories.id).for("share");
       await tx.select({ id: transactionSplits.id }).from(transactionSplits)
         .where(inArray(transactionSplits.transactionId, targets.transactions)).orderBy(transactionSplits.id).for("share");
+      await tx.select({ id: transactionRefundLinks.refundTransactionId }).from(transactionRefundLinks)
+        .where(inArray(transactionRefundLinks.refundTransactionId, targets.transactions))
+        .orderBy(transactionRefundLinks.refundTransactionId).for("share");
       await tx.select({ id: budgets.id }).from(budgets).where(inArray(budgets.id, targets.budgets)).orderBy(budgets.id).for("update");
       await tx.select({ id: budgetPeriods.id }).from(budgetPeriods).where(inArray(budgetPeriods.id, targets.periods)).orderBy(budgetPeriods.id).for("share");
       // Hold the exact override or provider observation for every contributing

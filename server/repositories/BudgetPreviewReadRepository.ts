@@ -7,6 +7,7 @@ import { ForbiddenError } from "../core/errors";
 import { calendarClock, storedHouseholdCalendarZone } from "../services/householdCalendarToday";
 import { BUDGET_GROUP_TYPES } from "./budgetGroupTypes";
 import { budgetFlowRates } from "./fx/budgetFlowRates";
+import { linkedRefundCtes } from "./linkedRefundCredits";
 
 type ReadTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type BudgetPreviewCalendar = Readonly<{ observedAt: string; monthStart: string }>;
@@ -38,7 +39,11 @@ export async function readBudgetPreviewCalendar(tx: ReadTransaction, householdId
 /** Read the grouped financial projection in one statement under the calendar's snapshot. */
 export async function readBudgetPreviewInputs(tx: ReadTransaction, householdId: string, userId: string, months: number,
   calendar: BudgetPreviewCalendar, sharedOnly = false) {
-  const visible = visibleTransactionPredicate({ householdId, userId, role: "member" });
+  const visible = and(visibleTransactionPredicate({ householdId, userId, role: "member" }),
+    sharedOnly ? and(eq(transactions.isPrivate, false), sql`exists(select 1 from ${accounts} where
+      ${accounts.id}=${transactions.accountId} and ${accounts.isPrivate}=false)`) : sql`true`);
+  const counted = and(visible, eq(transactions.isPending, false), sql`${transactions.status} IS DISTINCT FROM 'pending'`,
+    eq(transactions.isExcludedFromBudget, false));
   const result = await tx.execute<BudgetPreviewInputs>(sql`with allowed_member as (
     ${allowedMember(householdId, userId)}
   ), clock as (
@@ -56,19 +61,17 @@ export async function readBudgetPreviewInputs(tx: ReadTransaction, householdId: 
   ), visible_parents as (
     select ${transactions.id} as id,${transactions.categoryId} as category_id,${transactions.amount} as amount,
       ${transactions.date} as date,${transactions.currency} as currency,${transactions.type} as type
-    from ${transactions} cross join clock where ${and(visible,
-      eq(transactions.isPending, false), sql`${transactions.status} IS DISTINCT FROM 'pending'`,
-      eq(transactions.isExcludedFromBudget, false), gte(transactions.date, sql`clock.first::date`),
+    from ${transactions} cross join clock where ${and(counted, gte(transactions.date, sql`clock.first::date`),
       lte(transactions.date, sql`clock.target-1`))}
       and ${transactions.type} in ('expense','income') and exists(select 1 from allowed_member)
-      and ${sharedOnly ? and(eq(transactions.isPrivate, false), sql`exists(select 1 from ${accounts} where
-        ${accounts.id}=${transactions.accountId} and ${accounts.isPrivate}=false)`) : sql`true`}
-  ), allocations as (
-    select p.id as parent_id,p.category_id,p.amount,p.currency,p.date,p.type from visible_parents p
-    where not exists(select 1 from ${transactionSplits} s where s.transaction_id=p.id)
+  ), ${linkedRefundCtes({ visible, counted })}, allocations as (
+    select p.id as parent_id,p.category_id,p.amount-coalesce(r.amount,0) as amount,p.currency,p.date,p.type from visible_parents p
+      left join refund_credits r on r.parent_id=p.id
+    where not exists(select 1 from ${transactionSplits} s where s.transaction_id=p.id) and p.id not in(select id from linked_refunds)
     union all
-    select p.id,s.category_id,s.amount,p.currency,p.date,p.type from ${transactionSplits} s
-      inner join visible_parents p on p.id=s.transaction_id
+    select p.id,s.category_id,s.amount-coalesce(r.amount,0),p.currency,p.date,p.type from ${transactionSplits} s
+      inner join visible_parents p on p.id=s.transaction_id left join split_credits r on r.split_id=s.id
+    where p.id not in(select id from linked_refunds)
   ), eligible_flows as (
     select a.* from allocations a inner join eligible_categories c on c.id=a.category_id
       and (c.group_id is null or a.type::text=case when c.type='income' then 'income' else 'expense' end)

@@ -9,6 +9,7 @@ import { BudgetDenominationUnavailable } from "../core/money/budget-denomination
 import { assertBudgetReadContext, type BudgetReadContext } from "./BudgetReadContext";
 import { budgetFlowRates } from "./fx/budgetFlowRates";
 import { BUDGET_GROUP_TYPES } from "./budgetGroupTypes";
+import { linkedRefundCtes } from "./linkedRefundCredits";
 
 export type BudgetSpendFlow = { categoryId: string; groupId: string | null; type: string; date: string; currency: string | null; amount: string; invalid: boolean };
 export type BudgetSpendInputs = { allowed: boolean; flows: BudgetSpendFlow[]; invalidSplits: boolean;
@@ -25,6 +26,8 @@ async function readInputs(householdId: string, from: string, to: string, currenc
       and ${accounts.householdId}=${householdId}::uuid and ${accounts.deletedAt} is null
       and ${context.sharedOnly ? eq(accounts.isPrivate, false) : sql`true`})`,
   );
+  const counted = and(visible, permitted, eq(transactions.isPending, false),
+    sql`${transactions.status} IS DISTINCT FROM 'pending'`, eq(transactions.isExcludedFromBudget, false));
   const requested = or(...(["expense", "income"] as const).flatMap(type => [
     and(inArray(sql`c.id`, categoryIds.filter(id => (categoryTypes.get(id) ?? "expense") === type)), sql`a.type=${type}`),
     and(inArray(sql`c.group_id`, groupIds.filter(id => (groupTypes.get(id) ?? "expense") === type)), sql`a.type=${type}`),
@@ -39,15 +42,16 @@ async function readInputs(householdId: string, from: string, to: string, currenc
   ), visible_parents as (
     select ${transactions.id} as id,${transactions.categoryId} as category_id,${transactions.amount} as amount,
       ${transactions.currency} as currency,${transactions.date} as date,${transactions.type} as type
-    from ${transactions} where ${and(visible, permitted, eq(transactions.isPending, false),
-      sql`${transactions.status} IS DISTINCT FROM 'pending'`, eq(transactions.isExcludedFromBudget, false),
-      gte(transactions.date, from), lte(transactions.date, to))} and ${transactions.type} in ('expense','income')
-  ), allocations as (
-    select p.id as parent_id,p.category_id,p.amount,p.currency,p.date,p.type from visible_parents p
+    from ${transactions} where ${and(counted, gte(transactions.date, from), lte(transactions.date, to))} and ${transactions.type} in ('expense','income')
+  ), ${linkedRefundCtes({ visible, counted })}, allocations as (
+    select p.id as parent_id,p.category_id,p.amount-coalesce(r.amount,0) as amount,p.currency,p.date,p.type from visible_parents p
+      left join refund_credits r on r.parent_id=p.id
       where not exists(select 1 from ${transactionSplits} s where s.transaction_id=p.id) and ${!splitOnly}
+        and p.id not in(select id from linked_refunds)
     union all
-    select p.id,s.category_id,s.amount,p.currency,p.date,p.type from visible_parents p
-      inner join ${transactionSplits} s on s.transaction_id=p.id
+    select p.id,s.category_id,s.amount-coalesce(r.amount,0),p.currency,p.date,p.type from visible_parents p
+      inner join ${transactionSplits} s on s.transaction_id=p.id left join split_credits r on r.split_id=s.id
+      where p.id not in(select id from linked_refunds)
   ), eligible_flows as (
     select a.*,c.group_id from allocations a inner join eligible_categories c on c.id=a.category_id
       and (c.group_id is null or a.type::text=case when c.type='income' then 'income' else 'expense' end)
