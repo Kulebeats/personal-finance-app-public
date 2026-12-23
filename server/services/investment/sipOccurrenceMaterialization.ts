@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { accounts, investmentSipOccurrenceFences, investmentSipOccurrences,
   recurringInvestments, securities } from "@shared/schema";
 import type { TransactionType } from "../../utils/withTransaction";
+import { businessAuditService, SIP_PENDING_OCCURRENCE_AUDIT_EVENT } from "../BusinessAuditService";
 import { sipExecutionPlan, type SipExecutionAuthority } from "./sipExecutionAuthorization";
 
 /** A standing mandate supplies schedule facts only, never actual fill facts.
@@ -36,5 +37,15 @@ export async function materializeSipOccurrence(tx: TransactionType, authority: S
   });
   await tx.update(recurringInvestments).set({ nextExecutionDate, updatedAt: new Date() })
     .where(eq(recurringInvestments.id, plan.id));
+
+  await businessAuditService.log({
+    tx,
+    userId: null,
+    householdId: account.isPrivate ? null : plan.householdId,
+    action: "PROCESS",
+    entityType: "recurring_investment",
+    entityId: plan.id,
+    details: { event: SIP_PENDING_OCCURRENCE_AUDIT_EVENT, originalDueDate: scheduledDate },
+  });
   return true;
 }

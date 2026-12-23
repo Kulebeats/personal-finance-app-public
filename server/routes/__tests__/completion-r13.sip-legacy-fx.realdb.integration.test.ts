@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { expectPendingSipAuditDelta } from "./sip-pending-audit.fixture";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, inArray } from "drizzle-orm";
@@ -30,10 +31,11 @@ async function plan() {
   const id = response.body.data.id as string, before = await effects();
   expect(await processDueInvestments()).toMatchObject({ success: 0, held: 1, failed: 0, skipped: 0, errors: [] });
   const held = await effects();
-  for (const key of ["holdings", "activity", "lots", "disposals", "accounts", "cash", "openings", "audits", "instruments",
+  for (const key of ["holdings", "activity", "lots", "disposals", "accounts", "cash", "openings", "instruments",
     "authorizations", "operations", "reservations", "proofs", "logs", "confirmations", "fills"] as const) {
     expect(held[key], `Held materialization changed ${key}`).toEqual(before[key]);
   }
+  expectPendingSipAuditDelta(before.audits, held.audits, [{ planId: id, originalDueDate: dueDate, householdId: a }]);
   expect(held.fences).toEqual([expect.objectContaining({ planId: id, originalDueDate: dueDate, terminal: false })]);
   expect(held.occurrences).toEqual([expect.objectContaining({ planId: id, originalDueDate: dueDate,
     householdId: a, accountId: ids.sharedAccount, securityId, plannedAmount: "4.00", currency: "USD",

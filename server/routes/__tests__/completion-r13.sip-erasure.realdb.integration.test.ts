@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { expectPendingSipAuditDelta, pendingSipAudits } from "./sip-pending-audit.fixture";
 import request from "supertest";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq, inArray, or } from "drizzle-orm";
@@ -230,7 +231,12 @@ async function materialize(...created: Created[]) {
   const before = await snapshot();
   expect(await processDueInvestments()).toMatchObject({ success: 0, held: created.length, failed: 0, skipped: 0, errors: [] });
   const after = await snapshot();
-  expect(financial(after)).toEqual(financial(before));
+  expectPendingSipAuditDelta(before.audits, after.audits, created.map(item => ({
+    planId: item.plan.id,
+    originalDueDate: item.input.nextExecutionDate,
+    householdId: item.input.accountId === privateAccounts[item.household] ? null : householdIds[item.household],
+  })));
+  expect(financial({ ...after, audits: before.audits })).toEqual(financial(before));
   expect(after.grants).toEqual(before.grants); expect(after.operations).toEqual(before.operations);
   expect(after.reservations).toEqual(before.reservations); expect(after.confirmations).toEqual(before.confirmations);
   expect(after.fills).toEqual(before.fills);
@@ -560,9 +566,32 @@ describe("UNVERIFIED R13 actual SIP erasure retains only completed authority pro
     expect(after.operations).toEqual(before.operations.filter(row => row.actorUserId !== actorIds.subject));
   });
 
-  it("deletes last-household purchases, proofs and their private null-household audits before custody, preserving an unrelated household", async () => {
+  it("retains pending occurrences and their scheduler audits when the grant author is erased from a surviving household", async () => {
+    const shared = await create(), privatePlan = await create("subject", "current", privateAccounts.current);
+    await materialize(shared, privatePlan);
+    const before = await snapshot();
+    expect(pendingSipAudits(before.audits)).toHaveLength(2);
+    await signedErase();
+    const after = await snapshot();
+    assertActorPurge(before, after);
+    assertStopped(before, after);
+    expect(after.occurrences).toEqual(before.occurrences);
+    expect(after.fences).toEqual(before.fences);
+    expect(financial(after)).toEqual(financial(before));
+
+    const sharedView = await signed("peer", "get", `${endpoint}/${shared.plan.id}/occurrences`).expect(200);
+    expect(sharedView.body.data).toMatchObject([{ scheduledDate: shared.input.nextExecutionDate, state: "pending" }]);
+    await signed("peer", "get", `${endpoint}/${privatePlan.plan.id}/occurrences`).expect(404);
+    expect(await processDueInvestments()).toMatchObject({ success: 0, held: 0, failed: 0 });
+    expect(await snapshot()).toEqual(after);
+  });
+
+  it("deletes last-household records and their private null-household audits, preserving an unrelated household", async () => {
     const shared = await create(), privatePlan = await create("subject", "current", privateAccounts.current);
     const bystander = await create("former", "former"); await execute(shared, privatePlan, bystander);
+    const privatePending = await create("subject", "current", privateAccounts.current);
+    const bystanderPending = await create("former", "former", privateAccounts.former);
+    await materialize(privatePending, bystanderPending);
     await db.delete(householdMembers).where(eq(householdMembers.userId, actorIds.peer));
     const before = await snapshot(), owned = before.purchases.filter(row => row.householdId === householdIds.current).map(row => row.id);
     expect(owned).toHaveLength(2); expect(before.audits.filter(row => row.entityId === assertProof(privatePlan, before).id))
@@ -579,13 +608,18 @@ describe("UNVERIFIED R13 actual SIP erasure retains only completed authority pro
     expect(after.fences.filter(row => ownedPlanIds.includes(row.planId))).toEqual([]);
     expect(after.fills.filter(row => ownedReceiptIds.includes(row.confirmationId))).toEqual([]);
     expect(after.audits.filter(row => row.entityType === "investment_transaction" && row.entityId && owned.includes(row.entityId))).toEqual([]);
+    const beforePendingAudits = pendingSipAudits(before.audits);
+    expect(beforePendingAudits.filter(row => row.entityId === privatePending.plan.id))
+      .toEqual([expect.objectContaining({ householdId: null, userId: null })]);
+    expect(pendingSipAudits(after.audits))
+      .toEqual(beforePendingAudits.filter(row => row.entityId === bystander.plan.id || row.entityId === bystanderPending.plan.id));
     const retained = (frame: Frame) => ({ accounts: frame.accounts.filter(row => row.householdId === householdIds.former),
       holdings: frame.holdings.filter(row => row.householdId === householdIds.former), purchases: frame.purchases.filter(row => row.householdId === householdIds.former),
       lots: frame.lots.filter(row => row.householdId === householdIds.former), proofs: frame.proofs.filter(row => row.author_user_id === actorIds.former),
       audits: frame.audits.filter(row => row.householdId === householdIds.former || row.userId === actorIds.former),
       confirmations: frame.confirmations.filter(row => row.householdId === householdIds.former),
       occurrences: frame.occurrences.filter(row => row.householdId === householdIds.former),
-      fences: frame.fences.filter(row => row.planId === bystander.plan.id),
+      fences: frame.fences.filter(row => row.planId === bystander.plan.id || row.planId === bystanderPending.plan.id),
       fills: frame.fills.filter(row => row.confirmationId === actualCompletions.get(bystander.plan.id)!.receiptId) });
     expect(retained(after)).toEqual(retained(before)); assertProof(bystander, after);
     expect(after.audits.filter(row => row.entityType === "user_account" && row.userId === actorIds.subject))

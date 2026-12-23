@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { expectPendingSipAuditDelta } from "./sip-pending-audit.fixture";
 import request from "supertest";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
@@ -61,8 +62,13 @@ async function expectPriceIndependentHold(plan: CreatedPlan, securityId: string 
   const due = new Date(`${fixture.today}T00:00:00Z`);
   const nextMonth = new Date(Date.UTC(due.getUTCFullYear(), due.getUTCMonth() + 2, 0));
   nextMonth.setUTCDate(Math.min(due.getUTCDate(), nextMonth.getUTCDate()));
+  expectPendingSipAuditDelta(before.audits, after.audits, [{
+    planId: plan.id, originalDueDate: fixture.today,
+    householdId: before.accounts.find(row => row.id === plan.accountId)!.isPrivate ? null : fixture.homeHouseholdId,
+  }]);
   expect(after).toEqual({
     ...before,
+    audits: after.audits,
     plans: [{ ...plan, nextExecutionDate: nextMonth.toISOString().slice(0, 10), updatedAt: expect.any(Date) }],
     fences: [expect.objectContaining({ plan_id: plan.id, terminal: false })],
     occurrences: [expect.objectContaining({
@@ -175,12 +181,16 @@ describe("C3-06 signed final-statement occurrence confirmation", () => {
 
   it("materializes one original-date pending occurrence, advances once and exposes no purchase success", async () => {
     const plan = await createSignedPlan(app, fixture);
+    const before = await confirmationSnapshot(fixture);
     const first = await tick(app);
     const second = await tick(app);
     const listed = await signed("home", "get", occurrencesPath(plan.id)).expect(200);
     expect(listed.body).toEqual({ success: true, data: [pending(plan.id)],
       pagination: { hasMore: false, nextBefore: null } });
     const state = await confirmationSnapshot(fixture);
+    expectPendingSipAuditDelta(before.audits, state.audits, [{
+      planId: plan.id, originalDueDate: fixture.today, householdId: fixture.homeHouseholdId,
+    }]);
     expect(state.fences).toHaveLength(1);
     expect(state.occurrences).toHaveLength(1);
     expect(state.confirmations).toEqual([]);

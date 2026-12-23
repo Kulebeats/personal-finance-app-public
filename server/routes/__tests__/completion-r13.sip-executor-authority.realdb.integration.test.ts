@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { expectPendingSipAuditDelta, SIP_PENDING_OCCURRENCE_EVENT } from "./sip-pending-audit.fixture";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray, or } from "drizzle-orm";
@@ -222,7 +223,11 @@ async function expectHeld(created: Created, execute = processDueInvestments) {
   const scheduledDate = today(), before = await snapshot(), result = await execute(), after = await snapshot();
   expect(result).toMatchObject({ success: 0, held: 1, failed: 0, skipped: 0, errors: [] });
   for (const key of ["accounts", "holdings", "purchases", "lots", "disposals", "cash", "bills", "grants", "operations",
-    "reservations", "proofs", "logs", "audits", "instruments", "confirmations", "fills"] as const) expect(after[key], key).toEqual(before[key]);
+    "reservations", "proofs", "logs", "instruments", "confirmations", "fills"] as const) expect(after[key], key).toEqual(before[key]);
+  expectPendingSipAuditDelta(before.audits, after.audits, [{
+    planId: created.plan.id, originalDueDate: scheduledDate,
+    householdId: created.plan.accountId === privateAccountId ? null : householdId,
+  }]);
   const oldPlan = before.plans.find(row => row.id === created.plan.id)!, plan = after.plans.find(row => row.id === created.plan.id)!;
   expect(oldPlan.nextExecutionDate).toBe(scheduledDate); expect(plan.nextExecutionDate > scheduledDate).toBe(true);
   expect(after.plans).toEqual(before.plans.map(row => row.id === plan.id
@@ -322,7 +327,7 @@ async function expectLegacyRefusal(created: Created) {
 }
 async function expectRefusal() {
   const before = await snapshot(), result = await processDueInvestments(), after = await snapshot();
-  expect.soft(result).toMatchObject({ success: 0, failed: 1 });
+  expect.soft(result).toMatchObject({ success: 0, held: 0, failed: 1 });
   expectNoEffect(before, after);
   return after;
 }
@@ -560,6 +565,34 @@ describe("UNVERIFIED R13 actual signed SIP executor authority and completed proo
     expect.soft(after.grants).toEqual([]); expect.soft(after.proofs).toEqual([]); expect.soft(after.bills).toEqual([]);
   });
 
+  it("rolls back a pending occurrence on PROCESS audit failure and retries the same date once", async () => {
+    const created = await createPlan("owner", privateAccountId);
+    const date = created.input.nextExecutionDate;
+    const hook = `sip_pending_fault_${randomUUID().replace(/-/g, "")}`;
+    const witness = `${hook}_seen`;
+    try {
+      // A sequence keeps the INSERT witness even after its transaction rolls back.
+      await pool.query(`create sequence public.${witness}`);
+      await pool.query(`create function public.${hook}() returns trigger language plpgsql as $guard$
+        begin if NEW.entity_type='recurring_investment' and NEW.action='PROCESS'
+          and NEW.entity_id='${created.plan.id}'::uuid and NEW.details->>'event'='${SIP_PENDING_OCCURRENCE_EVENT}'
+        then perform nextval('public.${witness}');
+          raise exception 'Synthetic pending SIP audit refusal' using errcode='23514'; end if; return NEW; end $guard$`);
+      await pool.query(`create trigger ${hook} before insert on audit_logs for each row execute function public.${hook}()`);
+      const failed = await atSipTick(date, expectRefusal);
+      expect(failed.logs.filter(row => row.recurring_investment_id === created.plan.id).map(row => row.status)).toEqual(["failed"]);
+      expect((await pool.query(`select last_value::text,is_called from public.${witness}`)).rows)
+        .toEqual([{ last_value: "1", is_called: true }]);
+    } finally {
+      await pool.query(`drop trigger if exists ${hook} on audit_logs`);
+      await pool.query(`drop function if exists public.${hook}()`);
+      await pool.query(`drop sequence if exists public.${witness}`);
+    }
+    const retried = await atSipTick(date, () => expectHeld(created));
+    expect(await atSipTick(date, processDueInvestments)).toEqual({ success: 0, held: 0, skipped: 0, failed: 0, errors: [] });
+    expect(await snapshot()).toEqual(retried);
+  });
+
   it.each(["shared audit", "private audit", "private proof"] as const)("rolls back the whole actual posting on %s INSERT failure and retries once", async fault => {
     const created = await createPlan("owner", fault.startsWith("private") ? privateAccountId : sharedAccountId);
     await expectHeld(created); const command = actualCommand(created);
@@ -743,9 +776,13 @@ describe("UNVERIFIED R13 actual signed SIP executor authority and completed proo
     const created = await createPlan("owner", sharedAccountId, "daily", "2027-01-01");
     const dueDates = (frame: Frame) => frame.occurrences.filter(row => row.planId === created.plan.id).map(row => row.originalDueDate);
     const fenceDates = (frame: Frame) => frame.fences.filter(row => row.planId === created.plan.id).map(row => row.originalDueDate);
+    const auditRefs = (from: number, to: number) =>
+      dayRange(from, to).map(originalDueDate => ({ planId: created.plan.id, originalDueDate, householdId }));
+    const before = await snapshot();
 
     expect(await atSipTick(tick, processDueInvestments)).toEqual({ success: 0, held: 12, skipped: 0, failed: 0, errors: [] });
     const first = await snapshot();
+    expectPendingSipAuditDelta(before.audits, first.audits, auditRefs(1, 12));
     expect(dueDates(first)).toEqual(dayRange(1, 12));
     expect(fenceDates(first)).toEqual(dueDates(first));
     expect(first.plans[0].nextExecutionDate).toBe("2027-01-13");
@@ -753,6 +790,7 @@ describe("UNVERIFIED R13 actual signed SIP executor authority and completed proo
 
     expect(await atSipTick(tick, processDueInvestments)).toEqual({ success: 0, held: 8, skipped: 0, failed: 0, errors: [] });
     const second = await snapshot();
+    expectPendingSipAuditDelta(first.audits, second.audits, auditRefs(13, 20));
     expect(dueDates(second)).toEqual(dayRange(1, 20));
     expect(fenceDates(second)).toEqual(dayRange(1, 20));
     expect(second.plans[0].nextExecutionDate).toBe("2027-01-21");
@@ -766,13 +804,16 @@ describe("UNVERIFIED R13 actual signed SIP executor authority and completed proo
   it("catches up an overdue mandate once when two runs overlap", async () => {
     const tick = "2027-04-15";
     const created = await createPlan("owner", sharedAccountId, "monthly", "2027-01-31");
+    const before = await snapshot();
+    const dates = ["2027-01-31", "2027-02-28", "2027-03-31"];
 
     const results = await atSipTick(tick, () => drainOperations([processDueInvestments(), processDueInvestments()]));
     expect(results.reduce((sum, result) => sum + result.held, 0)).toBe(3);
     expect(results.every(result => result.failed === 0)).toBe(true);
     const after = await snapshot();
-    expect(after.occurrences.filter(row => row.planId === created.plan.id).map(row => row.originalDueDate))
-      .toEqual(["2027-01-31", "2027-02-28", "2027-03-31"]);
+    expect(after.occurrences.filter(row => row.planId === created.plan.id).map(row => row.originalDueDate)).toEqual(dates);
+    expectPendingSipAuditDelta(before.audits, after.audits,
+      dates.map(originalDueDate => ({ planId: created.plan.id, originalDueDate, householdId })));
     expect(after.plans[0].nextExecutionDate).toBe("2027-04-30");
   });
 

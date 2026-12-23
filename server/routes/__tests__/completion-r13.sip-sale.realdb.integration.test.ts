@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { expectPendingSipAuditDelta } from "./sip-pending-audit.fixture";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq, inArray } from "drizzle-orm";
@@ -121,7 +122,12 @@ async function materialize(created: Created[], execute = async () => [await proc
   expect(results.reduce((sum, result) => sum + result.held, 0)).toBe(created.length);
   expect(results.every(result => result.success === 0 && result.failed === 0 && result.errors.length === 0)).toBe(true);
   for (const key of ["holdings", "purchases", "lots", "disposals", "accounts", "cash", "instruments", "grants", "operations",
-    "reservations", "confirmations", "fills", "proofs", "logs", "audits"] as const) expect(after[key], key).toEqual(before[key]);
+    "reservations", "confirmations", "fills", "proofs", "logs"] as const) expect(after[key], key).toEqual(before[key]);
+  expectPendingSipAuditDelta(before.audits, after.audits, created.map(source => ({
+    planId: source.id,
+    originalDueDate: source.nextExecutionDate,
+    householdId: before.accounts.find(row => row.id === source.accountId)!.isPrivate ? null : a,
+  })));
   for (const source of created) {
     const current = after.plans.find(row => row.id === source.id)!, prior = before.plans.find(row => row.id === source.id)!;
     expect(current.nextExecutionDate > prior.nextExecutionDate).toBe(true);
