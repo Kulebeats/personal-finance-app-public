@@ -16,11 +16,29 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Router } from "wouter";
 import Reports from "@/pages/Reports";
+import type { ReportsSankeyResponse } from "@shared/reports";
 
 const money = (value: number, currency: string = "USD") => ({
   amount: value.toFixed(2),
   currency,
 });
+
+const category: ReportsSankeyResponse["sankey"]["nodes"][number] = {
+  id: "category:cat-1", label: "Groceries", entityType: "category", entityId: "cat-1",
+};
+const initialRange = { from: "2026-01-01", to: "2026-12-31", year: 2026 };
+let range = initialRange;
+let graph: ReportsSankeyResponse | undefined;
+
+function graphWith(nodes: ReportsSankeyResponse["sankey"]["nodes"]): ReportsSankeyResponse {
+  const { from, to } = range;
+  return {
+    range: { from, to, baseCurrency: "USD" },
+    mode: "income_to_expense_groups",
+    totals: { income: money(600), expenses: money(500), savings: money(100) },
+    sankey: { nodes, links: [] },
+  };
+}
 
 const mockDrillDown = vi.fn();
 vi.mock("@/hooks/use-drilldown", () => ({
@@ -28,7 +46,7 @@ vi.mock("@/hooks/use-drilldown", () => ({
 }));
 
 vi.mock("@/hooks/use-reports", () => ({
-  useReportsSankey: vi.fn(() => ({ data: null, isLoading: false })),
+  useReportsSankey: vi.fn(() => ({ data: graph, isLoading: !graph })),
   useReportsSpendingBreakdown: vi.fn(() => ({
     data: {
       items: [
@@ -72,11 +90,7 @@ vi.mock("@/hooks/use-reports", () => ({
   useReportsSavingsRate: vi.fn(() => ({ data: { series: [] }, isLoading: false })),
   useReportsExports: vi.fn(() => ({ data: { exports: [] }, isLoading: false })),
   useReportsSpendingTrend: vi.fn(() => ({ data: null, isLoading: false })),
-  useCurrentYearRange: vi.fn(() => ({
-    from: "2026-01-01",
-    to: "2026-12-31",
-    year: 2026,
-  })),
+  useCurrentYearRange: vi.fn(() => range),
   useCurrentMonthRange: vi.fn(() => ({ from: "2026-01-01", to: "2026-01-31" })),
   useLastNMonthsRange: vi.fn(() => ({ from: "2025-10-01", to: "2026-01-31" })),
   getReportsExportDownloadUrl: vi.fn((id) => `/api/reports/exports/${id}?download=true`),
@@ -119,23 +133,15 @@ vi.mock("@/components/reports/WidgetOnboardingModal", () => ({
 // server-provided "category" node without depending on nivo's SVG rendering.
 vi.mock("@/features/reports/components/CashFlowSection", () => ({
   CashFlowSection: ({
-    onNodeClick,
+    data, onNodeClick,
   }: {
-    onNodeClick?: (node: { id: string; label: string; entityType: string; entityId: string }) => void;
-  }) => (
-    <button
-      onClick={() =>
-        onNodeClick?.({
-          id: "category:cat-1",
-          label: "Groceries",
-          entityType: "category",
-          entityId: "cat-1",
-        })
-      }
-    >
+    data: ReportsSankeyResponse | null;
+    onNodeClick?: (node: ReportsSankeyResponse["sankey"]["nodes"][number]) => void;
+  }) => data?.sankey.nodes.map(node => (
+    <button key={node.id} onClick={() => onNodeClick?.(node)}>
       simulate-sankey-node-click
     </button>
-  ),
+  )),
 }));
 
 // Stub Spending/Income while keeping the rest of the barrel real (ReportHeader,
@@ -172,13 +178,15 @@ vi.mock("@/features/reports", async (importOriginal) => {
 
 const renderReports = () => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  const view = () => (
     <QueryClientProvider client={queryClient}>
       <Router>
         <Reports />
       </Router>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const mounted = render(view());
+  return { refresh: () => mounted.rerender(view()) };
 };
 
 describe("Reports chart drill-down", () => {
@@ -186,6 +194,8 @@ describe("Reports chart drill-down", () => {
 
   beforeEach(() => {
     mockDrillDown.mockClear();
+    range = initialRange;
+    graph = graphWith([category]);
   });
 
   it("navigates to filtered transactions when a Sankey category node is clicked and confirmed", async () => {
@@ -210,6 +220,49 @@ describe("Reports chart drill-down", () => {
       categoryId: "cat-1",
       from: "2026-01-01",
       to: "2026-12-31",
+    });
+  });
+
+  it("withholds the selected label and navigation until the fresh graph confirms the node", async () => {
+    const { refresh } = renderReports();
+    await user.click(screen.getByText("Cash Flow"));
+    await user.click(await screen.findByText("simulate-sankey-node-click"));
+    expect(screen.getByText("Groceries")).toBeInTheDocument();
+
+    graph = undefined;
+    refresh();
+    expect(screen.queryByText("Groceries")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /view transactions/i })).not.toBeInTheDocument();
+
+    graph = graphWith([{ ...category, label: "Fresh label" }]);
+    refresh();
+    expect(screen.getByText("Fresh label")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /view transactions/i })).toBeInTheDocument();
+
+    graph = graphWith([]);
+    refresh();
+    expect(screen.queryByText("Fresh label")).not.toBeInTheDocument();
+
+    graph = graphWith([category]);
+    refresh();
+    expect(screen.getByText("simulate-sankey-node-click")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /view transactions/i })).not.toBeInTheDocument();
+  });
+
+  it("drops the prior selection when the accepted report year changes, even for a shared node ID", async () => {
+    const { refresh } = renderReports();
+    await user.click(screen.getByText("Cash Flow"));
+    await user.click(await screen.findByText("simulate-sankey-node-click"));
+    expect(screen.getByRole("button", { name: /view transactions/i })).toBeInTheDocument();
+
+    range = { from: "2025-01-01", to: "2025-12-31", year: 2025 };
+    graph = graphWith([category]);
+    refresh();
+    expect(screen.queryByRole("button", { name: /view transactions/i })).not.toBeInTheDocument();
+    await user.click(await screen.findByText("simulate-sankey-node-click"));
+    await user.click(screen.getByRole("button", { name: /view transactions/i }));
+    expect(mockDrillDown).toHaveBeenCalledWith({
+      categoryId: "cat-1", from: "2025-01-01", to: "2025-12-31",
     });
   });
 
