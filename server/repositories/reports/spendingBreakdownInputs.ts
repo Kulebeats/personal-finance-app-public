@@ -39,9 +39,11 @@ export function withMerchantSpendingSnapshot<T>(
 }
 
 export function effectiveSpendingEntries(merchantScoped: boolean): SQL {
-  // A withheld coupon's ledger amount may be reportable, but no parent or split
-  // merchant may associate that cash with an explicit merchant filter.
-  const couponFilter = merchantScoped ? sql`AND NOT ${protectedCouponCashDescription()}` : sql``;
+  // Keep withheld coupon cash in the anonymous bucket even when a split assigns a merchant.
+  const merchant = sql`COALESCE(s.merchant_id, ${transactions.merchantId})`;
+  const visibleMerchant = merchantScoped
+    ? sql`CASE WHEN ${protectedCouponCashDescription()} THEN NULL ELSE ${merchant} END`
+    : merchant;
   return sql`
     WITH effective_transactions AS (
       SELECT
@@ -56,12 +58,11 @@ export function effectiveSpendingEntries(merchantScoped: boolean): SQL {
         ${transactions.accountId},
         ${transactions.currency},
         COALESCE(s.category_id, ${transactions.categoryId}) AS category_id,
-        COALESCE(s.merchant_id, ${transactions.merchantId}) AS merchant_id,
+        ${visibleMerchant} AS merchant_id,
         COALESCE(s.amount, ${transactions.amount})::numeric AS amount
       FROM ${transactions}
       LEFT JOIN ${transactionSplits} s ON s.transaction_id = ${transactions.id}
       WHERE ${transactions.deletedAt} IS NULL
-      ${couponFilter}
     )
   `;
 }

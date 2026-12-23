@@ -76,7 +76,7 @@ export class SpendingReportRepository extends BaseReportRepository {
     query: QueryWithUser<ReportsSpendingBreakdownQuery>,
     snapshot?: SpendingBreakdownSnapshot,
   ): Promise<ReportsSpendingBreakdownResponse> {
-    if (query.merchantId !== undefined) {
+    if (query.merchantId !== undefined || query.groupBy === "merchant" || query.groupBy === "merchantCategory") {
       return withMerchantSpendingSnapshot(householdId, query.userId, query.scope ?? "household",
         (merchantSnapshot) => this.readSpendingBreakdown(householdId, query, merchantSnapshot));
     }
@@ -110,7 +110,7 @@ export class SpendingReportRepository extends BaseReportRepository {
 
     const currency = snapshot?.currency ?? await this.getHouseholdCurrency(householdId);
 
-    const merchantScoped = merchantFilterId !== null;
+    const merchantScoped = groupUsesMerchant || merchantFilterId !== null;
     const currencyExpr = merchantScoped ? bookedSpendingCurrency : sql`COALESCE(et.currency, a.currency, ${currency}::text)`;
     const executor = snapshot?.tx ?? db;
     const fxRateExpr = this.buildFxRateExpr(
@@ -148,7 +148,7 @@ export class SpendingReportRepository extends BaseReportRepository {
         ? sql`tg.color`
         : sql`NULL`;
 
-    const merchantJoin = groupUsesMerchant || merchantFilterId !== null
+    const merchantJoin = merchantScoped
       ? sql`LEFT JOIN ${merchants} m ON m.id = et.merchant_id AND m.household_id = et.household_id`
       : sql``;
     const merchantFilter = merchantFilterId === null
