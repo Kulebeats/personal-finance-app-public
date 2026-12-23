@@ -48,7 +48,7 @@ Run directly on a clean checkout, independent of the agents:
 These must be fixed before any production launch of a DPA-regulated financial app.
 
 ### Deployment / Infrastructure
-1. **Production deploy target ships no backend.** `.replit:9-13` sets `deploymentTarget="static"`, `publicDir="dist/public"` — that serves only the React bundle and **never runs the Express server** (`dist/index.js`). No API, auth, DB, sessions, or cron in the documented deploy path. *(Either prod is deployed by an undocumented mechanism, or it's fundamentally broken. ~2d to reconcile + runbook.)*
+1. **Production deploy target ships no backend.** Lines 9-13 of the previous host's deployment config set `deploymentTarget="static"`, `publicDir="dist/public"` — that serves only the React bundle and **never runs the Express server** (`dist/index.js`). No API, auth, DB, sessions, or cron in the documented deploy path. *(Either prod is deployed by an undocumented mechanism, or it's fundamentally broken. ~2d to reconcile + runbook.)*
 2. **Distributed rate-limit store is dead code.** `server/middleware/rateLimit.ts:32-75` builds a Redis store that **no limiter passes** (`store` omitted on all 7 limiters). Auth brute-force / DOS limits are per-process and bypassable across instances. *(~1.5d)*
 3. **Cron jobs have no distributed lock.** `server/scheduler.ts:12-80` registers 3 `node-cron` jobs on **every** instance boot — daily security email, weekly recap email, notification purge all **double-fire under >1 instance**. *(~2d)*
 4. **Database connection has no SSL/TLS.** `server/db.ts:13-18` `new Pool({connectionString})` with no `ssl` option — financial+PII data can transit in cleartext. *(~0.5d)*

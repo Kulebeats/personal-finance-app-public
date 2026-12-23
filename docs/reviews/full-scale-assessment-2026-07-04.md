@@ -57,7 +57,7 @@ Two verification results were *better* than the reconciliation recorded:
 
 | # | June P0 | Verdict | Evidence anchor |
 |---|---|---|---|
-| 1 | Static deploy target | ✅ CLOSED | `.replit` → cloudrun; `render.yaml` (build, `preDeployCommand: npm run db:migrate`, `/healthz`) |
+| 1 | Static deploy target | ✅ CLOSED | Previous host's deployment target → cloudrun; `render.yaml` (build, `preDeployCommand: npm run db:migrate`, `/healthz`) |
 | 2 | Redis rate-limit store unused | ✅ CLOSED | `rateLimit.ts` `createLimiter` threads a per-prefix RedisStore into all 6 limiters |
 | 3 | Cron double-fire | ✅ CLOSED | `scheduler.ts` — all 3 jobs via `withRedisLock` |
 | 4 | No DB SSL | ✅ CLOSED | `db.ts` `resolveSsl()` — on by default in production |

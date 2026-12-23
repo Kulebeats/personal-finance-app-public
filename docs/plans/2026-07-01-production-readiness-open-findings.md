@@ -87,13 +87,13 @@ npx vitest run config/__tests__/redis-infra.test.ts ../server/__tests__/schedule
 **Audit Requirement:** The deploy path must run the backend, migrations, health check, production env validation, Redis-backed cluster primitives, and documented rollback/smoke verification.
 
 **Current Evidence:**
-- `.replit` now uses `deploymentTarget = "cloudrun"` and `run = ["npm", "run", "start"]`.
+- The previous host's deployment config now uses `deploymentTarget = "cloudrun"` and `run = ["npm", "run", "start"]`.
 - `render.yaml` provisions web service, Postgres, Redis keyvalue, `preDeployCommand: npm run db:migrate`, and `/healthz`.
 - `docs/runbooks/deploy.md` still says single-instance only and Redis is optional/deferred.
 
 **Implementation:**
 1. Add `scripts/verify-deploy-readiness.mjs` to assert:
-   - `.replit` deployment target is not static and starts `npm run start`;
+   - the previous host's deployment target is not static and starts `npm run start`;
    - `render.yaml` has `buildCommand`, `preDeployCommand: npm run db:migrate`, `startCommand: npm run start`, `healthCheckPath: /healthz`;
    - `render.yaml` injects `DATABASE_URL`, `REDIS_URL`, `SESSION_SECRET`, `CLIENT_URL`, `APP_URL`, and `TRUST_PROXY`;
    - `package.json` exposes `build`, `start`, and `db:migrate`.
@@ -112,7 +112,7 @@ npm run build
 
 **Acceptance Criteria:**
 - Repo-level deploy readiness can be checked locally with one command.
-- Runbook matches actual Render/Replit configuration.
+- Runbook matches the actual configurations for Render and the previous host.
 - The plan does not falsely mark live Render deployment checks complete without external proof.
 
 ---

@@ -38,7 +38,7 @@ This is a dramatic delta from June: the audit estimated 110–150 engineer-days;
 | CI pipeline exists | ✅ verified in code | `ci.yml`: typecheck → versioned migrations → server tests vs **real Postgres 16 service** → client tests → build, plus a dependent Playwright e2e smoke job. Triggers: every PR + push to main. |
 | Latest local server-test artifact | ⚠️ stale artifact | `server/test-results.txt` was last modified 2026-01-29, so its 3 failures are not current evidence. Current CI is the authority and is green on `main@4e173da`. |
 | Branch state | ✅ verified in final close-out | `main` = `origin/main` = `4e173da`; no open PRs; no extra local branches; no registered worktrees. `playwright-report/index.html` was removed from Git tracking and `playwright-report/` is ignored. |
-| Deploy path | ✅ verified in code | `render.yaml` blueprint (web + Postgres + Key Value/Redis, `preDeployCommand: npm run db:migrate`, health check `/healthz`); `.replit` deployment now `cloudrun` with `build`+`start`. Six versioned migrations exist under `migrations/`. |
+| Deploy path | ✅ verified in code | `render.yaml` blueprint (web + Postgres + Key Value/Redis, `preDeployCommand: npm run db:migrate`, health check `/healthz`); the previous host's deployment now uses `cloudrun` with `build`+`start`. Six versioned migrations exist under `migrations/`. |
 
 ---
 
@@ -46,7 +46,7 @@ This is a dramatic delta from June: the audit estimated 110–150 engineer-days;
 
 | # | Audit finding (June 4) | Verdict | Evidence |
 |---|---|---|---|
-| 1 | Deploy target ships no backend (`.replit` static) | ✅ CLOSED | `.replit:9-13` now `cloudrun` + `npm run start`; `render.yaml` full blueprint with pre-deploy migrations |
+| 1 | Deploy target ships no backend (previous host's static target) | ✅ CLOSED | Previous host's deployment config (lines 9-13) now uses `cloudrun` + `npm run start`; `render.yaml` full blueprint with pre-deploy migrations |
 | 2 | Redis rate-limit store built but unused | ✅ CLOSED | `server/middleware/rateLimit.ts:75-83` — `createLimiter` factory threads a per-prefix RedisStore into **every** limiter (SCP-307) |
 | 3 | Cron jobs double-fire (no distributed lock) | ✅ CLOSED | `server/scheduler.ts:99-114` — all 3 jobs run through `withRedisLock` (SCP-308) |
 | 4 | No DB SSL | ✅ CLOSED | `server/db.ts:15-34` — SSL on by default in production, `DATABASE_SSL` override |
