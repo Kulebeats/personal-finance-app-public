@@ -155,7 +155,7 @@ describe("FIN-10 manual trades keep persisted and ordinary portfolio remaining b
   it("preserves the actual owner's accepted sale against independently private acquisition cash", async () => {
     const bought = await trade("buy", "2", "50", "100", "2031-01-01", {}, "owner").expect(201);
     const receipt = await request(app).post("/api/transactions").set("Cookie", actors.get("owner")!.cookie).send({
-      accountId: ids.sharedAccount, name: "Private acquisition evidence", type: "expense", date: "2031-01-01", isPrivate: true,
+      accountId: ids.sharedAccount, name: "Private acquisition evidence", type: "expense", date: "2026-10-15", isPrivate: true,
       amount: { amount: "100.00", currency: "ZMW" }, idempotencyKey: randomUUID(),
     }).expect(201);
     await db.update(investmentTransactions).set({ linkedTransactionId: receipt.body.data.id }).where(eq(investmentTransactions.id, bought.body.data.id));
@@ -167,7 +167,7 @@ describe("FIN-10 manual trades keep persisted and ordinary portfolio remaining b
   it("preserves a peer's buy with private prior cash without returning reconstructed basis", async () => {
     const bought = await trade("buy", "2", "50", "100", "2031-01-01", {}, "owner").expect(201);
     const receipt = await request(app).post("/api/transactions").set("Cookie", actors.get("owner")!.cookie).send({
-      accountId: ids.sharedAccount, name: "Private acquisition evidence", type: "expense", date: "2031-01-01", isPrivate: true,
+      accountId: ids.sharedAccount, name: "Private acquisition evidence", type: "expense", date: "2026-10-15", isPrivate: true,
       amount: { amount: "100.00", currency: "ZMW" }, idempotencyKey: randomUUID(),
     }).expect(201);
     await db.update(investmentTransactions).set({ linkedTransactionId: receipt.body.data.id }).where(eq(investmentTransactions.id, bought.body.data.id));
