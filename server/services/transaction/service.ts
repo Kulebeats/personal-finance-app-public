@@ -40,7 +40,6 @@ import {
 } from "./queries";
 import { getAuditChanges } from "./helpers";
 import { assertTransferUpdateAllowed } from "./transferGuard";
-import { assertTransactionWriteDate, latestTransactionWriteDate } from "./writeDateHorizon";
 import {
   updateOwner as doUpdateOwner,
   bulkUpdateOwner as doBulkUpdateOwner,
@@ -302,12 +301,6 @@ export class TransactionService {
       id, householdId, updatePayload, expectedUpdatedAt, ownerBatchTx, {
         actor: { householdId, userId },
         onWrite: async (tx, snapshot) => {
-          // The writer has authorized and version-checked this locked snapshot.
-          // A refusal here rolls back the parent, splits and any ledger effects.
-          if (snapshot.after.date !== snapshot.before.date) {
-            const latestDate = await latestTransactionWriteDate(tx, householdId);
-            assertTransactionWriteDate(snapshot.after.date, latestDate);
-          }
           if (merchantAlias) {
             const merchantId = snapshot.after.merchantId;
             if (!merchantId || merchantId !== merchantAlias.merchantId) throw new NotFoundError("Merchant not found");

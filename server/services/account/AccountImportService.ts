@@ -229,9 +229,21 @@ export class AccountImportService extends AccountReportingService {
         throw new ConflictError(`Row ${index + 1}: import posting mode differs from the recorded row; reconciliation is required. No rows were imported.`);
       }
     }
+    const open = idempotencyKeys.flatMap((key, index) => existingByKey.has(key) ? [] : [index + 1]);
+    if (open.length) {
+      // Check every fresh row under the current grant before duplicate review, including later skips.
+      await accountImportTransaction(async tx => {
+        await lockCurrentImportTarget(tx, householdId, userId, account.id);
+        const latestDate = await latestTransactionWriteDate(tx, householdId);
+        for (const ordinal of open) {
+          const index = ordinal - 1;
+          assertTransactionWriteDate(data[index].date, latestDate, "transactions." + index + ".date");
+        }
+      });
+    }
+
     // A row that does not replay by key but matches a visible ledger row is never dropped and never
     // posted silently (A-01): the whole file waits for the member's decision on its current match.
-    const open = idempotencyKeys.flatMap((key, index) => existingByKey.has(key) ? [] : [index + 1]);
     const reviewMatches = await findPossibleDuplicates({ householdId, accountId, userId, rows: statementRows, open,
       ownedKeys: new Set(idempotencyKeys.filter(key => existingByKey.has(key))) });
     const reviewSkips = decidedSkips(reviewMatches, decisions, new Set(open));
@@ -240,16 +252,6 @@ export class AccountImportService extends AccountReportingService {
       // reported as the access refusal (nothing recorded), never as a review of a target they cannot see.
       await accountImportTransaction(tx => lockCurrentImportTarget(tx, householdId, userId, account.id));
       throw new AccountImportReviewRequiredError(reviewItems(reviewMatches));
-    }
-    // New rows share one cutoff before any row commits. Established replays
-    // and reviewed skips do not write a transaction date.
-    const rowsToPost = open.filter(ordinal => !reviewSkips.has(ordinal));
-    if (rowsToPost.length) {
-      const latestDate = await latestTransactionWriteDate(db, householdId);
-      for (const ordinal of rowsToPost) {
-        const index = ordinal - 1;
-        assertTransactionWriteDate(data[index].date, latestDate, "transactions." + index + ".date");
-      }
     }
     let reviewSkippedCount = 0;
     const possibleDuplicates: AccountImportPossibleDuplicate[] = [];

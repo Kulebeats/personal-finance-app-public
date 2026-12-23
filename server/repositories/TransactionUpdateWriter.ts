@@ -12,6 +12,7 @@ import { lockTransactionCreateGrant } from "./TransactionCreateBoundary";
 import { assertOrdinaryPrivacyOwner } from "../core/authz/ordinary-transaction-privacy";
 import { identifiedCouponCashForAudit } from "../services/grz/couponCashDescription";
 import { reapplyEditedSourceLinks } from "../services/goal/GoalLinkSourceSync";
+import { assertTransactionWriteDate, latestTransactionWriteDate } from "../services/transaction/writeDateHorizon";
 import { hasPrivateTransferComponent } from "./TransferAuditAudience";
 import {
   applyTransactionSplitUpdate,
@@ -249,6 +250,11 @@ export async function writeTransactionUpdate(
   if (economicChanged && (!sourceAccount || !targetAccount)) throw new NotFoundError("Account not found");
   if (economicChanged && data.currency !== undefined && data.currency !== before.currency) {
     throw new ValidationError("Source currency is immutable", [{ field: "currency", message: "Use a paired FX transfer or reconciliation" }]);
+  }
+  // Validate the changed date under the authorized version lock, before write effects.
+  if (actor && data.date !== undefined && data.date !== before.date) {
+    const latestDate = await latestTransactionWriteDate(tx, householdId);
+    assertTransactionWriteDate(data.date, latestDate);
   }
   const oldEffect = economicChanged && sourceAccount ? await resolvePostingEffect(tx, sourceAccount, before) : undefined;
   const receipt = oldEffect && targetAccount ? buildPostingReceipt(targetAccount, {
