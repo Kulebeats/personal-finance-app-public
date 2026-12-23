@@ -1,5 +1,6 @@
 import { throwIfResNotOk } from "@/lib/queryClient";
 import { protectedFetch } from "@/lib/protected-fetch";
+import { captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 /**
  * React Query hooks for Analytics & Reporting API
  *
@@ -14,7 +15,7 @@ import { protectedFetch } from "@/lib/protected-fetch";
  * - Prefetch utilities for faster dashboard loading
  */
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import {
   focusManager,
   onlineManager,
@@ -23,6 +24,9 @@ import {
   useQueryClient,
   type UseQueryOptions,
   type UseQueryResult,
+  type FetchNextPageOptions,
+  type InfiniteData,
+  type Query,
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
@@ -165,6 +169,42 @@ const visibilityReportOptions = {
   refetchOnReconnect: false,
 } as const;
 
+const reportRefreshSubscriptions = new WeakMap<Query, { observers: number; unsubscribe: () => void }>();
+
+function subscribeReportRefresh(client: QueryClient, query: Query) {
+  const subscribed = reportRefreshSubscriptions.get(query);
+  if (subscribed) {
+    subscribed.observers += 1;
+  } else {
+    const refresh = (active: boolean) => {
+      if (!active || !query.isActive()) return;
+      const filters = { queryKey: query.queryKey, exact: true, type: "active" } as const;
+      // A refetch can otherwise join a fetch that started before focus or reconnect.
+      void client.cancelQueries(filters);
+      void client.refetchQueries(filters);
+    };
+    const unsubscribeFocus = focusManager.subscribe(refresh);
+    const unsubscribeOnline = onlineManager.subscribe(refresh);
+    reportRefreshSubscriptions.set(query, {
+      observers: 1,
+      unsubscribe: () => {
+        unsubscribeFocus();
+        unsubscribeOnline();
+      },
+    });
+  }
+
+  return () => {
+    const subscription = reportRefreshSubscriptions.get(query);
+    if (!subscription) return;
+    subscription.observers -= 1;
+    if (subscription.observers === 0) {
+      subscription.unsubscribe();
+      reportRefreshSubscriptions.delete(query);
+    }
+  };
+}
+
 function useCurrentReportFields<TData>(queryKey: QueryKey, result: UseQueryResult<TData>) {
   const client = useQueryClient();
   const query = client.getQueryCache().find({ queryKey, exact: true });
@@ -177,28 +217,21 @@ function useCurrentReportFields<TData>(queryKey: QueryKey, result: UseQueryResul
       }
       return;
     }
-    const refresh = (active: boolean) => {
-      if (!active || !query.isActive()) return;
-      const filters = { queryKey: query.queryKey, exact: true, type: "active" } as const;
-      // A refetch can otherwise join a fetch that started before focus or reconnect.
-      void client.cancelQueries(filters);
-      void client.refetchQueries(filters);
-    };
-    const unsubscribeFocus = focusManager.subscribe(refresh);
-    const unsubscribeOnline = onlineManager.subscribe(refresh);
-    return () => {
-      unsubscribeFocus();
-      unsubscribeOnline();
-    };
+    return subscribeReportRefresh(client, query);
   }, [client, query, enabled]);
 
   const refreshing = enabled && result.fetchStatus !== "idle";
-  const current = enabled && result.isSuccess && !result.isPlaceholderData && !refreshing;
+  const current = enabled && result.isSuccess && !result.isPlaceholderData && !refreshing
+    && !query?.state.isInvalidated;
   return {
-    data: current ? result.data : undefined,
-    dataUpdatedAt: current ? result.dataUpdatedAt : 0,
-    error: enabled && !refreshing ? result.error : null,
-    isLoading: refreshing || result.isLoading,
+    client,
+    query,
+    fields: {
+      data: current ? result.data : undefined,
+      dataUpdatedAt: current ? result.dataUpdatedAt : 0,
+      error: enabled && !refreshing ? result.error : null,
+      isLoading: refreshing || result.isLoading,
+    },
   };
 }
 
@@ -635,8 +668,8 @@ export function useReportsSankey(
       ),
     staleTime: REPORT_STALE_TIMES.sankey,
   });
-  const current = useCurrentReportFields(queryKey, result);
-  return { ...result, ...current };
+  const { fields } = useCurrentReportFields(queryKey, result);
+  return { ...result, ...fields };
 }
 
 /**
@@ -809,15 +842,16 @@ export function useReportsTransactions(params: ReportsTransactionsParams) {
     enabled,
     staleTime: REPORT_STALE_TIMES.transactions,
   });
-  const current = useCurrentReportFields(queryKey, result);
-  return { ...result, ...current };
+  const { fields } = useCurrentReportFields(queryKey, result);
+  return { ...result, ...fields };
 }
 
 /**
  * Transactions Drilldown (Infinite Query)
  *
- * Returns paginated transactions with cursor-based pagination
- * Use when implementing infinite scroll or "Load More" patterns
+ * Returns paginated transactions with cursor-based pagination.
+ * A next-page call resolves to undefined if the current cursor is unavailable
+ * or the page read is superseded before it completes.
  *
  * @example
  * const {
@@ -866,8 +900,34 @@ export function useReportsTransactionsInfinite(
     getNextPageParam: (lastPage) => lastPage.page.nextCursor ?? undefined,
     staleTime: REPORT_STALE_TIMES.transactions,
   });
-  const current = useCurrentReportFields(queryKey, result);
-  return { ...result, ...current, hasNextPage: Boolean(current.data) && result.hasNextPage };
+  const { client, query, fields } = useCurrentReportFields(queryKey, result);
+  const activeRead = useRef<{ query: Query; operation: OperationLifetime | null } | null>(null);
+  useEffect(() => {
+    if (!query || !enabled) return;
+    activeRead.current = { query, operation: captureOperationLifetime() };
+    return () => { activeRead.current = null; };
+  }, [query, enabled]);
+
+  const fetchNextPage = async (options?: FetchNextPageOptions) => {
+    const origin = activeRead.current;
+    if (!query || !origin || origin.query !== query) return;
+    const canPage = () => {
+      const { status, fetchStatus, isInvalidated } = query.state;
+      return activeRead.current === origin && captureOperationLifetime() === origin.operation
+        && origin.operation?.active !== false
+        && client.getQueryCache().find({ queryKey, exact: true }) === query
+        && status === "success" && fetchStatus === "idle" && !isInvalidated;
+    };
+    // Even a callback saved before revalidation must use the currently accepted cursor.
+    if (!canPage()) return;
+    const accepted = client.getQueryData<InfiniteData<ReportsTransactionsResponse>>(queryKey);
+    if (!accepted?.pages.at(-1)?.page.nextCursor) return;
+
+    const next = await result.fetchNextPage({ ...options, cancelRefetch: false });
+    if (canPage() && query.state.data === next.data) return next;
+  };
+
+  return { ...result, ...fields, fetchNextPage, hasNextPage: Boolean(fields.data) && result.hasNextPage };
 }
 
 /**
