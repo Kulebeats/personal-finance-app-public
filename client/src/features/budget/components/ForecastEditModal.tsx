@@ -4,7 +4,8 @@
  * Modal for editing a forecast cell in the budget forecast table.
  */
 
-import { useState, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
+import { isCurrencyCode } from "@shared/denomination";
 import { X } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
@@ -38,19 +39,35 @@ export function ForecastEditModal({
   const [amount, setAmount] = useState("");
   const [currency, setCurrency] = useState("");
   const [applyScope, setApplyScope] = useState<ApplyScope>(defaultApplyScope);
+  const [validationAttempted, setValidationAttempted] = useState(false);
+  const amountRef = useRef<HTMLInputElement>(null);
+  const currencyRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!data) return;
+    if (!isOpen || !data) return;
     setAmount(String(data.amount ?? ""));
     setCurrency(data.currency ?? "");
     setApplyScope(defaultApplyScope);
-  }, [data, defaultApplyScope]);
+    setValidationAttempted(false);
+  }, [data, defaultApplyScope, isOpen]);
 
   if (!isOpen || !data) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const amountIssue = amount === ""
+    ? "Enter a budget amount."
+    : /^\d+(?:\.\d{1,2})?$/.test(amount) ? null : "Enter a non-negative amount with up to two decimal places.";
+  const currencyIssue = isCurrencyCode(currency) ? null : "Enter a three-letter currency code, such as ZMW.";
+  const amountError = validationAttempted ? amountIssue : null;
+  const currencyError = validationAttempted ? currencyIssue : null;
+
+  const handleSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!/^[A-Z]{3}$/.test(currency) || amount.trim() === "") return;
+    if (isSaving) return;
+    if (amountIssue || currencyIssue) {
+      setValidationAttempted(true);
+      (amountIssue ? amountRef : currencyRef).current?.focus();
+      return;
+    }
     onSave({
       budgetId: data.budgetId,
       year: data.year,
@@ -85,7 +102,7 @@ export function ForecastEditModal({
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit}>
+        <form noValidate onSubmit={handleSubmit}>
           <div className="p-6 space-y-6">
             {/* Budget Info */}
             <div>
@@ -104,7 +121,11 @@ export function ForecastEditModal({
                 Budget Amount
               </Label>
               <input
+                ref={amountRef}
                 id="forecast-amount"
+                required
+                aria-invalid={Boolean(amountError)}
+                aria-describedby={amountError ? "forecast-amount-error" : undefined}
                 type="number"
                 step="0.01"
                 value={amount}
@@ -113,15 +134,19 @@ export function ForecastEditModal({
                 placeholder="0.00"
                 autoFocus
               />
+              {amountError && <p id="forecast-amount-error" role="alert" className="mt-1 text-sm text-destructive">{amountError}</p>}
             </div>
 
             <div>
               <Label htmlFor="forecast-currency" className="text-sm font-medium">Currency</Label>
-              <input id="forecast-currency" type="text" value={currency} required maxLength={3} pattern="[A-Z]{3}"
+              <input ref={currencyRef} id="forecast-currency" type="text" value={currency} required maxLength={3}
+                aria-invalid={Boolean(currencyError)}
+                aria-describedby={currencyError ? "forecast-currency-error" : !data.currency ? "forecast-currency-help" : undefined}
                 readOnly={Boolean(data.currency)} onChange={event => setCurrency(event.target.value.toUpperCase())}
                 className="mt-2 w-full px-3 py-2 rounded-md border border-border bg-background text-sm"
                 placeholder="e.g. USD" />
-              {!data.currency && <p className="mt-1 text-sm text-muted-foreground">Choose the currency for this monthly limit.</p>}
+              {currencyError && <p id="forecast-currency-error" role="alert" className="mt-1 text-sm text-destructive">{currencyError}</p>}
+              {!data.currency && !currencyError && <p id="forecast-currency-help" className="mt-1 text-sm text-muted-foreground">Choose the currency for this monthly limit.</p>}
             </div>
 
             {/* Apply Scope */}
@@ -167,7 +192,7 @@ export function ForecastEditModal({
             </button>
             <button
               type="submit"
-              disabled={isSaving || !/^[A-Z]{3}$/.test(currency) || amount.trim() === ""}
+              disabled={isSaving}
               className="px-6 py-2 text-sm font-bold bg-orange-500 text-white rounded-md hover:bg-orange-600 transition-colors disabled:opacity-60"
             >
               {isSaving ? "Saving..." : "Save"}
