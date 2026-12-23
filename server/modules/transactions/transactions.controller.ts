@@ -37,6 +37,7 @@ import {
   summaryQuerySchema,
 } from "./transactions.validation";
 import { businessAuditService } from "../../services/BusinessAuditService";
+import { TransactionDateHorizonError } from "../../services/transaction/writeDateHorizon";
 import { householdRepository } from "../../repositories/HouseholdRepository";
 import {
   mapTransactionMoney,
@@ -194,8 +195,12 @@ export async function getGoalLinks(req: Request, res: Response): Promise<void> {
 }
 
 class OrdinaryCreateValidationError extends ValidationError {
-  constructor(errors: z.ZodIssue[], private readonly idempotencyKey: string | undefined) {
-    super("Invalid transaction data", errors);
+  constructor(
+    errors: z.ZodIssue[] | ValidationError["fields"],
+    private readonly idempotencyKey: string | undefined,
+    message = "Invalid transaction data",
+  ) {
+    super(message, errors);
   }
 
   override toJSON() {
@@ -240,7 +245,12 @@ export async function create(req: Request, res: Response): Promise<void> {
       userId,
       idempotencyKey,
       { ipAddress: businessAuditService.getIpAddress(req) },
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof TransactionDateHorizonError) {
+        throw new OrdinaryCreateValidationError(error.fields, idempotencyKey, error.message);
+      }
+      throw error;
+    });
 
   logger.request(req, "Created transaction", { isDuplicate });
 

@@ -88,6 +88,14 @@ function goalAuditValues({ name, targetAmount, currentAmount, status }: Goal) {
   return { name, targetAmount, currentAmount, status };
 }
 
+function assertFutureGoalTarget(targetDate: string | null | undefined, today: string): void {
+  if (targetDate != null && targetDate <= today) {
+    throw new ValidationError("Invalid target date", [
+      { field: "targetDate", message: "Choose a date after today in the household calendar." },
+    ]);
+  }
+}
+
 export class GoalMutationService extends GoalQueryService {
   async createGoal(
     data: Omit<InsertGoal, "householdId">,
@@ -118,6 +126,7 @@ export class GoalMutationService extends GoalQueryService {
 
       // NEW-15: an undated goal starts on the household's calendar date, and forecasts count from it.
       const today = await householdToday(db, householdId);
+      assertFutureGoalTarget(data.targetDate, today);
       const startDate = data.startDate ?? today;
       const goal: InsertGoal = {
         ...data,
@@ -165,6 +174,7 @@ export class GoalMutationService extends GoalQueryService {
 
       // NEW-15: an undated goal starts on the household's calendar date, and forecasts count from it.
       const today = await householdToday(db, householdId);
+      assertFutureGoalTarget(data.targetDate, today);
       const startDate = data.startDate ?? today;
       const progressSource = data.progressSource ?? "holdings";
       const goal: InsertGoal = {
@@ -377,6 +387,9 @@ export class GoalMutationService extends GoalQueryService {
 
     // NEW-15: forecasts count calendar months from the household's calendar date.
     const today = await householdToday(tx, householdId);
+    if (data.targetDate !== undefined && data.targetDate !== existing.targetDate) {
+      assertFutureGoalTarget(data.targetDate, today);
+    }
     const status = calculateStatus(merged, undefined, today);
     const monthlyProjection = calculateMonthlyProjection(merged, today);
     const projectedCompletionDate = calculateProjectedCompletion(merged, today, monthlyProjection);
