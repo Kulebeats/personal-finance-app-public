@@ -23,6 +23,7 @@ const money = (value: number, currency: string = "USD") => ({
 function createSelectResult<T>(result: T[]) {
   const chain: any = {
     from: vi.fn().mockReturnThis(),
+    $dynamic: vi.fn().mockReturnThis(),
     where: vi.fn().mockReturnThis(),
     limit: vi.fn().mockReturnThis(),
     orderBy: vi.fn().mockReturnThis(),
