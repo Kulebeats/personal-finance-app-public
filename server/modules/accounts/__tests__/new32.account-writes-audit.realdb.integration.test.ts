@@ -150,6 +150,39 @@ describe("NEW-32 account writes commit with exactly one audit row", () => {
     if (write.name === "settings") expect(rows[0].details.operation).toBe("updateSettings");
   });
 
+  it("audits the earliest and latest imported dates even when the request is unsorted", async () => {
+    await db.insert(accountBalanceSnapshots).values({
+      accountId: ids.sharedAccount, date: "2026-10-04", balance: "25.00",
+    });
+    const before = await state();
+    const result = await signed(request(app).post(`/api/accounts/${ids.sharedAccount}/balance-history/import`))
+      .send({ data: [
+        { date: "2026-10-04", amount: "904.25" },
+        { date: "2026-10-06", amount: "906.75" },
+        { date: "2026-10-01", amount: "901.50" },
+      ] }).expect(200);
+
+    expect(result.body.data).toEqual({ imported: 3 });
+    expect(await db.select({ date: accountBalanceSnapshots.date, balance: accountBalanceSnapshots.balance })
+      .from(accountBalanceSnapshots).where(eq(accountBalanceSnapshots.accountId, ids.sharedAccount))
+      .orderBy(accountBalanceSnapshots.date)).toEqual([
+      { date: "2026-10-01", balance: "901.50" },
+      { date: "2026-10-04", balance: "904.25" },
+      { date: "2026-10-06", balance: "906.75" },
+    ]);
+    const after = await state();
+    expect(after.accounts).toEqual(before.accounts);
+    expect(after.transactions).toEqual(before.transactions);
+    expect(added(before, after)).toEqual([expect.objectContaining({
+      household_id: a, user_id: actors.get("member")!.id, action: "CREATE",
+      entity_type: "balance_history_import", entity_id: ids.sharedAccount,
+      details: { newValue: {
+        accountId: ids.sharedAccount, accountName: "A5 SHARED", imported: 3,
+        dateRange: { start: "2026-10-01", end: "2026-10-06" },
+      } },
+    })]);
+  });
+
   it("refuses a signed member when the target becomes another user's private account", async () => {
     await db.insert(accountBalanceSnapshots).values({ accountId: ids.sharedAccount, date: "2026-10-01", balance: "25.00" });
     const before = await state();
