@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from "express";
+import { SankeyCurrencyUnavailable } from "../../repositories/reports/SankeyNodes";
 import { reportsService } from "./reports.service";
 import {
   reportsSankeyQuerySchema,
@@ -27,6 +28,7 @@ export const reportsAnalyticsController = {
       );
       return reportSuccess(res, result);
     } catch (error) {
+      if (error instanceof SankeyCurrencyUnavailable) return next(error);
       return handleReportError(res, error, "GET /reports/sankey");
     }
   },

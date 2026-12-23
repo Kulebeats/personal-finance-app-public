@@ -12,7 +12,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../../../db", () => ({ db: { select: vi.fn(), execute: vi.fn() } }));
+vi.mock("../../../db", () => ({ db: { select: vi.fn(), execute: vi.fn(), transaction: vi.fn() } }));
 
 import { db } from "../../../db";
 import {
@@ -172,14 +172,27 @@ describe("report reads", () => {
 
   it("the Sankey response keeps each node's label", async () => {
     const repository = new CompositeReportRepository();
-    vi.spyOn(repository as unknown as ReportInternals, "getHouseholdCurrency").mockResolvedValue("ZMW");
-    vi.spyOn(repository as unknown as ReportInternals, "assertFxRatesAvailable").mockResolvedValue();
-    selectReturns([{ amountBase: "1000" }], [group("rent", "100"), group("food", "90")]);
+    const preflight = vi.spyOn(repository as unknown as ReportInternals, "assertFxRatesAvailable").mockResolvedValue();
+    const tx = {
+      select: vi.fn()
+        .mockReturnValueOnce(rows([{ role: "owner" }]))
+        .mockReturnValueOnce(rows([{ currency: "ZMW" }]))
+        .mockReturnValueOnce(rows([{ amountBase: "1000" }]))
+        .mockReturnValueOnce(rows([group("rent", "100"), group("food", "90")])),
+      execute: vi.fn().mockResolvedValue({ rows: [] }),
+    };
+    vi.mocked(db.transaction).mockImplementationOnce(async operation => operation(tx as never));
 
     const result = await repository.getSankey("household-1", {
-      from: "2026-10-01", to: "2026-10-31", mode: "income_to_expense_groups", maxNodes: 1, includeSavingsNode: false,
+      from: "2026-10-01", to: "2026-10-31", userId: "actor-1", mode: "income_to_expense_groups", maxNodes: 1, includeSavingsNode: false,
     });
 
+    expect(db.transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "repeatable read", accessMode: "read only" });
+    expect(preflight).toHaveBeenCalledWith("household-1", "ZMW", expect.objectContaining({ rateSources: expect.anything() }), tx);
+    expect(tx.select).toHaveBeenCalledTimes(4);
+    expect(tx.execute).toHaveBeenCalledTimes(1);
+    expect(db.select).not.toHaveBeenCalled();
+    expect(db.execute).not.toHaveBeenCalled();
     expect(result.sankey.nodes.find((node) => node.id === "synthetic:other")?.label).toBe("Other");
     expect(result.sankey.nodes.find((node) => node.id === "synthetic:income")?.label).toBe("Income");
   });
