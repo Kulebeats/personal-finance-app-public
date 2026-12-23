@@ -1,7 +1,7 @@
 import Decimal from "decimal.js";
 import { assertPrincipalCashUpdate } from "../services/grz/principalCashGuard";
 import { accounts, householdMembers, households, transactions, type Account, type Transaction } from "@shared/schema";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { visibleAccountPredicate, visibleTransactionPredicate } from "../core/authz/transaction-visibility";
 import { isPostgresError } from "../utils/postgresError";
 import { Money } from "../core/money";
@@ -12,6 +12,7 @@ import { lockTransactionCreateGrant } from "./TransactionCreateBoundary";
 import { assertOrdinaryPrivacyOwner } from "../core/authz/ordinary-transaction-privacy";
 import { identifiedCouponCashForAudit } from "../services/grz/couponCashDescription";
 import { reapplyEditedSourceLinks } from "../services/goal/GoalLinkSourceSync";
+import { hasPrivateTransferComponent } from "./TransferAuditAudience";
 import {
   applyTransactionSplitUpdate,
   type SplitAuditSnapshot,
@@ -107,6 +108,22 @@ async function lockAccountForVisibilityChange(
   return new Map(rows.map((account) => [account.id, account]));
 }
 
+/** Hold the accounts of both legs for the audit audience, even for a one-leg metadata edit. */
+async function lockTransferAuditAccounts(
+  tx: TransactionType, accountIds: string[], householdId: string, callerOwnsTransaction: boolean,
+): Promise<Map<string, Account>> {
+  const query = tx.select().from(accounts)
+    .where(and(inArray(accounts.id, accountIds), eq(accounts.householdId, householdId)))
+    .orderBy(accounts.id);
+  const rows = callerOwnsTransaction
+    ? await query.for("update", { noWait: true }).catch((error: unknown) => {
+        if (isPostgresError(error, "55P03")) throw new ConflictError("Transfer is being edited. Retry this operation.");
+        throw error;
+      })
+    : await query.for("update");
+  return new Map(rows.map(account => [account.id, account]));
+}
+
 export async function writeTransactionUpdate(
   tx: TransactionType,
   id: string,
@@ -163,8 +180,21 @@ export async function writeTransactionUpdate(
   // An owner or privacy change (a rule's set_owner passes no actor) changes who can
   // see a linked goal's progress: it takes the account lock a goal notice reads under (#245 r5).
   const visibilityMayChange = data.isPrivate !== undefined || data.ownerUserId !== undefined;
+  const transferRelated = before.type === "transfer" || before.transferTransactionId || before.transferAccountId || before.isTransferIn;
+  const auditAccountIds = transferRelated && options?.onWrite
+    ? Array.from(new Set([before.accountId, targetAccountId, ...locked.flatMap(leg =>
+      leg.transferAccountId ? [leg.accountId, leg.transferAccountId] : [leg.accountId])])).sort()
+    : undefined;
+  const needsLiveAccounts = balanceMayChange || actor || data.splits !== undefined;
   let lockedAccounts = new Map<string, Account>();
-  if (balanceMayChange || actor || data.splits !== undefined) {
+  if (auditAccountIds) {
+    lockedAccounts = await lockTransferAuditAccounts(tx, auditAccountIds, householdId, dependencies.callerOwnsTransaction);
+    // Only the selected leg's source and target were required for an ordinary edit.
+    // An unknown mate account narrows the audit audience without changing that edit's authority.
+    if (needsLiveAccounts && [before.accountId, targetAccountId].some(id => lockedAccounts.get(id)?.deletedAt !== null)) {
+      throw new NotFoundError(actor ? "Transaction not found" : "Account not found");
+    }
+  } else if (needsLiveAccounts) {
     try {
       lockedAccounts = await dependencies.lockAccounts(tx, [before.accountId, targetAccountId], householdId);
     } catch (error) {
@@ -288,8 +318,12 @@ export async function writeTransactionUpdate(
   await reapplyEditedSourceLinks(tx, before, after, { userId: actor?.userId ?? null, viewer: actor,
     householdId: before.isPrivate || after.isPrivate || sourceAccount?.isPrivate || targetAccount?.isPrivate ? null : householdId });
   const privateCouponAudit = options?.onWrite ? await identifiedCouponCashForAudit(tx, id) : false;
+  const privateTransferAudit = auditAccountIds !== undefined && (
+    !mate || hasPrivateTransferComponent([before, mate, after, ...lockedAccounts.values()]) ||
+    auditAccountIds.some(accountId => lockedAccounts.get(accountId)?.deletedAt !== null)
+  );
   await options?.onWrite?.(tx, {
-    before, after, privateAudit: before.isPrivate || after.isPrivate || sourceAccount?.isPrivate === true || targetAccount?.isPrivate === true || privateCouponAudit,
+    before, after, privateAudit: before.isPrivate || after.isPrivate || sourceAccount?.isPrivate === true || targetAccount?.isPrivate === true || privateCouponAudit || privateTransferAudit,
     beforeSplits: splitUpdate.beforeSplits,
     afterSplits: splitUpdate.afterSplits, splitsChanged: splitUpdate.changed,
   });

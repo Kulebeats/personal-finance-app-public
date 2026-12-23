@@ -23,6 +23,7 @@ import { lockTransactionCreateGrant } from "../repositories/TransactionCreateBou
 import { requireTransferPair, requireTransferVisibility } from "../repositories/TransactionTransferRepository";
 import { nextTransactionVersion } from "../repositories/TransactionUpdateWriter";
 import { buildPostingReceipt, readPostingEffect } from "../repositories/TransactionPostingEffect";
+import { hasPrivateTransferComponent } from "../repositories/TransferAuditAudience";
 
 export class TransferService {
   /**
@@ -307,7 +308,8 @@ export class TransferService {
         .returning();
 
       if (audit) {
-        await businessAuditService.logUpdate({ tx, userId, householdId, entityId: id, entityType: "transaction",
+        const privateAudit = hasPrivateTransferComponent([...lockedPair, ...lockedAccounts, updatedOutflow, updatedInflow]);
+        await businessAuditService.logUpdate({ tx, userId, householdId: privateAudit ? null : householdId, entityId: id, entityType: "transaction",
           oldValue: { fromAccountId: lockedOutflow.accountId, toAccountId: lockedInflow.accountId, amount: lockedOutflow.amount,
             currency: lockedOutflow.currency, date: lockedOutflow.date, name: lockedOutflow.name, notes: lockedOutflow.notes },
           newValue: data, ipAddress: audit.ipAddress, metadata: { transfer: true } });

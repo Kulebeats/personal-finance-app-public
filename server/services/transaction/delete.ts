@@ -46,16 +46,6 @@ export async function deleteTransaction(
     );
   }
 
-  // Snapshot for the audit row, captured before the delete so it reflects
-  // the transaction as the caller/user actually saw it.
-  const auditOldValue = {
-    amount: existing.amount,
-    categoryId: existing.categoryId,
-    description: existing.name,
-    date: existing.date,
-    accountId: existing.accountId,
-  };
-
   // If this is a transfer, delete both sides atomically (one transaction,
   // pair + accounts locked FOR UPDATE) — two sequential softDelete calls
   // could half-reverse the pair on a crash or concurrent edit.
@@ -68,7 +58,6 @@ export async function deleteTransaction(
           audit: {
             userId,
             entityId: existing.id,
-            oldValue: auditOldValue,
             ipAddress: auditContext?.ipAddress,
             metadata: { isTransfer: true, ...auditContext?.metadata },
           },
@@ -86,6 +75,13 @@ export async function deleteTransaction(
     return;
   }
 
+  const auditOldValue = {
+    amount: existing.amount,
+    categoryId: existing.categoryId,
+    description: existing.name,
+    date: existing.date,
+    accountId: existing.accountId,
+  };
   const deleted = await transactionRepository.softDelete(id, householdId, {
     actor: { householdId, userId },
     publishDeletedEvent: true,
