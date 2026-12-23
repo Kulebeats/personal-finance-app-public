@@ -846,12 +846,23 @@ export function useReportsTransactions(params: ReportsTransactionsParams) {
   return { ...result, ...fields };
 }
 
+interface ReportsTransactionsInfiniteResult {
+  data: InfiniteData<ReportsTransactionsResponse> | undefined;
+  dataUpdatedAt: number;
+  error: Error | null;
+  isLoading: boolean;
+  isFetchingNextPage: boolean;
+  hasNextPage: boolean;
+  fetchNextPage: (options?: FetchNextPageOptions) => Promise<{ data: InfiniteData<ReportsTransactionsResponse> } | undefined>;
+  refetch: () => Promise<void>;
+}
+
 /**
  * Transactions Drilldown (Infinite Query)
  *
  * Returns paginated transactions with cursor-based pagination.
  * A next-page call resolves to undefined if the current cursor is unavailable
- * or the page read is superseded before it completes.
+ * or the page read is superseded. Refreshes publish through this hook's state.
  *
  * @example
  * const {
@@ -871,7 +882,7 @@ export function useReportsTransactions(params: ReportsTransactionsParams) {
  */
 export function useReportsTransactionsInfinite(
   params: Omit<ReportsTransactionsParams, "cursor">
-) {
+): ReportsTransactionsInfiniteResult {
   const enabled =
     Boolean(params.type) ||
     Boolean(params.search) ||
@@ -908,15 +919,21 @@ export function useReportsTransactionsInfinite(
     return () => { activeRead.current = null; };
   }, [query, enabled]);
 
-  const fetchNextPage = async (options?: FetchNextPageOptions) => {
+  const getActiveRead = () => {
     const origin = activeRead.current;
-    if (!query || !origin || origin.query !== query) return;
+    if (origin && origin.query === query && captureOperationLifetime() === origin.operation
+      && origin.operation?.active !== false
+      && client.getQueryCache().find({ queryKey, exact: true }) === query) {
+      return origin;
+    }
+  };
+
+  const fetchNextPage = async (options?: FetchNextPageOptions) => {
+    const origin = getActiveRead();
+    if (!origin) return;
     const canPage = () => {
-      const { status, fetchStatus, isInvalidated } = query.state;
-      return activeRead.current === origin && captureOperationLifetime() === origin.operation
-        && origin.operation?.active !== false
-        && client.getQueryCache().find({ queryKey, exact: true }) === query
-        && status === "success" && fetchStatus === "idle" && !isInvalidated;
+      const { status, fetchStatus, isInvalidated } = origin.query.state;
+      return getActiveRead() === origin && status === "success" && fetchStatus === "idle" && !isInvalidated;
     };
     // Even a callback saved before revalidation must use the currently accepted cursor.
     if (!canPage()) return;
@@ -924,10 +941,26 @@ export function useReportsTransactionsInfinite(
     if (!accepted?.pages.at(-1)?.page.nextCursor) return;
 
     const next = await result.fetchNextPage({ ...options, cancelRefetch: false });
-    if (canPage() && query.state.data === next.data) return next;
+    if (canPage() && next.data && origin.query.state.data === next.data) return { data: next.data };
   };
 
-  return { ...result, ...fields, fetchNextPage, hasNextPage: Boolean(fields.data) && result.hasNextPage };
+  const refetch = async () => {
+    const origin = getActiveRead();
+    if (origin?.query.state.fetchStatus === "idle") {
+      await result.refetch({ cancelRefetch: false });
+    }
+  };
+
+  return {
+    data: fields.data,
+    dataUpdatedAt: fields.dataUpdatedAt,
+    error: fields.error,
+    isLoading: fields.isLoading,
+    isFetchingNextPage: result.isFetchingNextPage,
+    hasNextPage: Boolean(fields.data) && result.hasNextPage,
+    fetchNextPage,
+    refetch,
+  };
 }
 
 /**
