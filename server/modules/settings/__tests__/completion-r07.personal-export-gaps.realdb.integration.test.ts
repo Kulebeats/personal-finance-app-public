@@ -258,6 +258,43 @@ describe("A-27 follow-up: the personal export's remaining gaps", () => {
     for (const hidden of ["OWNER-PRIVATE", acct.ownerPrivate, owner.id]) expect(text).not.toContain(hidden);
   });
 
+  it("exports only the member's capture metadata from the selected household", async () => {
+    const priorHousehold = randomUUID();
+    const sourceId = randomUUID();
+    const capturedAt = "2026-11-24T10:00:00.000Z";
+    const sections = {
+      netWorth: { status: "unavailable", reason: "FINANCIAL_DATA_UNAVAILABLE" },
+      spending: { status: "available", facts: { total: { amount: "63142.57", currency: "ZMW" } },
+        provenance: { accountIds: [sourceId] } },
+    };
+    const insertCapture = (householdId: string, userId: string, start: string, end: string) => pool.query(
+      `INSERT INTO public.weekly_recap_period_captures
+       (household_id, recipient_user_id, period_start, period_end, reporting_currency, sections, captured_at)
+       VALUES ($1, $2, $3::date, $4::date, 'ZMW', $5::jsonb, $6::timestamptz)`,
+      [householdId, userId, start, end, JSON.stringify(sections), capturedAt],
+    );
+
+    await db.insert(households).values({ id: priorHousehold, name: "Synthetic prior household", currency: "ZMW" });
+    try {
+      await insertCapture(a, member.id, "2026-11-16", "2026-11-22");
+      await insertCapture(a, owner.id, "2026-11-09", "2026-11-15");
+      await insertCapture(priorHousehold, member.id, "2026-10-05", "2026-10-11");
+
+      const { exportId, document, csv, entries } = await exportEntries(member);
+      const metadata = { periodStart: "2026-11-16", periodEnd: "2026-11-22", version: 1, reportingCurrency: "ZMW",
+        capturedAt, sectionsStatus: PERSONAL_EXPORT_UNAVAILABLE };
+      expect(document.recapPeriodCaptures).toEqual([metadata]);
+      expect(csv("recapPeriodCaptures")).toEqual([{ ...metadata, version: "1" }]);
+      const [row] = await db.select({ parameters: dataExports.parameters }).from(dataExports).where(eq(dataExports.id, exportId));
+      expect(row.parameters).toMatchObject({ sections: { recapPeriodCaptures: 1 } });
+      const payload = [...entries.values()].map(entry => entry.data.toString("utf8")).join("\n");
+      expect(payload).not.toContain(sourceId);
+      expect(payload).not.toContain("63142.57");
+    } finally {
+      await db.delete(households).where(eq(households.id, priorHousehold));
+    }
+  });
+
   it("keeps a negative yield numeric in CSV", async () => {
     const { csv } = await exportEntries(member);
 
