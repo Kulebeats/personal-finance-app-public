@@ -4,9 +4,8 @@
  *
  * - Household-scoped: an unknown or other-household merchant is 404. An
  *   archived (inactive) merchant still answers, because its history remains.
- * - Visibility: rows go through the shared transaction visibility predicate,
- *   so another member's private accounts and private transactions are never
- *   read (Rule 11), and deleted rows are excluded.
+ * - Visibility: Merchant activity uses the caller's visible transactions
+ *   and the projected merchant association for GRZ cash.
  * - Money: booked currency determines the dated-flow conversion into the
  *   household reporting currency. The list retains rows whose currency is
  *   unrecorded, with a null amount. Totals and amount filters require a known
@@ -22,7 +21,7 @@
  * @module modules/merchants/activity.service
  */
 
-import { and, asc, desc, eq, gte, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNotNull, lte, or, sql, type SQL } from "drizzle-orm";
 import { accounts, households, merchants, transactions } from "@shared/schema";
 import type { MoneyDto } from "@shared/money";
 import { db } from "../../db";
@@ -90,6 +89,17 @@ async function householdCurrency(tx: TransactionType, householdId: string): Prom
   return row.currency.toUpperCase();
 }
 
+const cashDescription = couponCashDescriptionFields();
+
+function visibleMerchantTransactionPredicate(actor: HouseholdContext, merchantId: string): SQL {
+  // Withheld coupon cash keeps its ledger entry and loses its merchant association.
+  return and(
+    eq(transactions.merchantId, merchantId),
+    visibleTransactionPredicate(actor),
+    isNotNull(cashDescription.merchantId),
+  )!;
+}
+
 /** The current account and household currencies cannot prove an old posting's unit. */
 const recordedCurrency = sql<string | null>`
   CASE WHEN ${transactions.currency} COLLATE "C" ~ '^[A-Za-z]{3}$'
@@ -153,8 +163,7 @@ async function readMerchantAnalytics(
   await assertMerchantInHousehold(tx, actor, merchantId);
   const base = await householdCurrency(tx, actor.householdId);
   const where = and(
-    eq(transactions.merchantId, merchantId),
-    visibleTransactionPredicate(actor),
+    visibleMerchantTransactionPredicate(actor, merchantId),
     eq(transactions.type, "expense"),
     eq(transactions.isPending, false),
     eq(transactions.isExcludedFromReports, false),
@@ -208,17 +217,13 @@ async function readMerchantTransactions(
 ): Promise<MerchantTransactionsPage> {
   await assertMerchantInHousehold(tx, actor, merchantId);
   const base = await householdCurrency(tx, actor.householdId);
-  const candidates = and(
-    eq(transactions.merchantId, merchantId),
-    visibleTransactionPredicate(actor),
+  const visible = and(
+    visibleMerchantTransactionPredicate(actor, merchantId),
     ...dateRange(query),
     ...(query.categoryId ? [eq(transactions.categoryId, query.categoryId)] : []),
   )!;
-  // R1-05: GRZ cash reads as the ledger does; a withheld coupon has no merchant there either.
-  const cash = couponCashDescriptionFields();
-  const visible = and(candidates, sql`${cash.merchantId} is not null`)!;
   const comparingAmounts = query.minAmount !== undefined || query.maxAmount !== undefined;
-  await assertAmountsAvailable(tx, actor.householdId, base, comparingAmounts ? visible : candidates, comparingAmounts);
+  await assertAmountsAvailable(tx, actor.householdId, base, visible, comparingAmounts);
 
   const amount = convertedAmount(actor.householdId, base);
   const where = and(
@@ -230,11 +235,11 @@ async function readMerchantTransactions(
   const rows = await tx.select({
     id: transactions.id,
     date: transactions.date,
-    name: cash.name,
+    name: cashDescription.name,
     type: transactions.type,
     amount: sql<string | null>`(${amount})::text`,
     isPending: transactions.isPending,
-    notes: cash.notes,
+    notes: cashDescription.notes,
     accountId: transactions.accountId,
   })
     .from(transactions)
