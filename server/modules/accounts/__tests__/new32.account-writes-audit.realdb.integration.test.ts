@@ -77,7 +77,11 @@ async function waitForBlockedRequest(blockerPid: number) {
   throw new Error("The request did not wait for the held database row");
 }
 
-async function importAfterConcurrentChange(role: Role, change: (side: PoolClient) => Promise<void>) {
+async function importAfterConcurrentChange(
+  role: Role,
+  change: (side: PoolClient) => Promise<void>,
+  beforeCommit?: (side: PoolClient) => Promise<void>,
+) {
   const side = await pool.connect();
   let pending: Promise<request.Response> | undefined;
   try {
@@ -87,6 +91,7 @@ async function importAfterConcurrentChange(role: Role, change: (side: PoolClient
     // Ordinary admission reads can still see the previously committed grant and custody.
     pending = importHistory(role).then(result => result);
     await waitForBlockedRequest(pid);
+    await beforeCommit?.(side);
     await side.query("COMMIT");
     return await pending;
   } finally {
@@ -188,6 +193,27 @@ describe("NEW-32 account writes commit with exactly one audit row", () => {
     expect.soft(denied.status).toBe(403);
     expect.soft(denied.body.error).toMatchObject({ code: "FORBIDDEN" });
     expect(await state()).toEqual(before);
+  });
+
+  it("completes a visible import while the snapshot worker's lock order is in use", async () => {
+    await db.insert(accountBalanceSnapshots).values({ accountId: ids.sharedAccount, date: "2026-10-01", balance: "25.00" });
+    const before = await state();
+    const result = await importAfterConcurrentChange("member", async side => {
+      await side.query("update account_balance_snapshots set balance=30 where account_id=$1 and date=$2",
+        [ids.sharedAccount, "2026-10-01"]);
+    }, async side => {
+      // The snapshot worker takes this lock after its snapshot upserts.
+      await side.query("select id from accounts where id=$1 for share nowait", [ids.sharedAccount]);
+    });
+    expect(result.status).toBe(200);
+    expect(result.body.data).toEqual({ imported: 2 });
+    const after = await state();
+    expect(after.snapshots.filter(row => row.account_id === ids.sharedAccount).map(row => row.balance))
+      .toEqual(["900.00", "950.00"]);
+    expect(added(before, after)).toEqual([expect.objectContaining({
+      household_id: a, user_id: actors.get("member")!.id, action: "CREATE",
+      entity_type: "balance_history_import", entity_id: ids.sharedAccount,
+    })]);
   });
 
   it("rolls back both the replacement and insertion when a private import's audit fails", async () => {
