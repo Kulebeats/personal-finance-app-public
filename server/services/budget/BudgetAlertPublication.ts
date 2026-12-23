@@ -77,11 +77,15 @@ async function withCurrentCrossing<T>(userId: string, householdId: string, year:
   return absent;
 }
 
+async function assertCurrentRecognitionDate(tx: TransactionType, householdId: string, context: BudgetReadContext, expected: string) {
+  const recognitionDate = await readBudgetRecognitionDate(tx, householdId, context);
+  if (recognitionDate !== expected) throw new ConflictError("Budget publication date changed");
+}
+
 async function finalProgressQuery(tx: TransactionType, householdId: string, year: number, month: number,
   context: BudgetReadContext, input: BudgetProgressInputs) {
-  const recognitionDate = await readBudgetRecognitionDate(tx, householdId, context);
-  if (recognitionDate !== input.recognitionDate) throw new ConflictError("Budget publication date changed");
-  return budgetProgressInputsQuery(householdId, year, month, context, recognitionDate);
+  await assertCurrentRecognitionDate(tx, householdId, context, input.recognitionDate);
+  return budgetProgressInputsQuery(householdId, year, month, context, input.recognitionDate);
 }
 
 /** Archived records are durable claims for external-only recipients. They are
@@ -111,6 +115,8 @@ export async function publishBudgetReview(userId: string, householdId: string, y
       throw new ConflictError("Budget publication inputs changed");
     }
     const [notification] = await tx.select().from(notifications).where(eq(notifications.id, created.rows[0].id));
+    // Dedupe can block the INSERT after its financial snapshot was taken.
+    await assertCurrentRecognitionDate(tx, householdId, context, input.recognitionDate);
     return { admitted: true, notification, preferences: channels };
   });
 }
@@ -139,6 +145,7 @@ export async function canDispatchBudgetReview(userId: string, householdId: strin
     ) select (to_jsonb(final_input)=${JSON.stringify(input)}::jsonb and ${matchesDestination}
       and exists(select 1 from ${userNotificationPreferences} where ${userNotificationPreferences.userId}=${userId}::uuid
         and ${userNotificationPreferences.notificationType}=${type} and ${consent}=true)) as admitted from final_input`);
+    await assertCurrentRecognitionDate(tx, householdId, context, input.recognitionDate);
     return current.rows[0]?.admitted === true;
   });
 }
