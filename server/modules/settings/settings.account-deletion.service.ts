@@ -36,10 +36,10 @@ import { erasePersonalExports, pseudonymiseErasedIdentity, removeErasedExportFil
 import { lockInvestmentErasureHouseholds, lockInvestmentErasureIdentity } from "./settings.account-deletion.sip";
 import { eraseActorAiTraces, scrubHouseholdAiAttempts } from "../ai/ai.erasure";
 import { abortActorInFlight } from "../ai/ai.inflight";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
-import { businessAuditService } from "../../services/BusinessAuditService";
+import { businessAuditService, SIP_PENDING_OCCURRENCE_AUDIT_EVENT } from "../../services/BusinessAuditService";
 import {
   collectHouseholdUploadPaths,
   collectUserUploadPaths,
@@ -201,6 +201,16 @@ async function deleteHouseholdFinancialData(
         byHH(recurringInvestments),
       ),
     );
+  // Shared audits cascade with the household. Private scheduler audits only
+  // reference the plan, so remove them while the owning plan IDs are available.
+  await tx.delete(auditLogs).where(and(
+    isNull(auditLogs.householdId),
+    isNull(auditLogs.userId),
+    eq(auditLogs.entityType, "recurring_investment"),
+    eq(auditLogs.action, "PROCESS"),
+    eq(sql<string>`${auditLogs.details}->>'event'`, SIP_PENDING_OCCURRENCE_AUDIT_EVENT),
+    inArray(auditLogs.entityId, byHH(recurringInvestments)),
+  ));
   await tx
     .delete(recurringInvestments)
     .where(eq(recurringInvestments.householdId, householdId));
