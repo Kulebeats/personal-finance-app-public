@@ -5,7 +5,7 @@ backend. Session-based auth, household collaboration, transaction tracking, budg
 investments, including GRZ (Government of the Republic of Zambia) sovereign-debt instruments
 (bonds, T-bills, coupons, withholding tax).
 
-Last verified against `main`: 2026-11-23. The rules below are durable; status lines go stale.
+Last verified against `main`: 2026-11-23; working rules updated 2026-12-23. The rules below are durable; status lines go stale.
 Treat any completion claim, in this file, in `docs/` or in a transcript, as an unverified
 hypothesis until it is proven against code and a green CI run (Verification Rule 5).
 
@@ -37,10 +37,9 @@ hypothesis until it is proven against code and a green CI run (Verification Rule
   re-check and morning reports (`REGISTER-RECHECK-<date>.md`, `MORNING-<date>.md`), which
   also sit untracked in the owner's main checkout, under that folder's `reviews/`, and are
   not in this repository.
-- **Staging.** An Oracle Cloud VM runs the application on a two-week soak that started
-  23 Nov 2026, with outbound mail through Brevo SMTP. Staging changes only on the owner's
-  typed go, and only through the dedicated `safe-test-site` session. The production host is
-  decided after the soak.
+- **Deployed app.** Since 10 Dec 2026 the application runs on the owner's own server with test
+  data only, and outbound mail goes through Brevo SMTP. The earlier staging server is stopped.
+  Only the coordinator deploys, under the deploy rule in "Before you code".
 - **Owner decisions of 23 Nov 2026 (settled; build to them).** MFA is mandatory after a
   14-day grace period. Securities are an operator-curated catalogue plus household-private
   custom securities. Runtimes are Node 24 and Postgres 18. The weekly recap is sent on each
@@ -89,7 +88,7 @@ bypassed.
 
 ---
 
-## Critical Commands (RUN AFTER EVERY CHANGE)
+## Critical Commands
 
 ```bash
 npm run check              # Runtime pin, TypeScript, storage-import + LOC + tooling guards - MUST PASS before commit
@@ -539,9 +538,8 @@ server/modules/{domain}/
 
 **NEVER use `as any` in production code.** *(Enforced: a PreToolUse hook blocks `as any`,
 `: any`, and `@ts-ignore` in every `.ts`/`.tsx` write, with no exemption for test files or
-workarounds.)* Use Zod-inferred types, import proper library and domain types. Acceptable
-only in test files and documented third-party workarounds; NEVER for financial data or API
-request/response types.
+workarounds.)* Use Zod-inferred types, import proper library and domain types, including for
+test doubles and third-party gaps.
 
 ### 17. Test Coverage Requirements
 
@@ -609,8 +607,14 @@ idempotencyKey`; optimistic locking → `budgetPeriods.version`; export records 
 
 ## Coding Rules
 
-**Before you code:** propose a plan in bullets and wait for "OK"; read existing code first;
-keep solutions minimal (no over-engineering or unrequested refactors).
+**Before you code:** read existing code first; keep solutions minimal (no over-engineering or
+unrequested refactors). State your plan in bullets before the first edit, then carry on without
+waiting for an "OK". A task the owner or the coordinator assigned (a lane brief or board entry)
+is approved for the work it names, including money, sign-in, privacy, schema and migrations.
+Follow the owner decisions already recorded. Report anything outside the assignment as a
+follow-up. While the deployed app holds test data only, the coordinator may deploy a merged,
+green version without asking, after a backup and with a rollback ready. Once the owner says real
+data is in use, every deploy waits for their go. Deleting a server, database or backup always does.
 
 **Implementation:** small diffs, one concern per change; add/modify tests for changed logic;
 no direct DB access in controllers; all financial writes call `BusinessAuditService`; avoid
@@ -629,11 +633,16 @@ must pass. The server suite needs a declared test target (Critical Commands).
 
 ---
 
-## Verification Workflow (Use After Every Change)
+## Verification Workflow
 
-1. `npm run check`: the type check plus the storage-import, LOC and tooling guards. The LOC
-   guard reports any file over its limit, so no manual line count is needed after a split.
-2. The affected tests: `npm run test:run` (client), `npm run test:server:run` (server).
+1. While you work, run the tests that cover what you changed, and run them again whenever that
+   code changes. Don't re-run tests whose code has not changed, and don't benchmark or compare
+   old and new unless asked.
+2. Before committing, or before reporting work as done if you are a helper that does not commit,
+   run `npm run check`, `npm run test:run` and `npm run test:server:run` once each. All must
+   pass. The LOC guard is part of `check`, so no manual line count.
+3. For a bug that is hard to reproduce, or a change to money, auth, privacy or a migration,
+   check as much as you need to.
 
 ---
 
@@ -673,11 +682,11 @@ remain), ❌ NOT STARTED (only researched/planned), 🔍 NEEDS VERIFICATION (cod
 
 ### 4. Grep Before Claiming Done
 
-```bash
-grep -rn "parseFloat\|Math\.round\|\.toNumber()" server/ --include="*.ts"
-```
+Search for `parseFloat`, `Math.round` and `.toNumber()` in every file you changed and along
+the money path you touched. Fix each match, or list it with why it is safe (`.toNumber()` at
+the final DTO conversion is the usual case).
 
-**If grep finds matches, the fix is NOT complete.**
+**A match used in money arithmetic means the fix is NOT complete.**
 
 ### 5. Previous Session Audit Rule
 
@@ -745,8 +754,8 @@ the verifier.
 ## Prompts for Claude (YOU - Follow These)
 
 **Starting work:** research first (read relevant files); use plan mode for multi-file tasks;
-use `docs/` context before asking. **During implementation:** incremental changes; run
-`npm run check` after each edit; report status in the PR (not the status docs). **Before
-finishing:** run the full suite + type check; check LOC limits; confirm CI is green on the
-branch before claiming done. **Communication:** concise; no over-explanation; link to files as
+use `docs/` context before asking. **During implementation:** incremental changes; report
+status in the PR (not the status docs). **Before finishing:** follow Verification Workflow
+and confirm CI is green on the branch before claiming done. **Communication:** short, plain,
+complete sentences; say what changed and what is not done; link to files as
 `[file.ts:123](server/index-dev.ts#L123)`; report blockers with what you tried and why it failed.
