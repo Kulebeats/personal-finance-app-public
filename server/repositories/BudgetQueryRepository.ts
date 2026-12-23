@@ -11,7 +11,7 @@ import { assembleBudgetSpentBatch, type BudgetSpentBatch } from "./BudgetSpendBa
 import { unbudgetedSpend, type UnbudgetedSpend } from "./BudgetUnbudgetedSpend";
 
 export type BudgetProgressRow = Budget & { amount: string; spent: Money; remaining: Money; percentUsed: number; rolloverIn: Money };
-type Options = { context: BudgetReadContext; currency?: string; autoRolloverBudget?: boolean; rolloverPercentage?: number; rolloverOnly?: boolean };
+type Options = { context: BudgetReadContext; currency?: string; autoRolloverBudget?: boolean; rolloverPercentage?: number; rolloverOnly?: boolean; observedAt?: Date };
 export const BUDGET_CURRENCY_MISMATCH = "BUDGET_CURRENCY_MISMATCH";
 /** A budget whose limit cannot be reported in the household currency. It is
  * listed with its reason instead of failing every other budget's progress. */
@@ -122,11 +122,11 @@ export function assembleBudgetProgress(input: BudgetProgressInputs, year: number
 export class BudgetQueryRepository {
   async getProgressProjection(householdId: string, year: number, month: number, options: Options): Promise<BudgetProgressProjection> {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const input = await readBudgetProgressInputs(householdId, year, month, options?.context);
+      const input = await readBudgetProgressInputs(householdId, year, month, options?.context, undefined, options?.observedAt);
       let result: BudgetProgressProjection | undefined, failure: BudgetDenominationUnavailable | undefined;
       try { result = assembleBudgetProgress(input, year, month, options); }
       catch (error) { if (error instanceof BudgetDenominationUnavailable) failure = error; else throw error; }
-      const current = await readBudgetProgressInputs(householdId, year, month, options.context);
+      const current = await readBudgetProgressInputs(householdId, year, month, options.context, undefined, options.observedAt);
       if (JSON.stringify(input) !== JSON.stringify(current)) continue;
       if (failure) throw failure;
       // Set-aside budgets are surfaced to HTTP callers in meta; system readers

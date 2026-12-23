@@ -144,7 +144,7 @@ export class BudgetCoreService {
 
     // Get budget progress with rollover calculations (pure read, no side effects)
     const projection = await budgetQueryRepository.getProgressProjection(householdId, year, month,
-      { context: { kind: "system", purpose: "budget-rollover", sharedOnly: true }, rolloverOnly: true });
+      { context: { kind: "system", purpose: "budget-rollover", sharedOnly: true }, rolloverOnly: true, observedAt: date });
     if (!projection.preferences.autoRolloverBudget) return { created: 0, updated: 0, total: 0 };
     const budgetProgresses = projection.progress;
 

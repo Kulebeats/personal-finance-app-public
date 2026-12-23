@@ -6,7 +6,7 @@ import { readableMembershipPredicate, visibleTransactionPredicate } from "../cor
 import { ConflictError, ForbiddenError } from "../core/errors";
 import { Money } from "../core/money";
 import { BudgetDenominationUnavailable } from "../core/money/budget-denomination";
-import { assertBudgetReadContext, type BudgetReadContext } from "./BudgetReadContext";
+import { assertBudgetReadContext, readBudgetRecognitionDate, type BudgetReadContext } from "./BudgetReadContext";
 import { budgetFlowRates } from "./fx/budgetFlowRates";
 import { BUDGET_GROUP_TYPES } from "./budgetGroupTypes";
 import { linkedRefundCtes } from "./linkedRefundCredits";
@@ -16,7 +16,8 @@ export type BudgetSpendInputs = { allowed: boolean; flows: BudgetSpendFlow[]; in
   quotes: Array<{ from: string; date: string; rate: string }> };
 export type BudgetSpentBatch = { byCategoryId: Map<string, Money>; byCategoryGroupId: Map<string, Money>; flexTotal: Money };
 
-async function readInputs(householdId: string, from: string, to: string, currency: string, context: BudgetReadContext,
+async function readInputs(reader: Pick<typeof db, "execute">, recognitionDate: string,
+  householdId: string, from: string, to: string, currency: string, context: BudgetReadContext,
   categoryIds: string[], groupIds: string[], categoryTypes: Map<string, "income" | "expense">, groupTypes: Map<string, "income" | "expense">, includeFlex: boolean, splitOnly: boolean) {
   const permitted = context.kind === "actor" ? readableMembershipPredicate(context.actor) : sql`true`;
   const visible = context.kind === "actor" ? visibleTransactionPredicate(context.actor) : and(
@@ -34,7 +35,7 @@ async function readInputs(householdId: string, from: string, to: string, currenc
   ]), includeFlex ? sql`c.group_id is not null and a.type='expense'` : sql`false`);
   // One statement observes membership, account/transaction privacy, allocation
   // state and the independently guarded provider store in the same MVCC cut.
-  const result = await db.execute<BudgetSpendInputs>(sql`with eligible_categories as (
+  const result = await reader.execute<BudgetSpendInputs>(sql`with eligible_categories as (
     select c.id,c.group_id,g.type from ${categories} c left join ${categoryGroups} g
       on g.id=c.group_id and g.household_id=${householdId}::uuid
     where c.household_id=${householdId}::uuid and c.deleted_at is null and c.is_archived=false and c.include_in_budget=true
@@ -42,8 +43,9 @@ async function readInputs(householdId: string, from: string, to: string, currenc
   ), visible_parents as (
     select ${transactions.id} as id,${transactions.categoryId} as category_id,${transactions.amount} as amount,
       ${transactions.currency} as currency,${transactions.date} as date,${transactions.type} as type
-    from ${transactions} where ${and(counted, gte(transactions.date, from), lte(transactions.date, to))} and ${transactions.type} in ('expense','income')
-  ), ${linkedRefundCtes({ visible, counted })}, allocations as (
+    from ${transactions} where ${and(counted, gte(transactions.date, from), lte(transactions.date, to),
+      lte(transactions.date, recognitionDate))} and ${transactions.type} in ('expense','income')
+  ), ${linkedRefundCtes({ visible, counted, recognitionDate })}, allocations as (
     select p.id as parent_id,p.category_id,p.amount-coalesce(r.amount,0) as amount,p.currency,p.date,p.type from visible_parents p
       left join refund_credits r on r.parent_id=p.id
       where not exists(select 1 from ${transactionSplits} s where s.transaction_id=p.id) and ${!splitOnly}
@@ -117,13 +119,20 @@ export async function calculateBudgetSpentBatch(householdId: string, categoryIds
   context: BudgetReadContext, includeFlex = true, splitOnly = false): Promise<BudgetSpentBatch> {
   assertBudgetReadContext(householdId, context);
   if (!isCurrencyCode(currency)) throw new BudgetDenominationUnavailable();
+  const read = () => db.transaction(async tx => {
+    const recognitionDate = await readBudgetRecognitionDate(tx, householdId, context);
+    if (!recognitionDate) throw new ForbiddenError("Budget progress access denied");
+    const input = await readInputs(tx, recognitionDate, householdId, from, to, currency, context,
+      categoryIds, groupIds, categoryTypes, groupTypes, includeFlex, splitOnly);
+    return { recognitionDate, input };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
   for (let attempt = 0; attempt < 3; attempt++) {
-    const input = await readInputs(householdId, from, to, currency, context, categoryIds, groupIds, categoryTypes, groupTypes, includeFlex, splitOnly);
+    const observed = await read();
     let result: BudgetSpentBatch | undefined, failure: BudgetDenominationUnavailable | undefined;
-    try { result = assembleBudgetSpentBatch(input, categoryIds, groupIds, currency, categoryTypes, groupTypes, includeFlex); }
+    try { result = assembleBudgetSpentBatch(observed.input, categoryIds, groupIds, currency, categoryTypes, groupTypes, includeFlex); }
     catch (error) { if (error instanceof BudgetDenominationUnavailable) failure = error; else throw error; }
-    const current = await readInputs(householdId, from, to, currency, context, categoryIds, groupIds, categoryTypes, groupTypes, includeFlex, splitOnly);
-    if (JSON.stringify(input) !== JSON.stringify(current)) continue;
+    const current = await read();
+    if (JSON.stringify(observed) !== JSON.stringify(current)) continue;
     if (failure) throw failure;
     return result!;
   }

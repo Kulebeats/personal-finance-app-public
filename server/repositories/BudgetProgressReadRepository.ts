@@ -3,13 +3,14 @@ import { accounts, budgetPeriods, budgets, categories, categoryGroups, household
 import { db } from "../db";
 import { readableMembershipPredicate, visibleTransactionPredicate } from "../core/authz/transaction-visibility";
 import { ForbiddenError } from "../core/errors";
-import { assertBudgetReadContext, type BudgetReadContext } from "./BudgetReadContext";
+import { assertBudgetReadContext, readBudgetRecognitionDate, type BudgetReadContext } from "./BudgetReadContext";
 import { BUDGET_GROUP_TYPES } from "./budgetGroupTypes";
 import { budgetFlowRates } from "./fx/budgetFlowRates";
 import { linkedRefundCtes } from "./linkedRefundCredits";
 import type { BudgetSpendInputs } from "./BudgetSpendBatchQueries";
 
 export interface BudgetProgressInputs extends BudgetSpendInputs, Record<string, unknown> {
+  recognitionDate: string;
   currency: string | null;
   readerRole: string | null;
   preferences: { autoRolloverBudget: boolean; rolloverPercentage: number; warningThreshold: number; alertThreshold: number };
@@ -31,8 +32,9 @@ export interface BudgetProgressInputs extends BudgetSpendInputs, Record<string, 
 }
 
 /** Limits, preferences, identity, both months, audience and provider evidence
- * are projected in one database statement; no earlier metadata read is mixed in. */
-export function budgetProgressInputsQuery(householdId: string, year: number, month: number, context: BudgetReadContext) {
+ * are projected in one statement using the supplied date for this snapshot. */
+export function budgetProgressInputsQuery(householdId: string, year: number, month: number,
+  context: BudgetReadContext, recognitionDate: string) {
   assertBudgetReadContext(householdId, context);
   const permitted = context.kind === "actor" ? readableMembershipPredicate(context.actor) : sql`true`;
   const visible = context.kind === "actor" ? visibleTransactionPredicate(context.actor) : and(
@@ -73,7 +75,8 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
       ${transactions.currency} as currency,${transactions.date} as date,${transactions.type} as type from ${transactions} cross join clock cross join source_start
     where ${counted} and ${transactions.type} in ('expense','income')
       and ${transactions.date}>=source_start.first and ${transactions.date}<((clock.target+interval '1 month')::date)
-  ), ${linkedRefundCtes({ visible, counted })}, allocations as (
+      and ${transactions.date}<=${recognitionDate}::date
+  ), ${linkedRefundCtes({ visible, counted, recognitionDate })}, allocations as (
     select p.id as parent_id,p.category_id,p.amount-coalesce(r.amount,0) as amount,p.currency,p.date,p.type from visible_parents p
       left join refund_credits r on r.parent_id=p.id
       where not exists(select 1 from ${transactionSplits} s where s.transaction_id=p.id) and p.id not in(select id from linked_refunds)
@@ -102,7 +105,7 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
     union select refund_id,account_id from counted_refunds where parent_id in(select parent_id from used_parents)
   ), selected_quotes as (
     ${budgetFlowRates(householdId, sql`(select currency from base)`)}
-  ) select ${permitted} as allowed,(select currency from base) as currency,
+  ) select ${permitted} as allowed,(select currency from base) as currency,${recognitionDate}::text as "recognitionDate",
     ${context.kind === "actor" ? sql`(select role::text from ${householdMembers} where household_id=${householdId}::uuid and user_id=${context.actor.userId}::uuid)` : sql`null`} as "readerRole",
     jsonb_build_object('autoRolloverBudget',coalesce((select auto_rollover from base),false),'rolloverPercentage',coalesce((select rollover_percentage from base),100),
       'warningThreshold',coalesce((select warning_threshold from base),75),'alertThreshold',coalesce((select alert_threshold from base),90)) as preferences,
@@ -137,9 +140,16 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
 }
 
 export async function readBudgetProgressInputs(householdId: string, year: number, month: number, context: BudgetReadContext,
-  runner: Pick<typeof db, "execute"> = db): Promise<BudgetProgressInputs> {
-  const result = await runner.execute<BudgetProgressInputs>(budgetProgressInputsQuery(householdId, year, month, context));
-  const row = result.rows[0];
-  if (!row?.allowed) throw new ForbiddenError("Budget progress access denied");
-  return row;
+  runner?: Pick<typeof db, "execute" | "select">, observedAt?: Date): Promise<BudgetProgressInputs> {
+  const read = async (reader: Pick<typeof db, "execute" | "select">) => {
+    const recognitionDate = await readBudgetRecognitionDate(reader, householdId, context, observedAt);
+    if (!recognitionDate) throw new ForbiddenError("Budget progress access denied");
+    const result = await reader.execute<BudgetProgressInputs>(
+      budgetProgressInputsQuery(householdId, year, month, context, recognitionDate),
+    );
+    const row = result.rows[0];
+    if (!row?.allowed) throw new ForbiddenError("Budget progress access denied");
+    return row;
+  };
+  return runner ? read(runner) : db.transaction(read, { isolationLevel: "repeatable read", accessMode: "read only" });
 }

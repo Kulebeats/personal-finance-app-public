@@ -9,7 +9,7 @@ import { validateDateRange, type ExportReportInput } from "./reports.validation"
 import type { ReportsExportItem } from "@shared/reports";
 import type { ReportScope } from "./reports.types";
 import { withReportExportAuthority, type TransactionCsvSession } from "./reportExportAuthority";
-import { lockEmittedSources } from "./reportCsvPublication";
+import { assertBudgetExportRecognitionDate, lockEmittedSources, readBudgetExportRecognitionDate } from "./reportCsvPublication";
 import {
   assertCurrentExportIntent, assertReportExportVisibility, captureAggregateResult,
   readReportExportVisibilityRevision, ReportExportVisibilityConflict, type AggregateReportResult,
@@ -28,19 +28,20 @@ export async function createAuthorizedReportExport(actor: HouseholdContext, sess
   const assertScope = (role: string) => {
     if (scope === "household" && role !== "owner" && role !== "admin") throw new ForbiddenError("Report access unavailable");
   };
-  const { record, revision } = await withReportExportAuthority(actor, session, async (tx, role) => {
+  const { record, revision, budgetRecognitionDate } = await withReportExportAuthority(actor, session, async (tx, role) => {
     assertScope(role);
     const revision = isTransactions ? null : await readReportExportVisibilityRevision(tx, actor.householdId);
+    const budgetRecognitionDate = input.reportType === "budget" ? await readBudgetExportRecognitionDate(tx, actor.householdId) : undefined;
     const [row] = await tx.insert(dataExports).values({ userId: actor.userId, householdId: actor.householdId,
       exportType: input.reportType, fileFormat: input.format, dateRangeStart: input.startDate, dateRangeEnd: input.endDate,
       parameters: { ...input, scope }, status: "pending" }).returning();
     if (!row) throw new Error("Failed to create export");
-    return { record: row, revision };
+    return { record: row, revision, budgetRecognitionDate };
   }, { aggregatePhase: isTransactions ? undefined : "reservation" });
   try {
     // Aggregate repositories build in their own transactions between authority checks.
     const candidate = revision === null ? null : await captureAggregateResult(
-      () => reportsExportService.generateExportFile(actor.householdId, actor.userId, scope, input),
+      () => reportsExportService.generateExportFile(actor.householdId, actor.userId, scope, input, undefined, budgetRecognitionDate),
     );
     const result = await withReportExportAuthority(actor, session, async (tx, role): Promise<AggregateReportResult<ReportsExportItem>> => {
       assertScope(role);
@@ -54,7 +55,10 @@ export async function createAuthorizedReportExport(actor: HouseholdContext, sess
         assertCurrentExportIntent(record, current);
         await assertReportExportVisibility(tx, actor.householdId, revision);
       }
-      if (candidate && !candidate.ok) return candidate;
+      if (candidate && !candidate.ok) {
+        await assertBudgetExportRecognitionDate(tx, actor.householdId, budgetRecognitionDate);
+        return candidate;
+      }
       const generated = candidate ? candidate.value : await reportsExportService.generateExportFile(actor.householdId, actor.userId, scope, input, tx);
       if (isTransactions) await lockEmittedSources(tx, actor.householdId, generated.transactionIds ?? []);
       const recordCount = isTransactions ? generated.transactionIds?.length : generated.recordCount;
@@ -67,6 +71,7 @@ export async function createAuthorizedReportExport(actor: HouseholdContext, sess
         action: "CREATE", entityType: "data_export", entityId: record.id,
         details: { reportType: input.reportType, fileFormat: input.format, scope, dateRangeStart: input.startDate,
           dateRangeEnd: input.endDate, recordCount, fileName: generated.fileName }, ipAddress });
+      await assertBudgetExportRecognitionDate(tx, actor.householdId, budgetRecognitionDate);
       return { ok: true, value: toExportItem(completed, actor.userId) };
     }, { aggregatePhase: revision === null ? undefined : "publication" });
     if (!result.ok) throw result.error;
