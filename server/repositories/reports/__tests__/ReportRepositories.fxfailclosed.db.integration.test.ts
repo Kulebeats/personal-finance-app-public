@@ -299,12 +299,29 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
   });
 
   describe("TransactionReportRepository.getTransactions", () => {
+    const adminId = randomUUID();
+
+    beforeAll(async () => {
+      await db.insert(users).values({
+        id: adminId, username: `transaction-report-${adminId}`, email: `transaction-report-${adminId}@example.com`,
+        passwordHash: "repository-fixture-no-login", emailVerified: true,
+      });
+      await db.insert(householdMembers).values([noRate, withRate].map(({ householdId }) => ({
+        householdId, userId: adminId, role: "admin" as const,
+      })));
+    });
+
+    afterAll(async () => {
+      await db.delete(householdMembers).where(eq(householdMembers.userId, adminId));
+      await db.delete(users).where(eq(users.id, adminId));
+    });
+
     it("throws when a transaction currency has no rate to the base currency", async () => {
       await expect(
         transactionRepo.getTransactions(noRate.householdId, {
           from: FROM,
           to: TO,
-          userId: USER_ID,
+          userId: adminId,
           sort: "date_desc",
           limit: 50,
         }),
@@ -317,7 +334,7 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
         {
           from: FROM,
           to: TO,
-          userId: USER_ID,
+          userId: adminId,
           sort: "date_desc",
           limit: 50,
         },
