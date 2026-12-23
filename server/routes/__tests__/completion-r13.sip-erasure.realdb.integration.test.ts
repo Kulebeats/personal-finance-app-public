@@ -582,8 +582,11 @@ describe("UNVERIFIED R13 actual SIP erasure retains only completed authority pro
     const sharedView = await signed("peer", "get", `${endpoint}/${shared.plan.id}/occurrences`).expect(200);
     expect(sharedView.body.data).toMatchObject([{ scheduledDate: shared.input.nextExecutionDate, state: "pending" }]);
     await signed("peer", "get", `${endpoint}/${privatePlan.plan.id}/occurrences`).expect(404);
+    // The signed reads above extend the peer's session, so take the baseline after them.
+    const beforeRun = await snapshot();
+    expect(financial(beforeRun)).toEqual(financial(after));
     expect(await processDueInvestments()).toMatchObject({ success: 0, held: 0, failed: 0 });
-    expect(await snapshot()).toEqual(after);
+    expect(await snapshot()).toEqual(beforeRun);
   });
 
   it("deletes last-household records and their private null-household audits, preserving an unrelated household", async () => {
