@@ -184,19 +184,21 @@ export class TransactionReportRepository extends BaseReportRepository {
 
     // Use the same allocation joins and visibility predicates for both preflights
     // and the page. A split uses its parent's booked currency and posting date.
-    const withEntrySources = <Query extends PgSelect>(query: Query, predicates: SQL[]) =>
+    const accountJoin = and(eq(accounts.id, transactions.accountId), eq(accounts.householdId, householdId));
+    const entryEligibility = and(...conditions)!;
+    const withEntrySources = <Query extends PgSelect>(query: Query, predicate: SQL | undefined) =>
       query
-        .innerJoin(accounts, and(eq(accounts.id, transactions.accountId), eq(accounts.householdId, householdId)))
+        .innerJoin(accounts, accountJoin)
         .leftJoin(merchants, and(eq(merchants.id, cashDescription.merchantId), eq(merchants.householdId, householdId)))
         .leftJoin(transactionSplits, splitAllocationJoin)
         .leftJoin(categories, and(sql`${categories.id} = ${allocationCategoryId}`, eq(categories.householdId, householdId)))
         .leftJoin(categoryGroups, and(eq(categoryGroups.id, categories.groupId), eq(categoryGroups.householdId, householdId)))
-        .where(and(...predicates));
+        .where(predicate);
 
     const rateSources = withEntrySources(tx.select({
       currency: bookedCurrency.as("currency"),
       rateDate: sql`${transactions.date}`.as("rate_date"),
-    }).from(transactions).$dynamic(), conditions);
+    }).from(transactions).$dynamic(), entryEligibility);
     const { rows: unknownCurrencies } = await tx.execute<{ missing: boolean }>(sql`
       SELECT EXISTS (SELECT 1 FROM (${rateSources}) eligible WHERE eligible.currency IS NULL) AS missing
     `);
@@ -209,12 +211,16 @@ export class TransactionReportRepository extends BaseReportRepository {
     const isAmountSort = sort.startsWith("amount");
     const isAsc = sort.endsWith("asc");
     const cursorAmount = cursorData?.amount === undefined ? undefined : new Decimal(cursorData.amount).toString();
-    const pageConditions = [...conditions];
+    const pageConditions = [entryEligibility];
 
     // Cursor-based pagination
     if (cursorData) {
       if (isAmountSort && cursorAmount !== undefined) {
-        const amountExpr = amountBaseExpr;
+        // PostgreSQL can evaluate the cursor comparison before the other WHERE predicates.
+        // Keep the throwing FX conversion behind the eligibility check, including the account join.
+        const amountExpr = sql`
+          CASE WHEN ${and(accountJoin, entryEligibility)} THEN ${amountBaseExpr} END
+        `;
         const amountCompare = isAsc
           ? sql`${amountExpr} > ${cursorAmount}::numeric`
           : sql`${amountExpr} < ${cursorAmount}::numeric`;
@@ -276,7 +282,7 @@ export class TransactionReportRepository extends BaseReportRepository {
       accountName: accounts.name,
       reviewedAt: transactions.reviewedAt,
       isTransferIn: transactions.isTransferIn,
-    }).from(transactions).$dynamic(), pageConditions)
+    }).from(transactions).$dynamic(), and(...pageConditions))
       .orderBy(
         ...(isAmountSort
           ? [
