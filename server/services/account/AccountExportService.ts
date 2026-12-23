@@ -108,7 +108,7 @@ export async function importBalanceHistory(
   const imported = await withTransaction(async (tx) => {
     await lockAccountHousehold(tx, householdId);
     const members = await lockAccountMembers(tx, householdId, userId);
-    const actor = requireAccountWriter(members, userId);
+    requireAccountWriter(members, userId);
 
     // SHARE keeps custody and audit metadata stable, and is compatible with
     // the snapshot worker's account SHARE lock after its snapshot upserts.
@@ -116,7 +116,8 @@ export async function importBalanceHistory(
       .where(and(eq(accounts.id, accountId), eq(accounts.householdId, householdId)))
       .for("share");
     if (!account) throw new NotFoundError("Account not found");
-    requireVisibleLockedAccount(account, actor.id);
+    // requireAccountWriter matched this member on the lower-cased caller id.
+    requireVisibleLockedAccount(account, userId.toLowerCase());
 
     const dates = data.map((d) => d.date);
     if (new Set(dates).size !== dates.length) {

@@ -24,7 +24,7 @@ import {
   inArray,
   type SQL,
 } from "drizzle-orm";
-import type { SelectedFields } from "drizzle-orm/pg-core";
+import type { PgSelect } from "drizzle-orm/pg-core";
 import {
   transactions,
   transactionTags,
@@ -184,8 +184,8 @@ export class TransactionReportRepository extends BaseReportRepository {
 
     // Use the same allocation joins and visibility predicates for both preflights
     // and the page. A split uses its parent's booked currency and posting date.
-    const selectEntries = <Selection extends SelectedFields>(fields: Selection, predicates: SQL[]) =>
-      tx.select(fields).from(transactions)
+    const withEntrySources = <Query extends PgSelect>(query: Query, predicates: SQL[]) =>
+      query
         .innerJoin(accounts, and(eq(accounts.id, transactions.accountId), eq(accounts.householdId, householdId)))
         .leftJoin(merchants, and(eq(merchants.id, cashDescription.merchantId), eq(merchants.householdId, householdId)))
         .leftJoin(transactionSplits, splitAllocationJoin)
@@ -193,10 +193,10 @@ export class TransactionReportRepository extends BaseReportRepository {
         .leftJoin(categoryGroups, and(eq(categoryGroups.id, categories.groupId), eq(categoryGroups.householdId, householdId)))
         .where(and(...predicates));
 
-    const rateSources = selectEntries({
+    const rateSources = withEntrySources(tx.select({
       currency: bookedCurrency.as("currency"),
       rateDate: sql`${transactions.date}`.as("rate_date"),
-    }, conditions);
+    }).from(transactions).$dynamic(), conditions);
     const { rows: unknownCurrencies } = await tx.execute<{ missing: boolean }>(sql`
       SELECT EXISTS (SELECT 1 FROM (${rateSources}) eligible WHERE eligible.currency IS NULL) AS missing
     `);
@@ -256,7 +256,7 @@ export class TransactionReportRepository extends BaseReportRepository {
 
     const fetchLimit = limit + 1;
 
-    const rows = await selectEntries({
+    const rows = await withEntrySources(tx.select({
       id: transactions.id,
       date: transactions.date,
       name: cashDescription.name,
@@ -276,7 +276,7 @@ export class TransactionReportRepository extends BaseReportRepository {
       accountName: accounts.name,
       reviewedAt: transactions.reviewedAt,
       isTransferIn: transactions.isTransferIn,
-    }, pageConditions)
+    }).from(transactions).$dynamic(), pageConditions)
       .orderBy(
         ...(isAmountSort
           ? [

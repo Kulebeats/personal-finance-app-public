@@ -706,7 +706,7 @@ describe("MerchantDetailView", () => {
 
   it("announces an unavailable filtered transaction read instead of an empty result", () => {
     const defaults = mockedUseMerchantDetailState.getMockImplementation()!(null);
-    const data = { ...defaults.data, merchant: mockMerchant, formattedTransactions: [], transactionsUnavailable: true };
+    const data = { ...defaults.data, merchant: mockMerchant, formattedTransactions: [], transactionsUnavailable: true as const };
     mockedUseMerchantDetailState.mockReturnValueOnce({ ...defaults, data });
 
     render(<MerchantDetailView merchantId="1" onClose={vi.fn()} />, { wrapper: createWrapper() });

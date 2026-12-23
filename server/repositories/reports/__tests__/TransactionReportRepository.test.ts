@@ -40,7 +40,7 @@ describe("TransactionReportRepository", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     repository = new TransactionReportRepository();
-    vi.mocked(db.transaction).mockImplementation((read) => read(db as Parameters<typeof read>[0]));
+    vi.mocked(db.transaction).mockImplementation((read) => read(db as never));
     vi.mocked(db.execute).mockResolvedValue({
       rows: [],
       command: "SELECT",
