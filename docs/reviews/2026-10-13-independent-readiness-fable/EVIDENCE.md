@@ -41,7 +41,7 @@ Timeline: baseline 20:09Z; inventories 20:10–20:25Z; suites 20:11–20:35Z; br
 | `npm run test:run` (client) | `Test Files 164 passed (164)`, `Tests 1384 passed (1384)`, 318 s | jsdom, all mocked, UI behaviour only | `test-client.log` |
 | `npm run build` | vite + esbuild, built in 11.7 s | build | `build-and-gates.log` |
 | `npm run check:bundle` | pass, 300 kB gzip initial-JS budget | static | same |
-| `npm run deploy:verify` | pass (string checks on package.json, .replit, render.yaml only; no live infrastructure) | static | same |
+| `npm run deploy:verify` | pass (string checks on package.json, the previous host's deployment config and render.yaml only; no live infrastructure) | static | same |
 | `npm audit --omit=dev` | exit 1: 9 vulnerabilities (1 critical `proxy-addr`, 4 high `multer` x5 advisories, `nodemailer` x7, `ip-address` x7, 4 moderate `body-parser`, `csv-parse`, `qs`, `sharp`/libvips) | dependency | `evidence/npm-audit-prod-2026-10-13.txt` |
 | `drizzle-kit migrate` on empty DB | 12 migrations applied in 4.9 s; schema identical to push-built (925 columns, 202 indexes, 662 constraints, zero differences) | migration path | `migrate-audit-db.log`, `schema-diff-migrate-vs-push.txt` |
 | `npm run test:e2e:smoke` (own DB, SMTP sink) | 71 failed in 59.6 s, all at `browserType.launch`: Playwright expects `chromium_headless_shell-1208`, host has 1223 | BLOCKED (environment); CI installs browsers itself | `e2e-smoke.log` |
