@@ -226,10 +226,12 @@ async function readMerchantTransactions(
   await assertAmountsAvailable(tx, actor.householdId, base, visible, comparingAmounts);
 
   const amount = convertedAmount(actor.householdId, base);
+  // WHERE predicates can run in any order. Check eligibility before resolving FX.
+  const amountForFilter = sql`CASE WHEN ${visible} THEN ${amount} END`;
   const where = and(
     visible,
-    ...(query.minAmount !== undefined ? [sql`${amount} >= ${query.minAmount}::numeric`] : []),
-    ...(query.maxAmount !== undefined ? [sql`${amount} <= ${query.maxAmount}::numeric`] : []),
+    ...(query.minAmount !== undefined ? [sql`${amountForFilter} >= ${query.minAmount}::numeric`] : []),
+    ...(query.maxAmount !== undefined ? [sql`${amountForFilter} <= ${query.maxAmount}::numeric`] : []),
   )!;
   // One connection, so the two statements run in turn inside the snapshot.
   const rows = await tx.select({
