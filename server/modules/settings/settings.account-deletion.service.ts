@@ -76,6 +76,7 @@ import {
   transactionAttachments,
   transactionTags,
   transactionSplits,
+  transactionRefundLinks,
   transactionComments,
   accountBalanceSnapshots,
   currencyAccounts,
@@ -270,6 +271,7 @@ async function deleteHouseholdFinancialData(
   await tx
     .delete(transactionComments)
     .where(inArray(transactionComments.transactionId, byHH(transactions)));
+  await tx.delete(transactionRefundLinks).where(eq(transactionRefundLinks.householdId, householdId));
   await tx.delete(transactions).where(eq(transactions.householdId, householdId));
 
   // Account children, then accounts.
