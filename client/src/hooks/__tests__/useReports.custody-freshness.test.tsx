@@ -399,6 +399,81 @@ it.each(["previous-next", null])(
   },
 );
 
+it.each(["hook", "next-page result", "refetch result"] as const)(
+  "keeps a 403 when a saved %s is checked for leaked pagination and observer promises",
+  async source => {
+    const { client, wrapper } = createReportClient();
+    const key = reportKeys.transactionsInfinite({ ...transactionParams, timezone: "Africa/Lusaka" });
+    let refused = false;
+    fetchReport.mockImplementation(async input => {
+      if (refused) {
+        return Response.json({ success: false, error: { code: "FORBIDDEN", message: "Access changed" } }, { status: 403 });
+      }
+      const cursor = new URL(String(input), "https://example.test").searchParams.get("cursor");
+      return success(cursor ? page("prior next", null) : page("prior first", source === "next-page result" ? "next" : null));
+    });
+    const { result } = renderHook(() => useReportsTransactionsInfinite(transactionParams), { wrapper });
+    await waitFor(() => expect(result.current.data?.pages[0].items[0].name).toBe("prior first"));
+    let saved: unknown = result.current;
+    await act(async () => {
+      if (source === "next-page result") saved = await result.current.fetchNextPage();
+      if (source === "refetch result") saved = await result.current.refetch();
+    });
+    if (source === "next-page result") {
+      expect(saved).toMatchObject({ data: { pages: [{ items: [{ name: "prior first" }] }, { items: [{ name: "prior next" }] }] } });
+    }
+
+    refused = true;
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => expect(result.current.error).toMatchObject({ status: 403, code: "FORBIDDEN" }));
+    const requestsBefore = fetchReport.mock.calls.length;
+    const surface = saved && typeof saved === "object" ? saved : {};
+    const previous: unknown = Reflect.get(surface, "fetchPreviousPage");
+    const next: unknown = Reflect.get(surface, "fetchNextPage");
+    await act(async () => {
+      if (typeof previous === "function") await previous();
+      if (source !== "hook" && typeof next === "function") await next();
+    });
+
+    expect(fetchReport).toHaveBeenCalledTimes(requestsBefore);
+    expect(client.getQueryState(key)?.status).toBe("error");
+    expect(result.current.error).toMatchObject({ status: 403, code: "FORBIDDEN" });
+    expect(result.current.data).toBeUndefined();
+    expect(surface).not.toHaveProperty("fetchPreviousPage");
+    expect(surface).not.toHaveProperty("promise");
+    if (source !== "hook") {
+      expect(surface).not.toHaveProperty("fetchNextPage");
+      expect(surface).not.toHaveProperty("refetch");
+    }
+  },
+);
+
+it("refreshes through a saved retry without returning the raw observer result or cached rows", async () => {
+  const { wrapper } = createReportClient();
+  fetchReport.mockImplementationOnce(async () => success(page("prior first", null)))
+    .mockImplementationOnce(async () => Response.json({
+      success: false, error: { code: "FORBIDDEN", message: "Access changed" },
+    }, { status: 403 }))
+    .mockImplementationOnce(async () => success(page("current first", null)));
+  const { result } = renderHook(() => useReportsTransactionsInfinite(transactionParams), { wrapper });
+  await waitFor(() => expect(result.current.data?.pages[0].items[0].name).toBe("prior first"));
+  const retry = result.current.refetch;
+
+  let outcome: unknown;
+  await act(async () => { outcome = await retry(); });
+  await waitFor(() => expect(result.current.error).toMatchObject({ status: 403, code: "FORBIDDEN" }));
+  expect(result.current.data).toBeUndefined();
+  expect(outcome).toBeUndefined();
+
+  await act(async () => { outcome = await retry(); });
+  await waitFor(() => expect(result.current.data?.pages[0].items[0].name).toBe("current first"));
+  expect(outcome).toBeUndefined();
+  expect(fetchReport).toHaveBeenCalledTimes(3);
+});
+
 it.each(["focus", "reconnect"] as const)(
   "restarts each shared Sankey key once per %s and keeps refreshing after one observer unmounts",
   async event => {
