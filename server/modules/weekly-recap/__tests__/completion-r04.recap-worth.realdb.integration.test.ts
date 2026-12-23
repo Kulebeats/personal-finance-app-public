@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import request from "supertest";
 import type { NetWorthData } from "@shared/weekly-recap";
-import { accountBalanceSnapshots, accounts, fxRates, grzTBills, holdings, households, userNotificationPreferences, netWorthSnapshots, pensionHoldings, securities, userDisplaySettings, users } from "@shared/schema";
+import { accountBalanceSnapshots, accounts, fxRates, grzTBills, holdings, households, userNotificationPreferences, netWorthSnapshots, pensionHoldings, securities, transactions, userDisplaySettings, users } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { snapshotWorker } from "../../../jobs/snapshotWorker";
 import { sendEmail } from "../../../services/emailService";
@@ -13,6 +13,7 @@ import { sendWeeklyRecapEmail } from "../weekly-recap.email.service";
 import { weeklyRecapService } from "../weekly-recap.service";
 import { householdRepository } from "../../../repositories/HouseholdRepository";
 import * as captureFacts from "../../../jobs/snapshotProvenance";
+import * as worthReader from "../recap-worth.reader";
 import * as fxRepository from "../../../core/calculations/currency/fxRates";
 import { portfolioValuationService } from "../../../services/PortfolioValuationService";
 import { getPostgresError } from "../../../utils/postgresError";
@@ -280,11 +281,83 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
     } finally { await db.delete(userDisplaySettings).where(eq(userDisplaySettings.userId, userId)); }
   });
 
-  it.each(["service", "signed", "history", "mail"] as const)("rechecks source privacy at %s publication without losing membership", async boundary => {
+  it("keeps captured worth across a recap settings save and marks only the unrated week's spending unavailable", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date() });
+    await db.delete(transactions).where(inArray(transactions.id, [ids.sharedTx, ids.privateTx]));
+    const viewer = actors.get("view_only")!;
+    const history = () => request(app).get("/api/weekly-recap/history").set("Cookie", viewer.cookie);
+    const signedWindow = (week: { weekStart: string; weekEnd: string }) =>
+      request(app).get("/api/weekly-recap").query(week).set("Cookie", viewer.cookie);
+    const capturedRows = () => db.select().from(netWorthSnapshots)
+      .where(eq(netWorthSnapshots.householdId, a)).orderBy(netWorthSnapshots.date);
+
+    const readBefore = await history().expect(200);
+    const weeks: Array<{ weekStart: string; weekEnd: string }> = readBefore.body.data.history.map(
+      ({ weekStart, weekEnd }: { weekStart: string; weekEnd: string }) => ({ weekStart, weekEnd }),
+    );
+    const affectedIndex = weeks.findIndex(week => week.weekStart <= currentDate && currentDate <= week.weekEnd);
+    expect(affectedIndex).toBeGreaterThanOrEqual(0);
+    const affectedWeek = weeks[affectedIndex];
+    const fundedWeek = weeks[affectedIndex + 1];
+    const emptyWeek = weeks[affectedIndex + 2];
+    const worthBefore = readBefore.body.data.history[affectedIndex].summary.netWorth;
+    expect(worthBefore).toMatchObject({ asOf: currentDate, currentMoney: { amount: "988.89", currency: "ZMW" } });
+    const rowsBefore = await capturedRows();
+
+    await request(app).patch("/api/weekly-recap/settings").set("Cookie", viewer.cookie)
+      .send({ dayOfWeek: 3, includeGoals: false, includeRecurring: false }).expect(200);
+    const settings = await request(app).get("/api/weekly-recap/settings").set("Cookie", viewer.cookie).expect(200);
+    expect(settings.body.data).toMatchObject({ dayOfWeek: 3, includeGoals: false, includeRecurring: false });
+
+    await db.insert(transactions).values([
+      { date: affectedWeek.weekStart, currency: "ISK", amount: "40.00" },
+      { date: affectedWeek.weekEnd, currency: "ZMW", amount: "3.00" },
+      { date: fundedWeek.weekEnd, currency: "ZMW", amount: "12.34" },
+    ].map(expense => ({
+      ...expense, householdId: a, accountId: ids.sharedAccount, ownerUserId: viewer.id,
+      name: "Synthetic recap history expense", type: "expense" as const, isPrivate: false,
+    })));
+
+    const live = await signedWindow(affectedWeek).expect(422);
+    expect(live.body).toMatchObject({ success: false, error: { code: "MISSING_FX_RATE" } });
+    const { body } = await history().expect(200);
+    expect(body.data.history.map(({ weekStart, weekEnd }: { weekStart: string; weekEnd: string }) =>
+      ({ weekStart, weekEnd }))).toEqual(weeks);
+    expect(body.data.history).toEqual(expect.arrayContaining([
+      expect.objectContaining({ ...affectedWeek, summary: {
+        netWorth: worthBefore, spending: null, spendingMoney: null, spendingUnavailableReason: "MISSING_FX_RATE",
+      } }),
+      expect.objectContaining({ ...fundedWeek, summary: expect.objectContaining({
+        spending: 12.34, spendingMoney: { amount: "12.34", currency: "ZMW" },
+      }) }),
+      expect.objectContaining({ ...emptyWeek, summary: expect.objectContaining({
+        spending: 0, spendingMoney: { amount: "0.00", currency: "ZMW" },
+      }) }),
+    ]));
+    expect(await capturedRows()).toEqual(rowsBefore);
+  });
+
+  it("rechecks account privacy in the final history projection while membership stays active", async () => {
+    await db.update(accounts).set({ isPrivate: false }).where(eq(accounts.id, ids.privateAccount));
+    const project = worthReader.readRecipientWorthBatch;
+    const recheck = vi.spyOn(worthReader, "readRecipientWorthBatch").mockImplementationOnce(async (...args) => {
+      await db.update(accounts).set({ isPrivate: true }).where(eq(accounts.id, ids.privateAccount));
+      return project(...args);
+    });
+
+    const response = await request(app).get("/api/weekly-recap/history").set("Cookie", actors.get("member")!.cookie).expect(200);
+    expect(recheck).toHaveBeenCalledOnce();
+    const serialized = JSON.stringify(response.body.data.history);
+    expect(serialized).not.toContain("5211.12");
+    expect(serialized).not.toContain("4900");
+    expect(serialized).toContain("988.89");
+  });
+
+  it.each(["service", "signed", "mail"] as const)("rechecks source privacy at %s publication without losing membership", async boundary => {
     await db.update(accounts).set({ isPrivate: false }).where(eq(accounts.id, ids.privateAccount));
     const findMember = householdRepository.findMember.bind(householdRepository);
     // The email path reads membership once before its single financial release query.
-    const target = boundary === "service" ? 2 : boundary === "history" ? 18 : boundary === "signed" ? 4 : 1;
+    const target = boundary === "service" ? 2 : boundary === "signed" ? 4 : 1;
     let checks = 0;
     const guard = vi.spyOn(householdRepository, "findMember").mockImplementation(async (...args) => {
       if (++checks === target) await db.update(accounts).set({ isPrivate: true }).where(eq(accounts.id, ids.privateAccount));
@@ -293,13 +366,7 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
     const userId = actors.get("member")!.id;
     if (boundary === "service") assertHistoricalWorth((await weeklyRecapService.getRecap(a, userId, from, to)).netWorth, false);
     else if (boundary === "signed") assertHistoricalWorth((await signedRecap("member").expect(200)).body.data.netWorth, false);
-    else if (boundary === "history") {
-      const response = await request(app).get("/api/weekly-recap/history").set("Cookie", actors.get("member")!.cookie).expect(200);
-      const serialized = JSON.stringify(response.body.data.history);
-      expect(serialized).not.toContain("5211.12");
-      expect(serialized).not.toContain("4900");
-      expect(serialized).toContain("988.89");
-    } else {
+    else {
       const [recipient] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
       expect(await sendWeeklyRecapEmail(userId, a, recipient.email, from, to)).toBe("sent");
       expect(smtp.mock.calls[0][0].html).toContain("988.89");

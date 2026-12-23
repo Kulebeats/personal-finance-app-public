@@ -1,19 +1,25 @@
 import type { Request, Response } from "express";
 import { afterEach, expect, it, vi } from "vitest";
-import type { NetWorthData, SpendingData } from "@shared/weekly-recap";
+import type { NetWorthData } from "@shared/weekly-recap";
+import { CalculationError } from "../../../core/calculations/errors";
 import { weeklyRecapController } from "../weekly-recap.controller";
-import { weeklyRecapService } from "../weekly-recap.service";
 
 const reads = vi.hoisted(() => ({
   findMember: vi.fn(),
   readCalendar: vi.fn(),
   readWorthBatch: vi.fn(),
+  readSpending: vi.fn(),
 }));
-vi.mock("../../../db", () => ({ db: {}, pool: {} }));
+vi.mock("../../../db", () => {
+  const tx = {
+    select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ currency: "ZAR" }] }) }) }),
+  };
+  return { db: { transaction: <T>(read: (executor: typeof tx) => Promise<T>) => read(tx) }, pool: {} };
+});
 vi.mock("../../../repositories/HouseholdRepository", () => ({
   householdRepository: { findMember: reads.findMember },
 }));
-vi.mock("../../../services/AnalyticsService", () => ({ analyticsService: {} }));
+vi.mock("../../../services/AnalyticsService", () => ({ analyticsService: { getSpendingBreakdown: reads.readSpending } }));
 vi.mock("../../../services/RecurringService", () => ({ recurringService: {} }));
 vi.mock("../recap-week", async (importOriginal) => ({
   ...await importOriginal<typeof import("../recap-week")>(),
@@ -37,18 +43,8 @@ const weeks = [
   { from: "2026-09-06", to: "2026-09-12" },
 ];
 
-const exactSpending = {
-  total: 92_500_000_000_000.05,
-  totalMoney: { amount: "92500000000000.04", currency: "ZAR" },
-  hasData: true,
-  topCategories: [],
-} satisfies SpendingData;
-const zeroSpending = {
-  total: 0,
-  totalMoney: { amount: "0.00", currency: "ZAR" },
-  hasData: false,
-  topCategories: [],
-} satisfies SpendingData;
+const exactSpending = { amount: "92500000000000.04", currency: "ZAR" };
+const zeroSpending = { amount: "0.00", currency: "ZAR" };
 
 const initialWorth: NetWorthData = {
   status: "unavailable",
@@ -62,7 +58,7 @@ const initialWorth: NetWorthData = {
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-it("publishes the exact spending DTO and legacy number after recipient revalidation", async () => {
+it("publishes each week's exact, zero or unavailable spending after recipient revalidation", async () => {
   reads.readCalendar.mockResolvedValue({ today: "2026-10-29", firstDay: 0 });
   reads.findMember.mockResolvedValue({ role: "owner" });
   const revalidatedWorth = weeks.map<NetWorthData>(({ to }, index) => ({
@@ -74,13 +70,11 @@ it("publishes the exact spending DTO and legacy number after recipient revalidat
     currentMoney: { amount: `${900 + index}.00`, currency: "GBP" },
   }));
   reads.readWorthBatch.mockResolvedValue(revalidatedWorth);
-  const getRecap = vi.spyOn(weeklyRecapService, "getRecap").mockImplementation(async (_household, _user, from, to) => ({
-    weekStart: from,
-    weekEnd: to,
-    netWorth: initialWorth,
-    spending: from === weeks[0].from ? exactSpending : zeroSpending,
-    recurring: { upcoming: [], count: 0, totalAmount: 0 },
-  }));
+  reads.readSpending
+    .mockResolvedValue({ total: zeroSpending, items: [] })
+    .mockResolvedValueOnce({ total: exactSpending, items: [] })
+    .mockResolvedValueOnce({ total: zeroSpending, items: [] })
+    .mockRejectedValueOnce(new CalculationError("MISSING_FX_RATE"));
 
   const req = {
     householdContext: { householdId, userId, role: "owner" },
@@ -95,10 +89,14 @@ it("publishes the exact spending DTO and legacy number after recipient revalidat
   expect(res.status).toHaveBeenCalledWith(200);
   expect(res.json).toHaveBeenCalledTimes(1);
   expect(reads.readCalendar).toHaveBeenCalledExactlyOnceWith(householdId, userId);
-  expect(getRecap.mock.calls).toEqual(weeks.map(({ from, to }) => [householdId, userId, from, to]));
-  expect(reads.findMember).toHaveBeenCalledExactlyOnceWith(householdId, userId);
+  expect(reads.readSpending.mock.calls).toEqual(weeks.map(({ from, to }) => [
+    householdId, userId, { from, to, groupBy: "category" }, expect.objectContaining({ currency: "ZAR" }),
+  ]));
+  expect(reads.findMember).toHaveBeenLastCalledWith(householdId, userId);
   expect(reads.readWorthBatch).toHaveBeenCalledExactlyOnceWith(householdId, userId, weeks);
-  expect(reads.findMember.mock.invocationCallOrder[0]).toBeLessThan(reads.readWorthBatch.mock.invocationCallOrder[0]);
+  const lastRecipientCheck = reads.findMember.mock.invocationCallOrder.at(-1)!;
+  expect(lastRecipientCheck).toBeGreaterThan(reads.readSpending.mock.invocationCallOrder.at(-1)!);
+  expect(lastRecipientCheck).toBeLessThan(reads.readWorthBatch.mock.invocationCallOrder[0]);
 
   const body = JSON.parse(res.json.mock.results[0].value) as {
     success: boolean;
@@ -106,7 +104,7 @@ it("publishes the exact spending DTO and legacy number after recipient revalidat
       history: Array<{
         weekStart: string;
         weekEnd: string;
-        summary: { netWorth: NetWorthData; spending: number };
+        summary: { netWorth: NetWorthData; spending: number | null };
       }>;
     };
   };
@@ -114,9 +112,8 @@ it("publishes the exact spending DTO and legacy number after recipient revalidat
   expect(body.success).toBe(true);
   expect(history.map(({ weekStart, weekEnd }) => ({ from: weekStart, to: weekEnd }))).toEqual(weeks);
   expect(history.map(({ summary }) => summary.netWorth)).toEqual(revalidatedWorth);
-  expect(history[0].summary.spending).toBe(exactSpending.total);
-  expect(history[1].summary.spending).toBe(zeroSpending.total);
-
-  expect.soft(history[0].summary).toHaveProperty("spendingMoney", exactSpending.totalMoney);
-  expect.soft(history[1].summary).toHaveProperty("spendingMoney", zeroSpending.totalMoney);
+  expect(history[0].summary).toMatchObject({ spending: 92_500_000_000_000.05, spendingMoney: exactSpending });
+  expect(history[1].summary).toMatchObject({ spending: 0, spendingMoney: zeroSpending });
+  expect(history[2].summary).toMatchObject({ spending: null, spendingMoney: null, spendingUnavailableReason: "MISSING_FX_RATE" });
+  expect(history[3].summary).toMatchObject({ spending: 0, spendingMoney: zeroSpending });
 });

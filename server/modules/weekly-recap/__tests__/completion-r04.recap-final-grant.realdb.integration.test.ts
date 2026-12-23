@@ -5,6 +5,7 @@ import request from "supertest";
 import { accounts, auditLogs, categories, categoryGroups, fxRates, providerFxQuotes, transactions, householdMembers, households, notificationDeliveries, recurringTransactions, userNotificationPreferences, users } from "@shared/schema";
 import { db } from "../../../db";
 import { recurringService } from "../../../services/RecurringService";
+import { analyticsService } from "../../../services/AnalyticsService";
 import { businessAuditService } from "../../../services/BusinessAuditService";
 import { sendEmail } from "../../../services/emailService";
 import { insertLegacySharedFxRates } from "../../../testing/fixtures/legacy-shared-fx";
@@ -111,14 +112,15 @@ describe("R04 recap final recipient grant and protected recurring query failures
     expect(JSON.stringify(response.body)).not.toMatch(/MEMBER_PRIVATE|55\.55/);
   });
 
-  it("does not publish accumulated history after a later projection loses membership", async () => {
-    const original = weeklyRecapService.getRecap.bind(weeklyRecapService);
-    vi.spyOn(weeklyRecapService, "getRecap").mockImplementationOnce(async (...args) => {
-      const recap = await original(...args);
+  it("does not publish history after membership is revoked during the spending read", async () => {
+    const original = analyticsService.getSpendingBreakdown.bind(analyticsService);
+    const spending = vi.spyOn(analyticsService, "getSpendingBreakdown").mockImplementationOnce(async (...args) => {
+      const result = await original(...args);
       await revokeMember();
-      return recap;
+      return result;
     });
     const response = await signedRecap("/history").expect(403);
+    expect(spending).toHaveBeenCalled();
     expect(response.body.data).toBeUndefined();
   });
 
@@ -489,15 +491,28 @@ describe("R04 recap final recipient grant and protected recurring query failures
     expect(smtp).not.toHaveBeenCalled();
   });
 
-  it.each(["recap", "history"])("does not publish partial %s data after a protected PostgreSQL failure", async route => {
+  it("does not publish recap data after a protected PostgreSQL failure", async () => {
     const original = recurringService.getUpcomingBills.bind(recurringService);
     vi.spyOn(recurringService, "getUpcomingBills").mockImplementationOnce(async (...args) => {
       await db.execute(sql`select 1 / 0`);
       return original(...args);
     });
-    const response = await signedRecap(route === "history" ? "/history" : undefined).expect(500);
+    const response = await signedRecap().expect(500);
     expect(response.body.data).toBeUndefined();
     expect(JSON.stringify(response.body)).not.toContain("MEMBER_PRIVATE");
+  });
+
+  it("does not publish history after a later spending query fails in PostgreSQL", async () => {
+    const original = analyticsService.getSpendingBreakdown.bind(analyticsService);
+    const spending = vi.spyOn(analyticsService, "getSpendingBreakdown")
+      .mockImplementationOnce(original)
+      .mockImplementationOnce(async (...args) => {
+        await args[3]!.tx.execute(sql`select 1 / 0`);
+        return original(...args);
+      });
+    const response = await signedRecap("/history").expect(500);
+    expect(spending).toHaveBeenCalledTimes(2);
+    expect(response.body.data).toBeUndefined();
   });
 
   it("the real digest job records a failed recurring read without sending a fake empty recap", async () => {
