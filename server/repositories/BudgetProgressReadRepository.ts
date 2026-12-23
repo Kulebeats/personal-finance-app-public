@@ -6,6 +6,7 @@ import { ForbiddenError } from "../core/errors";
 import { assertBudgetReadContext, type BudgetReadContext } from "./BudgetReadContext";
 import { BUDGET_GROUP_TYPES } from "./budgetGroupTypes";
 import { budgetFlowRates } from "./fx/budgetFlowRates";
+import { linkedRefundCtes } from "./linkedRefundCredits";
 import type { BudgetSpendInputs } from "./BudgetSpendBatchQueries";
 
 export interface BudgetProgressInputs extends BudgetSpendInputs, Record<string, unknown> {
@@ -40,6 +41,8 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
     sql`exists(select 1 from ${accounts} where ${accounts.id}=${transactions.accountId} and ${accounts.householdId}=${householdId}::uuid
       and ${accounts.deletedAt} is null and ${context.sharedOnly ? eq(accounts.isPrivate, false) : sql`true`})`,
   );
+  const counted = and(visible, permitted, eq(transactions.isPending, false), eq(transactions.isExcludedFromBudget, false),
+    sql`${transactions.status} IS DISTINCT FROM 'pending'`);
   return sql`with clock as (
     select make_date(${year}::int,${month}::int,1) as target
   ), base as (
@@ -68,13 +71,15 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
   ), visible_parents as (
     select ${transactions.id} as id,${transactions.accountId} as account_id,${transactions.categoryId} as category_id,${transactions.amount} as amount,
       ${transactions.currency} as currency,${transactions.date} as date,${transactions.type} as type from ${transactions} cross join clock cross join source_start
-    where ${and(visible, permitted, eq(transactions.isPending, false), eq(transactions.isExcludedFromBudget, false),
-      sql`${transactions.status} IS DISTINCT FROM 'pending'`)} and ${transactions.type} in ('expense','income')
+    where ${counted} and ${transactions.type} in ('expense','income')
       and ${transactions.date}>=source_start.first and ${transactions.date}<((clock.target+interval '1 month')::date)
-  ), allocations as (
-    select p.id as parent_id,p.category_id,p.amount,p.currency,p.date,p.type from visible_parents p
-      where not exists(select 1 from ${transactionSplits} s where s.transaction_id=p.id)
-    union all select p.id,s.category_id,s.amount,p.currency,p.date,p.type from visible_parents p inner join ${transactionSplits} s on s.transaction_id=p.id
+  ), ${linkedRefundCtes({ visible, counted })}, allocations as (
+    select p.id as parent_id,p.category_id,p.amount-coalesce(r.amount,0) as amount,p.currency,p.date,p.type from visible_parents p
+      left join refund_credits r on r.parent_id=p.id
+      where not exists(select 1 from ${transactionSplits} s where s.transaction_id=p.id) and p.id not in(select id from linked_refunds)
+    union all select p.id,s.category_id,s.amount-coalesce(r.amount,0),p.currency,p.date,p.type from visible_parents p
+      inner join ${transactionSplits} s on s.transaction_id=p.id left join split_credits r on r.split_id=s.id
+      where p.id not in(select id from linked_refunds)
   ), eligible_flows as (
     select a.*,c.group_id from allocations a inner join eligible_categories c on c.id=a.category_id
     left join eligible_groups g on g.id=c.group_id
@@ -92,6 +97,9 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
     select distinct f.parent_id,p.account_id from eligible_flows f inner join visible_parents p on p.id=f.parent_id
     where exists(select 1 from current_budgets b where b.category_id=f.category_id or b.category_group_id=f.group_id
       or (b.is_flex_bucket=true and f.group_id is not null and f.type='expense'))
+  ), used_sources as (
+    select parent_id as id,account_id from used_parents
+    union select refund_id,account_id from counted_refunds where parent_id in(select parent_id from used_parents)
   ), selected_quotes as (
     ${budgetFlowRates(householdId, sql`(select currency from base)`)}
   ) select ${permitted} as allowed,(select currency from base) as currency,
@@ -111,8 +119,8 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
       'currency',currency,'amount',amount::text,'invalid',invalid) order by category_id,type,date,currency) from grouped_flows),'[]'::jsonb) as flows,
     coalesce((select jsonb_agg(jsonb_build_object('from',from_currency,'date',to_char(effective_date,'YYYY-MM-DD'),'rate',rate::text)
       order by from_currency,effective_date) from selected_quotes where rate is not null),'[]'::jsonb) as quotes,false as "invalidSplits",
-    jsonb_build_object('transactions',coalesce((select jsonb_agg(parent_id order by parent_id) from used_parents),'[]'::jsonb),
-      'accounts',coalesce((select jsonb_agg(id order by id) from(select distinct account_id as id from used_parents) s),'[]'::jsonb),
+    jsonb_build_object('transactions',coalesce((select jsonb_agg(id order by id) from used_sources),'[]'::jsonb),
+      'accounts',coalesce((select jsonb_agg(id order by id) from(select distinct account_id as id from used_sources) s),'[]'::jsonb),
       'categories',coalesce((select jsonb_agg(id order by id) from(select category_id as id from eligible_flows where parent_id in(select parent_id from used_parents)
         union select category_id from current_budgets where category_id is not null) s),'[]'::jsonb),
       'groups',coalesce((select jsonb_agg(id order by id) from(select group_id as id from eligible_flows where group_id is not null and parent_id in(select parent_id from used_parents)

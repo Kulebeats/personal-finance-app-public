@@ -1668,6 +1668,37 @@ export const transactionSplits = pgTable("transaction_splits", {
   ),
 }));
 
+// FIN-06: an income row the user linked to the expense it refunds. Budget reads
+// subtract it from the expense's own category, date and currency. The composite
+// keys make the database refuse a link across households.
+export const transactionRefundLinks = pgTable("transaction_refund_links", {
+  refundTransactionId: uuid("refund_transaction_id").primaryKey(),
+  originalTransactionId: uuid("original_transaction_id").notNull(),
+  householdId: uuid("household_id").notNull(),
+  linkedBy: uuid("linked_by"),
+  linkedAt: timestamp("linked_at", { withTimezone: true }).notNull().defaultNow(),
+},
+(table) => ({
+  refundFk: foreignKey({
+    name: "transaction_refund_links_refund_fk",
+    columns: [table.householdId, table.refundTransactionId],
+    foreignColumns: [transactions.householdId, transactions.id],
+  }).onDelete("cascade"),
+  originalFk: foreignKey({
+    name: "transaction_refund_links_original_fk",
+    columns: [table.householdId, table.originalTransactionId],
+    foreignColumns: [transactions.householdId, transactions.id],
+  }).onDelete("cascade"),
+  linkedByFk: foreignKey({
+    name: "transaction_refund_links_linked_by_fk",
+    columns: [table.linkedBy],
+    foreignColumns: [users.id],
+  }).onDelete("set null"),
+  originalIdx: index("idx_transaction_refund_links_original").on(table.originalTransactionId, table.householdId),
+  distinctCheck: check("chk_transaction_refund_links_distinct",
+    sql`${table.refundTransactionId} <> ${table.originalTransactionId}`),
+}));
+
 // ============================================================================
 // NET WORTH SNAPSHOTS
 // ============================================================================
