@@ -332,6 +332,115 @@ it("keeps the new infinite page and cursor when a pre-custody next page finishes
   expect(result.current.infinite.hasNextPage).toBe(false);
 });
 
+it("cannot use a saved pagination callback to cancel a newer custody refresh", async () => {
+  const { wrapper } = createReportClient();
+  const refresh = Promise.withResolvers<Response>();
+  const account = { id: transactionParams.accountId, name: "Account" } as Account;
+  vi.spyOn(accountsApi, "update").mockResolvedValue(account);
+  fetchReport.mockImplementationOnce(async () => success(page("old first", "old-next")))
+    .mockImplementationOnce(() => refresh.promise)
+    .mockImplementationOnce(async input => {
+      const { searchParams } = new URL(String(input), "https://example.test");
+      expect(searchParams.get("cursor")).toBe("new-next");
+      return success(page("current next", null));
+    });
+  const { result } = renderHook(() => ({
+    infinite: useReportsTransactionsInfinite(transactionParams),
+    update: useUpdateAccount(),
+  }), { wrapper });
+  await waitFor(() => expect(result.current.infinite.hasNextPage).toBe(true));
+  const savedNextPage = result.current.infinite.fetchNextPage;
+
+  await act(async () => { await result.current.update.mutateAsync({ id: account.id, data: { isPrivate: true } }); });
+  await waitFor(() => expect(fetchReport).toHaveBeenCalledTimes(2));
+  const refreshSignal = fetchReport.mock.calls[1][1]?.signal;
+  await act(async () => {
+    expect(await savedNextPage({ cancelRefetch: true })).toBeUndefined();
+  });
+  expect(fetchReport).toHaveBeenCalledTimes(2);
+  expect(refreshSignal?.aborted).toBe(false);
+  expect(result.current.infinite.data).toBeUndefined();
+
+  await act(async () => refresh.resolve(success(page("current first", "new-next"))));
+  await waitFor(() => expect(result.current.infinite.data?.pages[0].items[0].name).toBe("current first"));
+  await act(async () => {
+    const paged = await savedNextPage();
+    expect(paged?.data?.pages.map(entry => entry.items[0].name)).toEqual(["current first", "current next"]);
+  });
+  expect(fetchReport).toHaveBeenCalledTimes(3);
+});
+
+it.each(["previous-next", null])(
+  "cannot use a saved pagination callback to revive refused report pages with previous cursor %s",
+  async lastCursor => {
+    const { client, wrapper } = createReportClient();
+    const params = { ...transactionParams, timezone: "Africa/Lusaka" };
+    fetchReport.mockImplementationOnce(async () => success(page("old first", lastCursor)))
+      .mockImplementationOnce(async () => Response.json({
+        success: false, error: { code: "FORBIDDEN", message: "Report access changed" },
+      }, { status: 403 }));
+    const { result } = renderHook(() => useReportsTransactionsInfinite(transactionParams), { wrapper });
+    await waitFor(() => expect(result.current.data?.pages[0].items[0].name).toBe("old first"));
+    const savedNextPage = result.current.fetchNextPage;
+
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => expect(result.current.error).toMatchObject({ status: 403, code: "FORBIDDEN" }));
+    await act(async () => {
+      expect(await savedNextPage()).toBeUndefined();
+    });
+    expect(fetchReport).toHaveBeenCalledTimes(2);
+    expect(client.getQueryState(reportKeys.transactionsInfinite(params))?.status).toBe("error");
+    expect(result.current.error).toMatchObject({ status: 403, code: "FORBIDDEN" });
+    expect(result.current.data).toBeUndefined();
+    expect(result.current.hasNextPage).toBe(false);
+  },
+);
+
+it.each(["focus", "reconnect"] as const)(
+  "restarts each shared Sankey key once per %s and keeps refreshing after one observer unmounts",
+  async event => {
+    const { wrapper } = createReportClient();
+    const oldRead = Promise.withResolvers<Response>();
+    const freshRead = Promise.withResolvers<Response>();
+    fetchReport.mockImplementationOnce(() => oldRead.promise)
+      .mockImplementationOnce(() => freshRead.promise)
+      .mockImplementationOnce(async () => success(graph("after unmount")));
+    const first = renderHook(() => useReportsSankey(sankeyParams), { wrapper });
+    const second = renderHook(() => useReportsSankey(sankeyParams), { wrapper });
+    await waitFor(() => expect(fetchReport).toHaveBeenCalledTimes(1));
+    const oldSignal = fetchReport.mock.calls[0][1]?.signal;
+    const revalidate = () => {
+      if (event === "focus") {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      } else {
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+      }
+    };
+
+    act(revalidate);
+    await waitFor(() => expect(fetchReport).toHaveBeenCalledTimes(2));
+    expect(oldSignal?.aborted).toBe(true);
+    expect(fetchReport.mock.calls[1][1]?.signal?.aborted).toBe(false);
+    await act(async () => freshRead.resolve(success(graph("shared current graph"))));
+    await waitFor(() => {
+      expect(first.result.current.data?.sankey.nodes[0].label).toBe("shared current graph");
+      expect(second.result.current.data?.sankey.nodes[0].label).toBe("shared current graph");
+    });
+
+    first.unmount();
+    act(revalidate);
+    await waitFor(() => expect(second.result.current.data?.sankey.nodes[0].label).toBe("after unmount"));
+    expect(fetchReport).toHaveBeenCalledTimes(3);
+    await act(async () => oldRead.resolve(success(graph("old graph"))));
+    expect(second.result.current.data?.sankey.nodes[0].label).toBe("after unmount");
+  },
+);
+
 it("leaves the report cache alone after a metadata-only write, rejected write, or retired operation", async () => {
   const { client, wrapper } = createReportClient();
   const origin = createOperationLifetime();
