@@ -13,6 +13,7 @@ import { BudgetDenominationUnavailable } from "../../../core/money/budget-denomi
 import { readCurrentCategoryBudgetLimits } from "../../../repositories/BudgetCurrentLimitRepository";
 import { readBudgetProgressInputs } from "../../../repositories/BudgetProgressReadRepository";
 import { budgetRepository } from "../../../repositories/BudgetRepository";
+import { calculateBudgetSpentBatch } from "../../../repositories/BudgetSpendBatchQueries";
 import { calendarClock } from "../../../services/householdCalendarToday";
 import { a, actors, app, ids, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
 import {
@@ -133,6 +134,27 @@ describe("FIN-06 linked refunds in budget reads", () => {
     await db.update(transactions).set({ amount: "100", currency: "ZMW" }).where(eq(transactions.id, refund));
     expect(await spent(SEPTEMBER)).toEqual(everywhere("500.00"));
   });
+
+  it.each([["not selected", dining], ["outside budgets", unbudgeted]])(
+    "refuses an over-refunded original whose shortfall rounds into a split that is %s", async (_name, other) => {
+      // 100.01 rounds to shares of 100.00 and 0.01, so groceries alone would net to a clean 0.00.
+      const original = await row({ amount: "100", date: "2026-09-10", type: "expense", splits: [[other, "99.99"], [groceries, "0.01"]] });
+      const refund = await row({ amount: "100.01", date: "2026-10-12", type: "income" });
+      await link(refund, original);
+      const selected = () => calculateBudgetSpentBatch(a, [groceries], [], "2026-09-01", "2026-09-30", "ZMW",
+        new Map([[groceries, "expense"]]), new Map(),
+        { kind: "actor", actor: { householdId: a, userId: actors.get("member")!.id, role: "member" } }, false);
+      await expect(selected()).rejects.toBeInstanceOf(BudgetDenominationUnavailable);
+      await expect(septemberLimits()).rejects.toBeInstanceOf(BudgetDenominationUnavailable);
+      await getProgress(SEPTEMBER).expect(422);
+      await getPreview().expect(422);
+
+      // A full refund is valid, so the refusal above is about the extra cent.
+      await db.update(transactions).set({ amount: "100" }).where(eq(transactions.id, refund));
+      expect((await selected()).byCategoryId.size).toBe(0);
+      expect(await septemberLimits()).toMatchObject([{ categoryId: groceries, spent: "0.00" }]);
+      expect(await spent(SEPTEMBER)).toEqual(everywhere("0.00"));
+    });
 
   it("nets the assistant's current-limit read and keeps its refusal of foreign spend", async () => {
     const original = await row({ amount: "100", date: "2026-09-10", type: "expense", splits: [[groceries, "60"], [dining, "40"]] });
