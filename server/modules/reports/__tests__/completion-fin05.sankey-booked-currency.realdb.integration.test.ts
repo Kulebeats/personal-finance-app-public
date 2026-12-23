@@ -103,12 +103,12 @@ describe("FIN-05 signed Sankey reports price eligible allocations in their booke
     await db.delete(users).where(eq(users.id, memberId));
   });
 
-  it("uses the booking day and booked USD for income, splits and a signed refund in all three modes", async () => {
+  it("uses the booking day and booked USD, including a legacy lowercase code, in all three modes", async () => {
     const parentId = randomUUID();
     await db.insert(transactions).values([
       posting(start, "income", "40.00", { currency: "USD" }),
       posting(start, "expense", "12.00", { id: parentId, currency: "USD" }),
-      posting(refundDay, "expense", "-2.00", { currency: "USD", categoryId: categoryA }),
+      posting(refundDay, "expense", "-2.00", { currency: "usd", categoryId: categoryA }),
     ]);
     await db.insert(transactionSplits).values([
       { transactionId: parentId, categoryId: categoryA, amount: "7.00" },
