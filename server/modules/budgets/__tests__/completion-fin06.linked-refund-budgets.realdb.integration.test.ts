@@ -7,7 +7,9 @@ import request from "supertest";
 import { and, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BudgetRecalculationPreview as Preview } from "@shared/budget-recalculation-preview";
-import { accounts, budgets, categoryGroups, householdPreferences, transactionRefundLinks, transactions } from "@shared/schema";
+import { accounts, auditLogs, budgetPeriods, budgets, categoryGroups, householdPreferences, households, transactionRefundLinks, transactions } from "@shared/schema";
+import { randomUUID } from "node:crypto";
+import { AIAnalyticsService } from "../../ai/ai.analytics.service";
 import { db } from "../../../db";
 import { BudgetDenominationUnavailable } from "../../../core/money/budget-denomination";
 import { readCurrentCategoryBudgetLimits } from "../../../repositories/BudgetCurrentLimitRepository";
@@ -77,6 +79,120 @@ describe("FIN-06 linked refunds in budget reads", () => {
 
     await db.delete(transactionRefundLinks).where(eq(transactionRefundLinks.refundTransactionId, refund));
     expect(await spent(SEPTEMBER)).toEqual(everywhere("200.00"));
+  });
+
+  it("recognizes a future refund at Lusaka midnight in the original month and refuses stale preview apply", async () => {
+    await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
+    try {
+      const { original, refund } = await acceptanceRows();
+      await db.update(transactions).set({ date: "2026-11-12" }).where(eq(transactions.id, refund));
+      await link(refund, original);
+      const actor = { householdId: a, userId: actors.get("member")!.id, role: "member" as const };
+      const batch = () => calculateBudgetSpentBatch(a, [groceries], [group], "2026-09-01", "2026-09-30", "ZMW",
+        new Map([[groceries, "expense"]]), new Map([[group, "expense"]]), { kind: "actor", actor });
+      const expectBatch = async (amount: string) => {
+        const result = await batch();
+        expect([result.byCategoryId.get(groceries), result.byCategoryGroupId.get(group), result.flexTotal].map(String))
+          .toEqual([amount, amount, amount]);
+      };
+      const clock = vi.mocked(calendarClock.now);
+      clock.mockReturnValue(new Date("2026-11-11T21:59:59Z"));
+      await expectBatch("200.00");
+      expect(await spent(SEPTEMBER)).toEqual(everywhere("200.00"));
+      expect(await spent(OCTOBER)).toEqual(everywhere("60.00"));
+      const shown = (await getPreview().expect(200)).body.data as Preview;
+      expect(shown.targetPeriod).toBe("2026-11");
+      const stale = shown.suggestions.find(item => item.categoryId === groceries);
+      expect(stale).toMatchObject({ historicalTotal: { amount: "260.00", currency: "ZMW" }, amount: { amount: "130.00", currency: "ZMW" } });
+
+      const state = async () => ({
+        budgets: await db.select().from(budgets).where(eq(budgets.householdId, a)).orderBy(budgets.id),
+        periods: await db.select().from(budgetPeriods).where(eq(budgetPeriods.budgetId, categoryBudget)).orderBy(budgetPeriods.id),
+        audit: await db.select().from(auditLogs).where(eq(auditLogs.householdId, a)).orderBy(auditLogs.id),
+      });
+      clock.mockReturnValue(new Date("2026-11-11T22:00:00Z"));
+      await expectBatch("150.00");
+      expect(await spent(SEPTEMBER)).toEqual(everywhere("150.00"));
+      expect(await spent(OCTOBER)).toEqual(everywhere("60.00"));
+      expect(await suggestion(groceries)).toEqual({ total: "210.00", average: "105.00" });
+      const beforeApply = await state();
+      await request(app).post("/api/budgets/recalculate/apply").set("Cookie", actors.get("member")!.cookie)
+        .set("X-Capital-Subject", actor.userId).set("X-Capital-Household", a)
+        .send({ operationId: randomUUID(), targetPeriod: shown.targetPeriod, months: 2, suggestions: [stale] }).expect(409);
+      expect(await state()).toEqual(beforeApply);
+    } finally {
+      await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
+    }
+  });
+
+  it("admits only reached native originals and refunds into the assistant's current month", async () => {
+    await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
+    try {
+      const original = await row({ type: "expense", amount: "100", date: "2026-11-05" });
+      await link(await row({ type: "income", amount: "25", date: "2026-11-12" }), original);
+      await row({ type: "expense", amount: "40", date: "2026-11-12" });
+      const reader = new AIAnalyticsService();
+      const actual = async () => (await reader.getBudgetStatus({ householdId: a, userId: actors.get("member")!.id, currency: "ZMW" }))
+        .find(result => result.categoryId === groceries)?.spent.toString();
+      const clock = vi.mocked(calendarClock.now);
+      clock.mockReturnValue(new Date("2026-11-11T21:59:59Z"));
+      expect(await actual()).toBe("100.00");
+      clock.mockReturnValue(new Date("2026-11-11T22:00:00Z"));
+      expect(await actual()).toBe("115.00");
+      // November's stored limit must also be used while UTC is still in October.
+      await db.insert(budgetPeriods).values({
+        budgetId: categoryBudget, startDate: "2026-11-01", endDate: "2026-11-30", budgetAmount: "125.00", currency: "ZMW",
+      });
+      clock.mockReturnValue(new Date("2026-10-31T22:00:00Z"));
+      const november = (await reader.getBudgetStatus({ householdId: a, userId: actors.get("member")!.id, currency: "ZMW" }))
+        .find(result => result.categoryId === groceries);
+      expect(november?.budgeted.toString()).toBe("125.00");
+      expect(november?.spent.toString()).toBe("0.00");
+    } finally {
+      await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
+    }
+  });
+
+  it("keeps a reached linked refund out of income while its visible original is future-dated", async () => {
+    await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
+    try {
+      const original = await row({ type: "expense", amount: "35", date: "2026-11-12", categoryId: ungrouped });
+      const refund = await row({ type: "income", amount: "5", date: "2026-11-11", categoryId: ungrouped });
+      await link(refund, original);
+      await row({ type: "income", amount: "7.25", date: "2026-11-11", categoryId: ungrouped });
+      const actor = { householdId: a, userId: actors.get("member")!.id, role: "member" as const };
+      const total = async (type: "income" | "expense") => {
+        const result = await calculateBudgetSpentBatch(a, [ungrouped], [], "2026-11-01", "2026-11-30", "ZMW",
+          new Map([[ungrouped, type]]), new Map(), { kind: "actor", actor }, false);
+        return result.byCategoryId.get(ungrouped)?.toString();
+      };
+      const clock = vi.mocked(calendarClock.now);
+      clock.mockReturnValue(new Date("2026-11-11T21:59:59Z"));
+      expect(await total("income")).toBe("7.25");
+      expect(await total("expense")).toBeUndefined();
+      clock.mockReturnValue(new Date("2026-11-11T22:00:00Z"));
+      expect(await total("income")).toBe("7.25");
+      expect(await total("expense")).toBe("30.00");
+    } finally {
+      await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
+    }
+  });
+
+  it("defers over-refund validation until the offending refund's own day", async () => {
+    await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
+    try {
+      const original = await row({ type: "expense", amount: "100", date: "2026-09-10" });
+      await link(await row({ type: "income", amount: "100.01", date: "2026-11-12" }), original);
+      const clock = vi.mocked(calendarClock.now);
+      clock.mockReturnValue(new Date("2026-11-11T21:59:59Z"));
+      expect(await spent(SEPTEMBER)).toEqual(everywhere("100.00"));
+      expect(await septemberLimits()).toMatchObject([{ categoryId: groceries, spent: "100.00" }]);
+      clock.mockReturnValue(new Date("2026-11-11T22:00:00Z"));
+      await getProgress(SEPTEMBER).expect(422);
+      await expect(septemberLimits()).rejects.toBeInstanceOf(BudgetDenominationUnavailable);
+    } finally {
+      await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
+    }
   });
 
   it.each([

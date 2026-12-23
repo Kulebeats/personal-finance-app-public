@@ -10,9 +10,9 @@ import { budgetFlowRates } from "./fx/budgetFlowRates";
 import { linkedRefundCtes } from "./linkedRefundCredits";
 
 type ReadTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
-type BudgetPreviewCalendar = Readonly<{ observedAt: string; monthStart: string }>;
+type BudgetPreviewCalendar = Readonly<{ observedAt: string; monthStart: string; recognitionDate: string }>;
 export type BudgetPreviewInputs = {
-  allowed: boolean; observedAt: string; targetPeriod: string; periods: string[]; currency: string | null;
+  allowed: boolean; observedAt: string; recognitionDate: string; targetPeriod: string; periods: string[]; currency: string | null;
   categories: Array<{ id: string; groupId: string | null; mode: string; type: string | null }>;
   flows: Array<{ categoryId: string; date: string; currency: string | null; type: "expense" | "income"; amount: string; invalid: boolean }>;
   quotes: Array<{ from: string; rate: string; date: string }>;
@@ -33,7 +33,7 @@ export async function readBudgetPreviewCalendar(tx: ReadTransaction, householdId
     from ${households} h where h.id=${householdId}::uuid and exists(${allowedMember(householdId, userId)})`);
   if (!household) throw new ForbiddenError("Budget preview access denied");
   const date = householdCalendarDate(instant, storedHouseholdCalendarZone(household.time_zone));
-  return { observedAt: instant.toISOString(), monthStart: `${date.slice(0, 7)}-01` };
+  return { observedAt: instant.toISOString(), monthStart: `${date.slice(0, 7)}-01`, recognitionDate: date };
 }
 
 /** Read the grouped financial projection in one statement under the calendar's snapshot. */
@@ -44,6 +44,7 @@ export async function readBudgetPreviewInputs(tx: ReadTransaction, householdId: 
       ${accounts.id}=${transactions.accountId} and ${accounts.isPrivate}=false)`) : sql`true`);
   const counted = and(visible, eq(transactions.isPending, false), sql`${transactions.status} IS DISTINCT FROM 'pending'`,
     eq(transactions.isExcludedFromBudget, false));
+  const { recognitionDate } = calendar;
   const result = await tx.execute<BudgetPreviewInputs>(sql`with allowed_member as (
     ${allowedMember(householdId, userId)}
   ), clock as (
@@ -62,9 +63,9 @@ export async function readBudgetPreviewInputs(tx: ReadTransaction, householdId: 
     select ${transactions.id} as id,${transactions.categoryId} as category_id,${transactions.amount} as amount,
       ${transactions.date} as date,${transactions.currency} as currency,${transactions.type} as type
     from ${transactions} cross join clock where ${and(counted, gte(transactions.date, sql`clock.first::date`),
-      lte(transactions.date, sql`clock.target-1`))}
+      lte(transactions.date, sql`clock.target-1`), lte(transactions.date, recognitionDate))}
       and ${transactions.type} in ('expense','income') and exists(select 1 from allowed_member)
-  ), ${linkedRefundCtes({ visible, counted })}, allocations as (
+  ), ${linkedRefundCtes({ visible, counted, recognitionDate })}, allocations as (
     select p.id as parent_id,p.category_id,p.amount-coalesce(r.amount,0) as amount,p.currency,p.date,p.type from visible_parents p
       left join refund_credits r on r.parent_id=p.id
     where not exists(select 1 from ${transactionSplits} s where s.transaction_id=p.id) and p.id not in(select id from linked_refunds)
@@ -97,7 +98,7 @@ export async function readBudgetPreviewInputs(tx: ReadTransaction, householdId: 
     select p.* from ${budgetPeriods} p inner join current_budgets b on b.id=p.budget_id cross join clock
     where p.start_date<=((clock.target+interval '1 month')::date-1) and p.end_date>=clock.target
   ) select exists(select 1 from allowed_member) as allowed,
-    clock.observed as "observedAt",
+    clock.observed as "observedAt", ${recognitionDate}::text as "recognitionDate",
     to_char(clock.target,'YYYY-MM') as "targetPeriod",(select currency from base) as currency,
     (select jsonb_agg(to_char(clock.first+make_interval(months=>n),'YYYY-MM') order by n)
       from generate_series(0,${months}::int-1) n) as periods,

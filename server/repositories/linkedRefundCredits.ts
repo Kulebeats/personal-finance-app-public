@@ -4,9 +4,10 @@ import { transactionRefundLinks, transactions, transactionSplits } from "@shared
 export type LinkedRefundReader = {
   /** The reader's own audience: a live row this viewer may see. */
   visible: SQL | undefined;
-  /** Every row condition the reader applies to spend, except type and date.
-   * A refund counts in the original's period, so its own date never matters. */
+  /** The reader's spend predicates apart from type and date. */
   counted: SQL | undefined;
+  /** A refund must be due, even though the allocation uses the original's date. */
+  recognitionDate: string;
 };
 
 /**
@@ -23,12 +24,12 @@ export type LinkedRefundReader = {
  *   reader that keeps one split cannot see a shortfall that lands in another.
  * - `split_credits`: that sum shared across the original's splits in proportion.
  *   Cumulative rounding makes the shares add up to the refund exactly.
- * - `linked_refunds`: refunds whose original this viewer can see. They reduce
- *   spend, so a budget must not also count them as income.
+ * - `linked_refunds`: refunds whose original this viewer can see. They stay
+ *   out of income even when the linked expense has yet to reach its own date.
  *
  * Both predicates name the unaliased `transactions` table.
  */
-export function linkedRefundCtes({ visible, counted }: LinkedRefundReader): SQL {
+export function linkedRefundCtes({ visible, counted, recognitionDate }: LinkedRefundReader): SQL {
   return sql`counted_refunds as (
     select o.id as parent_id,o.amount as original_amount,o.currency as original_currency,
       ${transactions.id} as refund_id,${transactions.accountId} as account_id,
@@ -36,7 +37,7 @@ export function linkedRefundCtes({ visible, counted }: LinkedRefundReader): SQL 
     from visible_parents p inner join ${transactions} o on o.id=p.id and o.type='expense'
       inner join ${transactionRefundLinks} l on l.original_transaction_id=o.id
       inner join ${transactions} on ${transactions.id}=l.refund_transaction_id
-    where ${counted} and ${transactions.type}='income'
+    where ${counted} and ${transactions.type}='income' and ${transactions.date} <= ${recognitionDate}::date
   ), refund_credits as (
     select parent_id,original_amount,case when original_amount<=0 or sum(amount)>original_amount
         or bool_or(amount<=0 or currency is distinct from original_currency)

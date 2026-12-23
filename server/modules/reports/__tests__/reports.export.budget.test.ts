@@ -15,7 +15,10 @@ describe("ReportsExportService - budget export", () => {
     vi.restoreAllMocks();
   });
 
-  it("builds a budget-comparison CSV from getBudgetComparison", async () => {
+  it.each([
+    { mode: "without an admitted recognition date", recognitionDate: undefined },
+    { mode: "with an admitted recognition date", recognitionDate: "2026-02-05" },
+  ])("builds a budget-comparison CSV $mode", async ({ recognitionDate }) => {
     const spy = vi
       .spyOn(cashflowBudgetComparisonRepository, "getBudgetComparison")
       .mockResolvedValue({
@@ -61,6 +64,8 @@ describe("ReportsExportService - budget export", () => {
       "user1",
       "household",
       input,
+      undefined,
+      recognitionDate,
     );
 
     // Correct file name and budget-comparison columns/rows
@@ -82,7 +87,7 @@ describe("ReportsExportService - budget export", () => {
     expect(content).toContain("450");
     expect(content).toContain("under");
 
-    // Repository was queried with the export's date range / scope / user
+    // The admitted recognition date is independent of the selected export range.
     expect(spy).toHaveBeenCalledWith(
       "hh1",
       expect.objectContaining({
@@ -92,6 +97,7 @@ describe("ReportsExportService - budget export", () => {
         scope: "household",
         userId: "user1",
       }),
+      recognitionDate,
     );
   });
 });

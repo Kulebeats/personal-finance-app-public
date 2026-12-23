@@ -909,6 +909,8 @@ describe("C3-13 signed non-transaction financial export capability", () => {
             historicalTotal: { amount: "129.63", currency: "ZMW" }, amount, currentBudget: null });
           const operationId = randomUUID();
           const confirmation: BudgetRecalculationApplyInput = { operationId, months, targetPeriod: shown.targetPeriod, suggestions: [suggestion] };
+          // The preview crosses into October on the first. The later CSV reads the posted October 15 activity.
+          clock.mockReturnValue(new Date("2026-10-15T12:00:00Z"));
           const artifactId = await createArtifact(terms, recordCount);
           const before = await exportState(adminId());
           expect(before.budgets.filter(row => row.categoryId === unplannedId)).toEqual([]);

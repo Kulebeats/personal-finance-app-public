@@ -2,6 +2,8 @@ import { and, eq, inArray } from "drizzle-orm";
 import { accounts, auditLogs, dataExports, grzBondPayments, grzBonds, transactions } from "@shared/schema";
 import type { HouseholdContext } from "../../middleware/householdGuard";
 import { businessAuditService } from "../../services/BusinessAuditService";
+import { householdCalendarDate } from "@shared/household-calendar";
+import { calendarClock, householdCalendarZone } from "../../services/householdCalendarToday";
 import { ForbiddenError, HttpError, NotFoundError, ValidationError } from "../../core/errors";
 import type { TransactionType } from "../../utils/withTransaction";
 import { reportExportAudience, reportsExportService } from "./reports.export.service";
@@ -96,9 +98,20 @@ function assertPublishableExport(record: StoredExport): void {
   if (record.status !== "completed") throw new ValidationError("Export is not completed");
 }
 
+export async function readBudgetExportRecognitionDate(tx: TransactionType, householdId: string): Promise<string> {
+  const timeZone = await householdCalendarZone(tx, householdId);
+  return householdCalendarDate(calendarClock.now(), timeZone);
+}
+
+export async function assertBudgetExportRecognitionDate(tx: TransactionType, householdId: string, expected?: string): Promise<void> {
+  if (expected !== undefined && await readBudgetExportRecognitionDate(tx, householdId) !== expected) {
+    throw new ReportExportVisibilityConflict();
+  }
+}
+
 type DownloadPlan =
   | { published: { content: string; fileName: string } }
-  | { record: StoredExport; scope: ReportScope; input: ExportReportInput; revision: string };
+  | { record: StoredExport; scope: ReportScope; input: ExportReportInput; revision: string; budgetRecognitionDate?: string };
 
 /** Every report type is published under the current `financial.export` grant,
  * and only after its mandatory PROCESS audit has committed: a failed audit or
@@ -116,7 +129,8 @@ export async function generateAuthorizedReportCsv(actor: HouseholdContext, expor
     if (record.exportType !== "transactions") {
       const terms = storedExportInput(record, householdAllowed);
       const revision = await readReportExportVisibilityRevision(tx, actor.householdId);
-      return { record, ...terms, revision };
+      const budgetRecognitionDate = terms.input.reportType === "budget" ? await readBudgetExportRecognitionDate(tx, actor.householdId) : undefined;
+      return { record, ...terms, revision, budgetRecognitionDate };
     }
     let generated: GeneratedCsv;
     if (record.userId !== actor.userId) {
@@ -135,7 +149,8 @@ export async function generateAuthorizedReportCsv(actor: HouseholdContext, expor
   });
   if ("published" in plan) return plan.published;
   const candidate = await captureAggregateResult(
-    () => reportsExportService.generateExportFile(actor.householdId, actor.userId, plan.scope, plan.input),
+    () => reportsExportService.generateExportFile(actor.householdId, actor.userId, plan.scope, plan.input,
+      undefined, plan.budgetRecognitionDate),
   );
   await withReportExportAuthority(actor, session, async (tx, role) => {
     const { record, householdAllowed } = await lockVisibleExport(tx, actor, role, exportId);
@@ -148,6 +163,7 @@ export async function generateAuthorizedReportCsv(actor: HouseholdContext, expor
     if (currentScope !== plan.scope) throw new ReportExportVisibilityConflict();
     await assertReportExportVisibility(tx, actor.householdId, plan.revision);
     if (candidate.ok) await logProcess(tx, actor, record, candidate.value, ipAddress);
+    await assertBudgetExportRecognitionDate(tx, actor.householdId, plan.budgetRecognitionDate);
   }, { aggregatePhase: "publication" });
   if (!candidate.ok) throw candidate.error;
   return { content: candidate.value.content, fileName: candidate.value.fileName };
