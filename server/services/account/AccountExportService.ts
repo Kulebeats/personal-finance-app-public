@@ -7,10 +7,12 @@
  * @module services/account/AccountExportService
  */
 
+import { and, eq } from "drizzle-orm";
+import { accounts } from "@shared/schema";
 import { Money } from "../../core/money";
 import { sanitizeCsvRow } from "../../core/csv";
-import { accountRepository } from "../../repositories/AccountRepository";
-import { lockAccountHousehold } from "../../repositories/AccountCreationGrant";
+import { lockAccountHousehold, lockAccountMembers, requireAccountWriter } from "../../repositories/AccountCreationGrant";
+import { requireVisibleLockedAccount } from "../../repositories/AccountCustodyGuard";
 import { accountSnapshotRepository } from "../../repositories/AccountSnapshotRepository";
 import { withTransaction } from "../../utils/withTransaction";
 import { NotFoundError, ValidationError } from "../../utils/errorHandler";
@@ -102,29 +104,27 @@ export async function importBalanceHistory(
   userId: string,
   ipAddress?: string,
 ): Promise<{ imported: number }> {
-  // Verify access
-  const account = await accountRepository.findByIdWithVisibility(
-    accountId,
-    householdId,
-    userId,
-  );
-
-  if (!account) {
-    throw new NotFoundError("Account not found");
-  }
-
-  // Check for duplicate dates
-  const dates = data.map((d) => d.date);
-  const uniqueDates = new Set(dates);
-  if (uniqueDates.size !== dates.length) {
-    throw new ValidationError("Duplicate dates found in import data", [
-      { field: "dates", message: "Each date must be unique" },
-    ]);
-  }
-
   // NEW-32: the snapshots and their one audit row commit together.
   const imported = await withTransaction(async (tx) => {
     await lockAccountHousehold(tx, householdId);
+    const members = await lockAccountMembers(tx, householdId, userId);
+    const actor = requireAccountWriter(members, userId);
+
+    // SHARE keeps custody and audit metadata stable, and is compatible with
+    // the snapshot worker's account SHARE lock after its snapshot upserts.
+    const [account] = await tx.select().from(accounts)
+      .where(and(eq(accounts.id, accountId), eq(accounts.householdId, householdId)))
+      .for("share");
+    if (!account) throw new NotFoundError("Account not found");
+    requireVisibleLockedAccount(account, actor.id);
+
+    const dates = data.map((d) => d.date);
+    if (new Set(dates).size !== dates.length) {
+      throw new ValidationError("Duplicate dates found in import data", [
+        { field: "dates", message: "Each date must be unique" },
+      ]);
+    }
+
     const today = await accountBalanceHistoryToday(tx, householdId);
     const futureDates = dates.filter((date) => date > today);
     if (futureDates.length) {
@@ -132,14 +132,14 @@ export async function importBalanceHistory(
         { field: "dates", message: `Found future dates: ${futureDates.join(", ")}` },
       ]);
     }
-    const count = await accountSnapshotRepository.importBalanceSnapshots(
-      accountId,
-      data.map((d) => ({ date: d.date, balance: d.amount })),
-      tx,
-    );
+    // Concurrent imports can share the account lock. Acquire overlapping
+    // snapshot rows in the same order regardless of the input row order.
+    const snapshots = data.map((d) => ({ date: d.date, balance: d.amount }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const count = await accountSnapshotRepository.importBalanceSnapshots(accountId, snapshots, tx);
     await businessAuditService.logCreate({
       tx,
-      householdId: account.isPrivate ? null : householdId,
+      householdId: account.isPrivate ? null : account.householdId,
       userId,
       entityType: "balance_history_import",
       entityId: accountId,
@@ -148,8 +148,8 @@ export async function importBalanceHistory(
         accountName: account.name,
         imported: count,
         dateRange: {
-          start: data.length > 0 ? data[0].date : null,
-          end: data.length > 0 ? data[data.length - 1].date : null,
+          start: snapshots[0]?.date ?? null,
+          end: snapshots.at(-1)?.date ?? null,
         },
       },
       ipAddress,
