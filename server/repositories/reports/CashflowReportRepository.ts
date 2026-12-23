@@ -20,9 +20,9 @@ import {
   categories,
   accounts,
 } from "@shared/schema";
+import { shiftCalendarDate } from "@shared/household-calendar";
 import { Money } from "../../core/money";
 import { CashflowSeriesRepository } from "./CashflowSeriesRepository";
-import { monthsBetween } from "./netWorthGaps";
 import type {
   ReportsCashflowResponse,
   ReportsIncomeResponse,
@@ -300,6 +300,10 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
 
     const currency = actuals.range.baseCurrency;
     const forecastMonths = query.forecastMonths ?? 3;
+    // The actual series counts its started prefix once on the household calendar,
+    // including selected months with zero activity.
+    const monthCount = actuals.range.elapsedPeriods ?? 0;
+    const firstUnstartedMonth = actuals.series[monthCount];
 
     const toDate = new Date(query.to + "T00:00:00Z");
     const forecastStart = new Date(toDate);
@@ -314,7 +318,13 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
     const [recurringRules, budgetData, categoryAverages] = await Promise.all([
       getActiveRecurringRules(householdId, query.userId, currency),
       getBudgetsForHousehold(householdId),
-      query.userId ? this.getCategoryAverages(householdId, query.from, query.to, query.userId) : [],
+      query.userId && monthCount > 0
+        ? this.getCategoryAverages(householdId, query.userId, {
+          from: query.from,
+          to: firstUnstartedMonth ? shiftCalendarDate(firstUnstartedMonth.periodStart, -1) : query.to,
+          monthCount,
+        })
+        : [],
     ]);
 
     const forecast = generateForecast(
@@ -353,9 +363,8 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
    */
   private async getCategoryAverages(
     householdId: string,
-    from: string,
-    to: string,
     userId: string,
+    { from, to, monthCount }: { from: string; to: string; monthCount: number },
   ): Promise<CategoryAverageInput[]> {
     const currency = await this.getHouseholdCurrency(householdId);
     const currencyExpr = this.buildCurrencyExpr(currency);
@@ -383,8 +392,6 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
         ${historyEntries}
       `,
     });
-
-    const monthCount = Math.max(monthsBetween(from, to) + 1, 1);
 
     const result = await db.execute<{
       category_id: string;
