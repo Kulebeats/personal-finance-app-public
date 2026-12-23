@@ -4,9 +4,10 @@
  */
 import { parse } from "csv-parse/sync";
 import request from "supertest";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { dataExports, transactionRefundLinks, transactions } from "@shared/schema";
+import { auditLogs, dataExports, households, transactionRefundLinks, transactions } from "@shared/schema";
+import { calendarClock } from "../../../services/householdCalendarToday";
 import { db } from "../../../db";
 import { a, actors, app, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
 import {
@@ -49,7 +50,11 @@ async function actuals(range = SEPTEMBER, role: Reader = "owner") {
 
 describe("FIN-06 linked refunds in Budget Comparison and its CSV", () => {
   beforeAll(start, 30_000);
-  beforeEach(async () => { await db.delete(dataExports).where(eq(dataExports.householdId, a)); await seed(); });
+  beforeEach(async () => {
+    await db.delete(dataExports).where(eq(dataExports.householdId, a));
+    await seed();
+    vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2026-11-15T12:00:00Z"));
+  });
   afterEach(() => { vi.restoreAllMocks(); });
   afterAll(async () => { await db.delete(dataExports).where(eq(dataExports.householdId, a)); await clean(); await stop(); });
 
@@ -100,6 +105,65 @@ describe("FIN-06 linked refunds in Budget Comparison and its CSV", () => {
         expect(response.body.error.code).toBe("FINANCIAL_DATA_UNAVAILABLE");
       }
     });
+
+  it.each(["create", "download"] as const)("rechecks the household day at budget CSV %s even without a revision change", async action => {
+    await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
+    try {
+      const { original, refund } = await acceptanceRows();
+      await db.update(transactions).set({ date: "2026-11-12" }).where(eq(transactions.id, refund));
+      await link(refund, original);
+      const clock = vi.mocked(calendarClock.now);
+      clock.mockReturnValue(new Date("2026-11-11T21:59:59Z"));
+      expect(await reportActuals()).toEqual({ [GROCERIES]: "200.00" });
+      const exportId = action === "download" ? await storedExport() : undefined;
+      const createExport = () => request(app).post("/api/reports/exports").set("Cookie", actors.get("owner")!.cookie)
+        .send({ reportType: "budget", format: "csv", scope: "household", startDate: SEPTEMBER.from,
+          endDate: SEPTEMBER.to, interval: "month" });
+      const revision = async () => (await db.execute<{ revision: string }>(
+        sql`select public.read_report_export_visibility_revision(${a}::uuid, false)::text as revision`
+      )).rows[0].revision;
+      const publicationAudits = () => db.select().from(auditLogs)
+        .where(and(eq(auditLogs.householdId, a), eq(auditLogs.entityType, "data_export"))).orderBy(auditLogs.id);
+      const beforeRevision = await revision();
+      const beforeAudits = await publicationAudits();
+
+      const generate = reportsExportService.generateExportFile.bind(reportsExportService);
+      let release!: () => void, markRendered!: (content: string) => void;
+      const released = new Promise<void>(resolve => { release = resolve; });
+      const rendered = new Promise<string>(resolve => { markRendered = resolve; });
+      const spy = vi.spyOn(reportsExportService, "generateExportFile").mockImplementationOnce(async (...args) => {
+        const file = await generate(...args);
+        markRendered(file.content);
+        await released;
+        return file;
+      });
+      const publication = (exportId ? download(exportId) : createExport()).then(response => response);
+      try {
+        const content = await Promise.race([rendered,
+          publication.then(response => { throw new Error(`Export ended before rendering (${response.status})`); })]);
+        expect(csvActuals(content)).toEqual({ [GROCERIES]: "200.00" });
+        clock.mockReturnValue(new Date("2026-11-11T22:00:00Z"));
+        expect(await revision()).toBe(beforeRevision);
+      } finally {
+        release();
+        await Promise.allSettled([publication]);
+        spy.mockRestore();
+      }
+
+      const refused = await publication;
+      expect(refused.status).toBe(409);
+      expect(refused.headers["content-disposition"]).toBeUndefined();
+      expect(await publicationAudits()).toEqual(beforeAudits);
+      const jobs = await db.select().from(dataExports).where(eq(dataExports.householdId, a));
+      expect(jobs).toMatchObject(exportId ? [{ id: exportId, status: "completed" }] : [{ status: "failed", fileUrl: null }]);
+      const freshId = exportId ?? (await createExport().expect(200)).body.data.id;
+      expect(csvActuals((await download(freshId).expect(200)).text)).toEqual({ [GROCERIES]: "150.00" });
+      expect(await reportActuals()).toEqual({ [GROCERIES]: "150.00" });
+      expect(await reportActuals(OCTOBER)).toEqual({ [GROCERIES]: "60.00" });
+    } finally {
+      await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
+    }
+  });
 
   it.each([
     { change: "link", stale: "200.00", fresh: "150.00" },

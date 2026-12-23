@@ -3,7 +3,7 @@ import request from "supertest";
 import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, gte, inArray, lte } from "drizzle-orm";
-import { accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, householdFxRateOverrides, householdMembers, householdPreferences, households, notifications, providerFxQuotes, transactions, transactionSplits, userNotificationPreferences, userPushSubscriptions, users } from "@shared/schema";
+import { accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, householdFxRateOverrides, householdMembers, householdPreferences, households, notifications, providerFxQuotes, transactionRefundLinks, transactions, transactionSplits, userNotificationPreferences, userPushSubscriptions, users } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { providerFlowObservation } from "../../../testing/fixtures/provider-flow-observation";
 import { publishBudgetReview } from "../../../services/budget/BudgetAlertPublication";
@@ -658,6 +658,48 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
     const rows = await db.select().from(notifications)
       .where(and(eq(notifications.householdId, a), eq(notifications.userId, member)));
     expect(rows).toHaveLength(admitted ? 1 : 0);
+  });
+
+  it("rechecks a refund that reaches its household day before alert publication", async () => {
+    await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
+    try {
+      await db.update(budgets).set({ amount: "250" }).where(eq(budgets.householdId, a));
+      const originalId = await source({ amount: "40", date: "2026-02-16" });
+      const [refund] = await db.insert(transactions).values({
+        householdId: a, accountId: ids.sharedAccount, ownerUserId: actors.get("member")!.id,
+        name: "Synthetic midnight refund", amount: "40", type: "income", currency: "ZMW", date: "2026-02-20",
+      }).returning({ id: transactions.id });
+      await db.insert(transactionRefundLinks).values({ householdId: a, refundTransactionId: refund.id, originalTransactionId: originalId });
+      await channelPreferences(true, false);
+      const clock = vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2026-02-19T21:59:59Z"));
+      const prior = (await get().expect(200)).body.data as ProgressRow[];
+      expect(prior.find(item => item.id === flexBudget)?.spent.amount).toBe("200.00");
+
+      const query = Client.prototype.query;
+      let crossed = false;
+      const intercept = function (this: Client, ...args: unknown[]) {
+        const command = args[0];
+        const statement = typeof command === "string" ? command :
+          command && typeof command === "object" && "text" in command ? String(command.text) : "";
+        if (!crossed && /from "user_notification_preferences"/i.test(statement) && /for share/i.test(statement)) {
+          crossed = true;
+          clock.mockReturnValue(new Date("2026-02-19T22:00:00Z"));
+        }
+        return Reflect.apply(query, this, args);
+      };
+      const spy = vi.spyOn(Client.prototype, "query").mockImplementation(intercept as typeof Client.prototype.query);
+      try {
+        expect(await publishBudgetReview(actors.get("member")!.id, a, 2026, 2)).toMatchObject({ admitted: false });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(crossed).toBe(true);
+      expect(await db.select().from(notifications).where(eq(notifications.householdId, a))).toEqual([]);
+      const current = (await get().expect(200)).body.data as ProgressRow[];
+      expect(current.find(item => item.id === flexBudget)?.spent.amount).toBe("160.00");
+    } finally {
+      await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
+    }
   });
 
   it("does not dispatch to an old email replaced and verified during final eligibility", async () => {
