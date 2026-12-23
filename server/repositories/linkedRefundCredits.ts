@@ -17,9 +17,10 @@ export type LinkedRefundReader = {
  *
  * - `counted_refunds`: the posted refunds of each visible original.
  * - `refund_credits`: their sum per original. It is NaN when a refund cannot
- *   reduce the original (another currency, a non-positive amount), so the
- *   reader's own amount guards refuse the figure instead of ignoring the link.
- *   Refunds above the original make its net amount negative, refused likewise.
+ *   reduce the original (another currency, a non-positive amount) or when they
+ *   exceed it together, so the reader's own amount guards refuse the figure.
+ *   The whole original is judged here, before it is shared across splits: a
+ *   reader that keeps one split cannot see a shortfall that lands in another.
  * - `split_credits`: that sum shared across the original's splits in proportion.
  *   Cumulative rounding makes the shares add up to the refund exactly.
  * - `linked_refunds`: refunds whose original this viewer can see. They reduce
@@ -37,7 +38,8 @@ export function linkedRefundCtes({ visible, counted }: LinkedRefundReader): SQL 
       inner join ${transactions} on ${transactions.id}=l.refund_transaction_id
     where ${counted} and ${transactions.type}='income'
   ), refund_credits as (
-    select parent_id,original_amount,case when original_amount<=0 or bool_or(amount<=0 or currency is distinct from original_currency)
+    select parent_id,original_amount,case when original_amount<=0 or sum(amount)>original_amount
+        or bool_or(amount<=0 or currency is distinct from original_currency)
       then 'NaN'::numeric else sum(amount) end as amount
     from counted_refunds group by parent_id,original_amount
   ), split_running as (
