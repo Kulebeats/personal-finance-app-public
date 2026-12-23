@@ -306,8 +306,9 @@ export function useUpdateTransaction() {
         description: `${updatedTransaction.name} has been updated.`,
       });
     },
-    onError: (error: Error & { status?: number }) => {
-      if (error.status === 409) {
+    onError: (error: Error & { status?: number; code?: string }) => {
+      // A linked refund also answers 409, but refreshing would not help there.
+      if (error.status === 409 && error.code !== "REFUND_LINKED") {
         toast({
           title: "Conflict",
           description:

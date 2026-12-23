@@ -59,7 +59,7 @@ describe("TransactionRefundSection", () => {
     expect(await screen.findByRole("button", { name: "Unlink refund from Kitchen shop" })).toBeInTheDocument();
     expect(writes()).toEqual([["/transactions/refund-1/refund-of", { method: "PUT", body: JSON.stringify({ originalTransactionId: "expense-1" }) }]]);
     expect(screen.queryByLabelText("Find the original expense")).not.toBeInTheDocument();
-    for (const queryKey of [["transactions"], ["budgets"], ["reports", "cashflow"]]) {
+    for (const queryKey of [["transactions", "refunds"], ["budgets"], ["reports", "cashflow"]]) {
       expect(invalidate).toHaveBeenCalledWith({ queryKey });
     }
   });
@@ -80,6 +80,15 @@ describe("TransactionRefundSection", () => {
     expect(within(list).getAllByRole("listitem")).toHaveLength(2);
     await userEvent.click(within(list).getByRole("button", { name: "Unlink refund Second refund" }));
     await waitFor(() => expect(writes()).toEqual([["/transactions/refund-2/refund-of", { method: "DELETE" }]]));
+  });
+
+  it("keeps keyboard focus in the section when an expense's last refund is unlinked", async () => {
+    links = { original: null, refunds: [refund] };
+    write = () => { links = { original: null, refunds: [] }; };
+    show(expense({}));
+    await userEvent.click(await screen.findByRole("button", { name: "Unlink refund Store refund" }));
+    expect(await screen.findByText("No refunds are linked.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Refunds" })).toHaveFocus());
   });
 
   it("offers only posted expenses the server could accept", async () => {

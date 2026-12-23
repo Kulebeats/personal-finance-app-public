@@ -23,6 +23,7 @@ import { TransactionAmountHeader } from "./TransactionAmountHeader";
 import { TransactionDetailHeader } from "./TransactionDetailHeader";
 import { TransactionDetailCategory } from "./TransactionDetailCategory";
 import { TransactionDetailTags } from "./TransactionDetailTags";
+import { TransactionRefundSection } from "./TransactionRefundSection";
 
 // Import directly from the sibling module (not the feature barrel) to avoid
 // a circular import back into this file via features/transactions/index.ts.
@@ -187,6 +188,8 @@ export function TransactionDetailModal({
                 View recurring rule
               </Link>
             )}
+
+            <TransactionRefundSection transaction={transaction} />
 
             {/* Category */}
             <TransactionDetailCategory
