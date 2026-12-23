@@ -101,38 +101,39 @@ router.get("/auctions/results", async (req, res, next) => {
 router.post("/auctions/results", requireRole("admin"), async (req, res, next) => {
   try {
     const data = auctionResultSchema.parse(req.body);
-    const [result] = await db
-      .insert(grzAuctionResults)
-      .values({
-        auctionDate: data.auctionDate,
-        securityType: data.securityType,
-        tenor: data.tenor,
-        amountOffered: data.amountOffered,
-        amountAccepted: data.amountAccepted,
-        weightedAvgYield: toRateString(data.weightedAvgYield),
-        highestYield: toRateString(data.highestYield),
-        lowestYield: toRateString(data.lowestYield),
-        weightedAvgDiscount: toRateString(data.weightedAvgDiscount),
-        // No householdId - this is global public market data
-      })
-      .returning();
+    const result = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(grzAuctionResults)
+        .values({
+          auctionDate: data.auctionDate,
+          securityType: data.securityType,
+          tenor: data.tenor,
+          amountOffered: data.amountOffered,
+          amountAccepted: data.amountAccepted,
+          weightedAvgYield: toRateString(data.weightedAvgYield),
+          highestYield: toRateString(data.highestYield),
+          lowestYield: toRateString(data.lowestYield),
+          weightedAvgDiscount: toRateString(data.weightedAvgDiscount),
+        })
+        .returning();
 
-    // DPA audit (SCP-312). Auction results are global market data (no household),
-    // so householdId is null and the actor is the admin who wrote it. Post-write
-    // (non-tx) here to avoid touching the pre-existing yield formatting (SCP-321).
-    await businessAuditService.logCreate({
-      userId: req.householdContext!.userId,
-      householdId: null,
-      entityType: "grz_auction_result",
-      entityId: result.id,
-      newValue: {
-        auctionDate: data.auctionDate,
-        securityType: data.securityType,
-        tenor: data.tenor,
-        weightedAvgYield: data.weightedAvgYield,
-        amountAccepted: data.amountAccepted,
-      },
-      ipAddress: businessAuditService.getIpAddress(req),
+      // Global market data has no household audience. The audit and result commit together.
+      await businessAuditService.logCreate({
+        tx,
+        userId: req.householdContext!.userId,
+        householdId: null,
+        entityType: "grz_auction_result",
+        entityId: created.id,
+        newValue: {
+          auctionDate: data.auctionDate,
+          securityType: data.securityType,
+          tenor: data.tenor,
+          weightedAvgYield: data.weightedAvgYield,
+          amountAccepted: data.amountAccepted,
+        },
+        ipAddress: businessAuditService.getIpAddress(req),
+      });
+      return created;
     });
 
     res.status(201).json({ success: true, data: result });
