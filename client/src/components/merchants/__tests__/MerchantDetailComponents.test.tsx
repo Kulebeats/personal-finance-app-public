@@ -63,8 +63,22 @@ describe("MerchantCategoryBreakdown", () => {
     expect(screen.getByText("Dining")).toBeInTheDocument();
   });
 
-  it("handles empty items array", () => {
-    render(<MerchantCategoryBreakdown items={[]} />);
+  it("uses the returned currency and exact cents, and withholds unlabelled legacy amounts", () => {
+    render(<MerchantCategoryBreakdown items={[
+      { id: "exact", label: "Groceries", value: { amount: "90071992547409.93", currency: "ZMW" }, percent: 75 },
+      { id: "legacy-string", label: "Dining", value: "12.00", percent: 15 },
+      { id: "legacy-number", label: "Fuel", value: 8, percent: 10 },
+    ]} />);
+
+    expect(screen.getByText("K90,071,992,547,409.93")).toBeInTheDocument();
+    expect(screen.getAllByText("Amount unavailable")).toHaveLength(2);
+  });
+
+  it("distinguishes a loading query from a genuinely empty result", () => {
+    const { rerender } = render(<MerchantCategoryBreakdown items={[]} loading />);
+    expect(screen.getByRole("status")).toHaveTextContent("Loading category breakdown");
+
+    rerender(<MerchantCategoryBreakdown items={[]} />);
     expect(screen.getByText("No category breakdown for this range.")).toBeInTheDocument();
   });
 

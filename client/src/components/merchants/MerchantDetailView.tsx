@@ -179,7 +179,11 @@ export function MerchantDetailView({
         </div>
 
         {/* Category Breakdown */}
-        <MerchantCategoryBreakdown items={data.breakdownItems} />
+        <MerchantCategoryBreakdown
+          items={data.breakdownItems}
+          unavailable={data.breakdownUnavailable}
+          loading={data.breakdownLoading}
+        />
 
         {/* Aliases Section */}
         <MerchantAliasSection

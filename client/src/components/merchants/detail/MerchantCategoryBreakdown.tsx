@@ -3,32 +3,34 @@
  */
 
 import { formatCurrency } from "@/lib/format";
-import { toMoneyNumber } from "@/lib/money";
-import { useSettings } from "@/hooks/use-settings";
+import { formatSpendingMoney } from "@/components/weekly-recap/formatSpendingMoney";
 import type { MoneyValue } from "@shared/money";
 
 interface BreakdownItem {
   id: string;
   label: string;
-  value: MoneyValue;
+  value: MoneyValue | number;
   percent: number;
 }
 
 interface MerchantCategoryBreakdownProps {
   items: BreakdownItem[];
+  unavailable?: boolean;
+  loading?: boolean;
 }
 
 export function MerchantCategoryBreakdown({
   items,
+  unavailable,
+  loading,
 }: MerchantCategoryBreakdownProps) {
-  const { currency } = useSettings();
   return (
     <div className="mt-6">
       <div className="flex items-center justify-between">
         <h3 className="text-sm font-semibold">Category breakdown</h3>
       </div>
       <div className="mt-2 space-y-2">
-        {items.length ? (
+        {!unavailable && !loading && items.length > 0 ? (
           items.map((item) => (
             <div
               key={item.id}
@@ -41,13 +43,15 @@ export function MerchantCategoryBreakdown({
                 </p>
               </div>
               <div className="font-mono">
-                {formatCurrency(toMoneyNumber(item.value), currency)}
+                {formatSpendingMoney(typeof item.value === "object" ? item.value : undefined, formatCurrency)}
               </div>
             </div>
           ))
         ) : (
-          <p className="text-sm text-muted-foreground">
-            No category breakdown for this range.
+          <p role="status" className="text-sm text-muted-foreground">
+            {unavailable ? "Category breakdown unavailable."
+              : loading ? "Loading category breakdown…"
+                : "No category breakdown for this range."}
           </p>
         )}
       </div>
