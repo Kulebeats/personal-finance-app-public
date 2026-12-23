@@ -23,6 +23,8 @@ import { lockTransactionCreateGrant } from "../repositories/TransactionCreateBou
 import { requireTransferPair, requireTransferVisibility } from "../repositories/TransactionTransferRepository";
 import { nextTransactionVersion } from "../repositories/TransactionUpdateWriter";
 import { buildPostingReceipt, readPostingEffect } from "../repositories/TransactionPostingEffect";
+import { hasPrivateTransferComponent } from "../repositories/TransferAuditAudience";
+import { assertTransactionWriteDate, latestTransactionWriteDate } from "./transaction/writeDateHorizon";
 
 export class TransferService {
   /**
@@ -215,6 +217,12 @@ export class TransferService {
       if (expectedUpdatedAt !== undefined && selected.updatedAt.getTime() !== Date.parse(expectedUpdatedAt)) {
         throw new ConflictError("Transfer was modified. Refresh before saving your changes.");
       }
+      // The edit writes a supplied date to both legs, including a legacy pair with different dates.
+      if (metadata.date !== undefined && (metadata.date !== lockedOutflow.date || metadata.date !== lockedInflow.date)) {
+        const latestDate = await latestTransactionWriteDate(tx, householdId);
+        assertTransactionWriteDate(metadata.date, latestDate);
+      }
+
       const pairVersion = nextTransactionVersion(lockedOutflow.updatedAt > lockedInflow.updatedAt ? lockedOutflow.updatedAt : lockedInflow.updatedAt);
       const balanceDeltas = new Map<string, Money>();
       const addDelta = (accountId: string, delta: Money) => {
@@ -307,7 +315,8 @@ export class TransferService {
         .returning();
 
       if (audit) {
-        await businessAuditService.logUpdate({ tx, userId, householdId, entityId: id, entityType: "transaction",
+        const privateAudit = hasPrivateTransferComponent([...lockedPair, ...lockedAccounts, updatedOutflow, updatedInflow]);
+        await businessAuditService.logUpdate({ tx, userId, householdId: privateAudit ? null : householdId, entityId: id, entityType: "transaction",
           oldValue: { fromAccountId: lockedOutflow.accountId, toAccountId: lockedInflow.accountId, amount: lockedOutflow.amount,
             currency: lockedOutflow.currency, date: lockedOutflow.date, name: lockedOutflow.name, notes: lockedOutflow.notes },
           newValue: data, ipAddress: audit.ipAddress, metadata: { transfer: true } });

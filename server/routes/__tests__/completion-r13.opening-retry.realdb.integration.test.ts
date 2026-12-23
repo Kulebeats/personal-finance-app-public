@@ -7,6 +7,7 @@ import { db, pool } from "../../db";
 import { investmentService } from "../../modules/investments/investments.service";
 import { openingRequestDigest } from "../../modules/investments/investmentHoldingOpeningReceipt";
 import { revokeSessionByToken } from "../../services/session-revocation";
+import { calendarClock } from "../../services/householdCalendarToday";
 import { a, b, actors, app, ids, reset, start, stop, type Role } from "../../modules/tags/__tests__/completion-r04.tags.fixture";
 import { seedDatedFxRate } from "../../testing/fixtures/dated-fx-rate";
 
@@ -207,6 +208,7 @@ describe("R13 opening operation identity survives lost acknowledgments and concu
     expect(response.text).not.toContain(first.body.data.id); expect(await effects()).toEqual(before);
   });
   it("withdraws replay only when its original purchase cash source becomes private to another actor", async () => {
+    vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2031-01-20T12:00:00Z"));
     const payload = body(randomUUID()), first = await create(payload, "owner").expect(201), cashAccount = randomUUID();
     await db.insert(accounts).values({ id: cashAccount, householdId: a, name: "Original cash source", type: "checking", currency: "USD", initialBalance: "10000", balance: "10000", isPrivate: false });
     const cash = await request(app).post("/api/transactions").set("Cookie", actors.get("owner")!.cookie).send({ accountId: cashAccount,
@@ -218,6 +220,7 @@ describe("R13 opening operation identity survives lost acknowledgments and concu
     expect(response.body).not.toHaveProperty("data"); expect(await effects()).toEqual(before);
   });
   it.each(["withdrawn", "held"])("keeps the original acknowledgment independent of a later peer's %s private cash source", async state => {
+    vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2031-01-20T12:00:00Z"));
     const payload = body(randomUUID()), first = await create(payload).expect(201), cashAccount = randomUUID();
     const bought = await request(app).post("/api/investments/transactions").set("Cookie", actors.get("admin")!.cookie).send({ accountId: ids.sharedAccount,
       securityId, holdingId: first.body.data.id, type: "buy", quantity: "1", price: "150", amount: "150", currency: "USD", transactionDate: "2031-02-01" }).expect(201);

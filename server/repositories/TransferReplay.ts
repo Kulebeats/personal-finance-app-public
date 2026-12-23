@@ -38,9 +38,11 @@ interface LegacyTransferTerms {
 }
 
 export async function visibleTransferLegs(tx: TransactionType, actor: HouseholdContext, pairId: string) {
+  // A private audit may belong to another eligible editor. Its globally unique
+  // transaction id still identifies the edited leg, even after the actor leaves.
   const rows = await tx.select({ leg: transactions, account: accounts, intent: transactionCreateOwnerIntents,
     edited: sql<boolean>`${transactions.updatedAt} IS DISTINCT FROM ${transactions.createdAt} OR EXISTS
-      (SELECT 1 FROM audit_logs a WHERE a.household_id = ${transactions.householdId}
+      (SELECT 1 FROM audit_logs a WHERE (a.household_id = ${transactions.householdId} OR a.household_id IS NULL)
         AND a.entity_id = ${transactions.id} AND a.entity_type = 'transaction' AND a.action = 'UPDATE')`,
   }).from(transactions)
     .innerJoin(accounts, eq(transactions.accountId, accounts.id))

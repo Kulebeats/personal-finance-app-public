@@ -441,7 +441,8 @@ describe("R08 split replacement boundary controls over signed HTTP and SQL", () 
       ]));
       expect(staged.accounts.find(row => row.id === accountId)?.balance).toBe("873.63");
       expect(staged.accounts.find(row => row.id === destinationId)?.balance).toBe("126.37");
-      expect(staged.audits).toMatchObject([{ userId, entityId: outflowId, action: "CREATE", entityType: "transaction",
+      expect(staged.audits).toMatchObject([{ householdId: null, userId, entityId: outflowId,
+        action: "CREATE", entityType: "transaction",
         details: { isTransfer: true, newValue: { fromAccountId: accountId, toAccountId: destinationId, inflowTransactionId: inflowId } } }]);
       expect(staged.receipts).toMatchObject([{ actorUserId: userId, operation: "transfer", transactionId: outflowId,
         transferInflowId: inflowId, transferGroupId: group, idempotencyKey }]);

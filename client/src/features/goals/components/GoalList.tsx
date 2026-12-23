@@ -8,7 +8,6 @@ import type { Goal } from "@/hooks/useGoals";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { useGoalsData } from "../hooks/useGoalsData";
 import { formatCurrency as formatCurrencyValue } from "@/lib/format";
-import { parseMoney } from "@/lib/utils";
 import { parseMoneyString, type MoneyDto } from "@/lib/money";
 import { EmptyState } from "@/components/ui/empty-state";
 import { isGoalProgressHidden } from "./GoalProgressHidden";
@@ -29,25 +28,31 @@ function GoalMonthlyTotals({ goals, field }: {
   field: "monthlyProjection" | "monthlyPayment";
 }) {
   const { formatCurrency, numberFormat } = useFormatters();
-  if (goals.some(isGoalProgressHidden)) {
-    // Keep the legacy monthly display until partially visible cohorts have a policy.
-    const total = goals.reduce((sum, goal) => sum + parseMoney(goal[field] || "0"), 0);
-    return <>{formatCurrency(total)}</>;
-  }
-
   const totals = new Map<string, ReturnType<typeof parseMoneyString>>();
+  let combinedUnavailable = false;
   for (const goal of goals) {
+    if (isGoalProgressHidden(goal)) {
+      combinedUnavailable = true;
+      continue;
+    }
     const amount = goal[field];
     if (amount == null) continue;
     const previous = totals.get(goal.currency) ?? 0;
     totals.set(goal.currency, parseMoneyString(amount).plus(previous));
   }
 
-  if (totals.size === 0) return <>{formatCurrency(0)}</>;
+  if (totals.size === 0 && !combinedUnavailable) return <>{formatCurrency(0)}</>;
 
-  return Array.from(totals, ([currency, total]) => (
-    <div key={currency}>{formatGoalMoney({ amount: total.toFixed(2), currency }, numberFormat)}</div>
-  ));
+  return (
+    <>
+      {Array.from(totals, ([currency, total]) => (
+        <div key={currency}>{formatGoalMoney({ amount: total.toFixed(2), currency }, numberFormat)}</div>
+      ))}
+      {combinedUnavailable && (
+        <p className="mt-1 text-xs font-medium">Combined total unavailable</p>
+      )}
+    </>
+  );
 }
 
 export function GoalList({

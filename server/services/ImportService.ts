@@ -29,6 +29,7 @@ import { checkImportCalendarDays } from "./import/parse";
 import { overwriteScopeOf, statementDigests } from "./import/overwrite";
 import { assertCandidatesReviewed } from "./import/candidateReview";
 import { ValidationError } from "../utils/errorHandler";
+import { assertTransactionWriteDate, latestTransactionWriteDate } from "./transaction/writeDateHorizon";
 import { businessAuditService } from "./BusinessAuditService";
 import type { TransactionType } from "../utils/withTransaction";
 import { findOrCreateMerchantByName } from "../modules/merchants/merchants.name-guard";
@@ -156,6 +157,12 @@ export class ImportService {
       // A fresh calendar refusal still records the attempt under the original account locks.
       const postingStatement = hasNonexistentCalendarDay ? [] : statement;
       if (postingStatement.length > 0) {
+        // A fresh batch must pass this check before its dates can define an overwrite range.
+        // A keyed replay returns its stored result before reaching this posting transaction.
+        const latestDate = await latestTransactionWriteDate(tx, options.householdId);
+        for (const { row } of postingStatement) {
+          assertTransactionWriteDate(row.dateString, latestDate, "rows." + (row.rowIndex - 1) + ".date");
+        }
         const dates = postingStatement.map(({ row }) => row.dateString).sort();
         minDateString = dates[0];
         maxDateString = dates[dates.length - 1];
