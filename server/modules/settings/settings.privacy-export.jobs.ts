@@ -5,8 +5,8 @@
  * States on `data_exports.status`: queued -> running -> ready | failed (the
  * retention sweep later makes ready -> expired). A worker claims one queued row
  * with an atomic UPDATE ... FOR UPDATE SKIP LOCKED, so any number of workers
- * (this process, another instance, the boot drain, the daily sweep) never build
- * the same export twice.
+ * (this process, another instance, the boot drain, the daily sweep) cannot own
+ * the same claim.
  *
  * Ownership. Every claim stamps a fresh `claimToken` (and `claimedAt`, and
  * counts `attempts`) in the row's `parameters`. Building, publishing, retrying
@@ -14,9 +14,8 @@
  * under the row lock, so a worker whose claim was reclaimed (it stalled past
  * the stale window) can neither publish nor settle the later attempt. A running
  * row whose claim is older than the stale window belongs to a worker that died:
- * it is requeued, or failed once MAX_ATTEMPTS are used; a timer re-checks when
- * the youngest such claim will go stale, so a restart never defers recovery to
- * the daily sweep.
+ * it is requeued or failed once its attempts are used. A timer wakes the
+ * worker at the next claim expiry or storage retry, including after restart.
  *
  * Files. The build stages bytes under a name only its claim owns, publishes by
  * an atomic rename as the last step before commit, and, when the outcome of the
@@ -33,9 +32,9 @@
  * (service) and again here, under the users lock.
  *
  * A build that fails ends \`failed\` with a stable reason code and an audit row;
- * the code never carries a path or a message. An access change mid-build (a
- * serialization failure) is the one retryable error. The private-storage rule
- * is enforced by the file writers themselves (settings.privacy-export.files.ts).
+ * the code never carries a path or a message. Access changes can retry within
+ * the normal claim budget. Archive I/O failures get three additional claims
+ * with a stored backoff. The private-storage rule is enforced by the file writers.
  */
 import { createHash } from "node:crypto";
 import { and, eq, sql, type SQL } from "drizzle-orm";
@@ -47,7 +46,7 @@ import { getPostgresError } from "../../utils/postgresError";
 import { businessAuditService } from "../../services/BusinessAuditService";
 import { logger } from "../../utils/logger";
 import type { TransactionType } from "../../utils/withTransaction";
-import { asStorageFailure, personalExportStorageProblem } from "./settings.privacy-export.storage";
+import { asStorageWriteFailure, ExportStorageWriteError, personalExportStorageProblem } from "./settings.privacy-export.storage";
 import { collectPersonalData, ExportSubjectErasedError, PERSONAL_EXPORT_VERSION } from "./settings.privacy-export.data";
 import {
   ExportStorageUnavailableError, publishStagedPersonalExportFile, readPersonalExportFile, removePublishedPersonalExportFile,
@@ -59,11 +58,12 @@ import {
   FILE_FORMAT, confirmMembership, packageExport, personalExportDownloadUrl, readMembership,
 } from "./settings.privacy-export.service";
 
-/** Builds a row may start before it is failed. */
+/** Base claim budget for access changes and stale recovery, before any storage retries. */
 export const PERSONAL_EXPORT_MAX_ATTEMPTS = 3;
 /** A running row claimed longer ago than this has no live worker. */
 export const PERSONAL_EXPORT_STALE_CLAIM_MS = 15 * 60 * 1000;
 const RECHECK_SLACK_MS = 1000;
+const STORAGE_RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000];
 
 type FailureReason =
   | "storage_unavailable" | "too_large" | "access_changed" | "requester_erased" | "attempts_exhausted" | "internal";
@@ -72,6 +72,7 @@ export interface ClaimedExport {
   userId: string;
   requestedHouseholdId: string | null;
   attempts: number;
+  storageRetries: number;
   /** This claim's ownership token; every transition of the row requires it. */
   token: string;
 }
@@ -80,15 +81,15 @@ export type BuildOutcome = "built" | "lost";
 
 let autoStart = true;
 let staleClaimMs = PERSONAL_EXPORT_STALE_CLAIM_MS;
-let recheckTimer: NodeJS.Timeout | undefined;
+let recheck: { timer: NodeJS.Timeout; dueAt: number } | undefined;
 const kicked = new Set<Promise<void>>();
 
 /** Tests turn the request-time kick off to observe the queued state. */
 export function setPersonalExportAutoStart(enabled: boolean): void {
   autoStart = enabled;
-  if (!enabled && recheckTimer) {
-    clearTimeout(recheckTimer);
-    recheckTimer = undefined;
+  if (!enabled && recheck) {
+    clearTimeout(recheck.timer);
+    recheck = undefined;
   }
 }
 
@@ -128,8 +129,15 @@ async function failExport(tx: TransactionType, exportId: string, reason: Failure
   return true;
 }
 
-const staleSql = () => sql`coalesce((${dataExports.parameters}->>'claimedAt')::timestamptz, '-infinity'::timestamptz)
+const claimedAt = sql`(${dataExports.parameters}->>'claimedAt')::timestamptz`;
+const storageRetryAt = sql`(${dataExports.parameters}->>'storageRetryAt')::timestamptz`;
+const storageRetries = sql<number>`coalesce((${dataExports.parameters}->>'storageRetries')::int, 0)`;
+const staleSql = () => sql`coalesce(${claimedAt}, '-infinity'::timestamptz)
   < now() - (${staleClaimMs}::float8 * interval '1 millisecond')`;
+
+function canRetryClaim(claim: Pick<ClaimedExport, "attempts" | "storageRetries">): boolean {
+  return claim.attempts < PERSONAL_EXPORT_MAX_ATTEMPTS + claim.storageRetries;
+}
 
 /** Requeue running rows whose worker died; fail those out of attempts. */
 async function recoverStaleClaims(): Promise<void> {
@@ -137,11 +145,12 @@ async function recoverStaleClaims(): Promise<void> {
     const stale = await tx.select({
       id: dataExports.id,
       attempts: sql<number>`coalesce((${dataExports.parameters}->>'attempts')::int, 0)`,
+      storageRetries,
     }).from(dataExports).where(and(
       eq(dataExports.exportType, PERSONAL_EXPORT_TYPE), eq(dataExports.status, "running"), staleSql(),
     )).for("update", { skipLocked: true });
     for (const row of stale) {
-      if (row.attempts >= PERSONAL_EXPORT_MAX_ATTEMPTS) await failExport(tx, row.id, "attempts_exhausted");
+      if (!canRetryClaim(row)) await failExport(tx, row.id, "attempts_exhausted");
       else await tx.update(dataExports).set({ status: "queued" }).where(eq(dataExports.id, row.id));
     }
   });
@@ -149,19 +158,21 @@ async function recoverStaleClaims(): Promise<void> {
 
 /** Atomically take the oldest queued export under a fresh claim token; null when there is none. */
 export async function claimNextPersonalExport(): Promise<ClaimedExport | null> {
-  const result = await db.execute<{ id: string; user_id: string; requested: string | null; attempts: number; token: string }>(sql`
+  const result = await db.execute<{ id: string; user_id: string; requested: string | null; attempts: number; storage_retries: number; token: string }>(sql`
     UPDATE data_exports SET status = 'running',
-      parameters = parameters || jsonb_build_object(
+      parameters = (parameters - 'storageRetryAt') || jsonb_build_object(
         'claimedAt', to_jsonb(now()), 'claimToken', gen_random_uuid()::text,
         'attempts', coalesce((parameters->>'attempts')::int, 0) + 1)
     WHERE id = (
       SELECT id FROM data_exports WHERE export_type = ${PERSONAL_EXPORT_TYPE} AND status = 'queued'
+        AND coalesce(${storageRetryAt}, '-infinity'::timestamptz) <= now()
       ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1)
     RETURNING id, user_id, parameters->>'requestedHouseholdId' AS requested,
-      (parameters->>'attempts')::int AS attempts, parameters->>'claimToken' AS token`);
+      (parameters->>'attempts')::int AS attempts, ${storageRetries} AS storage_retries, parameters->>'claimToken' AS token`);
   const row = result.rows[0];
   return row
-    ? { id: row.id, userId: row.user_id, requestedHouseholdId: row.requested, attempts: row.attempts, token: row.token }
+    ? { id: row.id, userId: row.user_id, requestedHouseholdId: row.requested,
+      attempts: row.attempts, storageRetries: row.storage_retries, token: row.token }
     : null;
 }
 
@@ -245,8 +256,12 @@ export async function buildClaimedExport(claim: ClaimedExport): Promise<BuildOut
         details: { event: "completed", exportType: PERSONAL_EXPORT_TYPE, fileFormat: FILE_FORMAT,
           sourceHouseholdId: manifest.householdId, recordCount, sections, sha256, sizeBytes: manifest.sizeBytes },
       });
-      await stagePersonalExportFile(claim.id, claim.token, bytes);
-      await publishStagedPersonalExportFile(claim.id, claim.token, FILE_FORMAT);
+      try {
+        await stagePersonalExportFile(claim.id, claim.token, bytes);
+        await publishStagedPersonalExportFile(claim.id, claim.token, FILE_FORMAT);
+      } catch (error) {
+        throw asStorageWriteFailure(error);
+      }
       // Retention counts from publication, so a job that waited in the queue is not published already expired.
       // The stamp is written only now that the archive is atomically in place, and still under this claim's
       // row lock (taken above), so it commits together with the ready status.
@@ -258,7 +273,7 @@ export async function buildClaimedExport(claim: ClaimedExport): Promise<BuildOut
   } catch (error) {
     // Bytes only exist once a checksum does; reconcile with the row before removing any of them.
     if (sha256 && await reconcileAfterError(claim, sha256) === "committed") return "built";
-    throw asStorageFailure(error);
+    throw error;
   }
 }
 
@@ -266,9 +281,16 @@ export async function settleFailedBuild(claim: ClaimedExport, error: unknown): P
   const reason = reasonOf(error);
   logger.error("Personal export build failed", { exportId: claim.id, reason, attempt: claim.attempts },
     error instanceof Error ? error : new Error(String(error)));
-  const retryable = reason === "access_changed" && claim.attempts < PERSONAL_EXPORT_MAX_ATTEMPTS;
+  const storageDelay = error instanceof ExportStorageWriteError ? STORAGE_RETRY_DELAYS_MS[claim.storageRetries] : undefined;
   await db.transaction(async (tx) => {
-    if (retryable) {
+    if (storageDelay !== undefined) {
+      await tx.update(dataExports).set({
+        status: "queued",
+        parameters: sql`${dataExports.parameters} || jsonb_build_object(
+          'storageRetries', ${claim.storageRetries + 1}::int,
+          'storageRetryAt', to_jsonb(clock_timestamp() + (${storageDelay}::int * interval '1 millisecond')))`,
+      }).where(ownsClaim(claim));
+    } else if (reason === "access_changed" && canRetryClaim(claim)) {
       await tx.update(dataExports).set({ status: "queued" }).where(ownsClaim(claim));
     } else {
       await failExport(tx, claim.id, reason, claim);
@@ -276,21 +298,30 @@ export async function settleFailedBuild(claim: ClaimedExport, error: unknown): P
   });
 }
 
-/** Re-check when the earliest running claim goes stale, so recovery never waits for the daily sweep. */
-async function scheduleStaleRecheck(): Promise<void> {
+/** Wake at the earliest stale claim or eligible storage retry. */
+async function scheduleQueueRecheck(): Promise<void> {
   if (!autoStart) return;
-  if (recheckTimer) clearTimeout(recheckTimer);
-  recheckTimer = undefined;
-  const [earliest] = await db.select({
-    ageMs: sql<number>`extract(epoch from (now() - min((${dataExports.parameters}->>'claimedAt')::timestamptz))) * 1000`,
-  }).from(dataExports).where(and(eq(dataExports.exportType, PERSONAL_EXPORT_TYPE), eq(dataExports.status, "running")));
-  if (earliest?.ageMs === null || earliest?.ageMs === undefined) return;
-  const delay = Math.max(staleClaimMs - Number(earliest.ageMs), 0) + RECHECK_SLACK_MS;
-  recheckTimer = setTimeout(() => { recheckTimer = undefined; startPersonalExportWorker(); }, delay);
-  recheckTimer.unref();
+  const [next] = await db.select({
+    delayMs: sql<number | null>`least(
+      extract(epoch from ((min(${claimedAt}) filter (where ${dataExports.status} = 'running')) - now()))
+        * 1000 + ${staleClaimMs + RECHECK_SLACK_MS},
+      extract(epoch from ((min(${storageRetryAt}) filter (where ${dataExports.status} = 'queued')) - now())) * 1000
+    )`,
+  }).from(dataExports).where(eq(dataExports.exportType, PERSONAL_EXPORT_TYPE));
+  if (!autoStart || next?.delayMs == null) return;
+  const delayMs = Number(next.delayMs);
+  // A due row may be temporarily locked by another process.
+  const delay = delayMs <= 0 ? RECHECK_SLACK_MS : Math.ceil(delayMs);
+  const dueAt = Date.now() + delay;
+  // Overlapping drains may see different queue snapshots. Keep an earlier wakeup.
+  if (recheck && recheck.dueAt <= dueAt) return;
+  if (recheck) clearTimeout(recheck.timer);
+  const timer = setTimeout(() => { recheck = undefined; startPersonalExportWorker(); }, delay);
+  timer.unref();
+  recheck = { timer, dueAt };
 }
 
-/** Run every queued export now; resolves when this process has nothing left to build. */
+/** Drain eligible jobs, then schedule a wakeup for work that is still waiting. */
 async function drainOnce(): Promise<void> {
   await recoverStaleClaims();
   for (let claim = await claimNextPersonalExport(); claim; claim = await claimNextPersonalExport()) {
@@ -306,7 +337,7 @@ async function drainOnce(): Promise<void> {
       }
     }
   }
-  await scheduleStaleRecheck();
+  await scheduleQueueRecheck();
 }
 
 /** Drain the queue and wait for any drain this process already started. */
