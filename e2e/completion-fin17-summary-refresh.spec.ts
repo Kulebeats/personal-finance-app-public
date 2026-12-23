@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Request, Response } from "@playwright/test";
 import { expect } from "./protected-test";
 import { createCompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
@@ -9,7 +10,7 @@ import { responseValue, storedMoney } from "./utils/observe";
 import { moneyValue } from "./utils/money-value";
 
 /** The dialog's create write; its corrupt mutant saves a different amount (QA-01, scripts/e2e-mutation-check.mjs). */
-const CREATE_TRANSACTION: SubmitStep = { name: "transaction", method: "POST", path: "/api/transactions", corruptField: "amount" };
+const CREATE_TRANSACTION = { name: "transaction", method: "POST", path: "/api/transactions", corruptField: "amount" } satisfies SubmitStep;
 
 /**
  * FIN-17: the Transactions summary is never stale after a write. A transaction
@@ -24,15 +25,27 @@ testWithMutants("the transaction summary refreshes after a transaction is added"
     [randomUUID(), fixture.householdId, accountName]));
   await signInAs(page, fixture);
 
-  // Responses in arrival order, so "a summary read after the write" needs no clock.
-  const responses: string[] = [];
-  page.on("response", response => {
-    const { pathname } = new URL(response.url());
-    if (pathname === "/api/transactions/summary" && response.ok()) responses.push("summary");
-    if (pathname === "/api/transactions" && response.request().method() === "POST") responses.push("write");
-  });
+  const [initial] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === "GET" &&
+      new URL(response.url()).pathname === "/api/transactions/summary"),
+    page.goto("/transactions"),
+  ]);
+  expect(initial.status()).toBe(200);
+  expect(await initial.json()).toMatchObject({ success: true, data: { transactionCount: 0 } });
 
-  await page.goto("/transactions");
+  // A late response to a GET sent before the POST acknowledgement cannot qualify.
+  const writeUrl = new URL(CREATE_TRANSACTION.path, initial.url()).href;
+  const writes: Response[] = [];
+  const refreshRequests = new Set<Request>();
+  const refreshes: Response[] = [];
+  page.on("request", (request) => {
+    if (writes.some((response) => response.status() === 201) &&
+        request.method() === "GET" && request.url() === initial.url()) refreshRequests.add(request);
+  });
+  page.on("response", (response) => {
+    if (response.request().method() === "POST" && response.url() === writeUrl) writes.push(response);
+    if (refreshRequests.has(response.request())) refreshes.push(response);
+  });
   const summary = page.getByRole("region", { name: "Transaction summary" });
   // The count has its own element. Matching it exactly keeps the date range out of
   // the match, and "10 transactions" does not pass for "0 transactions".
@@ -56,8 +69,21 @@ testWithMutants("the transaction summary refreshes after a transaction is added"
       [created.id, fixture.householdId]),
   });
 
-  // No reload: the open page must pick up the write by itself.
+  expect(writes.map((response) => response.status())).toEqual([201]);
+  await expect.poll(() => refreshes.length, { message: "a summary GET must start after the create response" })
+    .toBeGreaterThan(0);
+  const [refresh] = refreshes;
+  expect(refresh.status()).toBe(200);
+  expect(await refresh.json()).toMatchObject({
+    success: true,
+    data: {
+      transactionCount: 1, totalIncome: { amount: "20.00", currency: "ZMW" },
+      totalExpenses: { amount: "0.00", currency: "ZMW" }, netFlow: { amount: "20.00", currency: "ZMW" },
+    },
+  });
+
+  // The open page must paint the fresh totals without a reload.
   await expect(summary.getByText("1 transaction", { exact: true })).toBeVisible();
-  await expect(summary).toContainText("20.00");
-  expect(responses.slice(responses.indexOf("write") + 1)).toContain("summary");
+  await expect(summary.getByText("K20.00", { exact: true })).toBeVisible();
+  await expect(summary.getByText("+K20.00", { exact: true })).toBeVisible();
 });
