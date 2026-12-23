@@ -5,18 +5,19 @@
  * that died leaves a running row that is requeued, then failed once its
  * attempts run out. Real HTTP against real Postgres.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { randomUUID } from "node:crypto";
 import * as fs from "fs/promises";
+import fsShared from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db, pool } from "../../../db";
 import { auditLogs, dataExports, householdMembers, households, users } from "@shared/schema";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
-import { drainPersonalExportQueue, setPersonalExportAutoStart } from "../settings.privacy-export.jobs";
+import { drainPersonalExportQueue, setPersonalExportAutoStart, startPersonalExportWorker } from "../settings.privacy-export.jobs";
 import { sweepPersonalExports } from "../settings.privacy-export.retention";
 
 const password = "SyntheticExportJobs123!";
@@ -28,9 +29,12 @@ let app: Awaited<ReturnType<typeof getTestApp>>;
 let cookie: string;
 let scratch: string;
 
+const stepUp = () => request(app).post("/api/settings/security/step-up").set("Cookie", cookie).send({ password }).expect(200);
+const submit = () => request(app).post("/api/settings/privacy/export").set("Cookie", cookie).send({});
+
 async function enqueue(): Promise<{ id: string; body: { data: Record<string, unknown> } }> {
-  await request(app).post("/api/settings/security/step-up").set("Cookie", cookie).send({ password }).expect(200);
-  const response = await request(app).post("/api/settings/privacy/export").set("Cookie", cookie).send({}).expect(202);
+  await stepUp();
+  const response = await submit().expect(202);
   return { id: response.body.data.id, body: response.body };
 }
 
@@ -51,6 +55,38 @@ async function waitForStatus(id: string, wanted: string): Promise<void> {
   throw new Error(`export ${id} never reached ${wanted}`);
 }
 
+async function waitForRequestLocks(pid: number): Promise<void> {
+  const deadline = Date.now() + WORKER_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const { rows } = await pool.query<{ waiting: number }>(`
+      WITH RECURSIVE waiters AS (
+        SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+        UNION
+        SELECT a.pid FROM pg_stat_activity a JOIN waiters w ON w.pid = ANY(pg_blocking_pids(a.pid))
+      )
+      SELECT count(*)::int AS waiting FROM waiters`, [pid]);
+    if (rows[0].waiting >= 2) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  throw new Error("Both export requests did not reach the user's row lock");
+}
+
+async function checkDeferredRetry(id: string, attempts: number, delayMs: number): Promise<void> {
+  const row = await readRow(id);
+  expect(row).toMatchObject({
+    status: "queued", fileUrl: null, recordCount: null,
+    parameters: { attempts, storageRetries: attempts },
+  });
+  const { claimedAt, storageRetryAt } = row.parameters as { claimedAt: string; storageRetryAt: string };
+  expect(Date.parse(storageRetryAt) - Date.parse(claimedAt)).toBeGreaterThanOrEqual(delayMs - 1);
+  expect((await audits(id)).map(audit => audit.action)).toEqual(["CREATE"]);
+}
+
+async function makeStorageRetryDue(id: string): Promise<void> {
+  await pool.query(`UPDATE data_exports SET parameters = parameters ||
+    jsonb_build_object('storageRetryAt', to_jsonb(now() - interval '1 second')) WHERE id = $1`, [id]);
+}
+
 describe("AH-08 personal export job states", () => {
   beforeAll(async () => {
     setPersonalExportAutoStart(false);
@@ -68,6 +104,7 @@ describe("AH-08 personal export job states", () => {
   }, 60000);
 
   afterEach(() => {
+    vi.restoreAllMocks();
     process.env.PERSONAL_EXPORT_DIR = path.join(scratch, "exports");
   });
 
@@ -104,6 +141,47 @@ describe("AH-08 personal export job states", () => {
     await drainPersonalExportQueue();
   });
 
+  it("admits only one simultaneous request for the user and accepts a new request once it is ready", async () => {
+    await stepUp();
+    const existing = new Set((await listed()).map(row => row.id));
+    const holder = await pool.connect();
+    let pending: PromiseSettledResult<Awaited<ReturnType<typeof submit>>>[] | undefined;
+    let responses: Promise<PromiseSettledResult<Awaited<ReturnType<typeof submit>>>[]> | undefined;
+    try {
+      await holder.query("BEGIN");
+      const { rows: [{ pid }] } = await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+      await holder.query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", [userId]);
+      responses = Promise.allSettled([submit(), submit()]);
+      await waitForRequestLocks(pid);
+    } finally {
+      try { await holder.query("ROLLBACK"); } finally {
+        holder.release();
+        pending = await responses;
+      }
+    }
+    if (!pending) throw new Error("Missing competing requests");
+    const results = pending.map(result => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
+    expect(results.map(res => res.status).sort()).toEqual([202, 409]);
+    expect(results.find(res => res.status === 409)?.body.error.code).toBe("CONFLICT");
+    const id: string = results.find(res => res.status === 202)?.body.data.id;
+    expect((await listed()).filter(row => !existing.has(row.id)).map(row => row.id)).toEqual([id]);
+    const active = await db.select({ id: dataExports.id }).from(dataExports).where(and(
+      eq(dataExports.userId, userId), eq(dataExports.exportType, "personal_data"), inArray(dataExports.status, ["queued", "running"]),
+    ));
+    expect(active).toEqual([{ id }]);
+    expect(await audits(id)).toMatchObject([{ action: "CREATE", details: { event: "requested" } }]);
+
+    await drainPersonalExportQueue();
+    expect(await statusOf(id)).toBe("ready");
+    const next = await enqueue();
+    expect(next.id).not.toBe(id);
+    await drainPersonalExportQueue();
+    expect(await statusOf(next.id)).toBe("ready");
+  });
+
   it("shows running while a worker builds the file, then ready with a checksum and a completion audit", async () => {
     const { id } = await enqueue();
     // Hold the requester's membership row so the build stops at its final lock.
@@ -118,6 +196,7 @@ describe("AH-08 personal export job states", () => {
       await waitForStatus(id, "running");
       expect(await statusOf(id)).toBe("running");
       expect((await download(id)).status).toBe(409);
+      await submit().expect(409);
       await holder.query("COMMIT");
       isHolding = false;
     } finally {
@@ -157,6 +236,88 @@ describe("AH-08 personal export job states", () => {
     expect(failed?.details).toMatchObject({ event: "failed" });
     expect(JSON.stringify([row.parameters, failed?.details, await listed()])).not.toContain(scratch);
     expect((await download(id)).status).toBe(404);
+  });
+
+  it("backs off failed staging writes and wakes a worker for a successful retry", async () => {
+    const { id } = await enqueue();
+    const realWrite = fsShared.writeFile;
+    const stagingAttempts: string[] = [];
+    vi.spyOn(fsShared, "writeFile").mockImplementation(async (target, data, options) => {
+      if (typeof target === "string" && path.dirname(target) === path.join(scratch, "exports") &&
+          path.basename(target).startsWith(`${id}.`) && target.endsWith(".part")) {
+        stagingAttempts.push(target);
+        if (stagingAttempts.length <= 2) throw Object.assign(new Error("Synthetic staging failure"), { code: "ENOSPC" });
+      }
+      return realWrite(target, data, options);
+    });
+
+    await drainPersonalExportQueue();
+    expect(stagingAttempts).toHaveLength(1);
+    await checkDeferredRetry(id, 1, 1000);
+    await pool.query(`UPDATE data_exports SET parameters = parameters ||
+      jsonb_build_object('storageRetryAt', to_jsonb(now() + interval '1 hour')) WHERE id = $1`, [id]);
+    await drainPersonalExportQueue();
+    expect(stagingAttempts).toHaveLength(1);
+    await submit().expect(409);
+
+    await makeStorageRetryDue(id);
+    await drainPersonalExportQueue();
+    expect(stagingAttempts).toHaveLength(2);
+    await checkDeferredRetry(id, 2, 2000);
+
+    // A fresh kick by itself must re-arm the timer when only future work exists.
+    setPersonalExportAutoStart(true);
+    try {
+      startPersonalExportWorker();
+      await waitForStatus(id, "ready");
+    } finally {
+      setPersonalExportAutoStart(false);
+      await drainPersonalExportQueue();
+    }
+    expect(stagingAttempts).toHaveLength(3);
+    expect(new Set(stagingAttempts).size).toBe(3);
+    expect(await readRow(id)).toMatchObject({ status: "ready", parameters: { attempts: 3 } });
+    expect((await audits(id)).filter(audit => audit.action === "UPDATE")).toMatchObject([{ details: { event: "completed" } }]);
+    await download(id).expect(200);
+  });
+
+  it("fails and audits a permanent publish error only after all three retries, then admits a fresh request", async () => {
+    const { id } = await enqueue();
+    const realRename = fsShared.rename;
+    const finalPath = path.join(scratch, "exports", `${id}.zip`);
+    const publishAttempts: string[] = [];
+    vi.spyOn(fsShared, "rename").mockImplementation(async (source, target) => {
+      if (target === finalPath) {
+        publishAttempts.push(String(source));
+        throw Object.assign(new Error("Synthetic publish failure"), { code: "EIO" });
+      }
+      return realRename(source, target);
+    });
+
+    for (const [index, delayMs] of [1000, 2000, 4000].entries()) {
+      await Promise.all([drainPersonalExportQueue(), drainPersonalExportQueue()]);
+      expect(publishAttempts).toHaveLength(index + 1);
+      await checkDeferredRetry(id, index + 1, delayMs);
+      await makeStorageRetryDue(id);
+    }
+    await drainPersonalExportQueue();
+    await drainPersonalExportQueue();
+    expect(publishAttempts).toHaveLength(4);
+    expect(new Set(publishAttempts).size).toBe(4);
+    expect(await readRow(id)).toMatchObject({
+      status: "failed", fileUrl: null, recordCount: null,
+      parameters: { attempts: 4, storageRetries: 3, failure: "storage_unavailable" },
+    });
+    expect((await audits(id)).filter(audit => audit.action === "UPDATE")).toMatchObject([
+      { details: { event: "failed", reason: "storage_unavailable" } },
+    ]);
+    expect((await fs.readdir(path.dirname(finalPath))).filter(name => name.startsWith(`${id}.`))).toEqual([]);
+    await download(id).expect(404);
+
+    const next = await enqueue();
+    expect(next.id).not.toBe(id);
+    await drainPersonalExportQueue();
+    expect(await readRow(next.id)).toMatchObject({ status: "ready", parameters: { attempts: 1 } });
   });
 
   it("requeues a running row whose worker died and completes it", async () => {
