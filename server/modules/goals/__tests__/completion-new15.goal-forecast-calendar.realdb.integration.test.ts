@@ -13,7 +13,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import request from "supertest";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import {
   accounts, auditLogs, fxRates, goals, holdings, householdMembers, households, notifications, outboxEvents,
   securities, users,
@@ -59,6 +59,48 @@ async function savedForecast(goalId: string) {
     startDate: goals.startDate, monthlyProjection: goals.monthlyProjection, projectedCompletionDate: goals.projectedCompletionDate,
   }).from(goals).where(eq(goals.id, goalId));
   return row;
+}
+
+const beforeMidnight = "2026-03-31T21:59:59Z";
+const afterMidnight = "2026-03-31T22:00:00Z";
+
+async function createAcrossMidnight(body: object, accountId?: string): Promise<request.Response> {
+  pinClock(beforeMidnight);
+  const holder = await pool.connect();
+  let pending: Promise<request.Response> | undefined;
+  try {
+    await holder.query("BEGIN");
+    if (accountId) {
+      await holder.query("select id from accounts where id = $1 for update", [accountId]);
+    } else {
+      await holder.query("select id from households where id = $1 for update", [householdId]);
+    }
+    const { rows: [holderBackend] } = await holder.query<{ pid: number }>("select pg_backend_pid() as pid");
+
+    pending = post("/api/goals").send(body).then(response => response);
+    // Advance only after PostgreSQL confirms the mounted request is waiting on our lock.
+    await expect.poll(async () => {
+      const { rowCount } = await pool.query(
+        "select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))", [holderBackend.pid],
+      );
+      return rowCount;
+    }, { timeout: 10_000 }).toBe(1);
+    pinClock(afterMidnight);
+    return pending;
+  } finally {
+    try {
+      await holder.query("ROLLBACK");
+    } finally {
+      holder.release();
+      await pending;
+    }
+  }
+}
+
+async function goalAuditIds() {
+  return db.select({ id: auditLogs.id }).from(auditLogs)
+    .where(and(eq(auditLogs.householdId, householdId), eq(auditLogs.entityType, "goal")))
+    .orderBy(auditLogs.id);
 }
 
 beforeAll(async () => {
@@ -159,6 +201,52 @@ describe("NEW-15: goal forecasts in calendar months on the household's date", ()
     await runGoalStatusRecalculation();
     expect(await savedForecast(id)).toEqual(saved);
   });
+});
+
+describe("VAL-04: goal creation uses the household day after write locks", () => {
+  it.each(["save_up", "investment"] as const)("checks and saves %s dates after a lock wait across Lusaka midnight", async (type) => {
+    // Investment waits on its linked account after acquiring the household and editor locks.
+    const accountId = type === "investment" ? randomUUID() : undefined;
+    if (accountId) {
+      await db.insert(accounts).values({ id: accountId, householdId, ownerUserId: userId, name: "Synthetic broker for lock wait",
+        type: "investment", currency: "ZMW", initialBalance: "0.00", balance: "0.00", isPrivate: false });
+    }
+    const body = {
+      name: "Goal submitted before midnight", type, goalType: "other",
+      targetAmount: { amount: "3000.00", currency: "ZMW" },
+      ...(accountId ? { linkedAccountId: accountId } : {}),
+    };
+
+    const beforeAudits = await goalAuditIds();
+    const refused = await createAcrossMidnight({ ...body, targetDate: "2026-04-01" }, accountId);
+    expect(refused.status, JSON.stringify(refused.body)).toBe(400);
+    expect(refused.body.error).toMatchObject({
+      code: "VALIDATION_ERROR",
+      fields: expect.arrayContaining([{ field: "targetDate", message: "Choose a date after today in the household calendar." }]),
+    });
+    expect(await db.select({ id: goals.id }).from(goals).where(eq(goals.householdId, householdId))).toEqual([]);
+    expect(await goalAuditIds()).toEqual(beforeAudits);
+
+    const accepted = await createAcrossMidnight({ ...body, targetDate: "2026-06-30" }, accountId);
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(201);
+    const id = accepted.body.data.id as string;
+    expect(await savedForecast(id)).toEqual({
+      startDate: "2026-04-01", monthlyProjection: "1500.00", projectedCompletionDate: "2026-06-01",
+    });
+    expect(await db.select({ targetDate: goals.targetDate }).from(goals).where(eq(goals.id, id)))
+      .toEqual([{ targetDate: "2026-06-30" }]);
+    expect(await goalAuditIds()).toHaveLength(beforeAudits.length + 1);
+
+    // Existing targets can age into today. Echoing one in a metadata edit is still valid.
+    pinClock("2026-06-29T22:00:00Z");
+    await request(app).put("/api/goals/" + id).set("Cookie", cookie)
+      .send({ name: "Renamed goal", targetDate: "2026-06-30" }).expect(200);
+    const invalidEdit = await request(app).put("/api/goals/" + id).set("Cookie", cookie)
+      .send({ targetDate: "2026-06-29" }).expect(400);
+    expect(invalidEdit.body.error.fields).toEqual(expect.arrayContaining([expect.objectContaining({ field: "targetDate" })]));
+    expect(await db.select({ name: goals.name, targetDate: goals.targetDate }).from(goals).where(eq(goals.id, id)))
+      .toEqual([{ name: "Renamed goal", targetDate: "2026-06-30" }]);
+  }, 30_000);
 });
 
 describe("NEW-15: a forecast that needs a missing rate is unavailable", () => {

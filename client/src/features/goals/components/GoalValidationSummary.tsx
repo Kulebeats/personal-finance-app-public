@@ -6,7 +6,7 @@ export function GoalValidationSummary({ errors, attempt }: { errors: GoalFieldEr
   useEffect(() => { if (attempt) ref.current?.focus(); }, [attempt]);
   if (!attempt || !Object.keys(errors).length) return null;
   return <div ref={ref} role="alert" tabIndex={-1} className="rounded-md border border-destructive p-3 text-sm text-destructive">
-    <p className="font-medium">Complete the required fields to continue.</p>
+    <p className="font-medium">Review these fields to continue.</p>
     <ul className="list-disc pl-5">
       {Object.entries(errors).map(([field, message]) => <li key={field}>
         <a id={`${field}-error`} href={`#${field}`} className="underline" onClick={event => {

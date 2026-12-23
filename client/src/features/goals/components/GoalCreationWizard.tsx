@@ -23,7 +23,8 @@ import {
   useAvailableFunds,
 } from "@/hooks/useGoals";
 import { useFormatters } from "@/contexts/SettingsContext";
-import { useCalendarYearMonth } from "@/lib/calendarZone";
+import type { ApiError } from "@/lib/api";
+import { householdCalendarToday, useCalendarYearMonth, useHouseholdCalendarToday } from "@/lib/calendarZone";
 import { SaveUpGoalForm, type SaveUpGoalDraft } from "./SaveUpGoalForm";
 import { PayDownGoalForm, type PayDownGoalDraft } from "./PayDownGoalForm";
 import {
@@ -62,6 +63,7 @@ export function GoalCreationWizard({
   const assignAccount = useAssignAccountForGoal();
   const { formatCurrency, currency: defaultCurrency } = useFormatters();
   const currentMonth = useCalendarYearMonth();
+  const today = useHouseholdCalendarToday();
   const { data: accounts = [], isLoading: accountsLoading } = useAccounts({
     includeArchived: false,
     includeHidden: false,
@@ -70,7 +72,11 @@ export function GoalCreationWizard({
 
   const [goalType, setGoalType] = useState<GoalType>(initialType ?? "save_up");
   const [validationAttempt, setValidationAttempt] = useState(0);
-  useEffect(() => { setValidationAttempt(0); }, [open]);
+  const [rejectedDate, setRejectedDate] = useState<{ field: string; value: string; message: string } | null>(null);
+  useEffect(() => {
+    setValidationAttempt(0);
+    setRejectedDate(null);
+  }, [open]);
   const [saveUpDraft, setSaveUpDraft] =
     useState<SaveUpGoalDraft>(DEFAULT_SAVE_UP);
   const [payDownDraft, setPayDownDraft] =
@@ -120,7 +126,9 @@ export function GoalCreationWizard({
   );
 
   const targetAmount = parseAmount(saveUpDraft.targetAmount);
-  const monthsRemaining = getMonthsRemaining(saveUpDraft.targetDate, currentMonth);
+  const monthsRemaining = saveUpDraft.targetDate > today
+    ? getMonthsRemaining(saveUpDraft.targetDate, currentMonth)
+    : null;
   const remainingAmount = Math.max(0, targetAmount - totalAssigned);
   const monthlyNeeded =
     monthsRemaining && remainingAmount > 0
@@ -147,8 +155,38 @@ export function GoalCreationWizard({
     });
   };
 
+  const dateField = goalType === "save_up" ? "save-up-target-date" : goalType === "investment" ? "inv-target-date" : null;
+  const targetDate = goalType === "save_up" ? saveUpDraft.targetDate : investmentDraft.targetDate;
+
+  const getFieldErrors = (day: string) => {
+    if (goalType === "pay_down") return payDownRequiredErrors(payDownDraft);
+    const errors = goalType === "save_up" ? saveUpRequiredErrors(saveUpDraft) : investmentRequiredErrors(investmentDraft);
+    if (dateField && targetDate && targetDate <= day) {
+      errors[dateField] = "Choose a date after today in the household calendar.";
+    }
+    return errors;
+  };
+
+  const showTargetDateRefusal = (error: unknown) => {
+    if (!dateField) return;
+    const fields = (error as ApiError | null)?.fields;
+    if (!Array.isArray(fields)) return;
+    const refusal = fields.find(field => field?.field === "targetDate" && typeof field.message === "string");
+    if (!refusal) return;
+    setRejectedDate({ field: dateField, value: targetDate, message: refusal.message });
+    if (goalType === "save_up") setSaveUpStep("details");
+    setValidationAttempt(value => value + 1);
+  };
+
   const handleSubmit = async () => {
-    if (Object.keys(requiredErrors).length) { setValidationAttempt(value => value + 1); return; }
+    // The same wizard can stay open across midnight without re-rendering.
+    const submitErrors = getFieldErrors(householdCalendarToday());
+    if (Object.keys(submitErrors).length) {
+      if (goalType === "save_up") setSaveUpStep("details");
+      setValidationAttempt(value => value + 1);
+      return;
+    }
+    setRejectedDate(null);
     const currency = defaultCurrency || "ZMW";
 
     if (goalType === "save_up") {
@@ -172,8 +210,8 @@ export function GoalCreationWizard({
           }
         }
         onClose();
-      } catch {
-        return;
+      } catch (error) {
+        showTargetDateRefusal(error);
       }
       return;
     }
@@ -182,6 +220,7 @@ export function GoalCreationWizard({
       const payload = buildInvestmentPayload(investmentDraft, currency);
       createGoal.mutate(payload, {
         onSuccess: () => onClose(),
+        onError: showTargetDateRefusal,
       });
       return;
     }
@@ -192,13 +231,11 @@ export function GoalCreationWizard({
     });
   };
 
-  const requiredErrors =
-    goalType === "save_up"
-      ? saveUpRequiredErrors(saveUpDraft)
-      : goalType === "pay_down"
-        ? payDownRequiredErrors(payDownDraft)
-        : investmentRequiredErrors(investmentDraft);
-  const visibleErrors = validationAttempt ? requiredErrors : {};
+  const errors = getFieldErrors(today);
+  if (rejectedDate && rejectedDate.field === dateField && rejectedDate.value === targetDate) {
+    errors[rejectedDate.field] = rejectedDate.message;
+  }
+  const visibleErrors = validationAttempt ? errors : {};
 
   return (
     <Dialog open={open} onOpenChange={(value) => (!value ? onClose() : null)}>
@@ -207,7 +244,7 @@ export function GoalCreationWizard({
           <DialogTitle>Create a goal</DialogTitle>
           <DialogDescription>Choose a goal type and enter its details. Save Up goals can then be linked to accounts.</DialogDescription>
         </DialogHeader>
-        <GoalValidationSummary errors={requiredErrors} attempt={validationAttempt} />
+        <GoalValidationSummary errors={errors} attempt={validationAttempt} />
 
         <Tabs
           value={goalType}
