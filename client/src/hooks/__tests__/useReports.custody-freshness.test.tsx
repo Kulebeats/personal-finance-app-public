@@ -142,6 +142,27 @@ it.each([
   expect(result.current.isLoading).toBe(false);
 });
 
+it("abandons the in-flight graph when the view is deactivated, then requests it anew when enabled", async () => {
+  const { wrapper } = createReportClient();
+  const inactive = Promise.withResolvers<Response>();
+  fetchReport.mockImplementationOnce(() => inactive.promise)
+    .mockImplementationOnce(async () => success(graph("reopened graph")));
+  const { result, rerender } = renderHook(
+    ({ enabled }) => useReportsSankey(sankeyParams, { enabled }), { wrapper, initialProps: { enabled: true } },
+  );
+  await waitFor(() => expect(fetchReport).toHaveBeenCalledTimes(1));
+  const signal = fetchReport.mock.calls[0][1]?.signal;
+
+  rerender({ enabled: false });
+  expect(signal?.aborted).toBe(true);
+  expect(result.current.data).toBeUndefined();
+  rerender({ enabled: true });
+  await waitFor(() => expect(result.current.data?.sankey.nodes[0].label).toBe("reopened graph"));
+
+  await act(async () => inactive.resolve(success(graph("before reactivation"))));
+  expect(result.current.data?.sankey.nodes[0].label).toBe("reopened graph");
+});
+
 it("keeps a fresh refusal after the earlier remount request succeeds late", async () => {
   const { wrapper } = createReportClient();
   const superseded = Promise.withResolvers<Response>();
