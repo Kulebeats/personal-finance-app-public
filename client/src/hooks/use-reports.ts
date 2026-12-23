@@ -14,11 +14,17 @@ import { protectedFetch } from "@/lib/protected-fetch";
  * - Prefetch utilities for faster dashboard loading
  */
 
+import { useEffect } from "react";
 import {
+  focusManager,
+  onlineManager,
   useQuery,
   useInfiniteQuery,
-  UseQueryOptions,
-  QueryClient,
+  useQueryClient,
+  type UseQueryOptions,
+  type UseQueryResult,
+  type QueryClient,
+  type QueryKey,
 } from "@tanstack/react-query";
 import { apiCall } from "@/lib/api";
 import { calendarMonthRange, calendarToday, getCalendarTimeZone, useCalendarTimeZone, useCalendarYearMonth } from "@/lib/calendarZone";
@@ -70,8 +76,8 @@ export const REPORT_STALE_TIMES = {
   /** Net worth - snapshot-based, less volatile */
   netWorth: 300_000, // 5 minutes
 
-  /** Sankey - expensive query, cache longer */
-  sankey: 300_000, // 5 minutes
+  /** Sankey - revalidate current visibility */
+  sankey: 0,
 
   /** Cashflow - moderate freshness */
   cashflow: 180_000, // 3 minutes
@@ -91,8 +97,8 @@ export const REPORT_STALE_TIMES = {
   /** Savings rate */
   savingsRate: 180_000, // 3 minutes
 
-  /** Transaction drilldown - more real-time */
-  transactions: 30_000, // 30 seconds
+  /** Transaction drilldown - revalidate current visibility */
+  transactions: 0,
 
   /** Export history - changes only when exporting */
   exports: 60_000, // 1 minute
@@ -111,8 +117,10 @@ type ApiFailure = {
 /**
  * Fetch JSON from API with proper error handling
  */
-async function fetchJson<T>(url: string): Promise<T> {
-  const res = await protectedFetch(url, { credentials: "include" });
+async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const res = await protectedFetch(url, signal
+    ? { credentials: "include", signal }
+    : { credentials: "include" });
   await throwIfResNotOk(res);
   const json = (await res.json()) as ApiSuccess<T> | ApiFailure;
 
@@ -149,6 +157,49 @@ function toQueryString(params: Record<string, unknown>): string {
 function useReportParams<T extends { timezone?: string }>(params: T): T {
   const { timezone } = useSettings();
   return { ...params, timezone: params.timezone ?? timezone };
+}
+
+const visibilityReportOptions = {
+  refetchOnMount: "always",
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+} as const;
+
+function useCurrentReportFields<TData>(queryKey: QueryKey, result: UseQueryResult<TData>) {
+  const client = useQueryClient();
+  const query = client.getQueryCache().find({ queryKey, exact: true });
+  const enabled = result.isEnabled;
+  useEffect(() => {
+    if (!query) return;
+    if (!enabled) {
+      if (!query.isActive()) {
+        void client.cancelQueries({ queryKey: query.queryKey, exact: true });
+      }
+      return;
+    }
+    const refresh = (active: boolean) => {
+      if (!active || !query.isActive()) return;
+      const filters = { queryKey: query.queryKey, exact: true, type: "active" } as const;
+      // A refetch can otherwise join a fetch that started before focus or reconnect.
+      void client.cancelQueries(filters);
+      void client.refetchQueries(filters);
+    };
+    const unsubscribeFocus = focusManager.subscribe(refresh);
+    const unsubscribeOnline = onlineManager.subscribe(refresh);
+    return () => {
+      unsubscribeFocus();
+      unsubscribeOnline();
+    };
+  }, [client, query, enabled]);
+
+  const refreshing = enabled && result.fetchStatus !== "idle";
+  const current = enabled && result.isSuccess && !result.isPlaceholderData && !refreshing;
+  return {
+    data: current ? result.data : undefined,
+    dataUpdatedAt: current ? result.dataUpdatedAt : 0,
+    error: enabled && !refreshing ? result.error : null,
+    isLoading: refreshing || result.isLoading,
+  };
 }
 
 // ============================================================================
@@ -196,8 +247,11 @@ export const reportKeys = {
   savingsRate: (params: ReportsSavingsRateParams) =>
     ["reports", "savingsRate", params] as const,
 
-  transactions: (params: Omit<ReportsTransactionsParams, "cursor">) =>
+  transactions: (params: ReportsTransactionsParams) =>
     ["reports", "transactions", params] as const,
+
+  transactionsInfinite: (params: Omit<ReportsTransactionsParams, "cursor">) =>
+    ["reports", "transactions", "infinite", params] as const,
 
   exports: (params: ReportsExportsParams) =>
     ["reports", "exports", params] as const,
@@ -570,15 +624,19 @@ export function useReportsSankey(
   options?: Omit<UseQueryOptions<ReportsSankeyResponse>, "queryKey" | "queryFn">
 ) {
   const queryParams = useReportParams(params);
-  return useQuery({
-    queryKey: reportKeys.sankey(queryParams),
-    queryFn: () =>
+  const queryKey = reportKeys.sankey(queryParams);
+  const result = useQuery<ReportsSankeyResponse>({
+    ...options,
+    ...visibilityReportOptions,
+    queryKey,
+    queryFn: ({ signal }) =>
       fetchJson<ReportsSankeyResponse>(
-        `/api/reports/sankey${toQueryString(queryParams)}`
+        `/api/reports/sankey${toQueryString(queryParams)}`, signal,
       ),
     staleTime: REPORT_STALE_TIMES.sankey,
-    ...options,
   });
+  const current = useCurrentReportFields(queryKey, result);
+  return { ...result, ...current };
 }
 
 /**
@@ -740,15 +798,19 @@ export function useReportsTransactions(params: ReportsTransactionsParams) {
     Boolean(params.tagId);
 
   const queryParams = useReportParams(params);
-  return useQuery({
-    queryKey: reportKeys.transactions(queryParams),
-    queryFn: () =>
+  const queryKey = reportKeys.transactions(queryParams);
+  const result = useQuery({
+    ...visibilityReportOptions,
+    queryKey,
+    queryFn: ({ signal }) =>
       fetchJson<ReportsTransactionsResponse>(
-        `/api/reports/transactions${toQueryString(queryParams)}`
+        `/api/reports/transactions${toQueryString(queryParams)}`, signal,
       ),
     enabled,
     staleTime: REPORT_STALE_TIMES.transactions,
   });
+  const current = useCurrentReportFields(queryKey, result);
+  return { ...result, ...current };
 }
 
 /**
@@ -786,15 +848,17 @@ export function useReportsTransactionsInfinite(
     Boolean(params.tagId);
 
   const baseParams = useReportParams(params);
-  return useInfiniteQuery({
-    queryKey: reportKeys.transactions(baseParams),
-    queryFn: async ({ pageParam }) => {
+  const queryKey = reportKeys.transactionsInfinite(baseParams);
+  const result = useInfiniteQuery({
+    ...visibilityReportOptions,
+    queryKey,
+    queryFn: ({ pageParam, signal }) => {
       const queryParams: ReportsTransactionsParams = {
         ...baseParams,
         cursor: pageParam as string | undefined,
       };
       return fetchJson<ReportsTransactionsResponse>(
-        `/api/reports/transactions${toQueryString(queryParams)}`
+        `/api/reports/transactions${toQueryString(queryParams)}`, signal,
       );
     },
     enabled,
@@ -802,6 +866,8 @@ export function useReportsTransactionsInfinite(
     getNextPageParam: (lastPage) => lastPage.page.nextCursor ?? undefined,
     staleTime: REPORT_STALE_TIMES.transactions,
   });
+  const current = useCurrentReportFields(queryKey, result);
+  return { ...result, ...current, hasNextPage: Boolean(current.data) && result.hasNextPage };
 }
 
 /**

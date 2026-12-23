@@ -6,8 +6,8 @@
  */
 
 import { userErrorMessage } from "@/lib/errorCopy";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { assertOperationLifetime, captureOperationLifetime } from "@/lib/operation-lifetime";
+import { useQuery, useMutation, useQueryClient, type QueryClient, type QueryFilters } from "@tanstack/react-query";
+import { assertOperationLifetime, captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import { downloadProtectedBlob } from "@/lib/protected-media";
 import {
   accountsApi,
@@ -26,6 +26,18 @@ import {
 } from "../lib/api";
 import { useToast } from "@/hooks/use-toast";
 import { invalidateImportQueries } from "@/lib/invalidate-import-queries";
+
+async function refreshVisibilityReports(client: QueryClient, operation: OperationLifetime | null) {
+  const filters: QueryFilters = {
+    predicate: ({ queryKey: [family, report] }) =>
+      family === "reports" && (report === "sankey" || report === "transactions"),
+  };
+  // Invalidation alone can join a pre-write read when the query has no data yet.
+  await client.cancelQueries(filters);
+  if (operation === captureOperationLifetime() && operation?.active !== false) {
+    void client.invalidateQueries(filters);
+  }
+}
 
 // Query keys
 export const accountKeys = {
@@ -129,9 +141,14 @@ export function useUpdateAccount() {
   const { toast } = useToast();
 
   return useMutation({
+    onMutate: () => ({ operation: captureOperationLifetime() }),
     mutationFn: ({ id, data }: { id: string; data: UpdateAccountInput }) =>
       accountsApi.update(id, data),
-    onSuccess: (updatedAccount) => {
+    onSuccess: (updatedAccount, { data }, context) => {
+      if (!context || context.operation !== captureOperationLifetime() || context.operation?.active === false) return;
+      if (data.isPrivate !== undefined || data.ownerUserId !== undefined) {
+        void refreshVisibilityReports(queryClient, context.operation);
+      }
       // Update cache
       queryClient.setQueryData(
         accountKeys.detail(updatedAccount.id),
@@ -304,9 +321,14 @@ export function useUpdateAccountSettings() {
   const { toast } = useToast();
 
   return useMutation({
+    onMutate: () => ({ operation: captureOperationLifetime() }),
     mutationFn: ({ id, settings }: { id: string; settings: AccountSettings }) =>
       accountsApi.updateSettings(id, settings),
-    onSuccess: (account) => {
+    onSuccess: (account, { settings }, context) => {
+      if (!context || context.operation !== captureOperationLifetime() || context.operation?.active === false) return;
+      if (settings.hideTransactions !== undefined) {
+        void refreshVisibilityReports(queryClient, context.operation);
+      }
       queryClient.setQueryData(accountKeys.detail(account.id), account);
       queryClient.invalidateQueries({ queryKey: accountKeys.lists() });
       queryClient.invalidateQueries({ queryKey: accountKeys.summary() });
