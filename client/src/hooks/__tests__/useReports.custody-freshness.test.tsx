@@ -21,7 +21,7 @@ const fetchReport = vi.mocked(protectedFetch);
 const clients: QueryClient[] = [];
 const dateRange = { from: "2026-01-01", to: "2026-01-31" };
 const sankeyParams = { ...dateRange, mode: "income_to_expense_groups" } as const;
-const transactionParams = { ...dateRange, accountId: "account-1" };
+const transactionParams = { ...dateRange, accountId: "00000000-0000-4000-8000-000000000031" };
 const amount = { amount: "20.00", currency: "ZMW" };
 const timestamp = "2026-01-31T00:00:00.000Z";
 
@@ -103,7 +103,10 @@ it.each(["focus", "reconnect"] as const)(
   },
 );
 
-it("withholds a warm graph on remount and an offline reactivation, then exposes a typed refusal", async () => {
+it.each([
+  { status: 403, code: "FORBIDDEN" },
+  { status: 422, code: "FINANCIAL_DATA_UNAVAILABLE" },
+])("withholds a warm graph on remount, offline reactivation and $status refusal", async ({ status, code }) => {
   const { wrapper } = createReportClient();
   fetchReport.mockImplementationOnce(async () => success(graph("private label")));
   const mounted = renderHook(() => useReportsSankey(sankeyParams), { wrapper });
@@ -130,13 +133,42 @@ it("withholds a warm graph on remount and an offline reactivation, then exposes 
   expect(fetchReport).toHaveBeenCalledTimes(2);
 
   fetchReport.mockImplementationOnce(async () => Response.json({
-    success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE", message: "Report unavailable" },
-  }, { status: 422 }));
+    success: false, error: { code, message: "Report unavailable" },
+  }, { status }));
   act(() => onlineManager.setOnline(true));
-  await waitFor(() => expect(result.current.error).toMatchObject({ status: 422, code: "FINANCIAL_DATA_UNAVAILABLE" }));
+  await waitFor(() => expect(result.current.error).toMatchObject({ status, code }));
   expect(result.current.data).toBeUndefined();
   expect(result.current.dataUpdatedAt).toBe(0);
   expect(result.current.isLoading).toBe(false);
+});
+
+it("keeps a fresh refusal after the earlier remount request succeeds late", async () => {
+  const { wrapper } = createReportClient();
+  const superseded = Promise.withResolvers<Response>();
+  fetchReport.mockImplementationOnce(async () => success(graph("previously visible")))
+    .mockImplementationOnce(() => superseded.promise)
+    .mockImplementationOnce(async () => Response.json({
+      success: false, error: { code: "FORBIDDEN", message: "Report access changed" },
+    }, { status: 403 }));
+  const first = renderHook(() => useReportsSankey(sankeyParams), { wrapper });
+  await waitFor(() => expect(first.result.current.data?.generatedAt).toBe(timestamp));
+  first.unmount();
+
+  const remounted = renderHook(() => useReportsSankey(sankeyParams), { wrapper });
+  await waitFor(() => expect(fetchReport).toHaveBeenCalledTimes(2));
+  const supersededSignal = fetchReport.mock.calls[1][1]?.signal;
+  expect(remounted.result.current.data).toBeUndefined();
+  act(() => {
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+  });
+  await waitFor(() => expect(remounted.result.current.error).toMatchObject({ status: 403, code: "FORBIDDEN" }));
+  expect(supersededSignal?.aborted).toBe(true);
+
+  await act(async () => superseded.resolve(success(graph("late private graph"))));
+  expect(remounted.result.current.error).toMatchObject({ status: 403, code: "FORBIDDEN" });
+  expect(remounted.result.current.data).toBeUndefined();
+  expect(remounted.result.current.dataUpdatedAt).toBe(0);
 });
 
 it.each(["privacy cleared", "ownership cleared", "transactions hidden"] as const)(
@@ -154,15 +186,22 @@ it.each(["privacy cleared", "ownership cleared", "transactions hidden"] as const
     let changed = false;
     const graphRead = Promise.withResolvers<Response>();
     const transactionReads = Promise.withResolvers<void>();
-    const inactive = reportKeys.sankey({ ...sankeyParams, from: "2025-01-01" });
+    const preWriteRead = Promise.withResolvers<Response>();
+    let holdPreWriteRead = false;
+    const signals: { preWrite?: AbortSignal | null } = {};
+    const inactive = reportKeys.sankey({ ...sankeyParams, from: "2025-01-01", timezone: "Africa/Lusaka" });
     const unrelated = ["reports", "cashflow", dateRange];
     client.setQueryData(inactive, graph("inactive graph"));
     client.setQueryData(unrelated, { stable: true });
-    fetchReport.mockImplementation(async input => {
+    fetchReport.mockImplementation(async (input, init) => {
       const url = new URL(String(input), "https://example.test");
       if (url.pathname === "/api/reports/sankey") return changed ? graphRead.promise : success(graph("before"));
       expect(url.pathname).toBe("/api/reports/transactions");
       const cursor = url.searchParams.get("cursor");
+      if (!changed && holdPreWriteRead) {
+        signals.preWrite = init?.signal;
+        return preWriteRead.promise;
+      }
       if (!changed) return success(cursor ? page("old second page", null) : page("old first page", "old-cursor"));
       await transactionReads.promise;
       return success(cursor ? page("new second page", null) : page("new first page", "new-cursor"));
@@ -182,6 +221,9 @@ it.each(["privacy cleared", "ownership cleared", "transactions hidden"] as const
     await act(async () => { await result.current.infinite.fetchNextPage(); });
     await waitFor(() => expect(result.current.infinite.data?.pages[1].items[0].name).toBe("old second page"));
 
+    holdPreWriteRead = true;
+    act(() => { void result.current.finite.refetch(); });
+    await waitFor(() => expect(signals.preWrite).toBeInstanceOf(AbortSignal));
     await act(async () => {
       if (change === "transactions hidden") {
         await result.current.settings.mutateAsync({ id: transactionParams.accountId, settings: { hideTransactions: true } });
@@ -191,6 +233,8 @@ it.each(["privacy cleared", "ownership cleared", "transactions hidden"] as const
       }
     });
     expect(update.mock.calls.length + settings.mock.calls.length).toBe(1);
+    expect(signals.preWrite?.aborted).toBe(true);
+    await act(async () => preWriteRead.resolve(success(page("earlier private row", "old-cursor"))));
     await waitFor(() => {
       expect(result.current.graph.data).toBeUndefined();
       expect(result.current.finite.data).toBeUndefined();
@@ -215,6 +259,57 @@ it.each(["privacy cleared", "ownership cleared", "transactions hidden"] as const
       .filter(Boolean)).toEqual(["old-cursor", "new-cursor"]);
   },
 );
+
+it("keeps the new infinite page and cursor when a pre-custody next page finishes last", async () => {
+  const { wrapper } = createReportClient();
+  const oldNext = Promise.withResolvers<Response>();
+  const newFirst = Promise.withResolvers<Response>();
+  let changed = false;
+  const signals: { oldNext?: AbortSignal | null } = {};
+  vi.spyOn(accountsApi, "update").mockImplementation(async () => {
+    changed = true;
+    return { id: transactionParams.accountId, name: "Account" } as Account;
+  });
+  fetchReport.mockImplementation(async (input, init) => {
+    const cursor = new URL(String(input), "https://example.test").searchParams.get("cursor");
+    if (cursor === "old-next") {
+      signals.oldNext = init?.signal;
+      return oldNext.promise;
+    }
+    if (cursor === "new-next") return success(page("current next", null));
+    if (cursor) throw new Error("Unexpected cursor " + cursor);
+    if (changed) return newFirst.promise;
+    return success(page("old first", "old-next"));
+  });
+  const { result } = renderHook(() => ({
+    infinite: useReportsTransactionsInfinite(transactionParams),
+    update: useUpdateAccount(),
+  }), { wrapper });
+  await waitFor(() => expect(result.current.infinite.data?.pages[0].items[0].name).toBe("old first"));
+  act(() => { void result.current.infinite.fetchNextPage(); });
+  await waitFor(() => expect(signals.oldNext).toBeInstanceOf(AbortSignal));
+
+  await act(async () => {
+    await result.current.update.mutateAsync({ id: transactionParams.accountId, data: { isPrivate: true } });
+  });
+  expect(signals.oldNext?.aborted).toBe(true);
+  await waitFor(() => {
+    expect(result.current.infinite.data).toBeUndefined();
+    expect(result.current.infinite.hasNextPage).toBe(false);
+  });
+  await act(async () => newFirst.resolve(success(page("current first", "new-next"))));
+  await waitFor(() => expect(result.current.infinite.data?.pages[0].items[0].name).toBe("current first"));
+
+  await act(async () => oldNext.resolve(success(page("late private page", "forbidden-next"))));
+  expect(result.current.infinite.data?.pages.map(entry => entry.items[0].name)).toEqual(["current first"]);
+  expect(result.current.infinite.data?.pages[0].page.nextCursor).toBe("new-next");
+  expect(result.current.infinite.hasNextPage).toBe(true);
+
+  await act(async () => { await result.current.infinite.fetchNextPage(); });
+  await waitFor(() => expect(result.current.infinite.data?.pages.map(entry => entry.items[0].name))
+    .toEqual(["current first", "current next"]));
+  expect(result.current.infinite.hasNextPage).toBe(false);
+});
 
 it("leaves the report cache alone after a metadata-only write, rejected write, or retired operation", async () => {
   const { client, wrapper } = createReportClient();

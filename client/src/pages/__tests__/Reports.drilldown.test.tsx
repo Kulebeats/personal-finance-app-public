@@ -239,9 +239,10 @@ describe("Reports chart drill-down", () => {
     expect(screen.getByText("Fresh label")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /view transactions/i })).toBeInTheDocument();
 
-    graph = graphWith([]);
+    graph = graphWith([{ id: "category:cat-2", label: "Transport", entityType: "category", entityId: "cat-2" }]);
     refresh();
     expect(screen.queryByText("Fresh label")).not.toBeInTheDocument();
+    expect(screen.getByText("simulate-sankey-node-click")).toBeInTheDocument();
 
     graph = graphWith([category]);
     refresh();

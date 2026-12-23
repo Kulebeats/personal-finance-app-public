@@ -18,7 +18,7 @@ vi.mock("../components/CashFlowSankey", () => ({
 
 const filters: CashFlowFiltersState = {
   from: "2026-01-01", to: "2026-01-31", interval: "month", scope: "household",
-  includePending: false, includeTransfers: false, includeForecast: false, forecastMonths: 0,
+  includePending: false, includeTransfers: false, includeForecast: false, forecastMonths: 3,
 };
 const money = { amount: "20.00", currency: "ZMW" };
 const totals = { income: money, expenses: money, savings: money, debt: money, savingsRate: 50 };
