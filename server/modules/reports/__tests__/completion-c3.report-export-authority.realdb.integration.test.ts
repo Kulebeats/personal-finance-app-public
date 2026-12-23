@@ -25,6 +25,7 @@ import { CalculationError } from "../../../core/calculations/errors";
 import {
   a, b, actors, ids, resetAccountsAndMembership, roles, stop, type Role,
 } from "../../tags/__tests__/completion-r04.tags.fixture";
+import * as reportExportAuthority from "../reportExportAuthority";
 import type { ExportReportInput } from "../reports.validation";
 import { reportsExportService } from "../reports.export.service";
 
@@ -604,6 +605,35 @@ describe("C3-13 signed non-transaction financial export capability", () => {
     const fetchCsv = (artifactId: string) =>
       signed(request(app).get(`/api/reports/exports/${artifactId}?download=true`), "admin");
 
+    async function submitWithFailedTransitionWitness(adminId: string) {
+      const statesInPublication: Array<Pick<typeof dataExports.$inferSelect, "status" | "fileUrl" | "recordCount">[]> = [];
+      const authorize = reportExportAuthority.withReportExportAuthority;
+      const authority = vi.spyOn(reportExportAuthority, "withReportExportAuthority")
+        .mockImplementation(async (actor, session, read, options) => authorize(actor, session, async (tx, role) => {
+          const result = await read(tx, role);
+          if (actor.householdId === a && actor.userId === adminId && options?.aggregatePhase === "publication") {
+            // Read from the same transaction after the real callback, before its locks release.
+            statesInPublication.push(await tx.select({
+              status: dataExports.status, fileUrl: dataExports.fileUrl, recordCount: dataExports.recordCount,
+            }).from(dataExports).where(and(
+              eq(dataExports.householdId, a), eq(dataExports.userId, adminId),
+              eq(dataExports.exportType, "transactions"), eq(dataExports.dateRangeStart, date),
+            )));
+          }
+          return result;
+        }, options));
+      const outsideTransaction = vi.spyOn(db, "update");
+      try {
+        const response = await submit().expect(422).expect("Content-Type", /application\/json/);
+        expect.soft(statesInPublication).toEqual([[{ status: "failed", fileUrl: null, recordCount: null }]]);
+        expect.soft(outsideTransaction.mock.calls.filter(([table]) => table === dataExports)).toHaveLength(0);
+        return response;
+      } finally {
+        outsideTransaction.mockRestore();
+        authority.mockRestore();
+      }
+    }
+
     it.each([
       { action: "create", code: "MISSING_FX_RATE", currency: rate.from },
       { action: "download", code: "MISSING_FX_RATE", currency: rate.from },
@@ -640,7 +670,9 @@ describe("C3-13 signed non-transaction financial export capability", () => {
       await db.update(transactions).set({ currency }).where(and(eq(transactions.id, transactionId), eq(transactions.householdId, a)));
       const before = await exportState(adminId);
 
-      const unchanged = await begin().expect(422).expect("Content-Type", /application\/json/);
+      const unchanged = action === "create"
+        ? await submitWithFailedTransitionWitness(adminId)
+        : await begin().expect(422).expect("Content-Type", /application\/json/);
       expect(unchanged.body).toMatchObject({ success: false, error: { code } });
       if (code === "MISSING_FX_RATE") expect(unchanged.body.error.details).toEqual(rate);
       else expect(unchanged.body.error).not.toHaveProperty("details");
