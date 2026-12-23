@@ -61,6 +61,7 @@ const TO = "2026-01-31";
 // Budget comparison requires a persisted reader membership, even for shared rows.
 const USER_ID = randomUUID();
 const OUTSIDER_USER_ID = randomUUID();
+const REPORT_ADMIN_ID = randomUUID();
 // Currency of the household that has NO rate row → reports must fail closed.
 const UNRATED_CURRENCY = "TZS";
 // Currency of the household whose rate IS seeded → reports must convert.
@@ -195,7 +196,7 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
   const compositeRepo = new CompositeReportRepository();
 
   beforeAll(async () => {
-    await db.insert(users).values([USER_ID, OUTSIDER_USER_ID].map((id) => ({
+    await db.insert(users).values([USER_ID, OUTSIDER_USER_ID, REPORT_ADMIN_ID].map((id) => ({
       id,
       username: `report-fx-${id}`,
       email: `report-fx-${id}@example.com`,
@@ -225,6 +226,11 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
       { hideTransactions: true },
     );
 
+    // Drill-down and Sankey require household scope to read the ownerless fixture rows.
+    await db.insert(householdMembers).values([noRate, withRate].map(({ householdId }) => ({
+      householdId, userId: REPORT_ADMIN_ID, role: "admin" as const,
+    })));
+
     await db.insert(providerFxQuotes).values(["2026-01-10", "2026-01-15"].map((effectiveDate, index) =>
       providerFlowObservation({ id: observationIds[index], fromCurrency: RATED_CURRENCY, toCurrency: "USD", rate: "0.0450", effectiveDate })));
   });
@@ -236,6 +242,7 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
     if (hiddenNoRate) await cleanupHousehold(hiddenNoRate.householdId);
     await db.delete(users).where(eq(users.id, USER_ID));
     await db.delete(users).where(eq(users.id, OUTSIDER_USER_ID));
+    await db.delete(users).where(eq(users.id, REPORT_ADMIN_ID));
   });
 
   describe("CashflowReportRepository.getCashflow", () => {
@@ -299,29 +306,13 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
   });
 
   describe("TransactionReportRepository.getTransactions", () => {
-    const adminId = randomUUID();
-
-    beforeAll(async () => {
-      await db.insert(users).values({
-        id: adminId, username: `transaction-report-${adminId}`, email: `transaction-report-${adminId}@example.com`,
-        passwordHash: "repository-fixture-no-login", emailVerified: true,
-      });
-      await db.insert(householdMembers).values([noRate, withRate].map(({ householdId }) => ({
-        householdId, userId: adminId, role: "admin" as const,
-      })));
-    });
-
-    afterAll(async () => {
-      await db.delete(householdMembers).where(eq(householdMembers.userId, adminId));
-      await db.delete(users).where(eq(users.id, adminId));
-    });
-
     it("throws when a transaction currency has no rate to the base currency", async () => {
       await expect(
         transactionRepo.getTransactions(noRate.householdId, {
           from: FROM,
           to: TO,
-          userId: adminId,
+          userId: REPORT_ADMIN_ID,
+          scope: "household",
           sort: "date_desc",
           limit: 50,
         }),
@@ -334,7 +325,8 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
         {
           from: FROM,
           to: TO,
-          userId: adminId,
+          userId: REPORT_ADMIN_ID,
+          scope: "household",
           sort: "date_desc",
           limit: 50,
         },
@@ -443,7 +435,8 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
         compositeRepo.getSankey(noRate.householdId, {
           from: FROM,
           to: TO,
-          userId: USER_ID,
+          userId: REPORT_ADMIN_ID,
+          scope: "household",
           mode: "income_to_expense_groups",
           maxNodes: 10,
         }),
@@ -454,7 +447,8 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
       const result = await compositeRepo.getSankey(withRate.householdId, {
         from: FROM,
         to: TO,
-        userId: USER_ID,
+        userId: REPORT_ADMIN_ID,
+        scope: "household",
         mode: "income_to_expense_groups",
         maxNodes: 10,
       });
