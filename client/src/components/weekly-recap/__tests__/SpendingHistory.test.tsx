@@ -31,7 +31,11 @@ const capturedWorth: NetWorthData = {
 
 beforeEach(() => { fetchHistory.mockReset(); });
 
-async function selectHistoryWeek(spending: { spending: number; spendingMoney?: MoneyDto }) {
+async function selectHistoryWeek(spending: {
+  spending: number | null;
+  spendingMoney?: MoneyDto | null;
+  spendingUnavailableReason?: "MISSING_FX_RATE";
+}) {
   fetchHistory.mockResolvedValueOnce({
     ok: true,
     json: async () => ({
@@ -83,4 +87,15 @@ it("shows a legacy numeric-only spending amount as unavailable in both views", a
 
   expect.soft(summary, "legacy history summary spending").toHaveTextContent(/^Amount unavailable$/);
   expect.soft(detail, "legacy selected week spending").toHaveTextContent(/^Amount unavailable$/);
+});
+
+it("explains missing exchange rates in both history views", async () => {
+  const { summary, detail } = await selectHistoryWeek({
+    spending: null,
+    spendingMoney: null,
+    spendingUnavailableReason: "MISSING_FX_RATE",
+  });
+
+  expect.soft(summary).toHaveTextContent(/^Amount unavailable \(missing exchange rate\)$/);
+  expect.soft(detail).toHaveTextContent(/^Amount unavailable \(missing exchange rate\)$/);
 });

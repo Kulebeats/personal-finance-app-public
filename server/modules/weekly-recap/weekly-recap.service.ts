@@ -22,10 +22,11 @@ import type { MoneyDto } from "@shared/money";
 import { households, type RecurringTransaction } from "@shared/schema";
 import type { ReportsSpendingBreakdownResponse } from "@shared/reports";
 import { readRecipientWorth } from "./recap-worth.reader";
-import { addDays, daysBetween, readHouseholdToday, RECAP_WEEK_DAYS } from "./recap-week";
+import { addDays, daysBetween, readHouseholdToday, RECAP_WEEK_DAYS, type RecapWeek } from "./recap-week";
 import { getWeeklyRecapSettings } from "../../repositories/UserDisplayPreferences";
 import type {
   WeeklyRecapData,
+  RecapHistorySpending,
   SpendingData,
   RecurringData,
   CategorySpending,
@@ -135,19 +136,11 @@ class WeeklyRecapService {
     const prevTo = addDays(from, -1);
 
     const [[spendingData, prevSpendingData], upcomingBills] = await Promise.all([
-      db.transaction(async (tx) => {
-        const [household] = await tx.select({ currency: households.currency }).from(households)
-          .where(eq(households.id, householdId)).limit(1);
-        const savedCurrency = household?.currency?.trim();
-        if (!savedCurrency || !/^[A-Za-z]{3}$/.test(savedCurrency)) {
-          throw new RecapReportingCurrencyUnavailable();
-        }
-
-        const snapshot = { tx, currency: savedCurrency.toUpperCase() };
+      this.withSpendingSnapshot(householdId, async (snapshot) => {
         const spending = await this.getSpendingInternal(householdId, userId, from, to, snapshot);
         const previous = await this.getSpendingInternal(householdId, userId, prevFrom, prevTo, snapshot);
         return [spending, previous] as const;
-      }, { isolationLevel: "repeatable read", accessMode: "read only" }),
+      }),
       sections.recurring ? this.getUpcomingRecurring(recipient, from, to) : formatRecurringBills([]),
     ]);
 
@@ -183,6 +176,41 @@ class WeeklyRecapService {
       recurring: upcomingBills,
       sections,
     };
+  }
+
+  /** History has a total per displayed week and no week-on-week spending comparison. */
+  async getHistorySpending(householdId: string, userId: string, weeks: RecapWeek[]): Promise<RecapHistorySpending[]> {
+    await requireRecapRecipient(householdId, userId);
+    return this.withSpendingSnapshot(householdId, async (snapshot) => {
+      const totals: RecapHistorySpending[] = [];
+      for (const { from, to } of weeks) {
+        try {
+          const { total } = await this.getSpendingInternal(householdId, userId, from, to, snapshot);
+          totals.push({ spending: total.toNumber(), spendingMoney: toMoneyDto(total) });
+        } catch (error) {
+          // The FX guard raises this after a successful query. Database errors
+          // still abort the response, including failures inside the FX query.
+          if (!(error instanceof CalculationError) || error.code !== "MISSING_FX_RATE") throw error;
+          totals.push({ spending: null, spendingMoney: null, spendingUnavailableReason: "MISSING_FX_RATE" });
+        }
+      }
+      return totals;
+    });
+  }
+
+  private withSpendingSnapshot<T>(
+    householdId: string,
+    read: (snapshot: SpendingBreakdownSnapshot) => Promise<T>,
+  ): Promise<T> {
+    return db.transaction(async (tx) => {
+      const [household] = await tx.select({ currency: households.currency }).from(households)
+        .where(eq(households.id, householdId)).limit(1);
+      const savedCurrency = household?.currency?.trim();
+      if (!savedCurrency || !/^[A-Za-z]{3}$/.test(savedCurrency)) {
+        throw new RecapReportingCurrencyUnavailable();
+      }
+      return read({ tx, currency: savedCurrency.toUpperCase() });
+    }, { isolationLevel: "repeatable read", accessMode: "read only" });
   }
 
   /**
@@ -226,9 +254,8 @@ class WeeklyRecapService {
 
       return { total, categories };
     } catch (error) {
-      // OPS-006: never report a spending total of 0 for a week whose spending
-      // could not be read. A missing rate reaches the error handler as the
-      // 422 MISSING_FX_RATE answer, exactly as the emailed digest refuses.
+      // OPS-006: the caller must distinguish missing FX from zero spending
+      // and from unexpected read failures.
       logger.warn("Failed to fetch spending for weekly recap", { error });
       throw error;
     }
