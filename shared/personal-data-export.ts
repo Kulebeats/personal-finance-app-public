@@ -36,6 +36,7 @@ export interface PersonalExportSections {
   recapFeedback?: number;
   savedViews?: number;
   investmentActivity?: number;
+  recapPeriodCaptures?: number;
 }
 
 /** Version 2 (A-27): one ZIP holding the JSON document and one CSV per section. */
@@ -44,7 +45,7 @@ export const PERSONAL_EXPORT_JSON_ENTRY = "personal-data.json";
 export const PERSONAL_EXPORT_CSV_SECTIONS = [
   "profile", "memberships", "preferences", "accounts", "transactions", "categories", "securityEvents",
   "goals", "budgets", "recurringRules", "holdings", "grzBonds", "grzBondPayments", "grzTBills", "receipts", "tags",
-  "aiConversations", "aiMessages", "recapFeedback", "savedViews", "investmentActivity",
+  "aiConversations", "aiMessages", "recapFeedback", "savedViews", "investmentActivity", "recapPeriodCaptures",
 ] as const;
 export type PersonalExportCsvSection = (typeof PERSONAL_EXPORT_CSV_SECTIONS)[number];
 export function personalExportCsvEntry(section: PersonalExportCsvSection): string {

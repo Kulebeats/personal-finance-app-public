@@ -199,6 +199,18 @@ export interface WeeklyRecapHistoryData {
   }>;
 }
 
+/** Stored section evidence stays internal. A reader must validate and authorize it before release. */
+type RecapCaptureSection =
+  | { status: "available"; facts: Record<string, unknown>; provenance: Record<string, unknown> }
+  | { status: "unavailable"; reason: "MISSING_FX_RATE" | "FINANCIAL_DATA_UNAVAILABLE" };
+
+export interface RecapPeriodCaptureSections {
+  netWorth: RecapCaptureSection;
+  spending: RecapCaptureSection;
+  recurring?: RecapCaptureSection;
+  goals?: RecapCaptureSection;
+}
+
 // ============================================================================
 // Feedback Types
 // ============================================================================

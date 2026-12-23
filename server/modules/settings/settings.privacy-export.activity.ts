@@ -1,7 +1,7 @@
 /**
  * Personal-data export, activity sections (A-27 follow-up): the requester's
- * own AI conversations and messages and their recap feedback, plus the
- * household's saved views and the investment activity they can see.
+ * own AI conversations, messages, recap feedback and capture metadata, plus
+ * the household's saved views and the investment activity they can see.
  *
  * Each section is read on the caller's REPEATABLE READ transaction through
  * the rule the app itself reads it by:
@@ -18,8 +18,9 @@
  */
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import {
-  aiConversations, aiMessages, householdSavedViews, investmentTransactions, weeklyRecapFeedback,
+  aiConversations, aiMessages, householdSavedViews, investmentTransactions, weeklyRecapFeedback, weeklyRecapPeriodCaptures,
 } from "@shared/schema";
+import { PERSONAL_EXPORT_UNAVAILABLE } from "@shared/personal-data-export";
 import type { TransactionType } from "../../utils/withTransaction";
 import type { HouseholdContext } from "../../middleware/householdGuard";
 import { can } from "../../core/authz/capabilities";
@@ -34,6 +35,7 @@ export interface ActivitySections {
   aiConversations: ExportRow[];
   aiMessages: ExportRow[];
   recapFeedback: ExportRow[];
+  recapPeriodCaptures: ExportRow[];
   savedViews: ExportRow[];
   investmentActivity: ExportRow[];
 }
@@ -54,6 +56,11 @@ export const recapFeedbackColumns = {
   id: weeklyRecapFeedback.id, weekStart: weeklyRecapFeedback.weekStart, weekEnd: weeklyRecapFeedback.weekEnd,
   step: weeklyRecapFeedback.step, choice: weeklyRecapFeedback.choice, comment: weeklyRecapFeedback.comment,
   createdAt: weeklyRecapFeedback.createdAt, updatedAt: weeklyRecapFeedback.updatedAt,
+};
+export const recapPeriodCaptureColumns = {
+  periodStart: weeklyRecapPeriodCaptures.periodStart, periodEnd: weeklyRecapPeriodCaptures.periodEnd,
+  version: weeklyRecapPeriodCaptures.version, reportingCurrency: weeklyRecapPeriodCaptures.reportingCurrency,
+  capturedAt: weeklyRecapPeriodCaptures.capturedAt,
 };
 export const investmentActivityColumns = {
   id: investmentTransactions.id, accountId: investmentTransactions.accountId, holdingId: investmentTransactions.holdingId,
@@ -81,6 +88,16 @@ async function readRecapFeedback(tx: TransactionType, actor: HouseholdContext) {
     .orderBy(asc(weeklyRecapFeedback.weekStart), asc(weeklyRecapFeedback.step), asc(weeklyRecapFeedback.id));
 }
 
+async function readRecapPeriodMetadata(tx: TransactionType, actor: HouseholdContext) {
+  const rows = await tx.select(recapPeriodCaptureColumns).from(weeklyRecapPeriodCaptures)
+    .where(and(eq(weeklyRecapPeriodCaptures.recipientUserId, actor.userId),
+      eq(weeklyRecapPeriodCaptures.householdId, actor.householdId)))
+    .orderBy(asc(weeklyRecapPeriodCaptures.periodStart));
+  // Financial sections require a current source-visibility proof. This export
+  // projection deliberately selects only the recipient's period metadata.
+  return rows.map(row => ({ ...row, sectionsStatus: PERSONAL_EXPORT_UNAVAILABLE }));
+}
+
 async function readSavedViews(tx: TransactionType, actor: HouseholdContext) {
   const rows = await tx.select().from(householdSavedViews)
     .where(eq(householdSavedViews.householdId, actor.householdId))
@@ -106,15 +123,15 @@ async function readInvestmentActivity(tx: TransactionType, actor: HouseholdConte
 
 export function emptyActivity(): { activity: ActivitySections; sources: ActivitySources } {
   return {
-    activity: { aiConversations: [], aiMessages: [], recapFeedback: [], savedViews: [], investmentActivity: [] },
+    activity: { aiConversations: [], aiMessages: [], recapFeedback: [], recapPeriodCaptures: [], savedViews: [], investmentActivity: [] },
     sources: { sourceInvestmentActivityIds: [] },
   };
 }
 
 /**
  * The activity sections for the export's household. The requester's own AI
- * history and feedback are theirs whatever their role; household views and
- * investment activity need financial read, like the other household sections.
+ * history and feedback are theirs whatever their role. Capture metadata,
+ * household views and investment activity need financial read.
  */
 export async function readActivitySections(
   tx: TransactionType, actor: HouseholdContext,
@@ -122,10 +139,11 @@ export async function readActivitySections(
   const { conversations, messages } = await readAiHistory(tx, actor);
   const recapFeedback = await readRecapFeedback(tx, actor);
   const canReadHousehold = can(actor.role, "financial.read");
+  const recapPeriodCaptures = canReadHousehold ? await readRecapPeriodMetadata(tx, actor) : [];
   const savedViews = canReadHousehold ? await readSavedViews(tx, actor) : [];
   const investmentActivity = canReadHousehold ? await readInvestmentActivity(tx, actor) : [];
   return {
-    activity: { aiConversations: conversations, aiMessages: messages, recapFeedback, savedViews, investmentActivity },
+    activity: { aiConversations: conversations, aiMessages: messages, recapFeedback, recapPeriodCaptures, savedViews, investmentActivity },
     sources: { sourceInvestmentActivityIds: investmentActivity.map(row => row.id) },
   };
 }
