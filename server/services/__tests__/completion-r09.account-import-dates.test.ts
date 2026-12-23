@@ -29,11 +29,12 @@ vi.mock("../import/candidates", () => ({ readLedgerCandidates: vi.fn().mockResol
 vi.mock("../import/admission", () => ({
   accountImportKey: (id: string) => id,
   withImportAdmission: (work: (admission: { acquire: () => Promise<void>; transaction: (callback: (tx: object) => unknown) => unknown }) => unknown) =>
-    work({ acquire: async () => undefined, transaction: callback => callback({}) }),
+    work({ acquire: async () => undefined, transaction: callback => callback(db) }),
 }));
 // NEW-17: the data_imports write is covered against real Postgres in completion-r09.import-identity.
 vi.mock("../import/batch", () => ({ recordImportBatch: vi.fn() }));
 vi.mock("../transaction/idempotentReplay", () => ({ readVisibleIdempotentReplay: vi.fn() }));
+import { db } from "../../db";
 import { AccountImportService } from "../account/AccountImportService";
 import { transactionService } from "../TransactionService";
 import { calendarClock } from "../householdCalendarToday";

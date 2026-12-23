@@ -3,8 +3,9 @@ import { eq } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  accounts, auditLogs, dataImports, goals, households, outboxEvents, pendingReceipts,
-  recurringTransactions, transactionCreateOwnerIntents, transactionSplits, transactions,
+  accounts, auditLogs, dataImports, goalContributions, goals, householdFxRateOverrides, households,
+  outboxEvents, pendingReceipts, recurringTransactions, transactionCreateOwnerIntents, transactionGoalLinks,
+  transactionSplits, transactions,
 } from "@shared/schema";
 import { ORDINARY_CREATE_PREWRITE_VALIDATION } from "@shared/ordinary-transaction-create";
 import { createSignedHousehold, insertAccount, type SignedHousehold } from "../../__tests__/signed-household-fixture";
@@ -123,6 +124,51 @@ describe("VAL-04 household calendar validation at signed write endpoints", () =>
       .toEqual(["3.00", "7.00"]);
   });
 
+  it("rejects a linked ordinary edit outside the horizon before dated FX", async () => {
+    const sourceDate = "2026-10-15";
+    accountId = await insertAccount(fixture, { currency: "USD" });
+    await db.insert(householdFxRateOverrides).values({
+      householdId: fixture.householdId, actorUserId: fixture.userId, fromCurrency: "USD", toCurrency: "ZMW",
+      effectiveDate: sourceDate, validThrough: sourceDate, rate: "20",
+    });
+    const source = await post("/api/transactions", {
+      ...posting(sourceDate), type: "income", amount: { amount: "10.00", currency: "USD" },
+    }).expect(201);
+    const goal = await post("/api/goals", {
+      name: "Synthetic linked VAL-04 goal", goalType: "other", type: "save_up", targetAmount: money("1000.00"),
+      startDate: sourceDate, targetDate: clampedAnniversary,
+    }).expect(201);
+    const { id, updatedAt } = source.body.data as { id: string; updatedAt: string };
+    const goalId: string = goal.body.data.id;
+    await post("/api/goals/" + goalId + "/transactions", { transactionId: id, linkType: "contribution" }).expect(201);
+
+    const snapshot = async () => ({
+      ...await state(),
+      links: await db.select().from(transactionGoalLinks).where(eq(transactionGoalLinks.goalId, goalId)),
+      contributions: await db.select().from(goalContributions).where(eq(goalContributions.goalId, goalId)),
+    });
+    const before = await snapshot();
+    expect(before.links).toEqual([expect.objectContaining({ transactionId: id, amount: "200.00", sourceCurrency: "USD" })]);
+    const path = "/api/transactions/" + id;
+    const update = { date: dayAfterAnniversary, updatedAt, amount: { amount: "12.00", currency: "USD" } };
+
+    expectField(await put(path, update).expect(400), "date");
+    expect(await snapshot()).toEqual(before);
+
+    // The same day comes within the horizon at Lusaka midnight and now reaches the FX refusal.
+    vi.mocked(calendarClock.now).mockReturnValue(new Date("2028-02-29T22:30:00Z"));
+    const missingRate = await put(path, update).expect(422);
+    expect(missingRate.body.error).toMatchObject({
+      code: "MISSING_FX_RATE", details: { from: "USD", to: "ZMW", date: dayAfterAnniversary },
+    });
+    expect(await snapshot()).toEqual(before);
+
+    await put(path, { ...update, date: sourceDate }).expect(200);
+    const after = await snapshot();
+    expect(after.account[0].balance).toBe("112.00");
+    expect(after.contributions).toEqual([expect.objectContaining({ transactionId: id, amount: "240.00", date: sourceDate })]);
+  });
+
   it("makes the same refusal before creating a recurring posting or its rule", async () => {
     const body = { ...posting(dayAfterAnniversary), recurring: { frequency: "monthly" } };
     const before = await state();
@@ -192,6 +238,37 @@ describe("VAL-04 household calendar validation at signed write endpoints", () =>
     expect(after.account[0].balance).toBe("100.00");
     expect(after.postings.filter(row => row.accountId === accountId).map(row => row.date))
       .toEqual([clampedAnniversary, clampedAnniversary]);
+  });
+
+  it("checks a fresh account statement's dates before duplicate review or an accepted skip", async () => {
+    // Create the visible candidate when its date is within the horizon.
+    vi.mocked(calendarClock.now).mockReturnValue(new Date("2028-02-29T22:30:00Z"));
+    const candidate = await post("/api/transactions", posting(dayAfterAnniversary)).expect(201);
+    const candidateId: string = candidate.body.data.id;
+    const path = "/api/accounts/" + accountId + "/transactions/import";
+    const body = { adjustBalance: true, transactions: [
+      { date: clampedAnniversary, merchant: "New synthetic row", amount: "7.00" },
+      { date: dayAfterAnniversary, merchant: "Possible duplicate", amount: "-10.00" },
+    ] };
+    const review = await post(path, body).expect(409);
+    expect(review.body.error).toMatchObject({
+      code: "IMPORT_REVIEW_REQUIRED", details: { possibleDuplicates: [{ row: 2, matchesTransactionId: candidateId }] },
+    });
+    const withSkip = { ...body, possibleDuplicateDecisions: [{ row: 2, matchesTransactionId: candidateId, decision: "skip" }] };
+    const before = await state();
+
+    vi.mocked(calendarClock.now).mockReturnValue(new Date(leapDayInLusaka));
+    expectField(await post(path, body).expect(400), "transactions.1.date");
+    expectField(await post(path, withSkip).expect(400), "transactions.1.date");
+    expect(await state()).toEqual(before);
+
+    vi.mocked(calendarClock.now).mockReturnValue(new Date("2028-02-29T22:30:00Z"));
+    const accepted = await post(path, withSkip).expect(200);
+    expect(accepted.body.data).toMatchObject({ imported: 1, reviewSkipped: 1 });
+    const after = await state();
+    expect(after.account[0].balance).toBe("97.00");
+    expect(after.postings.filter(row => row.accountId === accountId)).toHaveLength(2);
+    expect(after.imports).toHaveLength(before.imports.length + 1);
   });
 
   it.each(["save_up", "investment"])("requires a strictly future date when creating or rescheduling a %s goal", async type => {
