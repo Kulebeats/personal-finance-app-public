@@ -44,7 +44,11 @@ export function useMerchantDetailState(merchantId: string | null) {
     endDate,
     groupBy,
   });
-  const { data: categoryBreakdown } = useReportsSpendingBreakdown(
+  const {
+    data: categoryBreakdown,
+    isError: breakdownUnavailable,
+    isLoading: breakdownLoading,
+  } = useReportsSpendingBreakdown(
     {
       from: startDate,
       to: endDate,
@@ -167,6 +171,8 @@ export function useMerchantDetailState(merchantId: string | null) {
       formattedTransactions,
       ...(transactionsUnavailable ? { transactionsUnavailable } : {}),
       breakdownItems,
+      ...(breakdownUnavailable ? { breakdownUnavailable } : {}),
+      ...(breakdownLoading ? { breakdownLoading } : {}),
       categoryOptions,
     },
     mutations: {

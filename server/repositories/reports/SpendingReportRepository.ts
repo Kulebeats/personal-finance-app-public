@@ -14,8 +14,6 @@
 import { db } from "../../db";
 import { sql, eq } from "drizzle-orm";
 import {
-  transactions,
-  transactionSplits,
   transactionTags,
   tags,
   categories,
@@ -46,6 +44,9 @@ import {
 // Import cashflow for trend comparison
 import { CashflowReportRepository } from "./CashflowReportRepository";
 import { footToTotal } from "./footing";
+import {
+  assertBookedSpendingCurrency, bookedSpendingCurrency, effectiveSpendingEntries, withMerchantSpendingSnapshot,
+} from "./spendingBreakdownInputs";
 
 /**
  * Repository for spending analytics.
@@ -75,6 +76,18 @@ export class SpendingReportRepository extends BaseReportRepository {
     query: QueryWithUser<ReportsSpendingBreakdownQuery>,
     snapshot?: SpendingBreakdownSnapshot,
   ): Promise<ReportsSpendingBreakdownResponse> {
+    if (query.merchantId !== undefined) {
+      return withMerchantSpendingSnapshot(householdId, query.userId, query.scope ?? "household",
+        (merchantSnapshot) => this.readSpendingBreakdown(householdId, query, merchantSnapshot));
+    }
+    return this.readSpendingBreakdown(householdId, query, snapshot);
+  }
+
+  private async readSpendingBreakdown(
+    householdId: string,
+    query: QueryWithUser<ReportsSpendingBreakdownQuery>,
+    snapshot?: SpendingBreakdownSnapshot,
+  ): Promise<ReportsSpendingBreakdownResponse> {
     const {
       from,
       to,
@@ -97,7 +110,9 @@ export class SpendingReportRepository extends BaseReportRepository {
 
     const currency = snapshot?.currency ?? await this.getHouseholdCurrency(householdId);
 
-    const currencyExpr = sql`COALESCE(et.currency, a.currency, ${currency}::text)`;
+    const merchantScoped = merchantFilterId !== null;
+    const currencyExpr = merchantScoped ? bookedSpendingCurrency : sql`COALESCE(et.currency, a.currency, ${currency}::text)`;
+    const executor = snapshot?.tx ?? db;
     const fxRateExpr = this.buildFxRateExpr(
       currencyExpr,
       currency,
@@ -165,27 +180,7 @@ export class SpendingReportRepository extends BaseReportRepository {
               AND (${categoryGroupFilterId}::uuid IS NULL OR cg.id = ${categoryGroupFilterId}::uuid)`
         : sql``;
 
-    const effectiveTransactions = sql`
-      WITH effective_transactions AS (
-        SELECT
-          t.id,
-          t.household_id,
-          t.date,
-          t.type,
-          t.is_pending,
-          t.is_excluded_from_reports,
-          t.is_private,
-          t.owner_user_id,
-          t.account_id,
-          t.currency,
-          COALESCE(s.category_id, t.category_id) AS category_id,
-          COALESCE(s.merchant_id, t.merchant_id) AS merchant_id,
-          COALESCE(s.amount, t.amount)::numeric AS amount
-        FROM ${transactions} t
-        LEFT JOIN ${transactionSplits} s ON s.transaction_id = t.id
-        WHERE t.deleted_at IS NULL
-      )
-    `;
+    const effectiveTransactions = effectiveSpendingEntries(merchantScoped);
     const scopedEntries = sql`
       FROM effective_transactions et
       JOIN ${accounts} a ON a.id = et.account_id AND a.household_id = et.household_id
@@ -204,7 +199,10 @@ export class SpendingReportRepository extends BaseReportRepository {
         AND (a.is_private = FALSE OR a.owner_user_id = ${userId}::uuid)
         AND (et.is_private = FALSE OR et.owner_user_id = ${userId}::uuid)
         AND (a.hide_transactions = FALSE OR a.hide_transactions IS NULL)
+        ${merchantScoped ? sql`AND a.deleted_at IS NULL` : sql``}
     `;
+
+    if (merchantScoped) await assertBookedSpendingCurrency(executor, effectiveTransactions, scopedEntries);
 
     await this.assertFxRatesAvailable(householdId, currency, {
       from,
@@ -216,7 +214,7 @@ export class SpendingReportRepository extends BaseReportRepository {
       `,
     }, snapshot?.tx);
 
-    const result = await (snapshot?.tx ?? db).execute<{
+    const result = await executor.execute<{
       entity_id: string;
       label: string;
       value: string;
