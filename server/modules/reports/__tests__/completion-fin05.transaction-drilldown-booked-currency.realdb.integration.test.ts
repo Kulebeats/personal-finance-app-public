@@ -86,6 +86,14 @@ describe("FIN-05 signed drill-down and creator CSV use booked units", () => {
     expect(second.body.data.items[0].splitId).not.toBe(first.body.data.items[0].splitId);
     expect(second.body.data.page.nextCursor).toBeNull();
 
+    const ascFirst = await drilldown(day, { sort: "amount_asc", limit: 1 }).expect(200);
+    expect(ascFirst.body.data.items).toEqual(second.body.data.items);
+    const ascCursor = ascFirst.body.data.page.nextCursor;
+    expect(ascCursor).toEqual(expect.any(String));
+    const ascSecond = await drilldown(day, { sort: "amount_asc", limit: 1, cursor: ascCursor }).expect(200);
+    expect(ascSecond.body.data.items).toEqual(first.body.data.items);
+    expect(ascSecond.body.data.page.nextCursor).toBeNull();
+
     const exported = await post("/api/reports/exports", csvInput(day)).expect(200);
     expect(exported.body.data).toMatchObject({ status: "completed", recordCount: 2 });
     const exportId = exported.body.data.id as string;
@@ -125,6 +133,41 @@ describe("FIN-05 signed drill-down and creator CSV use booked units", () => {
       { entityId: exportId, action: "CREATE" }, { entityId: exportId, action: "PROCESS" },
     ]));
   }, 30_000);
+
+  it("pages same-day allocations with equal amounts by split ID in both directions", async () => {
+    const date = "2026-10-18";
+    const visibleAccountId = await insertAccount(owner);
+    const hiddenAccountId = await insertAccount(owner, { hideTransactions: true });
+    const purchase = await post("/api/transactions", {
+      name: "Equal booked split amounts", accountId: visibleAccountId, merchantId, date, type: "expense",
+      amount: money("10.00"), idempotencyKey: randomUUID(),
+      splits: [{ amount: money("5.00") }, { amount: money("5.00") }],
+    }).expect(201);
+    const id = purchase.body.data.id as string;
+    const splits = await db.select({ id: transactionSplits.id }).from(transactionSplits)
+      .where(eq(transactionSplits.transactionId, id));
+    expect(splits).toHaveLength(2);
+    const [lowerSplitId, higherSplitId] = splits.map((split) => split.id).sort();
+
+    await db.insert(transactions).values({
+      householdId: owner.householdId, accountId: hiddenAccountId, ownerUserId: owner.userId, merchantId,
+      date, type: "expense", name: "Hidden posting without a quote", currency: unquoted, amount: "5.00",
+    });
+
+    for (const sort of ["amount_asc", "amount_desc"] as const) {
+      const [firstSplitId, secondSplitId] = sort === "amount_asc"
+        ? [lowerSplitId, higherSplitId]
+        : [higherSplitId, lowerSplitId];
+      const first = await drilldown(date, { sort, limit: 1 }).expect(200);
+      expect(first.body.data.items).toMatchObject([{ id, splitId: firstSplitId, amountBase: money("5.00") }]);
+      const cursor = first.body.data.page.nextCursor;
+      expect(cursor).toEqual(expect.any(String));
+
+      const second = await drilldown(date, { sort, limit: 1, cursor }).expect(200);
+      expect(second.body.data.items).toMatchObject([{ id, splitId: secondSplitId, amountBase: money("5.00") }]);
+      expect(second.body.data.page.nextCursor).toBeNull();
+    }
+  });
 
   it("keeps the date and pair refusal for a selected booked currency with no eligible rate", async () => {
     const { rows: rates } = await db.execute<{ rate: string | null }>(sql`
