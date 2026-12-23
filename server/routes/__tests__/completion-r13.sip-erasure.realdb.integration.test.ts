@@ -582,9 +582,11 @@ describe("UNVERIFIED R13 actual SIP erasure retains only completed authority pro
     const sharedView = await signed("peer", "get", `${endpoint}/${shared.plan.id}/occurrences`).expect(200);
     expect(sharedView.body.data).toMatchObject([{ scheduledDate: shared.input.nextExecutionDate, state: "pending" }]);
     await signed("peer", "get", `${endpoint}/${privatePlan.plan.id}/occurrences`).expect(404);
-    // The signed reads above extend the peer's session, so take the baseline after them.
+    // The signed reads above extend only the peer's session expiry.
     const beforeRun = await snapshot();
-    expect(financial(beforeRun)).toEqual(financial(after));
+    const settled = (frame: typeof after) => ({ ...frame,
+      sessions: frame.sessions.map(row => row.user_id === actorIds.peer ? { ...row, expire: null } : row) });
+    expect(settled(beforeRun)).toEqual(settled(after));
     expect(await processDueInvestments()).toMatchObject({ success: 0, held: 0, failed: 0 });
     expect(await snapshot()).toEqual(beforeRun);
   });
