@@ -54,37 +54,66 @@ function goalRows(firstCurrency: FixtureCurrency, secondCurrency: FixtureCurrenc
   ];
 }
 
+function withUnavailableProgress(goal: GoalWire): GoalWire {
+  return {
+    ...goal,
+    progressAvailability: "unavailable",
+    currentAmount: null,
+    targetAmount: goal.type === "pay_down" ? null : goal.targetAmount,
+    originalBalance: null,
+    monthlyProjection: null,
+    projectedCompletionDate: null,
+    linkedAccountId: null,
+    debtAccountId: null,
+    status: null,
+    isCompleted: null,
+    completedAt: null,
+  };
+}
+
 function renderGoals(
   firstCurrency: FixtureCurrency,
   secondCurrency: FixtureCurrency,
   householdCurrency: FixtureCurrency = "ZMW",
-  mapGoal: (goal: GoalWire) => GoalWire = goal => goal,
+  mapGoal: (goal: GoalWire) => GoalWire | GoalWire[] = goal => goal,
 ) {
   // Summary amounts use household currency. List amounts keep the goal's own currency.
+  const rows = goalRows(firstCurrency, secondCurrency).flatMap(mapGoal);
+  const saveUp = rows.filter(goal => goal.type === "save_up");
+  const payDown = rows.filter(goal => goal.type === "pay_down");
+  const visibleSavings = saveUp.filter(goal => goal.progressAvailability === "available");
+  const visibleDebts = payDown.filter(goal => goal.progressAvailability === "available");
   const summaryRates = { ZMW: 1, USD: 20 };
-  const firstRate = summaryRates[firstCurrency] / summaryRates[householdCurrency];
-  const secondRate = summaryRates[secondCurrency] / summaryRates[householdCurrency];
-  const totalSaved = 10 * (firstRate + secondRate);
-  const totalTarget = 20.25 * firstRate + 30.50 * secondRate;
-  const totalDebt = 250 * (firstRate + secondRate);
+  const householdTotal = (goals: GoalWire[], field: "currentAmount" | "targetAmount" | "originalBalance") =>
+    goals.reduce((sum, goal) => {
+      const value = goal[field];
+      if (value == null || typeof value !== "object" || (value.currency !== "ZMW" && value.currency !== "USD")) {
+        throw new Error("Invalid visible goal summary fixture: " + goal.name);
+      }
+      return sum + Number(value.amount) * summaryRates[value.currency] / summaryRates[householdCurrency];
+    }, 0);
+  const totalSaved = householdTotal(visibleSavings, "currentAmount");
+  const totalTarget = householdTotal(visibleSavings, "targetAmount");
+  const totalDebt = householdTotal(visibleDebts, "currentAmount");
+  const totalOriginal = householdTotal(visibleDebts, "originalBalance");
   const summary: GoalsSummaryResponse = {
     saveUp: {
-      total: 2, onTrack: 2, behind: 0, atRisk: 0, completed: 0,
+      total: saveUp.length, onTrack: visibleSavings.length, behind: 0, atRisk: 0, completed: 0,
       totalSaved: money(totalSaved.toFixed(2), householdCurrency),
       totalTarget: money(totalTarget.toFixed(2), householdCurrency),
-      overallProgress: Math.round(100 * totalSaved / totalTarget),
+      overallProgress: totalTarget === 0 ? 0 : Math.round(100 * totalSaved / totalTarget),
     },
     payDown: {
-      total: 2, onTrack: 2, behind: 0,
+      total: payDown.length, onTrack: visibleDebts.length, behind: 0,
       totalDebt: money(totalDebt.toFixed(2), householdCurrency),
-      totalPaid: money(totalDebt.toFixed(2), householdCurrency),
+      totalPaid: money((totalOriginal - totalDebt).toFixed(2), householdCurrency),
       projectedInterest: money("0.00", householdCurrency),
     },
     recentActivity: [],
     upcomingMilestones: [],
   };
   const responses = new Map<string, unknown>([
-    ["/api/goals?includeCompleted=true", goalRows(firstCurrency, secondCurrency).map(mapGoal)],
+    ["/api/goals?includeCompleted=true", rows],
     ["/api/goals/summary", summary],
     ["/api/goals/available-funds", []],
     ["/api/settings/display", { settings: { userId: "synthetic-viewer", currency: "ZMW", numberFormat: "US" } }],
@@ -128,6 +157,16 @@ function expectNoVisibleAmount(card: ReturnType<typeof within>, amount: string |
   for (const element of card.queryAllByText(amount, { exact: true })) {
     expect(element).not.toBeVisible();
   }
+}
+
+function expectPartialMonthlyTotals(panel: HTMLElement, label: string, expectedAmounts: string[]) {
+  const content = monthlyCard(panel, label);
+  const amounts = content.queryAllByText(/^-?(?:K|\$|ZMW|USD)\s*\d[\d,.]*$/);
+  expect(amounts).toHaveLength(expectedAmounts.length);
+  for (const expected of expectedAmounts) {
+    expect(content.getByText(expected, { exact: true })).toBeVisible();
+  }
+  expect(content.getByText("Combined total unavailable", { exact: true })).toBeVisible();
 }
 
 afterEach(() => {
@@ -204,6 +243,82 @@ describe.each([
     const content = monthlyCard(panel, card);
     expect(content.getByText("$0.00", { exact: true })).toBeVisible();
     expect(content.queryByText("K0.00", { exact: true })).not.toBeInTheDocument();
+  });
+
+  function expectUnavailableInput(client: QueryClient, name: string, currency: FixtureCurrency, enteredAmount: string) {
+    const goals = client.getQueryData<Goal[]>(goalKeys.list({ includeArchived: false, includeCompleted: true }));
+    expect(goals).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        name, currency, progressAvailability: "unavailable", currentAmount: null,
+        [field]: field === "monthlyProjection" ? null : enteredAmount,
+      }),
+    ]));
+  }
+
+  function expectVisibleInput(client: QueryClient, name: string, currency: FixtureCurrency, amount: string) {
+    const goals = client.getQueryData<Goal[]>(goalKeys.list({ includeArchived: false, includeCompleted: true }));
+    expect(goals).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name, currency, progressAvailability: "available", [field]: amount }),
+    ]));
+  }
+
+  it("shows the visible USD subtotal when a ZMW goal has unavailable progress", async () => {
+    const client = renderGoals("ZMW", "USD", "ZMW", goal =>
+      goal.name === firstGoal ? withUnavailableProgress(goal) : goal);
+    const panel = await visibleGoalPanel(tab, firstGoal, secondGoal);
+    expectUnavailableInput(client, firstGoal, "ZMW", "10.25");
+    expectVisibleInput(client, secondGoal, "USD", "20.50");
+
+    const hiddenRow = within(within(panel).getByRole("button", { name: new RegExp(firstGoal) }));
+    expect(hiddenRow.getByText("Progress unavailable", { exact: true })).toBeVisible();
+    expect(hiddenRow.getByText("—", { exact: true })).toBeVisible();
+    if (field === "monthlyProjection") {
+      expect(hiddenRow.getByText("Target: K20.25", { exact: true })).toBeVisible();
+    } else {
+      expect(hiddenRow.queryByText(/^Target:/)).not.toBeInTheDocument();
+    }
+    const visibleRow = within(within(panel).getByRole("button", { name: new RegExp(secondGoal) }));
+    expect(visibleRow.getByText(field === "monthlyProjection" ? "$10.00" : "$250.00", { exact: true })).toBeVisible();
+    expect(visibleRow.queryByText("Progress unavailable")).not.toBeInTheDocument();
+
+    expectPartialMonthlyTotals(panel, card, ["$20.50"]);
+  });
+
+  it("shows both visible currency subtotals when a third goal has unavailable progress", async () => {
+    const thirdGoal = "Unavailable third goal";
+    const client = renderGoals("ZMW", "USD", "ZMW", goal => goal.name === firstGoal
+      ? [goal, withUnavailableProgress({ ...goal, id: goal.id + "-hidden", name: thirdGoal })]
+      : goal);
+    const panel = await visibleGoalPanel(tab, firstGoal, secondGoal);
+    expect(within(panel).getByRole("heading", { name: thirdGoal })).toBeVisible();
+    expectMonthlyInputs(client, "ZMW", "USD");
+    expectUnavailableInput(client, thirdGoal, "ZMW", "10.25");
+
+    expectPartialMonthlyTotals(panel, card, ["K10.25", "$20.50"]);
+  });
+
+  it("shows unavailable without any fabricated zero when both goals have unavailable progress", async () => {
+    const client = renderGoals("ZMW", "USD", "ZMW", goal =>
+      goal.name === firstGoal || goal.name === secondGoal ? withUnavailableProgress(goal) : goal);
+    const panel = await visibleGoalPanel(tab, firstGoal, secondGoal);
+    expectUnavailableInput(client, firstGoal, "ZMW", "10.25");
+    expectUnavailableInput(client, secondGoal, "USD", "20.50");
+    expect(within(panel).getAllByText("Progress unavailable", { exact: true })).toHaveLength(2);
+
+    expectPartialMonthlyTotals(panel, card, []);
+  });
+
+  it("keeps an explicit visible USD zero alongside the unavailable combined total", async () => {
+    const client = renderGoals("ZMW", "USD", "ZMW", goal => {
+      if (goal.name === firstGoal) return withUnavailableProgress(goal);
+      if (goal.name === secondGoal) return { ...goal, [field]: money("0.00", "USD") };
+      return goal;
+    });
+    const panel = await visibleGoalPanel(tab, firstGoal, secondGoal);
+    expectUnavailableInput(client, firstGoal, "ZMW", "10.25");
+    expectVisibleInput(client, secondGoal, "USD", "0.00");
+
+    expectPartialMonthlyTotals(panel, card, ["$0.00"]);
   });
 });
 
