@@ -117,7 +117,9 @@ async function channelPreferences(inApp: boolean, email: boolean) {
 }
 
 async function seedMidnightReview(refundAmount: string) {
-  await db.update(budgets).set({ amount: "250" }).where(eq(budgets.householdId, a));
+  // Flex uses 80% before midnight. The refunds bring it to 76% or 64%,
+  // on opposite sides of the explicit 75% warning threshold.
+  await db.update(budgets).set({ amount: "250", warningThreshold: 75 }).where(eq(budgets.householdId, a));
   const originalId = await source({ amount: "40", date: "2026-02-16" });
   const [refund] = await db.insert(transactions).values({
     householdId: a, accountId: ids.sharedAccount, ownerUserId: actors.get("member")!.id,
