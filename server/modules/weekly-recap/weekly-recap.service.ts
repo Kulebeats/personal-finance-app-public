@@ -6,26 +6,30 @@
  * @module modules/weekly-recap/service
  */
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "../../db";
 import { analyticsService } from "../../services/AnalyticsService";
 import { recurringService } from "../../services/RecurringService";
 import { householdRepository } from "../../repositories/HouseholdRepository";
 import type { SpendingBreakdownSnapshot } from "../../repositories/reports/types";
 import { can } from "../../core/authz/capabilities";
-import { ForbiddenError, HttpError } from "../../core/errors";
+import { ConflictError, ForbiddenError, HttpError } from "../../core/errors";
 import { CalculationError } from "../../core/calculations/errors";
 import type { HouseholdContext } from "../../middleware/householdGuard";
 import { logger } from "../../utils/logger";
 import { Money, toMoneyDto } from "../../core/money";
 import type { MoneyDto } from "@shared/money";
-import { households, type RecurringTransaction } from "@shared/schema";
+import { householdMembers, households, type RecurringTransaction } from "@shared/schema";
 import type { ReportsSpendingBreakdownResponse } from "@shared/reports";
-import { readRecipientWorth } from "./recap-worth.reader";
+import { projectRecipientWorth, readRecipientWorth } from "./recap-worth.reader";
+import {
+  assertReportExportVisibility, readReportExportVisibilityRevision, ReportExportVisibilityConflict,
+} from "../reports/reportExportVisibility";
 import { addDays, daysBetween, readHouseholdToday, RECAP_WEEK_DAYS, type RecapWeek } from "./recap-week";
 import { getWeeklyRecapSettings } from "../../repositories/UserDisplayPreferences";
 import type {
   WeeklyRecapData,
+  WeeklyRecapHistoryData,
   RecapHistorySpending,
   SpendingData,
   RecurringData,
@@ -178,24 +182,58 @@ class WeeklyRecapService {
     };
   }
 
-  /** History has a total per displayed week and no week-on-week spending comparison. */
-  async getHistorySpending(householdId: string, userId: string, weeks: RecapWeek[]): Promise<RecapHistorySpending[]> {
-    await requireRecapRecipient(householdId, userId);
-    return this.withSpendingSnapshot(householdId, async (snapshot) => {
-      const totals: RecapHistorySpending[] = [];
-      for (const { from, to } of weeks) {
-        try {
-          const { total } = await this.getSpendingInternal(householdId, userId, from, to, snapshot);
-          totals.push({ spending: total.toNumber(), spendingMoney: toMoneyDto(total) });
-        } catch (error) {
-          // The FX guard raises this after a successful query. Database errors
-          // still abort the response, including failures inside the FX query.
-          if (!(error instanceof CalculationError) || error.code !== "MISSING_FX_RATE") throw error;
-          totals.push({ spending: null, spendingMoney: null, spendingUnavailableReason: "MISSING_FX_RATE" });
-        }
+  async getHistory(householdId: string, userId: string, weeks: RecapWeek[]): Promise<WeeklyRecapHistoryData> {
+    for (let attempt = 0; ; attempt++) {
+      await requireRecapRecipient(householdId, userId);
+      try {
+        const { revision, history } = await this.withSpendingSnapshot(householdId, async (snapshot) => {
+          const revision = await readReportExportVisibilityRevision(snapshot.tx, householdId);
+          const spending = await this.readHistorySpending(householdId, userId, weeks, {
+            ...snapshot, activeAccountsOnly: true,
+          });
+          const worth = await projectRecipientWorth(snapshot.tx, householdId, userId, weeks);
+          const history = weeks.map(({ from, to }, index) => ({
+            weekStart: from,
+            weekEnd: to,
+            summary: { netWorth: worth[index], ...spending[index] },
+          }));
+          return { revision, history };
+        });
+
+        // The same revision protects both projections, including unavailable
+        // spending markers. A commit that changed eligibility requires a fresh read.
+        await db.transaction(async (tx) => {
+          const [grant] = await tx.select({ role: householdMembers.role }).from(householdMembers).where(and(
+            eq(householdMembers.householdId, householdId), eq(householdMembers.userId, userId),
+          )).for("share");
+          if (!grant || !can(grant.role, "financial.read")) throw new ForbiddenError("Weekly recap access denied");
+          await assertReportExportVisibility(tx, householdId, revision);
+        }, { isolationLevel: "read committed" });
+        return { history };
+      } catch (error) {
+        if (!(error instanceof ReportExportVisibilityConflict)) throw error;
+        if (attempt === 1) throw new ConflictError("Weekly recap sources changed. Retry recap history.");
       }
-      return totals;
-    });
+    }
+  }
+
+  /** History has a total per displayed week and no week-on-week spending comparison. */
+  private async readHistorySpending(
+    householdId: string, userId: string, weeks: RecapWeek[], snapshot: SpendingBreakdownSnapshot,
+  ): Promise<RecapHistorySpending[]> {
+    const totals: RecapHistorySpending[] = [];
+    for (const { from, to } of weeks) {
+      try {
+        const { total } = await this.getSpendingInternal(householdId, userId, from, to, snapshot);
+        totals.push({ spending: total.toNumber(), spendingMoney: toMoneyDto(total) });
+      } catch (error) {
+        // The FX guard raises this after a successful query. Database errors
+        // still abort the response, including failures inside the FX query.
+        if (!(error instanceof CalculationError) || error.code !== "MISSING_FX_RATE") throw error;
+        totals.push({ spending: null, spendingMoney: null, spendingUnavailableReason: "MISSING_FX_RATE" });
+      }
+    }
+    return totals;
   }
 
   private withSpendingSnapshot<T>(
