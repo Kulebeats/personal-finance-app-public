@@ -51,7 +51,12 @@ export async function createAuthorizedReportExport(actor: HouseholdContext, sess
     if (!current) throw new ForbiddenError("Report access unavailable");
     return current;
   };
-  let verifiedSourceError: TransactionCsvSourceFailure["sourceError"];
+  const markPendingExportFailed = async (tx: TransactionType) => {
+    const [failed] = await tx.update(dataExports).set({ status: "failed" }).where(pendingExport)
+      .returning({ status: dataExports.status });
+    if (failed?.status !== "failed") throw new ReportExportVisibilityConflict();
+  };
+  let verifiedSourceError: unknown;
   try {
     // Aggregate repositories build in their own transactions between authority checks.
     const candidate = revision === null ? null : await captureAggregateResult(
@@ -67,6 +72,7 @@ export async function createAuthorizedReportExport(actor: HouseholdContext, sess
         await assertReportExportVisibility(tx, actor.householdId, revision);
       }
       if (candidate && !candidate.ok) {
+        await markPendingExportFailed(tx);
         await assertBudgetExportRecognitionDate(tx, actor.householdId, budgetRecognitionDate);
         return candidate;
       }
@@ -86,20 +92,19 @@ export async function createAuthorizedReportExport(actor: HouseholdContext, sess
       await assertBudgetExportRecognitionDate(tx, actor.householdId, budgetRecognitionDate);
       return { ok: true, value: toExportItem(completed, actor.userId) };
     }, { aggregatePhase: revision === null ? undefined : "publication" });
-    if (!("sourceError" in result)) {
-      if (!result.ok) throw result.error;
-      return result.value;
+    if ("sourceError" in result) {
+      await withReportExportAuthority(actor, session, async (tx, role) => {
+        assertScope(role);
+        const current = await lockCurrentExport(tx);
+        assertCurrentExportIntent(record, current);
+        await assertReportExportVisibility(tx, actor.householdId, result.revision);
+        await markPendingExportFailed(tx);
+      }, { aggregatePhase: "publication" });
+      verifiedSourceError = result.sourceError;
+    } else {
+      if (result.ok) return result.value;
+      verifiedSourceError = result.error;
     }
-    await withReportExportAuthority(actor, session, async (tx, role) => {
-      assertScope(role);
-      const current = await lockCurrentExport(tx);
-      assertCurrentExportIntent(record, current);
-      await assertReportExportVisibility(tx, actor.householdId, result.revision);
-      const [failed] = await tx.update(dataExports).set({ status: "failed" }).where(pendingExport)
-        .returning({ status: dataExports.status });
-      if (failed?.status !== "failed") throw new ReportExportVisibilityConflict();
-    }, { aggregatePhase: "publication" });
-    verifiedSourceError = result.sourceError;
   } catch (error) {
     await db.update(dataExports).set({ status: "failed" }).where(pendingExport);
     throw error;
