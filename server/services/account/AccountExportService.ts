@@ -18,6 +18,7 @@ import { logger } from "../../utils/logger";
 import { businessAuditService } from "../BusinessAuditService";
 import type { AccountReportingService } from "./AccountReportingService";
 import { readAccountBalanceHistory } from "../../repositories/AccountBalanceHistoryRead";
+import { accountBalanceHistoryToday } from "./accountBalanceHistoryCalendar";
 
 /**
  * Export accounts summary as CSV
@@ -79,8 +80,7 @@ export async function exportBalanceHistory(
   householdId: string,
   userId: string,
 ): Promise<string> {
-  const history = await readAccountBalanceHistory(accountId, householdId, userId,
-    getStartDateFromRange("all").toISOString().slice(0, 10), new Date().toISOString().slice(0, 10), "financial.export", true);
+  const history = await readAccountBalanceHistory(accountId, householdId, userId, "all", "financial.export", true);
 
   const lines: string[] = [];
   lines.push("Date,Amount");
@@ -122,19 +122,16 @@ export async function importBalanceHistory(
     ]);
   }
 
-  // Check for future dates
-  const today = new Date().toISOString().split("T")[0];
-  const futureDates = dates.filter((d) => d > today);
-  if (futureDates.length > 0) {
-    throw new ValidationError("Future dates are not supported", [
-      { field: "dates", message: `Found future dates: ${futureDates.join(", ")}` },
-    ]);
-  }
-
-  // NEW-32: the snapshots and their one audit row commit together; a failed
-  // audit insert leaves no snapshot behind.
+  // NEW-32: the snapshots and their one audit row commit together.
   const imported = await withTransaction(async (tx) => {
     await lockAccountHousehold(tx, householdId);
+    const today = await accountBalanceHistoryToday(tx, householdId);
+    const futureDates = dates.filter((date) => date > today);
+    if (futureDates.length) {
+      throw new ValidationError("Future dates are not supported", [
+        { field: "dates", message: `Found future dates: ${futureDates.join(", ")}` },
+      ]);
+    }
     const count = await accountSnapshotRepository.importBalanceSnapshots(
       accountId,
       data.map((d) => ({ date: d.date, balance: d.amount })),

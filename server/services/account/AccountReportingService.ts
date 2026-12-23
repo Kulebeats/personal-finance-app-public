@@ -92,10 +92,7 @@ export class AccountReportingService extends AccountCoreService {
     userId: string,
     dateRange: string,
   ): Promise<{ date: string; balance: number }[]> {
-    const endDate = new Date();
-    const startDate = getStartDateFromRange(dateRange);
-    return readAccountBalanceHistory(accountId, householdId, userId,
-      startDate.toISOString().slice(0, 10), endDate.toISOString().slice(0, 10));
+    return readAccountBalanceHistory(accountId, householdId, userId, dateRange);
   }
   /**
    * Export accounts summary as CSV
