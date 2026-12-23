@@ -14,10 +14,8 @@ const CACHE_TTLS: Record<string, number> = {
   spendingTrend: 180, // 3 min
   annual: 900, // 15 min
   netWorth: 600, // 10 min
-  sankey: 600, // 10 min
   income: 300, // 5 min
   savingsRate: 300, // 5 min
-  transactions: 60, // 1 min
   // New endpoints
   financialRatios: 300,
   debtAnalysis: 300,
@@ -83,11 +81,12 @@ export class AnalyticsCache {
     const backend = this.backend;
     backend?.assertCurrent();
     // A calculation started before a ledger or visibility change can finish after cache invalidation.
-    // Read cashflow and spending breakdowns from current sources. Balance-sensitive
-    // reports include ratios whose FX rates change at household midnight.
+    // Live financial reads recheck source visibility and currency availability.
+    // Balance-sensitive reports include ratios whose FX rates change at household midnight.
     const liveRead = endpoint === "netWorth" || endpoint === "netWorthChanges" || endpoint === "financialRatios"
       || endpoint === "debtAnalysis" || endpoint === "budgetComparison" || endpoint === "goalsProgress"
-      || endpoint === "spendingBreakdown" || endpoint === "cashflow";
+      || endpoint === "spendingBreakdown" || endpoint === "cashflow" || endpoint === "transactions"
+      || endpoint === "sankey";
     if (!backend || liveRead) {
       const result = await compute();
       backend?.assertCurrent();

@@ -22,12 +22,16 @@ import {
   or,
   ilike,
   inArray,
+  type SQL,
 } from "drizzle-orm";
+import type { SelectedFields } from "drizzle-orm/pg-core";
 import {
   transactions,
   transactionTags,
   tags,
   categories,
+  categoryGroups,
+  households,
   merchants,
   accounts,
   transactionSplits,
@@ -39,6 +43,8 @@ import {
 } from "../../modules/reports/reports.validation";
 import type { ReportsTransactionsResponse } from "@shared/reports";
 import { toMoneyDto } from "../../core/money";
+import { ForbiddenError, HttpError } from "../../core/errors";
+import { readAccountActor } from "../AccountReadAudience";
 import type { ReportsTransactionsQuery } from "../../modules/reports/reports.validation";
 import type { QueryWithUser } from "./types";
 import { moneyFromValue } from "./moneyUtils";
@@ -49,6 +55,20 @@ import type { TransactionType as DatabaseTransaction } from "../../utils/withTra
 
 // ISSUE-RPT-005 FIX: Define proper type for transaction type filter
 type TransactionType = "income" | "expense" | "transfer";
+
+export class TransactionReportDenominationUnavailable extends HttpError {
+  readonly statusCode = 422;
+  readonly code = "FINANCIAL_DATA_UNAVAILABLE";
+
+  constructor() {
+    super("Required currency information is unavailable for this transaction report.");
+  }
+}
+
+const bookedCurrency = sql<string | null>`
+  CASE WHEN ${transactions.currency} COLLATE "C" ~ '^[A-Za-z]{3}$'
+    THEN upper(${transactions.currency} COLLATE "C") END
+`;
 
 /**
  * Repository for transaction drilldown.
@@ -62,8 +82,21 @@ export class TransactionReportRepository extends BaseReportRepository {
     householdId: string,
     query: QueryWithUser<ReportsTransactionsQuery>, tx?: DatabaseTransaction
   ): Promise<ReportsTransactionsResponse> {
+    const { userId } = query;
+    if (!userId) throw new ForbiddenError("Report access unavailable");
+    // CSV passes its existing repeatable-read publication transaction.
+    if (tx) return this.readTransactions(tx, householdId, query, userId);
+    return db.transaction((readTx) => this.readTransactions(readTx, householdId, query, userId),
+      { isolationLevel: "repeatable read", accessMode: "read only" });
+  }
+
+  private async readTransactions(
+    tx: DatabaseTransaction,
+    householdId: string,
+    query: ReportsTransactionsQuery,
+    userId: string,
+  ): Promise<ReportsTransactionsResponse> {
     const cashDescription = couponCashDescriptionFields();
-    const cashMerchantName = sql<string | null>`case when ${cashDescription.merchantId} is null then null else ${merchants.name} end`;
     const {
       from,
       to,
@@ -77,47 +110,40 @@ export class TransactionReportRepository extends BaseReportRepository {
       sort = "date_desc",
       limit = 50,
       cursor,
-      scope = "household",
+      scope: requestedScope,
       includePending = false,
       includeTransfers = false,
-      userId,
     } = query;
 
-    const cursorData = parseCursor(cursor);
-    const baseCurrency = await this.getHouseholdCurrency(householdId, tx);
-
-    // SCP-321: fail closed before converting — amountBase (returned per row
-    // and used for amount-sorted cursors) silently converts at 1 when a rate
-    // row is missing.
-    await this.assertFxRatesAvailable(householdId, baseCurrency, {
-      from,
-      to,
-      includePending,
-      scope,
-      userId,
-    }, tx);
-    const isAmountSort = sort.startsWith("amount");
-    const isAsc = sort.endsWith("asc");
-    // REPORTS-MONEY-001 FIX: Use Decimal for precise cursor amount comparison
-    const cursorAmount =
-      cursorData?.amount !== undefined
-        ? new Decimal(cursorData.amount).toString()
-        : undefined;
+    const { role } = await readAccountActor(tx, householdId, userId, "financial.read");
+    const canReadHousehold = role === "owner" || role === "admin";
+    const scope = requestedScope ?? (canReadHousehold ? "household" : "mine");
+    if (scope === "household" && !canReadHousehold) {
+      throw new ForbiddenError("Household scope requires admin or owner role");
+    }
+    const [household] = await tx.select({ currency: households.currency }).from(households)
+      .where(eq(households.id, householdId)).limit(1);
+    if (!household?.currency || !/^[A-Za-z]{3}$/.test(household.currency)) {
+      throw new TransactionReportDenominationUnavailable();
+    }
+    const baseCurrency = household.currency.toUpperCase();
 
     // Build conditions
     const conditions = [
       eq(transactions.householdId, householdId),
       isNull(transactions.deletedAt),
+      isNull(accounts.deletedAt),
       eq(transactions.isExcludedFromReports, false),
       gte(transactions.date, from),
       lte(transactions.date, to),
-      // NEW-14: a split transaction is listed once per split (splitAllocation.ts).
+      or(eq(transactions.isPrivate, false), eq(transactions.ownerUserId, userId))!,
+      or(eq(accounts.isPrivate, false), eq(accounts.ownerUserId, userId))!,
+      or(eq(accounts.hideTransactions, false), isNull(accounts.hideTransactions))!,
     ];
 
-    if (categoryId) conditions.push(sql`${allocationCategoryId} = ${categoryId}::uuid`);
-    if (categoryGroupId)
-      conditions.push(eq(categories.groupId, categoryGroupId));
-    if (merchantId) conditions.push(eq(cashDescription.merchantId, merchantId));
+    if (categoryId) conditions.push(eq(categories.id, categoryId));
+    if (categoryGroupId) conditions.push(eq(categoryGroups.id, categoryGroupId));
+    if (merchantId) conditions.push(eq(merchants.id, merchantId));
     if (accountId) conditions.push(eq(transactions.accountId, accountId));
     if (type) conditions.push(eq(transactions.type, type as TransactionType));
     if (!type && !includeTransfers) {
@@ -132,7 +158,7 @@ export class TransactionReportRepository extends BaseReportRepository {
         or(
           ilike(cashDescription.name, pattern),
           ilike(cashDescription.notes, pattern),
-          ilike(cashMerchantName, pattern)
+          ilike(merchants.name, pattern)
         )!
       );
     }
@@ -141,46 +167,49 @@ export class TransactionReportRepository extends BaseReportRepository {
       conditions.push(eq(transactions.isPending, false));
     }
 
-    if (scope === "mine" && userId) {
+    if (scope === "mine") {
       conditions.push(eq(transactions.ownerUserId, userId));
     }
 
     if (tagId) {
       conditions.push(
         sql`EXISTS (
-          SELECT 1 FROM ${transactionTags} tt
-          WHERE tt.transaction_id = ${transactions.id}
-            AND tt.tag_id = ${tagId}
+          SELECT 1 FROM ${transactionTags}
+          JOIN ${tags} ON ${tags.id} = ${transactionTags.tagId} AND ${tags.householdId} = ${transactions.householdId}
+          WHERE ${transactionTags.transactionId} = ${transactions.id}
+            AND ${tags.id} = ${tagId}::uuid
         )`
       );
     }
 
-    // Privacy filtering
-    if (userId) {
-      conditions.push(
-        or(
-          eq(transactions.isPrivate, false),
-          eq(transactions.ownerUserId, userId)
-        )!
-      );
-      conditions.push(
-        or(eq(accounts.isPrivate, false), eq(accounts.ownerUserId, userId))!
-      );
-      conditions.push(
-        or(
-          eq(accounts.hideTransactions, false),
-          isNull(accounts.hideTransactions)
-        )!
-      );
-    }
+    // Use the same allocation joins and visibility predicates for both preflights
+    // and the page. A split uses its parent's booked currency and posting date.
+    const selectEntries = <Selection extends SelectedFields>(fields: Selection, predicates: SQL[]) =>
+      tx.select(fields).from(transactions)
+        .innerJoin(accounts, and(eq(accounts.id, transactions.accountId), eq(accounts.householdId, householdId)))
+        .leftJoin(merchants, and(eq(merchants.id, cashDescription.merchantId), eq(merchants.householdId, householdId)))
+        .leftJoin(transactionSplits, splitAllocationJoin)
+        .leftJoin(categories, and(sql`${categories.id} = ${allocationCategoryId}`, eq(categories.householdId, householdId)))
+        .leftJoin(categoryGroups, and(eq(categoryGroups.id, categories.groupId), eq(categoryGroups.householdId, householdId)))
+        .where(and(...predicates));
 
-    const currencyExpr = sql`COALESCE(${transactions.currency}, ${accounts.currency}, ${baseCurrency}::text)`;
-    const fxRateExpr = this.buildFxRateExpr(
-      currencyExpr,
-      baseCurrency,
-      sql`${transactions.date}`, { householdId }
-    );
+    const rateSources = selectEntries({
+      currency: bookedCurrency.as("currency"),
+      rateDate: sql`${transactions.date}`.as("rate_date"),
+    }, conditions);
+    const { rows: unknownCurrencies } = await tx.execute<{ missing: boolean }>(sql`
+      SELECT EXISTS (SELECT 1 FROM (${rateSources}) eligible WHERE eligible.currency IS NULL) AS missing
+    `);
+    if (unknownCurrencies[0]?.missing) throw new TransactionReportDenominationUnavailable();
+    await this.assertFxRatesAvailable(householdId, baseCurrency, { from, to, rateSources: sql`${rateSources}` }, tx);
+
+    const fxRateExpr = this.buildFxRateExpr(bookedCurrency, baseCurrency, sql`${transactions.date}`, { householdId });
     const amountBaseExpr = sql<string | number | null>`${allocationAmount}::numeric * ${fxRateExpr}`;
+    const cursorData = parseCursor(cursor);
+    const isAmountSort = sort.startsWith("amount");
+    const isAsc = sort.endsWith("asc");
+    const cursorAmount = cursorData?.amount === undefined ? undefined : new Decimal(cursorData.amount).toString();
+    const pageConditions = [...conditions];
 
     // Cursor-based pagination
     if (cursorData) {
@@ -196,7 +225,7 @@ export class TransactionReportRepository extends BaseReportRepository {
           ? sql`${allocationKey} > ${cursorData.id}::uuid`
           : sql`${allocationKey} < ${cursorData.id}::uuid`;
 
-        conditions.push(
+        pageConditions.push(
           or(
             amountCompare,
             and(
@@ -216,7 +245,7 @@ export class TransactionReportRepository extends BaseReportRepository {
           ? sql`${allocationKey} > ${cursorData.id}::uuid`
           : sql`${allocationKey} < ${cursorData.id}::uuid`;
 
-        conditions.push(
+        pageConditions.push(
           or(
             dateCompare,
             and(eq(transactions.date, cursorData.date), idCompare)
@@ -227,35 +256,27 @@ export class TransactionReportRepository extends BaseReportRepository {
 
     const fetchLimit = limit + 1;
 
-    const rows = await (tx ?? db)
-      .select({
-        id: transactions.id,
-        date: transactions.date,
-        name: cashDescription.name,
-        type: transactions.type,
-        splitId: transactionSplits.id,
-        amount: allocationAmount,
-        amountBase: amountBaseExpr,
-        transactionCurrency: transactions.currency,
-        isPending: transactions.isPending,
-        notes: cashDescription.notes,
-        merchantId: cashDescription.merchantId,
-        merchantName: cashMerchantName,
-        categoryId: allocationCategoryId,
-        categoryName: categories.name,
-        categoryGroupId: categories.groupId,
-        accountId: transactions.accountId,
-        accountName: accounts.name,
-        accountCurrency: accounts.currency,
-        reviewedAt: transactions.reviewedAt,
-        isTransferIn: transactions.isTransferIn,
-      })
-      .from(transactions)
-      .leftJoin(accounts, eq(accounts.id, transactions.accountId))
-      .leftJoin(merchants, eq(merchants.id, transactions.merchantId))
-      .leftJoin(transactionSplits, splitAllocationJoin)
-      .leftJoin(categories, sql`${categories.id} = ${allocationCategoryId}`)
-      .where(and(...conditions))
+    const rows = await selectEntries({
+      id: transactions.id,
+      date: transactions.date,
+      name: cashDescription.name,
+      type: transactions.type,
+      splitId: transactionSplits.id,
+      amount: allocationAmount,
+      amountBase: amountBaseExpr,
+      transactionCurrency: bookedCurrency,
+      isPending: transactions.isPending,
+      notes: cashDescription.notes,
+      merchantId: merchants.id,
+      merchantName: merchants.name,
+      categoryId: categories.id,
+      categoryName: categories.name,
+      categoryGroupId: categoryGroups.id,
+      accountId: transactions.accountId,
+      accountName: accounts.name,
+      reviewedAt: transactions.reviewedAt,
+      isTransferIn: transactions.isTransferIn,
+    }, pageConditions)
       .orderBy(
         ...(isAmountSort
           ? [
@@ -290,14 +311,14 @@ export class TransactionReportRepository extends BaseReportRepository {
     >();
 
     if (transactionIds.length > 0) {
-      const tagRows = await (tx ?? db)
+      const tagRows = await tx
         .select({
           transactionId: transactionTags.transactionId,
           tagId: tags.id,
           tagName: tags.name,
         })
         .from(transactionTags)
-        .leftJoin(tags, eq(tags.id, transactionTags.tagId))
+        .innerJoin(tags, and(eq(tags.id, transactionTags.tagId), eq(tags.householdId, householdId)))
         .where(inArray(transactionTags.transactionId, transactionIds));
 
       for (const row of tagRows) {
@@ -311,11 +332,8 @@ export class TransactionReportRepository extends BaseReportRepository {
     return {
       page: { limit, nextCursor },
       items: items.map((row) => {
-        const rowCurrency = this.getEffectiveCurrency(
-          row.transactionCurrency,
-          row.accountCurrency,
-          baseCurrency
-        );
+        const rowCurrency = row.transactionCurrency;
+        if (!rowCurrency || row.amountBase === null) throw new TransactionReportDenominationUnavailable();
         const amount = moneyFromValue(row.amount, rowCurrency);
         const baseAmount = moneyFromValue(row.amountBase, baseCurrency);
         const isNegative =
