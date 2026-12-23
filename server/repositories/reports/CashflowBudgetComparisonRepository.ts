@@ -12,7 +12,6 @@ import { sql, eq, and, inArray, lte, gte } from "drizzle-orm";
 import {
   transactions,
   categories,
-  accounts,
   budgets,
   budgetPeriods,
   transactionSplits,
@@ -27,6 +26,7 @@ import { readableMembershipPredicate, visibleTransactionPredicate } from "../../
 import { can } from "../../core/authz/capabilities";
 import { BaseReportRepository } from "./BaseReportRepository";
 import { resolvedDatedFlowFxRate } from "../fx/resolvedFxRate";
+import { linkedRefundCtes } from "../linkedRefundCredits";
 import { toMoneyDtoSafe } from "./moneyUtils";
 import {
   compareBudgetsToActuals,
@@ -193,26 +193,29 @@ export class CashflowBudgetComparisonRepository extends BaseReportRepository {
     if (!userId) throw new ForbiddenError("Budget comparison access denied");
     const currency = requestedCurrency ?? await this.getHouseholdCurrency(householdId, tx);
     const actor = { householdId, userId, role: "member" as const };
+    const visible = visibleTransactionPredicate(actor);
+    const counted = and(visible, eq(transactions.isExcludedFromReports, false), eq(transactions.isPending, false),
+      sql`${transactions.status} IS DISTINCT FROM 'pending'`);
     // Bind posted visibility, full-parent reconciliation, trusted dated FX and
     // totals to one snapshot. Invisible activity must not affect availability.
-    // Production expenses carry positive amounts plus type. No stored refund
-    // provenance authorizes ABS or income netting for malformed legacy rows.
+    // Production expenses carry positive amounts plus type. Only a refund the
+    // user linked reduces its original expense (FIN-06); that authorizes no ABS
+    // or income netting for unlinked income or malformed legacy rows.
     // Keep this report's category/exclusion scope, not budget-only settings.
     const result = await (tx ?? db).execute<{ allowed: boolean; invalid: boolean; entries: Array<{ categoryId: string; categoryName: string; amount: string }> }>(sql`
       WITH visible_parents AS (
         SELECT ${transactions.id} AS id, ${transactions.categoryId} AS category_id,
           ${transactions.amount} AS amount, ${transactions.currency} AS currency, ${transactions.date} AS date
-        FROM ${transactions} JOIN ${accounts} ON ${accounts.id}=${transactions.accountId}
-        WHERE ${visibleTransactionPredicate(actor)} AND ${transactions.type}='expense'
-          AND ${transactions.isExcludedFromReports}=false AND ${transactions.isPending}=false
-          AND ${transactions.status} IS DISTINCT FROM 'pending' AND ${transactions.date} BETWEEN ${from}::date AND ${to}::date
+        FROM ${transactions}
+        WHERE ${counted} AND ${transactions.type}='expense' AND ${transactions.date} BETWEEN ${from}::date AND ${to}::date
           AND ${scope === "mine" ? eq(transactions.ownerUserId, userId) : sql`true`}
-      ), allocations AS (
-        SELECT p.id AS parent_id,p.category_id,p.amount,p.amount AS parent_amount,p.currency,p.date FROM visible_parents p
+      ), ${linkedRefundCtes({ visible, counted })}, allocations AS (
+        SELECT p.id AS parent_id,p.category_id,p.amount-coalesce(r.amount,0) AS amount,p.amount AS parent_amount,p.currency,p.date
+        FROM visible_parents p LEFT JOIN refund_credits r ON r.parent_id=p.id
         WHERE NOT EXISTS (SELECT 1 FROM ${transactionSplits} s WHERE s.transaction_id=p.id)
         UNION ALL
-        SELECT p.id,s.category_id,s.amount,p.amount,p.currency,p.date FROM visible_parents p
-          JOIN ${transactionSplits} s ON s.transaction_id=p.id
+        SELECT p.id,s.category_id,s.amount-coalesce(r.amount,0),p.amount,p.currency,p.date FROM visible_parents p
+          JOIN ${transactionSplits} s ON s.transaction_id=p.id LEFT JOIN split_credits r ON r.split_id=s.id
       ), eligible AS (
         SELECT a.parent_id,coalesce(c.id::text,'uncategorized') AS category_id,
           a.amount,a.parent_amount,a.currency,a.date,coalesce(c.name,'Uncategorized') AS category_name
