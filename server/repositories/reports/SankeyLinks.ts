@@ -1,5 +1,6 @@
 import { db } from "../../db";
 import { sql, and, eq } from "drizzle-orm";
+import type { TransactionType } from "../../utils/withTransaction";
 import {
   transactions,
   categories,
@@ -19,6 +20,7 @@ import {
   calculateTotalIncome,
   getExpenseTypeCondition,
   getIncomeTypeCondition,
+  sankeyBookedCurrency,
   type SankeyFilters,
   type SankeyNode,
   type SankeyLink,
@@ -26,10 +28,20 @@ import {
   type CategoryTotal,
 } from "./SankeyNodes";
 
+function sankeyFxRate(filters: SankeyFilters) {
+  return buildDatedFlowFxRateExpr(
+    sankeyBookedCurrency,
+    filters.baseCurrency,
+    sql`${transactions.date}`,
+    { householdId: filters.householdId },
+  );
+}
+
 export async function buildIncomeToExpenseGroups(
   filters: SankeyFilters,
   maxNodes: number,
   includeSavingsNode: boolean,
+  tx?: TransactionType,
 ): Promise<{
   nodes: SankeyNode[];
   links: SankeyLink[];
@@ -41,17 +53,12 @@ export async function buildIncomeToExpenseGroups(
   const expenseTypeCondition = getExpenseTypeCondition(
     filters.includeTransfers,
   );
-  const currencyExpr = sql`COALESCE(${transactions.currency}, ${accounts.currency}, ${filters.baseCurrency}::text)`;
-  const fxRateExpr = buildDatedFlowFxRateExpr(
-    currencyExpr,
-    filters.baseCurrency,
-    sql`${transactions.date}`, { householdId: filters.householdId },
-  );
+  const fxRateExpr = sankeyFxRate(filters);
   const amountBaseExpr = sql<
     string | number | null
   >`${transactions.amount}::numeric * ${fxRateExpr}`;
 
-  const incomeRows = await db
+  const incomeRows = await (tx ?? db)
     .select({
       amountBase: amountBaseExpr,
     })
@@ -59,7 +66,7 @@ export async function buildIncomeToExpenseGroups(
     .leftJoin(accounts, eq(accounts.id, transactions.accountId))
     .where(and(...baseConditions, incomeTypeCondition));
 
-  const expenseRows = await db
+  const expenseRows = await (tx ?? db)
     .select({
       groupId: categoryGroups.id,
       groupName: categoryGroups.name,
@@ -118,6 +125,7 @@ export async function buildIncomeToExpenseGroups(
 export async function buildAccountToExpenseGroups(
   filters: SankeyFilters,
   maxNodes: number,
+  tx?: TransactionType,
 ): Promise<{
   nodes: SankeyNode[];
   links: SankeyLink[];
@@ -129,17 +137,12 @@ export async function buildAccountToExpenseGroups(
   const expenseTypeCondition = getExpenseTypeCondition(
     filters.includeTransfers,
   );
-  const currencyExpr = sql`COALESCE(${transactions.currency}, ${accounts.currency}, ${filters.baseCurrency}::text)`;
-  const fxRateExpr = buildDatedFlowFxRateExpr(
-    currencyExpr,
-    filters.baseCurrency,
-    sql`${transactions.date}`, { householdId: filters.householdId },
-  );
+  const fxRateExpr = sankeyFxRate(filters);
   const amountBaseExpr = sql<
     string | number | null
   >`${transactions.amount}::numeric * ${fxRateExpr}`;
 
-  const incomeRows = await db
+  const incomeRows = await (tx ?? db)
     .select({
       amountBase: amountBaseExpr,
     })
@@ -147,7 +150,7 @@ export async function buildAccountToExpenseGroups(
     .leftJoin(accounts, eq(accounts.id, transactions.accountId))
     .where(and(...baseConditions, incomeTypeCondition));
 
-  const expenseRows = await db
+  const expenseRows = await (tx ?? db)
     .select({
       accountId: accounts.id,
       accountName: accounts.name,
@@ -215,6 +218,7 @@ export async function buildAccountToExpenseGroups(
 export async function buildIncomeToCategories(
   filters: SankeyFilters,
   maxNodes: number,
+  tx?: TransactionType,
 ): Promise<{
   nodes: SankeyNode[];
   links: SankeyLink[];
@@ -226,17 +230,12 @@ export async function buildIncomeToCategories(
   const expenseTypeCondition = getExpenseTypeCondition(
     filters.includeTransfers,
   );
-  const currencyExpr = sql`COALESCE(${transactions.currency}, ${accounts.currency}, ${filters.baseCurrency}::text)`;
-  const fxRateExpr = buildDatedFlowFxRateExpr(
-    currencyExpr,
-    filters.baseCurrency,
-    sql`${transactions.date}`, { householdId: filters.householdId },
-  );
+  const fxRateExpr = sankeyFxRate(filters);
   const amountBaseExpr = sql<
     string | number | null
   >`${transactions.amount}::numeric * ${fxRateExpr}`;
 
-  const incomeRows = await db
+  const incomeRows = await (tx ?? db)
     .select({
       amountBase: amountBaseExpr,
     })
@@ -244,7 +243,7 @@ export async function buildIncomeToCategories(
     .leftJoin(accounts, eq(accounts.id, transactions.accountId))
     .where(and(...baseConditions, incomeTypeCondition));
 
-  const expenseRows = await db
+  const expenseRows = await (tx ?? db)
     .select({
       groupId: sql<string>`COALESCE(${categoryGroups.id}::text, 'uncategorized')`,
       groupName: sql<string>`COALESCE(${categoryGroups.name}, 'Uncategorized')`,
