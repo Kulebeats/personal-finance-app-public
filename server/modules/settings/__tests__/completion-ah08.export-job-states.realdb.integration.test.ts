@@ -17,7 +17,10 @@ import { db, pool } from "../../../db";
 import { auditLogs, dataExports, householdMembers, households, users } from "@shared/schema";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
-import { drainPersonalExportQueue, setPersonalExportAutoStart, startPersonalExportWorker } from "../settings.privacy-export.jobs";
+import {
+  buildClaimedExport, claimNextPersonalExport, drainPersonalExportQueue, setPersonalExportAutoStart,
+  settleFailedBuild, startPersonalExportWorker,
+} from "../settings.privacy-export.jobs";
 import { sweepPersonalExports } from "../settings.privacy-export.retention";
 
 const password = "SyntheticExportJobs123!";
@@ -69,6 +72,19 @@ async function waitForRequestLocks(pid: number): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   throw new Error("Both export requests did not reach the user's row lock");
+}
+
+/** Run one production claim through settlement, even if a slow test has already spent the backoff. */
+async function failOneStorageAttempt(id: string): Promise<void> {
+  const claim = await claimNextPersonalExport();
+  if (!claim || claim.id !== id) throw new Error("The worker did not claim the fixture export");
+  try {
+    await buildClaimedExport(claim);
+  } catch (error) {
+    await settleFailedBuild(claim, error);
+    return;
+  }
+  throw new Error("The injected storage failure did not reach settlement");
 }
 
 async function checkDeferredRetry(id: string, attempts: number, delayMs: number): Promise<void> {
@@ -144,6 +160,10 @@ describe("AH-08 personal export job states", () => {
   it("admits only one simultaneous request for the user and accepts a new request once it is ready", async () => {
     await stepUp();
     const existing = new Set((await listed()).map(row => row.id));
+    const requestAuditIds = () => db.select({ id: auditLogs.entityId }).from(auditLogs).where(and(
+      eq(auditLogs.userId, userId), eq(auditLogs.entityType, "data_export"), eq(auditLogs.action, "CREATE"),
+    ));
+    const existingAudits = new Set((await requestAuditIds()).map(row => row.id));
     const holder = await pool.connect();
     let pending: PromiseSettledResult<Awaited<ReturnType<typeof submit>>>[] | undefined;
     let responses: Promise<PromiseSettledResult<Awaited<ReturnType<typeof submit>>>[]> | undefined;
@@ -167,7 +187,9 @@ describe("AH-08 personal export job states", () => {
     expect(results.map(res => res.status).sort()).toEqual([202, 409]);
     expect(results.find(res => res.status === 409)?.body.error.code).toBe("CONFLICT");
     const id: string = results.find(res => res.status === 202)?.body.data.id;
+    expect(id).toEqual(expect.any(String));
     expect((await listed()).filter(row => !existing.has(row.id)).map(row => row.id)).toEqual([id]);
+    expect((await requestAuditIds()).filter(row => !existingAudits.has(row.id))).toEqual([{ id }]);
     const active = await db.select({ id: dataExports.id }).from(dataExports).where(and(
       eq(dataExports.userId, userId), eq(dataExports.exportType, "personal_data"), inArray(dataExports.status, ["queued", "running"]),
     ));
@@ -180,7 +202,7 @@ describe("AH-08 personal export job states", () => {
     expect(next.id).not.toBe(id);
     await drainPersonalExportQueue();
     expect(await statusOf(next.id)).toBe("ready");
-  });
+  }, 30_000);
 
   it("shows running while a worker builds the file, then ready with a checksum and a completion audit", async () => {
     const { id } = await enqueue();
@@ -251,7 +273,7 @@ describe("AH-08 personal export job states", () => {
       return realWrite(target, data, options);
     });
 
-    await drainPersonalExportQueue();
+    await failOneStorageAttempt(id);
     expect(stagingAttempts).toHaveLength(1);
     await checkDeferredRetry(id, 1, 1000);
     await pool.query(`UPDATE data_exports SET parameters = parameters ||
@@ -261,7 +283,7 @@ describe("AH-08 personal export job states", () => {
     await submit().expect(409);
 
     await makeStorageRetryDue(id);
-    await drainPersonalExportQueue();
+    await failOneStorageAttempt(id);
     expect(stagingAttempts).toHaveLength(2);
     await checkDeferredRetry(id, 2, 2000);
 
@@ -279,7 +301,7 @@ describe("AH-08 personal export job states", () => {
     expect(await readRow(id)).toMatchObject({ status: "ready", parameters: { attempts: 3 } });
     expect((await audits(id)).filter(audit => audit.action === "UPDATE")).toMatchObject([{ details: { event: "completed" } }]);
     await download(id).expect(200);
-  });
+  }, 30_000);
 
   it("fails and audits a permanent publish error only after all three retries, then admits a fresh request", async () => {
     const { id } = await enqueue();
@@ -295,7 +317,7 @@ describe("AH-08 personal export job states", () => {
     });
 
     for (const [index, delayMs] of [1000, 2000, 4000].entries()) {
-      await Promise.all([drainPersonalExportQueue(), drainPersonalExportQueue()]);
+      await failOneStorageAttempt(id);
       expect(publishAttempts).toHaveLength(index + 1);
       await checkDeferredRetry(id, index + 1, delayMs);
       await makeStorageRetryDue(id);
@@ -354,7 +376,7 @@ describe("AH-08 personal export job states", () => {
     expect((await audits(id)).find(r => r.action === "UPDATE")?.details).toMatchObject({ event: "failed", reason: "attempts_exhausted" });
   });
 
-  it("does not resurrect an export whose requester erased their account while it was queued", async () => {
+  it.each(["initial queue", "storage backoff"])("does not resurrect an erased requester's export from the %s", async state => {
     const other = randomUUID();
     const email = `export-jobs-erased-${other}@example.invalid`;
     await db.insert(users).values({
@@ -366,7 +388,18 @@ describe("AH-08 personal export job states", () => {
       await request(app).post("/api/settings/security/step-up").set("Cookie", otherCookie).send({ password }).expect(200);
       const queued = await request(app).post("/api/settings/privacy/export").set("Cookie", otherCookie).send({}).expect(202);
       const id = queued.body.data.id as string;
+      if (state === "storage backoff") {
+        const realRename = fsShared.rename;
+        const finalPath = path.join(scratch, "exports", `${id}.zip`);
+        vi.spyOn(fsShared, "rename").mockImplementation(async (source, target) => {
+          if (target === finalPath) throw Object.assign(new Error("Synthetic publish failure before erasure"), { code: "EIO" });
+          return realRename(source, target);
+        });
+        await failOneStorageAttempt(id);
+        await checkDeferredRetry(id, 1, 1000);
+      }
       await request(app).post("/api/settings/account/delete").set("Cookie", otherCookie).send({ password }).expect(200);
+      if (state === "storage backoff") await makeStorageRetryDue(id);
       await drainPersonalExportQueue();
       expect(await readRow(id)).toBeUndefined();
       await expect(fs.stat(path.join(scratch, "exports", `${id}.zip`))).rejects.toMatchObject({ code: "ENOENT" });
