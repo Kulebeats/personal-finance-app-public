@@ -5,7 +5,6 @@
 import { Button } from "@/components/ui/button";
 import { formatCurrency } from "@/lib/format";
 import { type MoneyValue } from "@/lib/money";
-import { useSettings } from "@/contexts/SettingsContext";
 import { formatSpendingMoney } from "@/components/weekly-recap/formatSpendingMoney";
 
 interface AnalyticsData {
@@ -26,16 +25,8 @@ interface MerchantStatsCardsProps {
   onQuickRange: (days: number) => void;
 }
 
-/**
- * The API's exact amount, in the unit it was summed in. A MoneyDto keeps its own
- * currency; a bare decimal string is in the settings currency. Never via a JS
- * number, which cannot hold every cent of a large total.
- */
-function exactAmount(value: MoneyValue | number | null | undefined, currency: string): string {
-  if (value === null || value === undefined) return formatCurrency("0", currency);
-  if (typeof value === "object") return formatSpendingMoney(value, formatCurrency);
-  if (typeof value === "string") return formatSpendingMoney({ amount: value, currency }, formatCurrency);
-  return formatCurrency(value, currency);
+function exactAmount(value: MoneyValue | number | null | undefined): string {
+  return formatSpendingMoney(typeof value === "object" ? value : undefined, formatCurrency);
 }
 
 export function MerchantStatsCards({
@@ -45,15 +36,13 @@ export function MerchantStatsCards({
   last365,
   onQuickRange,
 }: MerchantStatsCardsProps) {
-  const { currency } = useSettings();
-
   return (
     <>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
         <div className="rounded border p-4">
           <p className="text-xs text-muted-foreground">Total spent</p>
           <p className="text-lg font-semibold">
-            {exactAmount(analytics?.totalSpent, currency)}
+            {exactAmount(analytics?.totalSpent)}
           </p>
           <p className="text-xs text-muted-foreground">
             Exact total. Each transaction is rounded to the cent, so rows may not add up to it exactly.
@@ -62,13 +51,13 @@ export function MerchantStatsCards({
         <div className="rounded border p-4">
           <p className="text-xs text-muted-foreground">Transactions</p>
           <p className="text-lg font-semibold">
-            {analytics?.transactionCount || 0}
+            {analytics?.transactionCount ?? "Unavailable"}
           </p>
         </div>
         <div className="rounded border p-4">
           <p className="text-xs text-muted-foreground">Average</p>
           <p className="text-lg font-semibold">
-            {exactAmount(analytics?.averageTransaction, currency)}
+            {exactAmount(analytics?.averageTransaction)}
           </p>
         </div>
       </div>
@@ -107,19 +96,19 @@ export function MerchantStatsCards({
           <div className="rounded border p-3">
             <p className="text-xs text-muted-foreground">Last 30 days</p>
             <p className="text-base font-semibold">
-              {exactAmount(last30?.totalSpent, currency)}
+              {exactAmount(last30?.totalSpent)}
             </p>
           </div>
           <div className="rounded border p-3">
             <p className="text-xs text-muted-foreground">Last 90 days</p>
             <p className="text-base font-semibold">
-              {exactAmount(last90?.totalSpent, currency)}
+              {exactAmount(last90?.totalSpent)}
             </p>
           </div>
           <div className="rounded border p-3">
             <p className="text-xs text-muted-foreground">Last 365 days</p>
             <p className="text-base font-semibold">
-              {exactAmount(last365?.totalSpent, currency)}
+              {exactAmount(last365?.totalSpent)}
             </p>
           </div>
         </div>

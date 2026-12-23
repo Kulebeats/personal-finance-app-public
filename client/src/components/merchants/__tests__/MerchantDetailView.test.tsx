@@ -686,6 +686,17 @@ describe("MerchantDetailView", () => {
     expect(editButton).toBeDisabled();
   });
 
+  it("announces an unavailable filtered transaction read instead of an empty result", () => {
+    const defaults = mockedUseMerchantDetailState.getMockImplementation()!(null);
+    const data = { ...defaults.data, merchant: mockMerchant, formattedTransactions: [], transactionsUnavailable: true };
+    mockedUseMerchantDetailState.mockReturnValueOnce({ ...defaults, data });
+
+    render(<MerchantDetailView merchantId="1" onClose={vi.fn()} />, { wrapper: createWrapper() });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Unable to load merchant transactions.");
+    expect(screen.queryByText("No transactions found.")).not.toBeInTheDocument();
+  });
+
   it("displays stats cards with merchant analytics", () => {
     mockedUseMerchantDetailState.mockReturnValue({
       state: {

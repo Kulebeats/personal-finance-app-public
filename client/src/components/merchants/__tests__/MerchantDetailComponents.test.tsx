@@ -238,20 +238,11 @@ describe("MerchantDetailFilters", () => {
 });
 
 describe("MerchantTransactionsList", () => {
-  it("renders transaction list", () => {
+  it("renders exact recorded money and keeps old transactions without a displayable unit", () => {
     const transactions = [
-      {
-        id: "1",
-        date: "2024-01-01",
-        name: "Transaction 1",
-        amount: "100",
-      },
-      {
-        id: "2",
-        date: "2024-01-02",
-        name: "Transaction 2",
-        amount: "150",
-      },
+      { id: "1", date: "2024-01-01", name: "Recorded transaction", amount: { amount: "90071992547409.93", currency: "ZMW" } },
+      { id: "2", date: "2024-01-02", name: "Legacy unknown transaction", amount: null },
+      { id: "3", date: "2024-01-03", name: "Legacy numeric transaction", amount: "150" },
     ];
 
     render(
@@ -264,10 +255,12 @@ describe("MerchantTransactionsList", () => {
       />
     );
 
-    expect(screen.getByText("Transaction 1")).toBeInTheDocument();
-    expect(screen.getByText("Transaction 2")).toBeInTheDocument();
-    expect(screen.getByText("$100.00")).toBeInTheDocument();
-    expect(screen.queryByText("K100.00")).not.toBeInTheDocument();
+    expect(screen.getByText("Recorded transaction")).toBeInTheDocument();
+    expect(screen.getByText("Legacy unknown transaction")).toBeInTheDocument();
+    expect(screen.getByText("Legacy numeric transaction")).toBeInTheDocument();
+    expect(screen.getByText("K90,071,992,547,409.93")).toBeInTheDocument();
+    expect(screen.getAllByText("Amount unavailable")).toHaveLength(2);
+    expect(screen.queryByText("$150.00")).not.toBeInTheDocument();
   });
 
   it("handles empty transactions list", () => {

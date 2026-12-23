@@ -4,17 +4,14 @@
  *
  * - Household-scoped: an unknown or other-household merchant is 404. An
  *   archived (inactive) merchant still answers, because its history remains.
- * - Visibility: rows go through the shared transaction visibility predicate,
- *   so another member's private accounts and private transactions are never
- *   read (Rule 11), and deleted rows are excluded.
- * - Money: every amount is a MoneyDto in the household currency, converted
- *   per row at the trusted dated-flow rate used by reports (NEW-13: the
- *   household's eligible override for the row's date, else an in-date provider
- *   observation; never a carried-forward legacy rate). Before any amount is
- *   converted, every non-base currency and date among the rows is checked; a
- *   missing rate is a 422 MISSING_FX_RATE, never rate 1. Each read runs in one
- *   REPEATABLE READ snapshot, so the rate check, the amounts and the count see
- *   the same rows and a row committed in between cannot escape the check.
+ * - Visibility: Merchant activity uses the caller's visible transactions
+ *   and the projected merchant association for GRZ cash.
+ * - Money: booked currency determines the dated-flow conversion into the
+ *   household reporting currency. The list retains rows whose currency is
+ *   unrecorded, with a null amount. Totals and amount filters require a known
+ *   source currency. Missing FX for a recorded currency remains a 422
+ *   MISSING_FX_RATE. Rate checks, amounts and counts share one REPEATABLE READ
+ *   snapshot.
  * - Splits: a split transaction is counted once, under the parent's merchant
  *   with the parent's amount. The split-row helper (#211) is not on this ref.
  * - Analytics counts what spending reports count: posted expenses that are
@@ -24,12 +21,12 @@
  * @module modules/merchants/activity.service
  */
 
-import { and, asc, desc, eq, gte, lte, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNotNull, lte, or, sql, type SQL } from "drizzle-orm";
 import { accounts, households, merchants, transactions } from "@shared/schema";
 import type { MoneyDto } from "@shared/money";
 import { db } from "../../db";
 import type { TransactionType } from "../../utils/withTransaction";
-import { NotFoundError } from "../../core/errors";
+import { HttpError, NotFoundError } from "../../core/errors";
 import { CalculationError } from "../../core/calculations/errors";
 import { Money, toMoneyDto } from "../../core/money";
 import { exactDivide, exactSum } from "../../core/money/exact-sum";
@@ -53,7 +50,7 @@ export interface MerchantTransactionRow {
   date: string;
   name: string;
   type: string;
-  amount: MoneyDto;
+  amount: MoneyDto | null;
   isPending: boolean;
   notes: string | null;
   accountId: string;
@@ -77,19 +74,40 @@ async function assertMerchantInHousehold(tx: TransactionType, actor: HouseholdCo
   if (!row) throw new NotFoundError("Merchant not found");
 }
 
+class MerchantCurrencyUnavailable extends HttpError {
+  readonly statusCode = 422;
+  readonly code = "FINANCIAL_DATA_UNAVAILABLE";
+}
+
 async function householdCurrency(tx: TransactionType, householdId: string): Promise<string> {
   const [row] = await tx.select({ currency: households.currency }).from(households)
     .where(eq(households.id, householdId)).limit(1);
-  if (!row?.currency) throw new NotFoundError("Household not found");
+  if (!row) throw new NotFoundError("Household not found");
+  if (!row.currency || !/^[A-Za-z]{3}$/.test(row.currency)) {
+    throw new MerchantCurrencyUnavailable("The household reporting currency is unavailable.");
+  }
   return row.currency.toUpperCase();
 }
 
-const currencyOf = (base: string): SQL => sql`COALESCE(${transactions.currency}, ${accounts.currency}, ${base}::text)`;
+const cashDescription = couponCashDescriptionFields();
 
-/** A row's amount in the household currency (statement fails if a rate is missing). */
+function visibleMerchantTransactionPredicate(actor: HouseholdContext, merchantId: string): SQL {
+  // Withheld coupon cash keeps its ledger entry and loses its merchant association.
+  return and(
+    eq(transactions.merchantId, merchantId),
+    visibleTransactionPredicate(actor),
+    isNotNull(cashDescription.merchantId),
+  )!;
+}
+
+/** The current account and household currencies cannot prove an old posting's unit. */
+const recordedCurrency = sql<string | null>`
+  CASE WHEN ${transactions.currency} COLLATE "C" ~ '^[A-Za-z]{3}$'
+    THEN upper(${transactions.currency} COLLATE "C") END`;
+
 function convertedAmount(householdId: string, base: string): SQL {
-  const rate = buildDatedFlowFxRateExpr(currencyOf(base), base, sql`${transactions.date}`, { householdId });
-  return sql`(${transactions.amount}::numeric * ${rate})`;
+  const rate = buildDatedFlowFxRateExpr(recordedCurrency, base, sql`${transactions.date}`, { householdId });
+  return sql`CASE WHEN ${recordedCurrency} IS NOT NULL THEN ${transactions.amount}::numeric * ${rate} END`;
 }
 
 function dateRange(query: { startDate?: string; endDate?: string }): SQL[] {
@@ -99,21 +117,25 @@ function dateRange(query: { startDate?: string; endDate?: string }): SQL[] {
   return conditions;
 }
 
-/** Fail closed: every non-base currency and date among the rows needs a rate. */
-async function assertRatesAvailable(tx: TransactionType, householdId: string, base: string, where: SQL): Promise<void> {
-  const currency = currencyOf(base);
+/** Check the same dates and candidate rows before computing money or comparing amounts. */
+async function assertAmountsAvailable(
+  tx: TransactionType, householdId: string, base: string, where: SQL, requireRecordedCurrency: boolean,
+): Promise<void> {
+  const missingRate = and(
+    sql`${recordedCurrency} <> ${base}::text`,
+    sql`${resolvedDatedFlowFxRate(householdId, recordedCurrency, base, sql`${transactions.date}`)} IS NULL`,
+  );
   const [missing] = await tx
-    .select({ currency: sql<string>`${currency}`, date: transactions.date })
+    .select({ currency: recordedCurrency, date: transactions.date })
     .from(transactions)
     .innerJoin(accounts, eq(accounts.id, transactions.accountId))
-    .where(and(
-      where,
-      sql`${currency} <> ${base}::text`,
-      sql`${resolvedDatedFlowFxRate(householdId, currency, base, sql`${transactions.date}`)} IS NULL`,
-    ))
-    .orderBy(asc(transactions.date))
+    .where(and(where, requireRecordedCurrency ? or(sql`${recordedCurrency} IS NULL`, missingRate) : missingRate))
+    .orderBy(sql`(${recordedCurrency} IS NOT NULL)`, asc(transactions.date))
     .limit(1);
   if (!missing) return;
+  if (missing.currency === null) {
+    throw new MerchantCurrencyUnavailable("An included transaction has no recorded currency.");
+  }
   logger.error("Missing FX rate for merchant activity", {
     householdId, fromCurrency: missing.currency, toCurrency: base, date: missing.date,
   });
@@ -141,15 +163,14 @@ async function readMerchantAnalytics(
   await assertMerchantInHousehold(tx, actor, merchantId);
   const base = await householdCurrency(tx, actor.householdId);
   const where = and(
-    eq(transactions.merchantId, merchantId),
-    visibleTransactionPredicate(actor),
+    visibleMerchantTransactionPredicate(actor, merchantId),
     eq(transactions.type, "expense"),
     eq(transactions.isPending, false),
     eq(transactions.isExcludedFromReports, false),
     eq(accounts.hideTransactions, false),
     ...dateRange(query),
   )!;
-  await assertRatesAvailable(tx, actor.householdId, base, where);
+  await assertAmountsAvailable(tx, actor.householdId, base, where, true);
 
   const period = query.groupBy === "day"
     ? sql<string>`to_char(${transactions.date}, 'YYYY-MM-DD')`
@@ -196,21 +217,17 @@ async function readMerchantTransactions(
 ): Promise<MerchantTransactionsPage> {
   await assertMerchantInHousehold(tx, actor, merchantId);
   const base = await householdCurrency(tx, actor.householdId);
-  const candidates = and(
-    eq(transactions.merchantId, merchantId),
-    visibleTransactionPredicate(actor),
+  const visible = and(
+    visibleMerchantTransactionPredicate(actor, merchantId),
     ...dateRange(query),
     ...(query.categoryId ? [eq(transactions.categoryId, query.categoryId)] : []),
   )!;
-  // The amount filters compare converted amounts, so check rates first.
-  await assertRatesAvailable(tx, actor.householdId, base, candidates);
+  const comparingAmounts = query.minAmount !== undefined || query.maxAmount !== undefined;
+  await assertAmountsAvailable(tx, actor.householdId, base, visible, comparingAmounts);
 
   const amount = convertedAmount(actor.householdId, base);
-  // R1-05: GRZ cash reads as the ledger does; a withheld coupon has no merchant there either.
-  const cash = couponCashDescriptionFields();
   const where = and(
-    candidates,
-    sql`${cash.merchantId} is not null`,
+    visible,
     ...(query.minAmount !== undefined ? [sql`${amount} >= ${query.minAmount}::numeric`] : []),
     ...(query.maxAmount !== undefined ? [sql`${amount} <= ${query.maxAmount}::numeric`] : []),
   )!;
@@ -218,11 +235,11 @@ async function readMerchantTransactions(
   const rows = await tx.select({
     id: transactions.id,
     date: transactions.date,
-    name: cash.name,
+    name: cashDescription.name,
     type: transactions.type,
-    amount: sql<string>`(${amount})::text`,
+    amount: sql<string | null>`(${amount})::text`,
     isPending: transactions.isPending,
-    notes: cash.notes,
+    notes: cashDescription.notes,
     accountId: transactions.accountId,
   })
     .from(transactions)
@@ -237,7 +254,7 @@ async function readMerchantTransactions(
     .where(where);
 
   return {
-    transactions: rows.map((row) => ({ ...row, amount: toMoneyDto(row.amount, base) })),
+    transactions: rows.map((row) => ({ ...row, amount: row.amount === null ? null : toMoneyDto(row.amount, base) })),
     pagination: { limit: query.limit, offset: query.offset, count: total?.count ?? 0 },
   };
 }
