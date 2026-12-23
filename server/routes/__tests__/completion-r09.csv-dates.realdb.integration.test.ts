@@ -6,7 +6,8 @@
  */
 import request from "supertest";
 import { randomBytes, randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { calendarClock } from "../../services/householdCalendarToday";
 import { and, eq } from "drizzle-orm";
 import { db, pool } from "../../db";
 import { accounts, auditLogs, categories, categoryGroups, householdMembers,
@@ -110,6 +111,8 @@ const supported: [string, ImportDateFormat, string][] = [
 describe.skipIf(process.env.PFA_TEST_MODE !== "database")("R09 CSV dates real HTTP/DB acceptance", () => {
   beforeAll(async () => {
     assertRequestedWorkerZone();
+    // This suite probes date parsing, including Feb 29, 2028 within the write horizon.
+    vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2027-03-01T12:00:00Z"));
     // Repeat the protected global-setup identity check before any fixture write.
     await verifyDatabaseTarget();
     app = await getTestApp();
@@ -142,6 +145,7 @@ describe.skipIf(process.env.PFA_TEST_MODE !== "database")("R09 CSV dates real HT
   }, 30000);
 
   afterAll(async () => {
+    vi.restoreAllMocks();
     // Only exact random fixture identities; no table-wide cleanup or shared target mutation.
     if (seededUser) {
       await pool.query('DELETE FROM "session" WHERE sess->>\'userId\'=$1', [userId]);

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../account/AccountReportingService", () => ({ AccountReportingService: class {} }));
 vi.mock("../../repositories/AccountRepository", () => ({ accountRepository: {
@@ -36,9 +36,11 @@ vi.mock("../import/batch", () => ({ recordImportBatch: vi.fn() }));
 vi.mock("../transaction/idempotentReplay", () => ({ readVisibleIdempotentReplay: vi.fn() }));
 import { AccountImportService } from "../account/AccountImportService";
 import { transactionService } from "../TransactionService";
+import { calendarClock } from "../householdCalendarToday";
 
 describe("account import date writer boundary (UNIT, mocked persistence)", () => {
   beforeEach(() => vi.clearAllMocks());
+  afterEach(() => { vi.restoreAllMocks(); });
   it.each(["2026-02-30", "2026-02-29", "01/02/2026"])(
     "refuses %s before any writer, even after a valid row", async (date) => {
       const service = new AccountImportService();
@@ -52,6 +54,7 @@ describe("account import date writer boundary (UNIT, mocked persistence)", () =>
     },
   );
   it("passes a valid leap day unchanged to the writer", async () => {
+    vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2027-03-01T12:00:00Z"));
     await new AccountImportService().importTransactions("account", [
       { date: "2028-02-29", merchant: "Test", amount: "1.00" },
     ], false, "house", "user");

@@ -7,6 +7,7 @@ vi.mock("../account/AccountReportingService", () => ({ AccountReportingService: 
 vi.mock("../../repositories/AccountTransactionExport", () => ({ readAccountTransactionExport: vi.fn() }));
 vi.mock("../../repositories/AccountRepository", () => ({ accountRepository: { findByIdWithVisibility: mocks.findAccount } }));
 vi.mock("../../db", () => ({ db: { transaction: (callback: (tx: object) => unknown) => callback({}), select: mocks.select } }));
+vi.mock("../householdCalendarToday", () => ({ householdToday: async () => "2026-11-01" }));
 // NEW-17: the data_imports write is covered against real Postgres in completion-r09.import-identity.
 vi.mock("../import/batch", () => ({ recordImportBatch: vi.fn() }));
 vi.mock("../import/admission", () => ({
