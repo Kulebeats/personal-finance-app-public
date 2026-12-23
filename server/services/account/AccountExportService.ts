@@ -148,8 +148,8 @@ export async function importBalanceHistory(
         accountName: account.name,
         imported: count,
         dateRange: {
-          start: data.length > 0 ? data[0].date : null,
-          end: data.length > 0 ? data[data.length - 1].date : null,
+          start: snapshots[0]?.date ?? null,
+          end: snapshots.at(-1)?.date ?? null,
         },
       },
       ipAddress,
