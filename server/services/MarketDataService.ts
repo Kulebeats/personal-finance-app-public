@@ -122,7 +122,7 @@ export class MarketDataService {
           eq(providerFxQuotes.effectiveDate, quote.effectiveDate),
         ), orderBy: [desc(providerFxQuotes.quotedAt), providerFxQuotes.provider] });
         if (!current) throw new Error("Missing provider FX observation");
-        // A new observation is audited with the write; a retry of one already stored is not.
+        // An out-of-order observation can be inserted while a newer one remains current.
         if (inserted) {
           await businessAuditService.log({
             tx,
@@ -130,12 +130,12 @@ export class MarketDataService {
             householdId: null,
             action: "UPDATE",
             entityType: "fx_rate",
-            entityId: current.id,
+            entityId: inserted.id,
             details: {
-              pair: `${quote.fromCurrency}/${quote.toCurrency}`,
-              provider: current.provider,
-              rate: current.rate,
-              effectiveDate: quote.effectiveDate,
+              pair: `${inserted.fromCurrency}/${inserted.toCurrency}`,
+              provider: inserted.provider,
+              rate: inserted.rate,
+              effectiveDate: inserted.effectiveDate,
             },
           });
         }
