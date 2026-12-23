@@ -11,6 +11,7 @@ import { analyticsLimiter } from "../middleware/rateLimit";
 import { logger } from "../utils/logger";
 import { UnauthorizedError } from "../core/errors";
 import { missingFxRateBody } from "../core/errors/missingFxRate";
+import { HouseholdCalendarUnavailable } from "../services/householdCalendarToday";
 import type { HoldingReadSession } from "../modules/investments/investmentHoldingRead";
 
 const router = Router();
@@ -87,8 +88,8 @@ router.get("/performance", async (req: Request, res: Response, next: NextFunctio
     );
     res.json(history);
   } catch (error) {
-    // A-08: a missing rate is the shared 422 naming the pair, not a 500.
-    if (missingFxRateBody(error)) return next(error);
+    // Data availability errors use the shared 422 response.
+    if (error instanceof HouseholdCalendarUnavailable || missingFxRateBody(error)) return next(error);
     logger.error(
       "Error fetching performance history",
       { requestId: req.requestId },
