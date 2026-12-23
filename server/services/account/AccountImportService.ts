@@ -26,6 +26,7 @@ import { lockImportAccount } from "../import/ledger";
 import { accountImportKey, ImportAdmissionError, withImportAdmission } from "../import/admission";
 import { lockTransactionCreateGrant } from "../../repositories/TransactionCreateBoundary";
 import type { TransactionRunner, TransactionType } from "../../utils/withTransaction";
+import { assertTransactionWriteDate, latestTransactionWriteDate } from "../transaction/writeDateHorizon";
 
 /** Lock the actor's current grant and target account: a lost grant is 403, a hidden or gone account 404. */
 async function lockCurrentImportTarget(tx: TransactionType, householdId: string, userId: string, accountId: string) {
@@ -239,6 +240,16 @@ export class AccountImportService extends AccountReportingService {
       // reported as the access refusal (nothing recorded), never as a review of a target they cannot see.
       await accountImportTransaction(tx => lockCurrentImportTarget(tx, householdId, userId, account.id));
       throw new AccountImportReviewRequiredError(reviewItems(reviewMatches));
+    }
+    // New rows share one cutoff before any row commits. Established replays
+    // and reviewed skips do not write a transaction date.
+    const rowsToPost = open.filter(ordinal => !reviewSkips.has(ordinal));
+    if (rowsToPost.length) {
+      const latestDate = await latestTransactionWriteDate(db, householdId);
+      for (const ordinal of rowsToPost) {
+        const index = ordinal - 1;
+        assertTransactionWriteDate(data[index].date, latestDate, "transactions." + index + ".date");
+      }
     }
     let reviewSkippedCount = 0;
     const possibleDuplicates: AccountImportPossibleDuplicate[] = [];
