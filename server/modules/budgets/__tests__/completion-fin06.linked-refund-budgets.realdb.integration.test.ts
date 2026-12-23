@@ -4,7 +4,7 @@
  * An unlinked refund stays income.
  */
 import request from "supertest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, getTableColumns } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BudgetRecalculationPreview as Preview } from "@shared/budget-recalculation-preview";
 import { accounts, auditLogs, budgetPeriods, budgets, categoryGroups, householdPreferences, households, transactionRefundLinks, transactions } from "@shared/schema";
@@ -29,7 +29,7 @@ const SEPTEMBER = 9, OCTOBER = 10;
 const signed = (path: string, role: Role) => request(app).get(path).set("Cookie", actors.get(role)!.cookie)
   .set("X-Capital-Subject", actors.get(role)!.id).set("X-Capital-Household", a);
 const getProgress = (month: number, role: Role = "member") => signed(`/api/budgets/progress?year=2026&month=${month}`, role);
-const getPreview = (role: Role = "member") => signed("/api/budgets/recalculate/preview?months=2", role);
+const getPreview = (role: Role = "member", months = 2) => signed(`/api/budgets/recalculate/preview?months=${months}`, role);
 
 /** Category and group limits are read in the budget mode that supports each. */
 async function spent(month: number, role: Role = "member") {
@@ -100,14 +100,27 @@ describe("FIN-06 linked refunds in budget reads", () => {
       await expectBatch("200.00");
       expect(await spent(SEPTEMBER)).toEqual(everywhere("200.00"));
       expect(await spent(OCTOBER)).toEqual(everywhere("60.00"));
-      const shown = (await getPreview().expect(200)).body.data as Preview;
-      expect(shown.targetPeriod).toBe("2026-11");
+      expect(await suggestion(groceries)).toEqual({ total: "260.00", average: "130.00" });
+      const months = 3;
+      const getApplyPreview = async () => (await getPreview("member", months).expect(200)).body.data as Preview;
+      const shown = await getApplyPreview();
+      const previewWindow = { targetPeriod: "2026-11", periods: ["2026-08", "2026-09", "2026-10"] };
+      expect(shown).toMatchObject(previewWindow);
       const stale = shown.suggestions.find(item => item.categoryId === groceries);
-      expect(stale).toMatchObject({ historicalTotal: { amount: "260.00", currency: "ZMW" }, amount: { amount: "130.00", currency: "ZMW" } });
+      expect(stale).toEqual({
+        categoryId: groceries, categoryGroupId: null,
+        historicalTotal: { amount: "260.00", currency: "ZMW" },
+        amount: { amount: "86.67", currency: "ZMW" },
+        currentBudget: {
+          id: categoryBudget, amount: { amount: "1000.00", currency: "ZMW" }, periodId: null, periodVersion: null,
+        },
+      });
 
       const state = async () => ({
         budgets: await db.select().from(budgets).where(eq(budgets.householdId, a)).orderBy(budgets.id),
-        periods: await db.select().from(budgetPeriods).where(eq(budgetPeriods.budgetId, categoryBudget)).orderBy(budgetPeriods.id),
+        periods: await db.select(getTableColumns(budgetPeriods)).from(budgetPeriods)
+          .innerJoin(budgets, eq(budgets.id, budgetPeriods.budgetId))
+          .where(eq(budgets.householdId, a)).orderBy(budgetPeriods.id),
         audit: await db.select().from(auditLogs).where(eq(auditLogs.householdId, a)).orderBy(auditLogs.id),
       });
       clock.mockReturnValue(new Date("2026-11-11T22:00:00Z"));
@@ -115,11 +128,36 @@ describe("FIN-06 linked refunds in budget reads", () => {
       expect(await spent(SEPTEMBER)).toEqual(everywhere("150.00"));
       expect(await spent(OCTOBER)).toEqual(everywhere("60.00"));
       expect(await suggestion(groceries)).toEqual({ total: "210.00", average: "105.00" });
+      const refreshed = await getApplyPreview();
+      expect(refreshed).toMatchObject(previewWindow);
+      const fresh = refreshed.suggestions.find(item => item.categoryId === groceries);
+      expect(fresh).toEqual({
+        ...stale,
+        historicalTotal: { amount: "210.00", currency: "ZMW" },
+        amount: { amount: "70.00", currency: "ZMW" },
+      });
+
       const beforeApply = await state();
-      await request(app).post("/api/budgets/recalculate/apply").set("Cookie", actors.get("member")!.cookie)
-        .set("X-Capital-Subject", actor.userId).set("X-Capital-Household", a)
-        .send({ operationId: randomUUID(), targetPeriod: shown.targetPeriod, months: 2, suggestions: [stale] }).expect(409);
+      const postApply = () => request(app).post("/api/budgets/recalculate/apply").set("Cookie", actors.get("member")!.cookie)
+        .set("X-Capital-Subject", actor.userId).set("X-Capital-Household", a);
+      const operationId = randomUUID();
+      const intent = { operationId, targetPeriod: shown.targetPeriod, months };
+      const refused = await postApply().send({ ...intent, suggestions: [stale] }).expect(409);
+      expect(refused.body).toMatchObject({
+        success: false,
+        error: { code: "CONFLICT", message: "Budget suggestions or access changed. Refresh the preview and confirm again." },
+      });
       expect(await state()).toEqual(beforeApply);
+
+      // The refreshed suggestion clears the same access, target month, and currency checks.
+      const applied = await postApply().send({ ...intent, suggestions: [fresh] }).expect(200);
+      expect(applied.body).toMatchObject({ success: true, data: { operationId, targetPeriod: "2026-11", appliedCount: 1 } });
+      const saved = await state();
+      expect(saved.periods).toMatchObject([{
+        budgetId: categoryBudget, startDate: "2026-11-01", endDate: "2026-11-30", budgetAmount: "70.00", currency: "ZMW",
+      }]);
+      expect(saved.audit.find(entry => entry.id === operationId))
+        .toMatchObject({ userId: actor.userId, entityType: "budget", action: "UPDATE" });
     } finally {
       await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
     }
