@@ -137,7 +137,7 @@ jobs:
       - name: Install
         run: npm ci
 
-      # Static: reads render.yaml, .replit and package.json; no network.
+      # Static check of render.yaml and package.json.
       - name: Deploy readiness (static)
         run: npm run deploy:verify
 
