@@ -247,6 +247,74 @@ describe("merchant analytics and transactions (real Postgres)", () => {
     });
   });
 
+  describe("recorded transaction denominations", () => {
+    it("keeps the legacy row, withholds its amount and accepts a newly booked and a historically recorded amount", async () => {
+      const merchant = await insertMerchant(fx.householdId, "Synthetic Denomination Merchant");
+      const unrecorded = await insertTxn("unrecordedMerchantAmount", {
+        merchantId: merchant, accountId: zmwAccount, amount: "200.00", currency: null, date: "2026-03-10",
+      });
+      const original = () => db.select().from(transactions).where(eq(transactions.id, unrecorded));
+      const before = await original();
+      expect(before).toMatchObject([{ amount: "200.00", currency: null, accountId: zmwAccount }]);
+
+      // The current account unit does not replace a historical transaction's recorded unit.
+      const recorded = await insertTxn("recordedMerchantAmount", {
+        merchantId: merchant, accountId: usdAccount, amount: "200.00", currency: "ZMW", date: "2026-04-21",
+      });
+      await insertTxn("hiddenUnrecordedMerchantAmount", {
+        merchantId: merchant, currency: null, ownerUserId: otherMemberId, isPrivate: true, date: "2026-04-21",
+      });
+
+      const posted = await request(fx.app).post("/api/transactions").set(fx.headers).send({
+        merchantId: merchant, accountId: usdAccount, name: "Synthetic booked merchant amount", type: "expense",
+        amount: usd("12.34"), date: "2026-04-20", idempotencyKey: randomUUID(),
+      }).expect(201);
+      const newId = posted.body.data.id as string;
+      const rows = await db.select().from(transactions).where(eq(transactions.id, newId));
+      expect(rows).toMatchObject([{ currency: "USD", amount: "12.34", merchantId: merchant }]);
+
+      const mixed = await merchantTransactions(merchant, "limit=2&offset=2").expect(200);
+      expect(mixed.body.data.pagination).toEqual({ count: 3, limit: 2, offset: 2 });
+      expect(mixed.body.data.transactions).toEqual([expect.objectContaining({
+        id: unrecorded, date: "2026-03-10", amount: null, accountId: zmwAccount,
+      })]);
+
+      const refusedAnalytics = await analytics(merchant);
+      const refusedFilter = await merchantTransactions(merchant, "minAmount=9.00");
+      for (const res of [refusedAnalytics, refusedFilter]) {
+        expect.soft(res.status).toBe(422);
+        expect.soft(res.body).toMatchObject({ success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } });
+        expect.soft(res.body.data).toBeUndefined();
+      }
+
+      const april = "startDate=2026-04-01&endDate=2026-04-30";
+      const available = await analytics(merchant, april).expect(200);
+      expect(available.body.data).toEqual({
+        totalSpent: usd("22.34"), transactionCount: 2, averageTransaction: usd("11.17"),
+        trend: [{ period: "2026-04", total: usd("22.34"), count: 2 }],
+      });
+      const filtered = await merchantTransactions(merchant, april + "&minAmount=9.00").expect(200);
+      expect(filtered.body.data.transactions).toEqual([
+        expect.objectContaining({ id: recorded, amount: usd("10.00") }),
+        expect.objectContaining({ id: newId, amount: usd("12.34") }),
+      ]);
+      expect(await original()).toEqual(before);
+    });
+
+    it("refuses converted amounts when the household has no recorded reporting currency", async () => {
+      await db.update(households).set({ currency: null }).where(eq(households.id, fx.householdId));
+      try {
+        for (const res of [await analytics(merchantId), await merchantTransactions(merchantId)]) {
+          expect.soft(res.status).toBe(422);
+          expect.soft(res.body).toMatchObject({ success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } });
+          expect.soft(res.body.data).toBeUndefined();
+        }
+      } finally {
+        await db.update(households).set({ currency: fx.currency }).where(eq(households.id, fx.householdId));
+      }
+    });
+  });
+
   describe("a missing exchange rate", () => {
     it("fails both routes closed with 422 MISSING_FX_RATE, never converting at 1", async () => {
       const noRate = await insertMerchant(fx.householdId, "Synthetic No Rate Merchant");
