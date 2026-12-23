@@ -30,6 +30,7 @@ import { authorizedTransferReplay, readTransferReplay, requireTransferPair, requ
 import { TransferCreateRequest, type TransferPosting, directTransferTerms, readPreparedTransfer, transferAmount, transferHash, validateTransferRate } from "../services/TransferCreateRequest";
 import { isPostgresError } from "../utils/postgresError";
 import { buildPostingReceipt, readPostingEffect } from "./TransactionPostingEffect";
+import { hasPrivateTransferComponent } from "./TransferAuditAudience";
 
 export { requireTransferPair, requireTransferVisibility } from "./TransferReplay";
 
@@ -38,12 +39,11 @@ export interface TransferDeleteOptions {
    * Rule 9: when provided, a DELETE audit row is written INSIDE the same
    * transaction as the pair soft-delete + balance reversal. `entityId` is
    * the specific leg id the caller resolved the pair from (the URL/service
-   * id), not the shared transferTransactionId group key.
+   * id). The audit snapshot is taken from that leg after locks.
    */
   audit?: {
     userId: string | null;
     entityId: string;
-    oldValue?: Record<string, unknown>;
     ipAddress?: string;
     metadata?: Record<string, unknown>;
   };
@@ -228,7 +228,8 @@ export class TransactionTransferRepository {
         .where(eq(accounts.id, toAccountId));
 
       if (commonData.audit) {
-        await businessAuditService.logCreate({ tx, userId: actor.userId, householdId: actor.householdId,
+        const privateAudit = hasPrivateTransferComponent([...lockedAccounts, outflowResult[0], inflowResult[0]]);
+        await businessAuditService.logCreate({ tx, userId: actor.userId, householdId: privateAudit ? null : actor.householdId,
           entityId: outflowResult[0].id, entityType: "transaction", ipAddress: commonData.audit.ipAddress,
           metadata: { isTransfer: true }, newValue: { fromAccountId, toAccountId, amount: outflowResult[0].amount,
             inflowTransactionId: inflowResult[0].id } });
@@ -298,7 +299,8 @@ export class TransactionTransferRepository {
     const accountsToSyncAfterCommit = new Set<string>();
 
     const deletedCount = await withTransaction(async (tx) => {
-      const userId = options?.audit?.userId;
+      const audit = options?.audit;
+      const userId = audit?.userId;
       if (userId) await lockTransactionCreateGrant(tx, householdId, { createActor: { householdId, userId } });
       const lockedPair = await tx
         .select()
@@ -332,6 +334,8 @@ export class TransactionTransferRepository {
       }
 
       if (userId) requireTransferVisibility([...lockedPair, ...lockedAccounts], userId);
+      const auditLeg = audit && lockedPair.find(leg => leg.id === audit.entityId.toLowerCase());
+      if (audit && !auditLeg) throw new NotFoundError("Transfer not found");
       const now = new Date();
       await tx
         .update(transactions)
@@ -346,16 +350,20 @@ export class TransactionTransferRepository {
       // Rule 9: DELETE audit row atomic with the pair soft-delete + balance
       // reversal below. Single row (entityType "transaction") keyed on the
       // caller-resolved leg id, mirroring the pre-existing controller shape.
-      if (options?.audit) {
+      if (audit && auditLeg) {
+        const privateAudit = hasPrivateTransferComponent([...lockedPair, ...lockedAccounts]);
         await businessAuditService.logDelete({
           tx,
-          userId: options.audit.userId,
-          householdId,
-          entityId: options.audit.entityId,
+          userId: audit.userId,
+          householdId: privateAudit ? null : householdId,
+          entityId: auditLeg.id,
           entityType: "transaction",
-          oldValue: options.audit.oldValue,
-          ipAddress: options.audit.ipAddress,
-          metadata: options.audit.metadata,
+          oldValue: {
+            amount: auditLeg.amount, categoryId: auditLeg.categoryId, description: auditLeg.name,
+            date: auditLeg.date, accountId: auditLeg.accountId,
+          },
+          ipAddress: audit.ipAddress,
+          metadata: audit.metadata,
         });
       }
 
