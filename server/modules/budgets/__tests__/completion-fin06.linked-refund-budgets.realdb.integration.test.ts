@@ -153,6 +153,31 @@ describe("FIN-06 linked refunds in budget reads", () => {
     }
   });
 
+  it("keeps a reached linked refund out of income while its visible original is future-dated", async () => {
+    await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
+    try {
+      const original = await row({ type: "expense", amount: "35", date: "2026-11-12", categoryId: ungrouped });
+      const refund = await row({ type: "income", amount: "5", date: "2026-11-11", categoryId: ungrouped });
+      await link(refund, original);
+      await row({ type: "income", amount: "7.25", date: "2026-11-11", categoryId: ungrouped });
+      const actor = { householdId: a, userId: actors.get("member")!.id, role: "member" as const };
+      const total = async (type: "income" | "expense") => {
+        const result = await calculateBudgetSpentBatch(a, [ungrouped], [], "2026-11-01", "2026-11-30", "ZMW",
+          new Map([[ungrouped, type]]), new Map(), { kind: "actor", actor }, false);
+        return result.byCategoryId.get(ungrouped)?.toString();
+      };
+      const clock = vi.mocked(calendarClock.now);
+      clock.mockReturnValue(new Date("2026-11-11T21:59:59Z"));
+      expect(await total("income")).toBe("7.25");
+      expect(await total("expense")).toBeUndefined();
+      clock.mockReturnValue(new Date("2026-11-11T22:00:00Z"));
+      expect(await total("income")).toBe("7.25");
+      expect(await total("expense")).toBe("30.00");
+    } finally {
+      await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
+    }
+  });
+
   it("defers over-refund validation until the offending refund's own day", async () => {
     await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
     try {
