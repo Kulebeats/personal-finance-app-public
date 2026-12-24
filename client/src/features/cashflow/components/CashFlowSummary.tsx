@@ -10,8 +10,7 @@ import {
 
 interface CashFlowSummaryProps {
   readonly totals: ReturnType<typeof useCashFlowData>["totals"];
-  /** Savings per period that has started (NEW-34). */
-  /** Null when the response has no elapsed totals to average. */
+  /** Savings per started period, or null when an average is unavailable (NEW-34). */
   readonly averageSavings: number | null;
   readonly periodLabel: string;
   readonly formatCurrency: (value: number) => string;
@@ -23,9 +22,8 @@ export function CashFlowSummary({
   periodLabel,
   formatCurrency,
 }: CashFlowSummaryProps) {
-  const totalSavingsRate = Number.isFinite(totals.savingsRate)
-    ? totals.savingsRate
-    : 0;
+  const totalSavingsRate = totals && Number.isFinite(totals.savingsRate) ? totals.savingsRate : 0;
+  const displayAmount = (value: number | null | undefined) => value == null ? "—" : formatCurrency(value);
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
@@ -34,7 +32,7 @@ export function CashFlowSummary({
           Total Income
         </div>
         <div className="text-2xl font-bold text-foreground flex items-center gap-2">
-          {formatCurrency(totals.income)}
+          {displayAmount(totals?.income)}
           <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950 px-1.5 py-0.5 rounded-full flex items-center">
             <ArrowUpRight className="w-3 h-3 mr-0.5" /> Total
           </span>
@@ -45,7 +43,7 @@ export function CashFlowSummary({
           Total Expenses
         </div>
         <div className="text-2xl font-bold text-foreground flex items-center gap-2">
-          {formatCurrency(totals.expenses)}
+          {displayAmount(totals?.expenses)}
           <span className="text-xs font-medium text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950 px-1.5 py-0.5 rounded-full flex items-center">
             <ArrowDownRight className="w-3 h-3 mr-0.5" /> Total
           </span>
@@ -67,18 +65,19 @@ export function CashFlowSummary({
               </TooltipTrigger>
               <TooltipContent>
                 <p className="max-w-xs text-xs">
-                  Net Savings = Income - Expenses - Debt Payments.
-                  Debt payments to credit cards, loans, and mortgages are tracked separately.
+                  Net savings equals income minus expenses. Debt repayments are tracked separately.
                 </p>
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>
         </div>
         <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-2">
-          {formatCurrency(totals.savings)}
-          <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950 px-1.5 py-0.5 rounded-full flex items-center">
-            {totalSavingsRate.toFixed(1)}% Rate
-          </span>
+          {displayAmount(totals?.savings)}
+          {totals && (
+            <span className="text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950 px-1.5 py-0.5 rounded-full flex items-center">
+              {totalSavingsRate.toFixed(1)}% Rate
+            </span>
+          )}
         </div>
       </Card>
       <Card className="p-5 border-border shadow-sm">
@@ -86,7 +85,7 @@ export function CashFlowSummary({
           Avg. {periodLabel} Savings
         </div>
         <div className="text-2xl font-bold text-foreground">
-          {averageSavings === null ? "—" : formatCurrency(averageSavings)}
+          {displayAmount(averageSavings)}
         </div>
       </Card>
     </div>

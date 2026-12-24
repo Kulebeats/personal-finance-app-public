@@ -140,27 +140,23 @@ export function useCashFlowData(
     };
   }, [sankeyData]);
 
-  const totals = cashflowData?.totals ?? {
-    income: 0,
-    expenses: 0,
-    savings: 0,
-    savingsRate: 0,
-  };
-  const numericTotals = {
+  // A failed cash-flow refresh can leave the old response in the query cache.
+  // Summary availability uses the cash-flow query in every view.
+  const summaryData = cashflowError ? undefined : cashflowData;
+  const totals = summaryData?.totals;
+  const numericTotals = totals ? {
     income: toMoneyNumber(totals.income),
     expenses: toMoneyNumber(totals.expenses),
     savings: toMoneyNumber(totals.savings),
     savingsRate: totals.savingsRate,
-  };
+  } : null;
 
-  // NEW-34: average over the periods that have started on the household
-  // calendar; the server counts them, older responses fall back to every row.
-  const actualPeriods = Math.max(cashflowData?.range?.elapsedPeriods ?? cashflowData?.series?.length ?? 0, 1);
-  // ...and adds only those periods' savings, never amounts already recorded for later ones:
-  // without the server's elapsed totals there is no honest average to show (null).
-  // Divided in decimal, rounded half up to the cent (1.15 over 10 periods is 0.12, not a float's 0.11).
-  const elapsedSavings = cashflowData?.elapsedTotals?.savings;
-  const averageSavings = elapsedSavings ? averageMoneyValue(elapsedSavings, actualPeriods) : null;
+  // NEW-34: the server counts started household periods, including empty ones.
+  const actualPeriods = summaryData?.range?.elapsedPeriods ?? 0;
+  const elapsedSavings = summaryData?.elapsedTotals?.savings;
+  const averageSavings = actualPeriods > 0 && elapsedSavings != null
+    ? averageMoneyValue(elapsedSavings, actualPeriods)
+    : null;
 
   // Period label for UI (e.g., "Monthly", "Weekly", "Daily")
   const getPeriodLabel = (interval: string) => {
