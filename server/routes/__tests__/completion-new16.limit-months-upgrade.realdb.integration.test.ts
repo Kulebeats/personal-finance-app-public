@@ -90,8 +90,8 @@ describe("NEW-16 migration 0070 on existing budgets", () => {
 
   it.each([
     { zone: null, month: "2026-02-01" },
-    { zone: "Africa/Lusaka", month: "2026-03-01" },
-    { zone: "America/New_York", month: "2026-02-01" },
+    { zone: "Africa/Lusaka", month: null },
+    { zone: "America/New_York", month: null },
     { zone: "Africa/Lusaka", month: null, changedAt: new Date("2026-02-28T20:00:00Z") },
     { zone: "Africa/Lusaka", month: null, changedAt: new Date("2026-02-28T22:31:00Z") },
   ])("gives a row near a month end month $month in zone $zone, last changed $changedAt", async ({ zone, month, changedAt }) => {
