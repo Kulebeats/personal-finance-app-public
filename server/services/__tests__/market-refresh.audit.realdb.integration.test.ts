@@ -108,10 +108,12 @@ describe("NEW-32 market refresh audit (real DB)", () => {
       expect(await db.select().from(providerFxQuotes).where(identity)).toHaveLength(0);
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(new Date("1988-03-03T22:30:00Z"));
+      vi.stubEnv("FX_FLOW_MAX_CARRY_DAYS", "3");
       vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Synthetic network boundary")));
       quote.mockResolvedValue({ symbol: "USDZMW=X", regularMarketTime: observed, regularMarketPrice: 20 });
     });
     afterEach(async () => {
+      vi.unstubAllEnvs();
       const quotes = await db.select({ id: providerFxQuotes.id }).from(providerFxQuotes).where(identity);
       rateIds = quotes.map((row) => row.id);
       if (rateIds.length) await pool.query("delete from audit_logs where entity_type='fx_rate' and entity_id = any($1::uuid[])", [rateIds]);
