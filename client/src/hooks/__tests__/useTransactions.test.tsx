@@ -388,6 +388,20 @@ describe("useUpdateTransaction Hook", () => {
       expect.objectContaining({ name: "Updated Transaction" })
     );
   });
+
+  it.each([
+    ["REFUND_LINKED", "This is part of a linked refund. Unlink the refund first, then try again."],
+    ["CONFLICT", "Transaction was modified by another user. Please refresh."],
+  ])("explains a %s refusal by its cause", async (code, description) => {
+    mockTransactionsApi.update.mockRejectedValue(Object.assign(new Error("Refused"), { status: 409, code }));
+    const { result } = renderHook(() => useUpdateTransaction(), { wrapper: createWrapper() });
+
+    await act(async () => {
+      await result.current.mutateAsync({ id: "txn-1", data: { name: "Updated" } }).catch(() => undefined);
+    });
+
+    expect(hookToast).toHaveBeenCalledWith(expect.objectContaining({ description }));
+  });
 });
 
 describe("useDeleteTransaction Hook", () => {

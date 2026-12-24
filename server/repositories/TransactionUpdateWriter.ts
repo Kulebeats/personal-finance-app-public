@@ -14,6 +14,7 @@ import { identifiedCouponCashForAudit } from "../services/grz/couponCashDescript
 import { reapplyEditedSourceLinks } from "../services/goal/GoalLinkSourceSync";
 import { assertTransactionWriteDate, latestTransactionWriteDate } from "../services/transaction/writeDateHorizon";
 import { hasPrivateTransferComponent } from "./TransferAuditAudience";
+import { guardLinkedRefundEdit } from "./TransactionRefundGuard";
 import {
   applyTransactionSplitUpdate,
   type SplitAuditSnapshot,
@@ -256,6 +257,7 @@ export async function writeTransactionUpdate(
     const latestDate = await latestTransactionWriteDate(tx, householdId);
     assertTransactionWriteDate(data.date, latestDate);
   }
+  await guardLinkedRefundEdit(tx, { before, data, sourceAccount, targetAccount, actor });
   const oldEffect = economicChanged && sourceAccount ? await resolvePostingEffect(tx, sourceAccount, before) : undefined;
   const receipt = oldEffect && targetAccount ? buildPostingReceipt(targetAccount, {
     ...before, source: before.source,

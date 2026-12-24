@@ -30,6 +30,11 @@ vi.mock("@/hooks/useTags", () => ({
   useCreateTag: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
+// FIN-06: covered by TransactionRefundSection.test.tsx; here only its place in the panel matters.
+vi.mock("../components/TransactionRefundSection", () => ({
+  TransactionRefundSection: ({ transaction }: { transaction: TransactionWithDetails }) => <p>Refund section for {transaction.id}</p>,
+}));
+
 const createCopy = vi.hoisted(() => vi.fn());
 const createOptions = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/useTransactions", () => ({
@@ -372,6 +377,11 @@ describe("TransactionDetailModal deep links (audit v2 P2)", () => {
       screen.queryByRole("link", { name: /view recurring rule/i }),
     ).not.toBeInTheDocument();
   });
+});
+
+it("shows the refund section for the open transaction", () => {
+  renderAt("/transactions", baseTransaction);
+  expect(screen.getByText("Refund section for tx-1")).toBeInTheDocument();
 });
 
 describe("TransactionDetailModal rule handoff", () => {

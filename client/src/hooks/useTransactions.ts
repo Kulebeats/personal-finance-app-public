@@ -333,7 +333,8 @@ export function useUpdateTransaction() {
       if (error.status !== 422 || error.code !== "MISSING_FX_RATE") {
         void refreshTransactionAffectedReads(queryClient, operation);
       }
-      if (error.status === 409) {
+      // A linked refund also answers 409, but refreshing would not help there.
+      if (error.status === 409 && error.code !== "REFUND_LINKED") {
         toast({
           title: "Conflict",
           description:

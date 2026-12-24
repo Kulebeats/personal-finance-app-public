@@ -73,6 +73,9 @@ All errors follow this standard format:
 | `NOT_FOUND`      | 404         | Resource does not exist       | Show "not found" page       |
 | `CONFLICT`       | 409         | Resource conflict (duplicate) | Show conflict resolution UI |
 | `ALREADY_EXISTS` | 409         | Entity already exists         | Suggest update instead      |
+| `REFUND_LINKED` | 409 | The change would break a refund link | Ask the user to unlink the refund first |
+| `REFUND_EXCEEDS_ORIGINAL` | 409 | Linked refunds would total more than the expense | Show the limit message |
+| `REFUND_PRIVACY_MISMATCH` | 400 | The refund and the expense have different audiences | Ask for rows with the same privacy |
 
 ### Rate Limiting (429)
 

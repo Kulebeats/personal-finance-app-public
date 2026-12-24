@@ -26,6 +26,7 @@ export type LinkedRefundReader = {
  *   Cumulative rounding makes the shares add up to the refund exactly.
  * - `linked_refunds`: refunds whose original this viewer can see. They stay
  *   out of income even when the linked expense has yet to reach its own date.
+ *   A linked row that is itself an expense is no refund, so it stays in spend.
  *
  * Both predicates name the unaliased `transactions` table.
  */
@@ -54,6 +55,7 @@ export function linkedRefundCtes({ visible, counted, recognitionDate }: LinkedRe
   ), linked_refunds as (
     select l.refund_transaction_id as id from ${transactionRefundLinks} l
       inner join ${transactions} on ${transactions.id}=l.original_transaction_id
+      inner join ${transactions} refund on refund.id=l.refund_transaction_id and refund.type='income'
     where ${visible} and ${transactions.type}='expense'
   )`;
 }
