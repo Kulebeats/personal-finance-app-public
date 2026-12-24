@@ -221,11 +221,13 @@ it.each([
 });
 
 it.each([
-  { status: 503, code: "INTERNAL_ERROR", denied: false },
-  { status: 0, code: "NETWORK_ERROR", denied: false },
-  { status: 403, code: "FORBIDDEN", denied: true },
-  { status: 404, code: "NOT_FOUND", denied: true },
-])("keeps the draft on a temporary failure and discards it on access loss ($code)", async ({ status, code, denied }) => {
+  { status: 503, code: "INTERNAL_ERROR", denied: false, emptyBody: false },
+  { status: 0, code: "NETWORK_ERROR", denied: false, emptyBody: false },
+  { status: 403, code: "FORBIDDEN", denied: true, emptyBody: false },
+  { status: 404, code: "NOT_FOUND", denied: true, emptyBody: false },
+  { status: 403, code: "FORBIDDEN", denied: true, emptyBody: true },
+  { status: 404, code: "NOT_FOUND", denied: true, emptyBody: true },
+])("keeps the draft on a temporary failure and discards it on access loss ($code, empty body $emptyBody)", async ({ status, code, denied, emptyBody }) => {
   const user = userEvent.setup();
   const refresh = deferredResponse();
   const sessionRecheck = deferredResponse();
@@ -270,7 +272,7 @@ it.each([
     await waitFor(() => expect(detailReads).toBe(2));
     await act(async () => {
       if (status === 0) refresh.reject(new TypeError("Synthetic network failure"));
-      else refresh.resolve(failure(status, code));
+      else refresh.resolve(emptyBody ? new Response(null, { status }) : failure(status, code));
     });
 
     if (denied) {
