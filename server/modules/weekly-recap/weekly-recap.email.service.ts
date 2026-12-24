@@ -245,7 +245,7 @@ function generateEmailTemplate(data: DigestData, currency: string): string {
             </li>
           `).join('')}
         </ul>
-      ` : '<p style="margin-top: 12px; color: #6b7280;">No spending this week</p>'}
+      ` : data.spending.hasData ? "" : '<p style="margin-top: 12px; color: #6b7280;">No spending this week</p>'}
     </div>
 
     ${data.bills.length > 0 ? `

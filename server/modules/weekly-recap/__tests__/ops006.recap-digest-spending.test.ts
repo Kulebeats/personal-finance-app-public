@@ -153,6 +153,31 @@ describe("eligible recipient's spending digest", () => {
     expect.soft(groceries?.replace(/\s+/g, " "), "digest grocery category").toBe("ZAR 100,000,000,000,000.04");
   });
 
+  it("prints the total without presenting withheld category details as zero spending", async () => {
+    const totals = [{ ...zarGroups[0], summary_only: true }, zarGroups[2]];
+    seedRelease(totals);
+    expect(await sendForRecipient()).toBe("sent");
+    const html = inMemorySend.mock.calls[0][0].html;
+    expect(html).toContain("140,000,000,000,000.01");
+    expect(html).not.toContain('<ul class="category-list">');
+    expect(html).not.toContain("No spending this week");
+  });
+
+  it("still says there was no spending when the eligible current period is empty", async () => {
+    seedRelease([zarGroups[2]]);
+    expect(await sendForRecipient()).toBe("sent");
+    const html = inMemorySend.mock.calls[0][0].html;
+    expect(html).toMatch(/Spending<\/div>\s*<div class="metric-value">ZAR\s+0\.00<\/div>/);
+    expect(html).toContain("No spending this week");
+  });
+
+  it("does not send or audit when a visible booked currency is unproven", async () => {
+    seedRelease(zarGroups.map(row => ({ ...row, unknown_unit: true })));
+    expect(await sendForRecipient()).toBe("unbuildable");
+    expect(inMemorySend).not.toHaveBeenCalled();
+    expect(storage.writeAudit).not.toHaveBeenCalled();
+  });
+
   it("does not send or audit a digest when the spending query signals missing FX", async () => {
     seedRelease(zarGroups.map(row => ({ ...row, missing: true })));
 
