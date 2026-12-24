@@ -11,7 +11,9 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { categories, categoryGroups, goals, rules, transactionGoalLinks, transactions } from "@shared/schema";
+import {
+  accounts, auditLogs, categories, categoryGroups, goalActivityLog, goals, outboxEvents, rules, transactionGoalLinks, transactions,
+} from "@shared/schema";
 import { db } from "../../../db";
 import { a, b, actors, app, ids, reset, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
 
@@ -42,10 +44,10 @@ async function seed() {
   const [category] = await db.insert(categories).values({ householdId: a, groupId: group.id, name: "A-32 coffee", displayOrder: 1 }).returning();
   categoryId = category.id;
   // Spending may reduce its progress, so linking an expense is allowed and only the already-linked row fails.
-  const [goal] = await db.insert(goals).values({ householdId: a, name: "A-32 goal", targetAmount: "100.00", spendingReducesProgress: true }).returning();
+  const [goal] = await db.insert(goals).values({ householdId: a, name: "A-32 goal", targetAmount: "100.00", currency: "ZMW", spendingReducesProgress: true }).returning();
   goalId = goal.id;
   await db.insert(transactions).values([
-    { id: lunchTx, householdId: a, accountId: ids.sharedAccount, ownerUserId: owner().id, date: "2026-10-06", name: "SHAREDTXN lunch", amount: "20.00", type: "expense", isPrivate: false },
+    { id: lunchTx, householdId: a, accountId: ids.sharedAccount, ownerUserId: owner().id, date: "2026-10-06", name: "SHAREDTXN lunch", amount: "20.00", currency: "ZMW", type: "expense", isPrivate: false },
     // Another member's private row, already linked: the owner may not see it, so it is neither applied nor reported.
     { id: memberPrivateTx, householdId: a, accountId: ids.sharedAccount, ownerUserId: actors.get("member")!.id, date: "2026-10-07", name: "SHAREDTXN member secret", amount: "30.00", type: "expense", isPrivate: true },
   ]);
@@ -100,5 +102,40 @@ describe("A-32 apply-to-past reports its outcome (real HTTP/DB)", () => {
     expect(res.body.data.rule.id).toBe(created.body.data.rule.id);
     expect(res.body.data.applied).toEqual(expectedOutcome());
     expect(await categoryOf(ids.sharedTx)).toBeNull();
+  });
+
+  it("rolls back a matching row with no booked currency while applying the proven neighbor", async () => {
+    const unknownTx = randomUUID();
+    const unknownName = "FIN05 legacy expense";
+    const unknownDate = "2026-10-07";
+    await db.delete(transactionGoalLinks).where(eq(transactionGoalLinks.goalId, goalId));
+    await db.update(goals).set({ currentAmount: "50.00" }).where(eq(goals.id, goalId));
+    await db.update(transactions).set({ name: "FIN05 booked expense" }).where(eq(transactions.id, lunchTx));
+    const [before] = await db.insert(transactions).values({
+      id: unknownTx, householdId: a, accountId: ids.sharedAccount, ownerUserId: owner().id, date: unknownDate,
+      name: unknownName, amount: "10.00", currency: null, type: "expense", isPrivate: false,
+    }).returning();
+    const [account] = await db.select().from(accounts).where(eq(accounts.id, ids.sharedAccount));
+
+    const res = await signed(request(app).post("/api/rules")).send({
+      ...ruleBody(), conditions: [{ type: "merchant_name", operator: "contains", value: "FIN05" }], applyToPast: true,
+    }).expect(201);
+
+    expect(res.body.data.rule).toMatchObject({ name: "Coffee to goal" });
+    expect(res.body.data.applied).toMatchObject({
+      updated: 1, failed: 1,
+      failures: [{ transactionId: unknownTx, name: unknownName, date: unknownDate, code: "FINANCIAL_DATA_UNAVAILABLE" }],
+    });
+    expect(await db.select().from(transactions).where(eq(transactions.id, unknownTx))).toEqual([before]);
+    expect(await categoryOf(lunchTx)).toBe(categoryId);
+    expect(await db.select().from(accounts).where(eq(accounts.id, ids.sharedAccount))).toEqual([account]);
+    const [goal] = await db.select().from(goals).where(eq(goals.id, goalId));
+    expect(goal.currentAmount).toBe("30.00");
+    const links = await db.select().from(transactionGoalLinks).where(eq(transactionGoalLinks.goalId, goalId));
+    expect(links).toMatchObject([{ transactionId: lunchTx, sourceCurrency: "ZMW", sourceAmount: "20.00", appliedDelta: "-20.00" }]);
+    const activity = await db.select().from(goalActivityLog).where(eq(goalActivityLog.goalId, goalId));
+    expect(activity).toMatchObject([{ activityType: "transaction_linked", metadata: { transactionId: lunchTx } }]);
+    expect(await db.select().from(auditLogs).where(eq(auditLogs.entityId, unknownTx))).toEqual([]);
+    expect(await db.select().from(outboxEvents).where(eq(outboxEvents.aggregateId, unknownTx))).toEqual([]);
   });
 });

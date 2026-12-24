@@ -141,9 +141,42 @@ describe("R04 goal transaction links respect the current actor's transaction and
     expect((await persistedState()).links.some(link => link.transactionId === ids.sharedTx)).toBe(false);
   });
 
+  it.each([
+    { label: "missing posting currency", currency: null, goalCurrency: "ZMW", amount: undefined },
+    { label: "missing posting currency with an explicit amount", currency: null, goalCurrency: "ZMW", amount: { amount: "10.00", currency: "ZMW" } },
+    { label: "invalid posting currency", currency: "???", goalCurrency: "ZMW", amount: undefined },
+    { label: "invalid goal currency", currency: "ZMW", goalCurrency: "???", amount: undefined },
+  ])("refuses a fresh link with $label without writing any financial state", async ({ currency, goalCurrency, amount }) => {
+    await db.delete(transactionGoalLinks).where(eq(transactionGoalLinks.transactionId, ids.sharedTx));
+    await db.update(transactions).set({ type: "income", currency }).where(eq(transactions.id, ids.sharedTx));
+    await db.update(goals).set({ currency: goalCurrency }).where(eq(goals.id, sharedGoalId));
+    const before = await persistedState();
+
+    const refused = await request(app).post(`/api/goals/${sharedGoalId}/transactions`)
+      .set("Cookie", actors.get("member")!.cookie)
+      .send({ transactionId: ids.sharedTx, linkType: "contribution", amount }).expect(422);
+
+    expect(refused.body).toMatchObject({ success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } });
+    expect(refused.body.error).not.toHaveProperty("details");
+    expect(await persistedState()).toEqual(before);
+  });
+
+  it.each(["private account", "private transaction"] as const)("conceals an unproven posting on a %s", async kind => {
+    await db.delete(transactionGoalLinks).where(eq(transactionGoalLinks.transactionId, ids.sharedTx));
+    await db.update(transactions).set({
+      type: "income", currency: null, ...(kind === "private account" ? { accountId: ids.privateAccount } : { isPrivate: true }),
+    }).where(eq(transactions.id, ids.sharedTx));
+    const before = await persistedState();
+
+    await request(app).post(`/api/goals/${sharedGoalId}/transactions`).set("Cookie", actors.get("member")!.cookie)
+      .send({ transactionId: ids.sharedTx, linkType: "contribution", amount: { amount: "10.00", currency: "ZMW" } }).expect(404);
+
+    expect(await persistedState()).toEqual(before);
+  });
+
   it("unlinks a contribution made by the ordinary link route exactly once", async () => {
     await db.delete(transactionGoalLinks).where(eq(transactionGoalLinks.transactionId, ids.sharedTx));
-    await db.update(transactions).set({ type: "income" }).where(eq(transactions.id, ids.sharedTx));
+    await db.update(transactions).set({ type: "income", currency: "ZMW" }).where(eq(transactions.id, ids.sharedTx));
     const before = await persistedState();
     const cookie = actors.get("member")!.cookie;
     await request(app).post(`/api/goals/${sharedGoalId}/transactions`).set("Cookie", cookie)
