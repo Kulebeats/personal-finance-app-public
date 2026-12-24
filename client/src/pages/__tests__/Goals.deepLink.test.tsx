@@ -44,7 +44,7 @@ const summary: GoalsSummaryResponse = {
 };
 
 vi.mock("@/contexts/SettingsContext", () => ({
-  useFormatters: () => ({ formatCurrency: (amount: number) => amount.toFixed(2), numberFormat: "US" }),
+  useFormatters: () => ({ formatCurrency: (amount: number | string) => Number(amount).toFixed(2), numberFormat: "US" }),
 }));
 
 vi.mock("@/hooks/useGoals", () => ({
