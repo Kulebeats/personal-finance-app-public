@@ -37,10 +37,10 @@ export function GoalDetailModal({ goalId, open, onClose }: GoalDetailModalProps)
   const data = useGoalDetailData({ goalId, open });
   const [interaction, setInteraction] = useState<GoalInteraction>({ goalId, action: null, discarded: false });
 
-  // Retire the action before rendering a different goal or a failed detail read.
+  // Retire the action before rendering a different goal or after access is refused.
   if (interaction.goalId !== goalId ||
       (!open && (interaction.action !== null || interaction.discarded)) ||
-      (data.isError && interaction.action !== null)) {
+      (data.isAccessDenied && interaction.action !== null)) {
     setInteraction({ goalId, action: null, discarded: open && interaction.action !== null });
   }
 
@@ -83,6 +83,25 @@ function GoalDetailDialog({
 }: GoalDetailDialogProps) {
   const { formatCurrency } = useFormatters();
   const state = useGoalDetailState(data);
+  const childGoal = action ? data.draftGoal : undefined;
+  const showReadError = data.isError || data.isAccessDenied;
+  const refreshNotice = showReadError && (
+    <div className="space-y-3">
+      <p role="alert" className="text-sm text-muted-foreground">
+        {data.goal || childGoal
+          ? "Unable to refresh goal details. Showing the last loaded details."
+          : "Unable to load goal details."}
+      </p>
+      <Button
+        type="button"
+        variant="outline"
+        disabled={data.isFetching}
+        onClick={() => { void data.refetchGoal(); }}
+      >
+        Try again
+      </Button>
+    </div>
+  );
 
   function closeChild() {
     if (action) closeAction(action);
@@ -109,21 +128,8 @@ function GoalDetailDialog({
           </p>
         )}
 
-        {data.isError ? (
-          <div className="space-y-3">
-            <p role="alert" className="text-sm text-muted-foreground">Unable to load goal details.</p>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={data.isFetching}
-              onClick={() => { void data.refetchGoal(); }}
-            >
-              Try again
-            </Button>
-          </div>
-        ) : data.isLoading || !data.goal ? (
-          <div className="text-sm text-muted-foreground" role="status" aria-live="polite">Loading goal...</div>
-        ) : (
+        {!childGoal && refreshNotice}
+        {data.goal ? (
           <GoalDetailTabs
             goal={data.goal}
             goalId={goalId}
@@ -185,23 +191,27 @@ function GoalDetailDialog({
             debtAccountId={data.debtAccountId}
             paymentTransactions={data.paymentTransactions}
           />
+        ) : !showReadError && (
+          <div className="text-sm text-muted-foreground" role="status" aria-live="polite">Loading goal...</div>
         )}
       </DialogContent>
 
-      {data.goal && action?.name === "transfer" && (
-        <GoalTransferModal open onClose={closeChild} sourceGoal={data.goal} />
+      {childGoal && action?.name === "transfer" && (
+        <GoalTransferModal open onClose={closeChild} sourceGoal={childGoal} refreshNotice={refreshNotice} />
       )}
 
-      {data.goal && action?.name === "edit" && (
-        <GoalEditModal open onClose={closeChild} goal={data.goal} />
+      {childGoal && action?.name === "edit" && (
+        <GoalEditModal open onClose={closeChild} goal={childGoal} refreshNotice={refreshNotice} />
       )}
 
-      {data.goal && action?.name === "link" && (
-        <GoalTransactionLinkModal open onClose={closeChild} goal={data.goal} linkedIds={data.linkedTransactionIds} />
+      {childGoal && action?.name === "link" && (
+        <GoalTransactionLinkModal
+          open onClose={closeChild} goal={childGoal} linkedIds={data.linkedTransactionIds} refreshNotice={refreshNotice}
+        />
       )}
 
-      {data.goal && action?.name === "contribution" && (
-        <GoalContributionModal open onClose={closeChild} goal={data.goal} />
+      {childGoal && action?.name === "contribution" && (
+        <GoalContributionModal open onClose={closeChild} goal={childGoal} refreshNotice={refreshNotice} />
       )}
     </Dialog>
   );

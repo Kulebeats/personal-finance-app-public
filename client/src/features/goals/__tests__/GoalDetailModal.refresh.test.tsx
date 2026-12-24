@@ -75,8 +75,9 @@ function sharedRead(path: string) {
 
 function deferredResponse() {
   let resolve!: (response: Response) => void;
-  const promise = new Promise<Response>(settle => { resolve = settle; });
-  return { promise, resolve };
+  let reject!: (error: Error) => void;
+  const promise = new Promise<Response>((settle, fail) => { resolve = settle; reject = fail; });
+  return { promise, resolve, reject };
 }
 
 function mount(goalId = ids.goal) {
@@ -120,6 +121,8 @@ it.each([
 ])("withdraws a warm linked goal after the post-save detail read returns $status", async ({ status, code }) => {
   const user = userEvent.setup();
   const refresh = deferredResponse();
+  const superseded = deferredResponse();
+  const supersededRequest: { signal?: AbortSignal | null } = {};
   const sessionRecheck = deferredResponse();
   const recovery = deferredResponse();
   const requests: Array<{ path: string; method: string }> = [];
@@ -150,7 +153,14 @@ it.each([
       saved = true;
       return ok(updated);
     }
-    if (path === detailPath && method === "GET") return count(detailPath) === 1 ? ok(original) : nextDetail;
+    if (path === detailPath && method === "GET") {
+      if (count(detailPath) === 1) return ok(original);
+      if (count(detailPath) === 2) {
+        supersededRequest.signal = init?.signal;
+        return superseded.promise;
+      }
+      return nextDetail;
+    }
     throw new Error("Unexpected goal workflow request: " + method + " " + path);
   }));
 
@@ -166,29 +176,35 @@ it.each([
     await user.type(target, "725.5");
     const listReadsBeforeSave = count("/api/goals");
     const summaryReadsBeforeSave = count("/api/goals/summary");
+    act(() => { void view.getClient().refetchQueries({ queryKey: goalKeys.detail(ids.goal), exact: true }); });
+    await waitFor(() => expect(count(detailPath)).toBe(2));
     await user.click(edit.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       expect(count(detailPath, "PUT")).toBe(1);
-      expect(count(detailPath)).toBe(2);
+      expect(count(detailPath)).toBe(3);
       expect(count("/api/goals")).toBeGreaterThan(listReadsBeforeSave);
       expect(count("/api/goals/summary")).toBeGreaterThan(summaryReadsBeforeSave);
       expect(screen.queryByRole("dialog", { name: /^Edit goal$/ })).not.toBeInTheDocument();
     });
 
+    expect(supersededRequest.signal?.aborted).toBe(true);
+    expect(detail.queryByText("$125.25", { exact: true })).not.toBeInTheDocument();
     await act(async () => { refresh.resolve(failure(status, code)); });
     if (status === 403) await waitFor(() => expect(count(sessionPath)).toBe(2));
     expect(await detail.findByRole("alert")).toHaveTextContent("Unable to load goal details");
     expect(detail.queryByText("$125.25", { exact: true })).not.toBeInTheDocument();
     expect(detail.queryByText("$500.00", { exact: true })).not.toBeInTheDocument();
     expect(detail.queryByRole("button", { name: /^Edit goal$/ })).not.toBeInTheDocument();
+    await act(async () => { superseded.resolve(ok(original)); });
+    expect(detail.queryByText("$125.25", { exact: true })).not.toBeInTheDocument();
 
     if (status === 403) {
       await act(async () => { sessionRecheck.resolve(ok(session)); });
     }
     nextDetail = recovery.promise;
     await user.click(detail.getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(count(detailPath)).toBe(3));
+    await waitFor(() => expect(count(detailPath)).toBe(4));
     expect(detail.queryByText("$125.25", { exact: true })).not.toBeInTheDocument();
     await act(async () => { recovery.resolve(ok(updated)); });
     expect(await detail.findByText("$150.25", { exact: true })).toBeVisible();
@@ -197,6 +213,7 @@ it.each([
     expect(count(detailPath, "PUT")).toBe(1);
   } finally {
     view.unmount();
+    superseded.resolve(ok(original));
     refresh.resolve(failure(status, code));
     sessionRecheck.resolve(ok(session));
     recovery.resolve(ok(updated));
@@ -204,12 +221,17 @@ it.each([
 });
 
 it.each([
-  { status: 500, code: "INTERNAL_ERROR" },
-  { status: 403, code: "FORBIDDEN" },
-])("discards an open unsaved edit when a background read returns $status", async ({ status, code }) => {
+  { status: 503, code: "INTERNAL_ERROR", denied: false, emptyBody: false },
+  { status: 0, code: "NETWORK_ERROR", denied: false, emptyBody: false },
+  { status: 403, code: "FORBIDDEN", denied: true, emptyBody: false },
+  { status: 404, code: "NOT_FOUND", denied: true, emptyBody: false },
+  { status: 403, code: "FORBIDDEN", denied: true, emptyBody: true },
+  { status: 404, code: "NOT_FOUND", denied: true, emptyBody: true },
+])("keeps the draft on a temporary failure and discards it on access loss ($code, empty body $emptyBody)", async ({ status, code, denied, emptyBody }) => {
   const user = userEvent.setup();
   const refresh = deferredResponse();
   const sessionRecheck = deferredResponse();
+  const recovery = deferredResponse();
   const writes: string[] = [];
   let detailReads = 0;
   let sessionReads = 0;
@@ -218,14 +240,15 @@ it.each([
     const { pathname: path } = new URL(String(input), "http://localhost");
     if (init?.method && init.method !== "GET") {
       writes.push(path);
-      throw new Error("Unexpected write while discarding a goal edit: " + path);
+      throw new Error("Unexpected write while checking a goal edit: " + path);
     }
     if (path === sessionPath) return ++sessionReads === 1 ? ok(session) : sessionRecheck.promise;
     if (path === detailPath) {
       detailReads += 1;
       if (detailReads === 1) return ok(original);
       if (detailReads === 2) return refresh.promise;
-      return ok(updated);
+      if (denied && detailReads === 3) return failure(503, "INTERNAL_ERROR");
+      return recovery.promise;
     }
     if (path === "/api/goals") return ok([]);
     const support = sharedRead(path);
@@ -236,8 +259,10 @@ it.each([
   const view = mount();
   try {
     const detail = within(await screen.findByRole("dialog", { name: /^Goal details$/ }));
-    await user.click(await detail.findByRole("button", { name: /^Edit goal$/ }));
-    const draft = within(await screen.findByRole("dialog", { name: /^Edit goal$/ }));
+    const editName = { name: /^Edit goal$/ };
+    await user.click(await detail.findByRole("button", editName));
+    const edit = await screen.findByRole("dialog", editName);
+    const draft = within(edit);
     const target = await draft.findByRole("spinbutton", { name: /^Target amount$/ });
     await user.clear(target);
     await user.type(target, "999.25");
@@ -245,27 +270,61 @@ it.each([
 
     act(() => { void view.getClient().refetchQueries({ queryKey: goalKeys.detail(ids.goal), exact: true }); });
     await waitFor(() => expect(detailReads).toBe(2));
-    await act(async () => { refresh.resolve(failure(status, code)); });
-    if (status === 403) await waitFor(() => expect(sessionReads).toBe(2));
-    expect(await detail.findByRole("alert")).toHaveTextContent("Unable to load goal details");
-    expect(detail.getByRole("status")).toHaveTextContent(/unsaved changes were discarded/i);
-    expect(screen.queryByRole("dialog", { name: /^Edit goal$/ })).not.toBeInTheDocument();
+    await act(async () => {
+      if (status === 0) refresh.reject(new TypeError("Synthetic network failure"));
+      else refresh.resolve(emptyBody ? new Response(null, { status }) : failure(status, code));
+    });
 
-    if (status === 403) await act(async () => { sessionRecheck.resolve(ok(session)); });
-    await user.click(detail.getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(detailReads).toBe(3));
-    expect(await detail.findByText("$725.50", { exact: true })).toBeVisible();
-    expect(screen.queryByRole("dialog", { name: /^Edit goal$/ })).not.toBeInTheDocument();
-    expect(detail.getByRole("status")).toHaveTextContent(/unsaved changes were discarded/i);
+    if (denied) {
+      if (status === 403) await waitFor(() => expect(sessionReads).toBe(2));
+      expect(await detail.findByRole("alert")).toHaveTextContent("Unable to load goal details");
+      expect(detail.getByText(/unsaved changes were discarded/i)).toBeVisible();
+      expect(screen.queryByRole("dialog", editName)).not.toBeInTheDocument();
+      expect(detail.queryByText("$125.25", { exact: true })).not.toBeInTheDocument();
 
-    await user.click(detail.getByRole("button", { name: /^Edit goal$/ }));
-    const reopened = within(await screen.findByRole("dialog", { name: /^Edit goal$/ }));
-    expect(await reopened.findByRole("spinbutton", { name: /^Target amount$/ })).toHaveValue(725.5);
+      await user.click(detail.getByRole("button", { name: "Try again" }));
+      await waitFor(() => {
+        expect(detailReads).toBe(3);
+        expect(view.getClient().getQueryState(goalKeys.detail(ids.goal))?.error).toMatchObject({ status: 503 });
+        expect(detail.getByRole("button", { name: "Try again" })).toBeEnabled();
+      });
+      expect(detail.queryByText("$125.25", { exact: true })).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog", editName)).not.toBeInTheDocument();
+    } else {
+      expect(await draft.findByRole("alert")).toHaveTextContent(/showing the last loaded details/i);
+      expect(screen.getByRole("dialog", editName)).toBe(edit);
+      expect(target).toHaveValue(999.25);
+      expect(detail.getByText("$125.25", { exact: true })).toBeInTheDocument();
+      expect(detail.queryByText(/unsaved changes were discarded/i)).not.toBeInTheDocument();
+    }
+
+    await user.click((denied ? detail : draft).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(detailReads).toBe(denied ? 4 : 3));
+    if (denied) expect(detail.queryByText("$125.25", { exact: true })).not.toBeInTheDocument();
+    else expect(target).toHaveValue(999.25);
+    await act(async () => { recovery.resolve(ok(updated)); });
+
+    if (denied) {
+      if (status === 403) await act(async () => { sessionRecheck.resolve(ok(session)); });
+      expect(await detail.findByText("$725.50", { exact: true })).toBeVisible();
+      expect(screen.queryByRole("dialog", editName)).not.toBeInTheDocument();
+      expect(detail.getByRole("status")).toHaveTextContent(/unsaved changes were discarded/i);
+      await user.click(detail.getByRole("button", editName));
+      const reopened = within(await screen.findByRole("dialog", editName));
+      expect(await reopened.findByRole("spinbutton", { name: /^Target amount$/ })).toHaveValue(725.5);
+    } else {
+      await waitFor(() => expect(draft.queryByRole("alert")).not.toBeInTheDocument());
+      expect(target).toHaveValue(999.25);
+      expect(screen.getByRole("dialog", editName)).toBe(edit);
+      await user.click(draft.getByRole("button", { name: "Cancel" }));
+      expect(await detail.findByText("$725.50", { exact: true })).toBeVisible();
+    }
     expect(writes).toEqual([]);
   } finally {
     view.unmount();
-    refresh.resolve(failure(status, code));
     sessionRecheck.resolve(ok(session));
+    recovery.resolve(ok(updated));
+    refresh.resolve(failure(503, "INTERNAL_ERROR"));
   }
 });
 

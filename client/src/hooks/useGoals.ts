@@ -344,7 +344,7 @@ interface ApiResponse<T> {
 }
 
 // CSRF-aware API helper (attaches x-csrf-token + self-heals on stale token).
-import { apiCall } from "@/lib/api";
+import { apiCall, type ApiError } from "@/lib/api";
 
 // Query keys
 export const goalKeys = {
@@ -403,15 +403,42 @@ export function useGoals(params?: {
   });
 }
 
+// Keep a refused detail withdrawn until a current GET succeeds, even after
+// an observer remounts or its next request fails for a different reason.
+const goalDetailRecoveryUpdates = new WeakMap<object, number>();
+
 export function useGoal(id: string) {
-  return useQuery({
-    queryKey: goalKeys.detail(id),
-    queryFn: async () => {
-      const res = await apiCall<ApiResponse<GoalWire<GoalWithProgress>>>(`/goals/${id}`);
-      return normalizeGoal(res.data);
+  const client = useQueryClient();
+  const queryKey = goalKeys.detail(id);
+  const query = useQuery({
+    queryKey,
+    queryFn: async ({ signal }) => {
+      const entry = client.getQueryCache().find({ queryKey, exact: true });
+      try {
+        const res = await apiCall<ApiResponse<GoalWire<GoalWithProgress>>>(`/goals/${id}`, { signal });
+        const goal = normalizeGoal(res.data);
+        if (entry && !signal.aborted && entry.state.dataUpdateCount < (goalDetailRecoveryUpdates.get(entry) ?? 0)) {
+          // Wait until the query accepts the response before showing its data.
+          goalDetailRecoveryUpdates.set(entry, entry.state.dataUpdateCount + 1);
+        }
+        return goal;
+      } catch (error) {
+        const status = (error as ApiError | null)?.status;
+        if (entry && !signal.aborted && (status === 401 || status === 403 || status === 404)) {
+          goalDetailRecoveryUpdates.set(entry, Infinity);
+        }
+        throw error;
+      }
     },
     enabled: !!id,
   });
+  const entry = client.getQueryCache().find({ queryKey, exact: true });
+  const recoveryUpdate = entry ? goalDetailRecoveryUpdates.get(entry) : undefined;
+  return {
+    ...query,
+    isAccessDenied: !!entry && recoveryUpdate !== undefined && entry.state.dataUpdateCount < recoveryUpdate,
+    isInvalidated: entry?.state.isInvalidated ?? false,
+  };
 }
 
 export async function fetchGoalsSummary(): Promise<GoalsSummaryResponse> {

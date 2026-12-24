@@ -31,9 +31,13 @@ export interface UseGoalDetailDataProps {
 
 export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
   // Core goal data
-  const { data: cachedGoal, isLoading, isError, isFetching, refetch: refetchGoal } = useGoal(open ? goalId : "");
-  // A failed refresh leaves the last successful result in the query cache.
-  const goal = isError ? undefined : cachedGoal;
+  const {
+    data: cachedGoal, isError, isFetching, isAccessDenied, isInvalidated, refetch: refetchGoal,
+  } = useGoal(open ? goalId : "");
+  // Invalidation after a write supersedes the old overview. An already-open
+  // draft can stay mounted until access is refused or its goal changes.
+  const draftGoal = isAccessDenied ? undefined : cachedGoal;
+  const goal = isInvalidated ? undefined : draftGoal;
   const { data: assignments = [] } = useGoalAssignments(open ? goalId : "");
   const { data: transfers = [] } = useGoalTransfersForGoal(open ? goalId : "");
   const { data: activity = [] } = useGoalActivity(open ? goalId : "", {
@@ -217,14 +221,15 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
 
   return {
     // Loading state
-    isLoading,
     paymentsLoading,
 
     // Core data
     isError,
     isFetching,
+    isAccessDenied,
     refetchGoal,
     goal,
+    draftGoal,
     assignments,
     transfers,
     activity,

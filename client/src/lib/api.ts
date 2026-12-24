@@ -479,16 +479,27 @@ export async function apiCall<T>(
     return undefined as T;
   }
 
-  const data = await response.json();
+  let data;
+  try {
+    data = await response.json();
+  } catch (cause) {
+    if (response.ok || options.signal?.aborted || (cause instanceof Error && cause.name === "AbortError")) {
+      throw cause;
+    }
+    // Proxies and intermediaries can return an error without the API envelope.
+    // Preserve the HTTP status and keep the unrecognized body out of the error.
+  }
   assertOperationLifetime(operation);
 
   if (!response.ok) {
+    const detail = data?.error;
+    const code = typeof detail?.code === "string" ? detail.code : undefined;
     // Clear CSRF token on 403 (might be invalid)
     if (response.status === 403) {
       clearCsrfToken();
       // A stale CSRF token (e.g. login regenerated the session) self-heals: drop
       // the cached token and retry the mutation once with a freshly fetched one.
-      if (isMutating && data.error?.code === "CSRF_INVALID" && !csrfRetried) {
+      if (isMutating && code === "CSRF_INVALID" && !csrfRetried) {
         return apiCall<T>(endpoint, options, retryOnStepUp, true, operation);
       }
     }
@@ -498,7 +509,7 @@ export async function apiCall<T>(
     if (
       retryOnStepUp &&
       response.status === 401 &&
-      (data?.error?.code === "STEP_UP_REQUIRED" || data?.requiresStepUp) &&
+      (code === "STEP_UP_REQUIRED" || data?.requiresStepUp) &&
       stepUpHandler
     ) {
       assertOperationLifetime(operation);
@@ -510,13 +521,13 @@ export async function apiCall<T>(
     }
 
     const error = new Error(
-      data.error?.message || "API request failed",
+      typeof detail?.message === "string" && detail.message ? detail.message : "API request failed",
     ) as ApiError;
-    error.code = data.error?.code;
-    error.details = data.error?.details;
+    error.code = code;
+    error.details = detail?.details;
     // ValidationError serializes per-field messages as error.fields (not
     // details); surface them so callers can show the specific field message.
-    error.fields = data.error?.fields;
+    error.fields = detail?.fields;
     error.status = response.status;
     error.retryAfterSeconds = readRetryAfterSeconds(response);
     throw error;
