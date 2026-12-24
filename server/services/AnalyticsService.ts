@@ -345,7 +345,7 @@ export class AnalyticsService {
   async getExpenseClassification(
     householdId: string,
     userId: string,
-    query: { from: string; to: string; scope?: string },
+    query: { from: string; to: string; scope?: string; includePending?: boolean },
   ) {
     validateDateRange(query.from, query.to);
     return analyticsCache.getOrCompute(

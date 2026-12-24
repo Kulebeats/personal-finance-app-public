@@ -124,11 +124,11 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
    */
   async getExpenseClassification(
     householdId: string,
-    query: { from: string; to: string; scope?: string; userId: string },
+    query: { from: string; to: string; scope?: string; userId: string; includePending?: boolean },
   ) {
-    const { from, to, userId } = query;
+    const { from, to, userId, includePending = false } = query;
     const scope = (query.scope ?? "household") as "household" | "mine";
-    const breakdownQuery = { from, to, scope, userId, groupBy: "category", type: "expense", includePending: false } as const;
+    const breakdownQuery = { from, to, scope, userId, groupBy: "category", type: "expense", includePending } as const;
     const { spendingReportRepository } = await import("./SpendingReportRepository");
 
     const { breakdown, months } = await withSpendingBreakdownSnapshot(householdId, userId, scope, false, async snapshot => {
