@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import request from "supertest";
-import { accounts, auditLogs, categories, categoryGroups, fxRates, providerFxQuotes, transactions, householdMembers, households, notificationDeliveries, recurringTransactions, userNotificationPreferences, users } from "@shared/schema";
+import { accounts, auditLogs, categories, categoryGroups, fxRates, providerFxQuotes, transactions, householdMembers, households, notificationDeliveries, recurringTransactions, userNotificationPreferences, users, weeklyRecapPeriodCaptures } from "@shared/schema";
 import { db } from "../../../db";
 import { recurringService } from "../../../services/RecurringService";
 import { analyticsService } from "../../../services/AnalyticsService";
@@ -11,6 +11,7 @@ import { sendEmail } from "../../../services/emailService";
 import { insertLegacySharedFxRates } from "../../../testing/fixtures/legacy-shared-fx";
 import { Client } from "pg";
 
+import * as captureWriter from "../recap-period-capture.writer";
 import { weeklyRecapService } from "../weekly-recap.service";
 import { processWeeklyRecapEmails, sendWeeklyRecapEmail } from "../weekly-recap.email.service";
 import { a, actors, app, ids, reset, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
@@ -59,6 +60,26 @@ function revokeMember() {
 function signedRecap(path = `?weekStart=${from}&weekEnd=${to}`) {
   return request(app).get(`/api/weekly-recap${path}`).set("Cookie", actors.get("member")!.cookie);
 }
+function generateRecap() {
+  return request(app).post("/api/weekly-recap/generate")
+    .set("Cookie", actors.get("member")!.cookie).send({ weekOf: from });
+}
+
+async function seedWithdrawableSpending(currency = "ZMW") {
+  await db.delete(transactions).where(inArray(transactions.id, [ids.privateTx, ids.sharedTx]));
+  await db.update(accounts).set({ isPrivate: false }).where(eq(accounts.id, ids.privateAccount));
+  const ownerUserId = actors.get("owner")!.id;
+  await db.insert(transactions).values([
+    { accountId: ids.sharedAccount, amount: "17.23", currency: "ZMW" },
+    { accountId: ids.privateAccount, amount: "873.42", currency },
+  ].map(expense => ({ ...expense, householdId: a, ownerUserId, date: from, type: "expense" as const,
+    name: "Synthetic recap publication expense" })));
+}
+
+function markSourcePrivate(isPrivate = true) {
+  return db.update(accounts).set({ isPrivate }).where(eq(accounts.id, ids.privateAccount));
+}
+
 async function email(viewer: "owner" | "member") {
   return (await db.query.users.findFirst({ where: (row, { eq }) => eq(row.id, actors.get(viewer)!.id) }))!.email;
 }
@@ -68,6 +89,7 @@ async function enableRecipients(viewers: Array<"owner" | "member">) {
   })));
 }
 async function clearOwnRows() {
+  await db.delete(weeklyRecapPeriodCaptures).where(eq(weeklyRecapPeriodCaptures.householdId, a));
   if (actors.size) await db.delete(notificationDeliveries)
     .where(inArray(notificationDeliveries.userId, Array.from(actors.values(), actor => actor.id)));
   await db.delete(recurringTransactions).where(inArray(recurringTransactions.id, Object.values(ruleIds)));
@@ -133,6 +155,100 @@ describe("R04 recap final recipient grant and protected recurring query failures
     const response = await request(app).post("/api/weekly-recap/generate")
       .set("Cookie", actors.get("member")!.cookie).send({ weekOf: from }).expect(403);
     expect(response.body.data).toBeUndefined();
+  });
+
+  it.each(["private", "retired"] as const)("refreshes signed GET spending when a source becomes %s", async state => {
+    await seedWithdrawableSpending();
+    const read = analyticsService.getSpendingBreakdown.bind(analyticsService);
+    vi.spyOn(analyticsService, "getSpendingBreakdown").mockImplementationOnce(async (...args) => {
+      const initial = await read(...args);
+      expect(initial.total).toEqual({ amount: "890.65", currency: "ZMW" });
+      await db.update(accounts).set(state === "private" ? { isPrivate: true } : { deletedAt: new Date() })
+        .where(eq(accounts.id, ids.privateAccount));
+      return initial;
+    });
+
+    const response = await signedRecap().expect(200);
+    expect(response.body.data.spending.totalMoney).toEqual({ amount: "17.23", currency: "ZMW" });
+    expect(JSON.stringify(response.body)).not.toContain("890.65");
+  });
+
+  it("checks a missing-rate outcome against live visibility before returning it", async () => {
+    await seedWithdrawableSpending("QZX");
+    const visible = await signedRecap().expect(422);
+    expect(visible.body.error.code).toBe("MISSING_FX_RATE");
+
+    const read = analyticsService.getSpendingBreakdown.bind(analyticsService);
+    let withheld = false;
+    vi.spyOn(analyticsService, "getSpendingBreakdown").mockImplementationOnce(async (...args) => {
+      try {
+        return await read(...args);
+      } catch (error) {
+        expect(error).toMatchObject({ code: "MISSING_FX_RATE" });
+        await markSourcePrivate();
+        withheld = true;
+        throw error;
+      }
+    });
+    const response = await signedRecap().expect(200);
+    expect(withheld).toBe(true);
+    expect(response.body.data.spending.totalMoney).toEqual({ amount: "17.23", currency: "ZMW" });
+    expect(JSON.stringify(response.body)).not.toContain("QZX");
+  });
+
+  it("reprojects after the POST audit while capturing and auditing once", async () => {
+    await seedWithdrawableSpending();
+    const capture = vi.spyOn(captureWriter, "captureRecapPeriod");
+    const original = businessAuditService.log.bind(businessAuditService);
+    const audit = vi.fn(async () => { await markSourcePrivate(); });
+    vi.spyOn(businessAuditService, "log").mockImplementation(async entry => {
+      await original(entry);
+      if (entry.details?.action === "weekly_recap_generated") await audit();
+    });
+
+    const response = await generateRecap().expect(200);
+    expect(response.body.data.spending.totalMoney).toEqual({ amount: "17.23", currency: "ZMW" });
+    expect(capture).toHaveBeenCalledOnce();
+    expect(audit).toHaveBeenCalledOnce();
+    const rows = await db.select().from(weeklyRecapPeriodCaptures).where(and(
+      eq(weeklyRecapPeriodCaptures.householdId, a), eq(weeklyRecapPeriodCaptures.recipientUserId, actors.get("member")!.id),
+    ));
+    expect(rows).toMatchObject([{ version: 1,
+      sections: { spending: { facts: { totalMoney: { amount: "890.65", currency: "ZMW" } } } },
+    }]);
+  });
+
+  it("requires the POST capability after audit even when the recipient can still read", async () => {
+    await seedWithdrawableSpending();
+    const original = businessAuditService.log.bind(businessAuditService);
+    vi.spyOn(businessAuditService, "log").mockImplementation(async entry => {
+      await original(entry);
+      if (entry.details?.action === "weekly_recap_generated") {
+        await db.update(householdMembers).set({ role: "view_only" }).where(and(
+          eq(householdMembers.householdId, a), eq(householdMembers.userId, actors.get("member")!.id),
+        ));
+      }
+    });
+    const refused = await generateRecap().expect(403);
+    expect(refused.body.data).toBeUndefined();
+    await signedRecap().expect(200);
+  });
+
+  it("refuses publication after two source revisions and releases no candidate body", async () => {
+    await seedWithdrawableSpending();
+    const read = weeklyRecapService.getRecap.bind(weeklyRecapService);
+    let privateSource = false;
+    const project = vi.spyOn(weeklyRecapService, "getRecap").mockImplementation(async (...args) => {
+      const candidate = await read(...args);
+      privateSource = !privateSource;
+      await markSourcePrivate(privateSource);
+      return candidate;
+    });
+
+    const response = await signedRecap().expect(409);
+    expect(project).toHaveBeenCalledTimes(2);
+    expect(response.body.data).toBeUndefined();
+    expect(JSON.stringify(response.body)).not.toMatch(/890\.65|17\.23/);
   });
 
   it.each(["consent", "preference", "address", "verification"] as const)(

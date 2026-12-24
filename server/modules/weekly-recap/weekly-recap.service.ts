@@ -141,8 +141,9 @@ class WeeklyRecapService {
 
     const [[spendingData, prevSpendingData], upcomingBills] = await Promise.all([
       this.withSpendingSnapshot(householdId, async (snapshot) => {
-        const spending = await this.getSpendingInternal(householdId, userId, from, to, snapshot);
-        const previous = await this.getSpendingInternal(householdId, userId, prevFrom, prevTo, snapshot);
+        const activeSnapshot = { ...snapshot, activeAccountsOnly: true };
+        const spending = await this.getSpendingInternal(householdId, userId, from, to, activeSnapshot);
+        const previous = await this.getSpendingInternal(householdId, userId, prevFrom, prevTo, activeSnapshot);
         return [spending, previous] as const;
       }),
       sections.recurring ? this.getUpcomingRecurring(recipient, from, to) : formatRecurringBills([]),

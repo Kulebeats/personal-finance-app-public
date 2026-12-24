@@ -408,9 +408,22 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
 
   it.each(["service", "signed", "mail"] as const)("rechecks source privacy at %s publication without losing membership", async boundary => {
     await db.update(accounts).set({ isPrivate: false }).where(eq(accounts.id, ids.privateAccount));
+    if (boundary === "signed") {
+      const read = weeklyRecapService.getRecap.bind(weeklyRecapService);
+      const project = vi.spyOn(weeklyRecapService, "getRecap").mockImplementationOnce(async (...args) => {
+        const candidate = await read(...args);
+        assertHistoricalWorth(candidate.netWorth, true);
+        await db.update(accounts).set({ isPrivate: true }).where(eq(accounts.id, ids.privateAccount));
+        return candidate;
+      });
+      assertHistoricalWorth((await signedRecap("member").expect(200)).body.data.netWorth, false);
+      expect(project).toHaveBeenCalledTimes(2);
+      project.mockRestore();
+      return;
+    }
     const findMember = householdRepository.findMember.bind(householdRepository);
     // The email path reads membership once before its single financial release query.
-    const target = boundary === "service" ? 2 : boundary === "signed" ? 4 : 1;
+    const target = boundary === "service" ? 2 : 1;
     let checks = 0;
     const guard = vi.spyOn(householdRepository, "findMember").mockImplementation(async (...args) => {
       if (++checks === target) await db.update(accounts).set({ isPrivate: true }).where(eq(accounts.id, ids.privateAccount));
@@ -418,7 +431,6 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
     });
     const userId = actors.get("member")!.id;
     if (boundary === "service") assertHistoricalWorth((await weeklyRecapService.getRecap(a, userId, from, to)).netWorth, false);
-    else if (boundary === "signed") assertHistoricalWorth((await signedRecap("member").expect(200)).body.data.netWorth, false);
     else {
       const [recipient] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
       expect(await sendWeeklyRecapEmail(userId, a, recipient.email, from, to)).toBe("sent");
