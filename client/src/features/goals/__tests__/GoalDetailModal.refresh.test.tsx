@@ -116,9 +116,12 @@ afterEach(() => {
 });
 
 it.each([
-  { status: 500, code: "INTERNAL_ERROR" },
-  { status: 403, code: "FORBIDDEN" },
-])("withdraws a warm linked goal after the post-save detail read returns $status", async ({ status, code }) => {
+  { status: 500, code: "INTERNAL_ERROR", priorTransient: false },
+  { status: 403, code: "FORBIDDEN", priorTransient: false },
+  { status: 500, code: "INTERNAL_ERROR", priorTransient: true },
+])("withdraws the old goal after post-save $status (prior transient: $priorTransient)", async ({
+  status, code, priorTransient,
+}) => {
   const user = userEvent.setup();
   const refresh = deferredResponse();
   const superseded = deferredResponse();
@@ -127,6 +130,8 @@ it.each([
   const recovery = deferredResponse();
   const requests: Array<{ path: string; method: string }> = [];
   const count = (path: string, method = "GET") => requests.filter(request => request.path === path && request.method === method).length;
+  const supersededRead = priorTransient ? 3 : 2;
+  const postSaveRead = supersededRead + 1;
   let saved = false;
   let nextDetail = refresh.promise;
 
@@ -155,7 +160,8 @@ it.each([
     }
     if (path === detailPath && method === "GET") {
       if (count(detailPath) === 1) return ok(original);
-      if (count(detailPath) === 2) {
+      if (priorTransient && count(detailPath) === 2) return failure(503, "INTERNAL_ERROR");
+      if (count(detailPath) === supersededRead) {
         supersededRequest.signal = init?.signal;
         return superseded.promise;
       }
@@ -169,6 +175,13 @@ it.each([
     const detail = within(await screen.findByRole("dialog", { name: /^Goal details$/ }));
     expect(await detail.findByText("$125.25", { exact: true })).toBeVisible();
     expect(detail.getByText("$500.00", { exact: true })).toBeVisible();
+    if (priorTransient) {
+      act(() => {
+        void view.getClient().refetchQueries({ queryKey: goalKeys.detail(ids.goal), exact: true });
+      });
+      expect(await detail.findByRole("alert")).toHaveTextContent(/showing the last loaded details/i);
+      expect(detail.getByText("$125.25", { exact: true })).toBeVisible();
+    }
     await user.click(detail.getByRole("button", { name: /^Edit goal$/ }));
     const edit = within(await screen.findByRole("dialog", { name: /^Edit goal$/ }));
     const target = await edit.findByRole("spinbutton", { name: /^Target amount$/ });
@@ -177,12 +190,12 @@ it.each([
     const listReadsBeforeSave = count("/api/goals");
     const summaryReadsBeforeSave = count("/api/goals/summary");
     act(() => { void view.getClient().refetchQueries({ queryKey: goalKeys.detail(ids.goal), exact: true }); });
-    await waitFor(() => expect(count(detailPath)).toBe(2));
+    await waitFor(() => expect(count(detailPath)).toBe(supersededRead));
     await user.click(edit.getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       expect(count(detailPath, "PUT")).toBe(1);
-      expect(count(detailPath)).toBe(3);
+      expect(count(detailPath)).toBe(postSaveRead);
       expect(count("/api/goals")).toBeGreaterThan(listReadsBeforeSave);
       expect(count("/api/goals/summary")).toBeGreaterThan(summaryReadsBeforeSave);
       expect(screen.queryByRole("dialog", { name: /^Edit goal$/ })).not.toBeInTheDocument();
@@ -204,7 +217,7 @@ it.each([
     }
     nextDetail = recovery.promise;
     await user.click(detail.getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(count(detailPath)).toBe(4));
+    await waitFor(() => expect(count(detailPath)).toBe(postSaveRead + 1));
     expect(detail.queryByText("$125.25", { exact: true })).not.toBeInTheDocument();
     await act(async () => { recovery.resolve(ok(updated)); });
     expect(await detail.findByText("$150.25", { exact: true })).toBeVisible();
