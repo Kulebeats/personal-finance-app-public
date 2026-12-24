@@ -152,6 +152,7 @@ export function GoalDetailTabs({
       goalId={goalId}
       formatCurrency={formatCurrency}
       usesHoldings={!!usesHoldings}
+      assignmentsVerified={dependentReads.assignments.status === "ready"}
       assignments={assignments}
       filteredAccounts={filteredAccounts}
       assignmentAccountId={assignmentAccountId}

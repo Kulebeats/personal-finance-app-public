@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 export interface GoalDependentReadState {
   status: "ready" | "checking" | "unavailable";
   retry: () => void;
+  showRetainedRows?: boolean;
 }
 
 export function goalDependentReadState(
@@ -30,14 +31,18 @@ export function GoalDependentRead({
   read: GoalDependentReadState;
   children?: ReactNode;
 }) {
-  if (read.status === "ready") return <>{children}</>;
-  if (read.status === "checking") {
-    return <p role="status" className="text-sm text-muted-foreground">Checking {label}…</p>;
-  }
   return (
-    <div className="space-y-2">
-      <p role="alert" className="text-sm text-muted-foreground">Unable to verify {label}.</p>
-      <Button type="button" variant="outline" size="sm" onClick={read.retry}>Try again</Button>
-    </div>
+    <>
+      {read.status === "checking" && (
+        <p role="status" className="text-sm text-muted-foreground">Checking {label}…</p>
+      )}
+      {read.status === "unavailable" && (
+        <div className="space-y-2">
+          <p role="alert" className="text-sm text-muted-foreground">Unable to verify {label}.</p>
+          <Button type="button" variant="outline" size="sm" onClick={read.retry}>Try again</Button>
+        </div>
+      )}
+      {(read.status === "ready" || read.showRetainedRows) && children}
+    </>
   );
 }

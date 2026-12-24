@@ -57,9 +57,7 @@ export function GoalTransactionsTab({
       <TransactionsList
         items={goalTransactions}
         formatCurrency={formatCurrency}
-        onUnlink={(transactionId) => {
-          if (linkedTransactionsRead.status === "ready") unlinkTransaction.mutate(transactionId);
-        }}
+        onUnlink={linkedTransactionsRead.status === "ready" ? (transactionId) => unlinkTransaction.mutate(transactionId) : undefined}
         unlinking={unlinkTransaction.isPending}
       />
     </GoalDependentRead>
