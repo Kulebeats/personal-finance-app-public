@@ -41,4 +41,13 @@ it.each(["income", "expenses"])("still stops a falling %s forecast at zero", asy
 
   expect(second.predicted).toBe(0);
   expect(second.lowerBound).toBe(0);
+  expect(second.upperBound).toBe(0);
+});
+
+it.each(["income", "expenses"])("clips only the negative part of a %s interval", async (metric) => {
+  const [first] = await project(metric, ["0.00", "100.00", "0.00"]);
+
+  expect(first.predicted).toBeCloseTo(100 / 3);
+  expect(first.lowerBound).toBe(0);
+  expect(first.upperBound).toBeGreaterThan(first.predicted);
 });
