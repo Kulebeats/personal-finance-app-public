@@ -27,7 +27,7 @@ function setup() {
   const updateBudgetForecast = mutation();
   const options = {
     selectedYear: 2026, selectedMonth: 2, moveMoneyOptions: [], householdCurrency: "ZMW",
-    budgets: [{ id: "budget-zmw", currency: "ZMW" }],
+    budgets: [{ id: "budget-zmw", categoryId: "cat-1", currency: "ZMW" }],
     createBudget: mutation() as unknown as Options["createBudget"],
     updateBudget: mutation() as unknown as Options["updateBudget"],
     updateBudgetForecast: updateBudgetForecast as unknown as Options["updateBudgetForecast"],

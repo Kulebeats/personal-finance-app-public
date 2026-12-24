@@ -166,6 +166,79 @@ it("retires a March Move Money draft before it can send to cached April", async 
   }, expect.anything());
 });
 
+it("updates the selected sibling budget and follows through on its forecast only", () => {
+  mocks.settings.defaultApplyScope = "all_future";
+  const selected = progress("dining", "Dining", "500.00");
+  const sibling = { ...progress("dining", "Dining", "275.00"), id: "month-only-parent" };
+  client.setQueryData(periodProgressKey(2026, 3), [sibling, selected]);
+  mountMarch();
+
+  const chooser = openBudgetChooser();
+  fireEvent.click(chooser.getByRole("button", { name: "Save" }));
+  expect(mocks.update).toHaveBeenCalledExactlyOnceWith({
+    id: selected.id, data: { amount: { amount: "525.00", currency: "ZMW" } }, deferSuccess: true,
+  }, expect.anything());
+  act(() => mocks.update.mock.calls[0][1].onSuccess(selected));
+
+  expect(mocks.forecast).toHaveBeenCalledExactlyOnceWith({
+    id: selected.id,
+    data: { year: 2026, month: 3, amount: { amount: "525.00", currency: "ZMW" }, applyScope: "all_future", months: 12 },
+    reportPartialFailure: true,
+  }, expect.anything());
+});
+
+it("refuses the first write if the selected id was replaced while the chooser was open", async () => {
+  mocks.settings.defaultApplyScope = "all_future";
+  mountMarch();
+  const chooser = openBudgetChooser();
+  act(() => {
+    client.setQueryData(periodProgressKey(2026, 3), [{ ...progress("dining", "Dining", "500.00"), id: "replacement" }]);
+  });
+  await waitFor(() => expect(screen.getByLabelText("Budget amount for Dining")).toHaveValue("500"));
+
+  fireEvent.click(chooser.getByRole("button", { name: "Save" }));
+  expect(mocks.update).not.toHaveBeenCalled();
+  expect(mocks.forecast).not.toHaveBeenCalled();
+  expect(mocks.create).not.toHaveBeenCalled();
+  expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({
+    title: "Budget not saved", description: expect.stringMatching(/budget changed.*reopen/i),
+  }));
+});
+
+it("Enter opens only Edit Budget, and Cancel restores only that draft without committing it on blur", async () => {
+  mountMarch();
+  const dining = screen.getByLabelText("Budget amount for Dining");
+  const groceries = screen.getByLabelText("Budget amount for Groceries");
+  fireEvent.change(groceries, { target: { value: "950" } });
+  act(() => dining.focus());
+  const chooser = openBudgetChooser();
+  expect(screen.queryByLabelText("Monthly budget amount")).not.toBeInTheDocument();
+
+  fireEvent.click(chooser.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(dining).toHaveValue("500"));
+  expect(groceries).toHaveValue("950");
+  await userEvent.click(screen.getByRole("button", { name: "Settings", exact: true }));
+  expect(screen.getByRole("dialog", { name: "Budget Settings" })).toBeVisible();
+  expect(screen.queryByRole("dialog", { name: "Edit Budget" })).not.toBeInTheDocument();
+  expect(mocks.forecast).not.toHaveBeenCalled();
+});
+
+it("reverts only the rejected category draft and retains the amount in its retryable chooser", async () => {
+  mountMarch();
+  const groceries = screen.getByLabelText("Budget amount for Groceries");
+  fireEvent.change(groceries, { target: { value: "950" } });
+  const chooser = openBudgetChooser();
+  fireEvent.click(chooser.getByRole("button", { name: "Save" }));
+  expect(mocks.forecast).toHaveBeenCalledTimes(1);
+  act(() => mocks.forecast.mock.calls[0][1].onError(new Error("Synthetic forecast failure")));
+
+  expect(screen.getByLabelText("Budget amount for Dining")).toHaveValue("500");
+  expect(groceries).toHaveValue("950");
+  expect(chooser.getByLabelText("Budget Amount")).toHaveValue(525);
+  fireEvent.click(chooser.getByRole("button", { name: "Save" }));
+  expect(mocks.forecast).toHaveBeenCalledTimes(2);
+});
+
 it("allows changing April to March's former amount after the detail period changes", async () => {
   mountMarch();
   fireEvent.click(screen.getByRole("button", { name: /^Dining budget category/ }));

@@ -106,6 +106,40 @@ describe("Astra wave 1: budget create currency, month-only scope and audit atomi
       expect(await budgetAudits()).toMatchObject([{ action: "CREATE", entityId: stored.id, userId: actors.get("member")!.id }]);
     });
 
+    it("keeps a month-only sibling while signed writes address the selected budget id", async () => {
+      const monthOnly = await member(request(app).post("/api/budgets"))
+        .send(createBody({ onlyFor: { year, month } })).expect(201);
+      const siblingId: string = monthOnly.body.data.id;
+      const nextMonthProgress = await member(request(app).get("/api/budgets/progress")
+        .query({ year: nextYear, month: nextMonth })).expect(200);
+      expect(nextMonthProgress.body.data).toEqual([]);
+
+      const created = await member(request(app).post("/api/budgets"))
+        .send(createBody({ amount: { amount: "600.00", currency: "ZMW" } })).expect(201);
+      const selectedId: string = created.body.data.id;
+      expect(selectedId).not.toBe(siblingId);
+      const progress = await member(request(app).get("/api/budgets/progress").query({ year, month })).expect(200);
+      expect(progress.body.meta.unavailableBudgets).toEqual([]);
+      expect(progress.body.data).toHaveLength(2);
+      expect(progress.body.data).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: siblingId, categoryId: category, amount: { amount: "500.00", currency: "ZMW" } }),
+        expect.objectContaining({ id: selectedId, categoryId: category, amount: { amount: "600.00", currency: "ZMW" } }),
+      ]));
+
+      const amount = { amount: "650.00", currency: "ZMW" };
+      await member(request(app).put("/api/budgets/" + selectedId)).send({ amount }).expect(200);
+      await member(request(app).put("/api/budgets/forecast/" + selectedId))
+        .send({ year, month, amount, applyScope: "all_future", months: 2 }).expect(200);
+      const stored = await householdBudgets();
+      expect(stored).toHaveLength(2);
+      expect(stored.find(row => row.id === siblingId)).toMatchObject({ amount: null, currency: "ZMW" });
+      expect(stored.find(row => row.id === selectedId)).toMatchObject({ amount: "650.00", currency: "ZMW" });
+      expect(await periodsOf([siblingId])).toMatchObject([{ budgetAmount: "500.00", currency: "ZMW" }]);
+      expect(await periodsOf([selectedId])).toMatchObject([
+        { budgetAmount: "650.00", currency: "ZMW" }, { budgetAmount: "650.00", currency: "ZMW" },
+      ]);
+    });
+
     it("leaves neither the budget nor the month's limit when the audit insert fails", async () => {
       await blockBudgetAudit();
       await member(request(app).post("/api/budgets")).send(createBody({ onlyFor: { year, month } })).expect(500);

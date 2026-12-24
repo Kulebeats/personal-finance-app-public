@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -8,12 +9,13 @@ import { activateOperationLifetime, createOperationLifetime, retireOperationLife
 import { protectedFetch } from "@/lib/protected-fetch";
 import Budget from "@/pages/Budget";
 
-const mutations = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn(), forecast: vi.fn(), toast: vi.fn() }));
+const mutations = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn(), forecast: vi.fn(), move: vi.fn(), toast: vi.fn() }));
 vi.mock("@/hooks/useBudgets", async original => ({
   ...await original<typeof import("@/hooks/useBudgets")>(),
   useCreateBudget: () => ({ mutate: mutations.create, isPending: false }),
   useUpdateBudget: () => ({ mutate: mutations.update, isPending: false }),
   useUpdateBudgetForecast: () => ({ mutate: mutations.forecast, isPending: false }),
+  useMoveBudgetAmount: () => ({ mutate: mutations.move, isPending: false }),
 }));
 
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: mutations.toast }) }));
@@ -232,6 +234,9 @@ it("keeps a dated confirmation open and refuses its pre-midnight target while pr
   expect(screen.getByText("Loading budgets...")).toBeInTheDocument();
   save();
   expect(mutations.forecast).not.toHaveBeenCalled();
+  expect(mutations.toast).toHaveBeenCalledWith(expect.objectContaining({
+    title: "Budget not saved", description: expect.stringMatching(/progress.*retry|progress.*try again/i),
+  }));
 
   const replacement = progress("replacement-dining", { categoryId: "dining" }, "150.00", "350.00");
   await act(async () => { current.release(Response.json({ success: true, data: [replacement] })); });
@@ -310,6 +315,58 @@ it.each([
     }));
     expect(screen.queryByRole("dialog", { name: "Edit Budget" })).not.toBeInTheDocument();
   }
+});
+
+it("keeps unsaved Budget Settings through same-month progress loading and recovery", async () => {
+  const nextDay = holdResponse();
+  mountBudget();
+  await showPeriod("November 2026");
+  fireEvent.click(screen.getByRole("button", { name: "Settings", exact: true }));
+  const scope = () => within(screen.getByRole("dialog", { name: "Budget Settings" }))
+    .getByRole("radio", { name: /All future months/ });
+  fireEvent.click(scope());
+  expect(scope()).toBeChecked();
+
+  readProgress = () => nextDay.promise;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(screen.getByText("Loading budgets...")).toBeInTheDocument();
+  expect(scope()).toBeChecked();
+
+  await act(async () => { nextDay.release(response()); });
+  await rendered(() => expect(screen.queryByText("Loading budgets...")).not.toBeInTheDocument());
+  expect(scope()).toBeChecked();
+});
+
+it("keeps Move Money input while same-month progress is loading and uses refreshed targets", async () => {
+  vi.setSystemTime(new Date("2026-11-11T21:59:30Z"));
+  const nextDay = holdResponse();
+  mountBudget();
+  await showPeriod("November 2026");
+  fireEvent.click(screen.getByRole("button", { name: /^Move money for Dining/ }));
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  await user.click(screen.getByLabelText("To", { selector: "button" }));
+  await user.click(screen.getByRole("option", { name: "housing-budget" }));
+  fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "27.50" } });
+  const move = () => screen.getByRole("button", { name: "Move", exact: true });
+  expect(move()).toBeEnabled();
+
+  readProgress = () => nextDay.promise;
+  await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+  expect(screen.getByText("Loading budgets...")).toBeInTheDocument();
+  expect(screen.getByLabelText("Amount")).toHaveValue("27.50");
+  expect(screen.getByText(/progress.*try again/i)).toBeVisible();
+  expect(move()).toBeDisabled();
+  fireEvent.click(move());
+  expect(mutations.move).not.toHaveBeenCalled();
+
+  await act(async () => { nextDay.release(response()); });
+  await rendered(() => expect(move()).toBeEnabled());
+  expect(screen.getByLabelText("Amount")).toHaveValue("27.50");
+  fireEvent.click(move());
+  expect(mutations.move).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    fromBudgetId: "dining-budget", toBudgetId: "housing-budget",
+    year: 2026, month: 11, amount: money("27.5"),
+  }), expect.anything());
 });
 
 it("reopens category history with the same household day as the refreshed Budget row", async () => {
