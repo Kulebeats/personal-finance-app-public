@@ -1,0 +1,314 @@
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { Route, Router } from "wouter";
+import { memoryLocation } from "wouter/memory-location";
+import { afterEach, expect, it, vi } from "vitest";
+import { SessionBoundary } from "@/components/session/SessionBoundary";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { SessionProvider } from "@/contexts/SessionContext";
+import type { GoalWire } from "@/features/goals/goalMoney";
+import { goalKeys, type GoalWithProgress, type GoalsSummaryResponse } from "@/hooks/useGoals";
+import { transactionKeys } from "@/hooks/useTransactions";
+import { retireOperationLifetime } from "@/lib/operation-lifetime";
+import { clearCsrfToken } from "@/lib/api";
+import Goals from "@/pages/Goals";
+
+vi.mock("@/components/Layout", () => ({ default: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }));
+vi.mock("@/features/goals/components/GoalAccountsModal", () => ({ GoalAccountsModal: () => null }));
+vi.mock("@/features/goals/components/GoalCreationWizard", () => ({ GoalCreationWizard: () => null }));
+
+const ids = {
+  subject: "11111111-1111-4111-8111-111111111111",
+  household: "22222222-2222-4222-8222-222222222222",
+  account: "33333333-3333-4333-8333-333333333333",
+  goal: "44444444-4444-4444-8444-444444444444",
+};
+const session = {
+  state: "ready",
+  subject: { id: ids.subject, email: "synthetic@example.invalid", displayName: "Synthetic" },
+  household: { id: ids.household, role: "member" },
+};
+const money = (amount: string) => ({ amount, currency: "ZMW" });
+const date = "2026-10-01";
+const goalFixture: GoalWire<GoalWithProgress> = {
+  id: ids.goal, householdId: ids.household, name: "Emergency fund", type: "save_up", goalType: "emergency_fund",
+  currency: "ZMW", currentAmount: money("80"), targetAmount: money("500"), percentComplete: 16, remaining: 420,
+  progressAvailability: "available", isArchived: false, isCompleted: false, status: "on_track",
+  startDate: date, createdAt: date, updatedAt: date,
+};
+const summary: GoalsSummaryResponse = {
+  saveUp: { total: 0, onTrack: 0, behind: 0, atRisk: 0, completed: 0, totalSaved: money("0"), totalTarget: money("0"), overallProgress: 0 },
+  payDown: { total: 0, totalDebt: money("0"), totalPaid: money("0"), projectedInterest: money("0"), onTrack: 0, behind: 0 },
+  recentActivity: [], upcomingMilestones: [],
+};
+
+const ok = (data: unknown) => Response.json({ success: true, data });
+const failed = (status: number) => Response.json({
+  success: false, error: { code: status === 403 ? "FORBIDDEN" : "INTERNAL_ERROR", message: "Synthetic private error detail" },
+}, { status });
+const transactionPage = (data: object[]) => Response.json({
+  success: true, data, pagination: {
+    limit: 50, offset: 0, count: data.length, totalCount: data.length,
+    total: data.length, page: 1, pageSize: data.length, hasNext: false, hasPrev: false,
+  },
+});
+function deferredResponse() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+const dependent = {
+  Assignments: { key: goalKeys.assignments(ids.goal), old: /Formerly shared savings/, recovered: /Verified savings/ },
+  Activity: { key: goalKeys.activity(ids.goal, { limit: 20 }), old: /Former source activity/, recovered: /Verified activity/ },
+  Transfers: { key: goalKeys.transfersForGoal(ids.goal), old: /123\.45/, recovered: /Amount hidden/ },
+  Payments: {
+    key: transactionKeys.list({ accountId: ids.account, limit: 50, type: "transfer" }),
+    old: /Formerly visible payment/, recovered: /Verified payment/,
+  },
+};
+type Section = keyof typeof dependent;
+const sections: Section[] = ["Assignments", "Activity", "Transfers", "Payments"];
+
+function readResponse(section: Section, recovered = false) {
+  switch (section) {
+    case "Assignments":
+      return ok([{
+        id: "synthetic-assignment", accountId: ids.account, assignmentType: "partial_balance",
+        accountName: recovered ? "Verified savings" : "Formerly shared savings",
+        partialAmount: money(recovered ? "30" : "45.25"), autoUpdate: false,
+      }]);
+    case "Activity":
+      return ok([{
+        id: "synthetic-activity", activityType: "contribution_added", createdAt: date,
+        metadata: { description: recovered ? "Verified activity" : "Former source activity" },
+        amount: recovered ? null : money("35"),
+      }]);
+    case "Transfers":
+      return ok([{ id: "synthetic-transfer", fromGoalId: ids.goal, createdAt: date, amount: recovered ? null : money("123.45") }]);
+    case "Payments":
+      return transactionPage([{
+        id: "synthetic-payment", date, name: recovered ? "Verified payment" : "Formerly visible payment",
+        amount: money(recovered ? "20" : "52.50"), type: "transfer", isTransferIn: true,
+      }]);
+  }
+}
+
+function mount(workflow: "save_up" | "pay_down" = "save_up") {
+  const goal: GoalWire<GoalWithProgress> = workflow === "pay_down"
+    ? { ...goalFixture, type: "pay_down", goalType: "credit_card", name: "Card payoff", debtAccountId: ids.account }
+    : goalFixture;
+  const detailPath = "/api/goals/" + ids.goal;
+  const location = memoryLocation({ path: "/goals/" + ids.goal });
+  const sessionCheck = deferredResponse();
+  const requests: Record<Section, number> = { Assignments: 0, Activity: 0, Transfers: 0, Payments: 0 };
+  const next = new Map<Section, ReturnType<typeof deferredResponse>>();
+  const pending: Array<ReturnType<typeof deferredResponse>> = [];
+  const writes: string[] = [];
+  const retrySession = vi.fn(() => sessionCheck.promise);
+  let sessionReads = 0;
+  let client: QueryClient | undefined;
+
+  function read(section: Section) {
+    requests[section] += 1;
+    const response = next.get(section);
+    next.delete(section);
+    return response?.promise ?? readResponse(section);
+  }
+
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { pathname: path, searchParams } = new URL(String(input), "http://localhost");
+    const method = init?.method ?? "GET";
+    if (method !== "GET") {
+      writes.push(method + " " + path);
+      throw new Error("Unexpected write in the goal-dependent read fixture");
+    }
+    if (path === "/api/auth/session") return ++sessionReads === 1 ? ok(session) : retrySession();
+    if (path === detailPath + "/assignments") return read("Assignments");
+    if (path === detailPath + "/activity" && searchParams.get("limit") === "20") return read("Activity");
+    if (path === detailPath + "/transfers") return read("Transfers");
+    if (path === "/api/transactions" && searchParams.get("limit") === "50") {
+      if (searchParams.get("accountId") === ids.account && searchParams.get("type") === "transfer") return read("Payments");
+      if (searchParams.size === 1) return transactionPage([{
+        id: "synthetic-linkable", date, name: "Linkable income", type: "income", amount: money("12"), currency: "ZMW",
+      }]);
+    }
+    if (path === detailPath) return ok(goal);
+    if (path === "/api/goals") return ok(searchParams.get("type") === workflow ? [goal] : []);
+    if (path === "/api/goals/summary") return ok(summary);
+    if (path === "/api/goals/available-funds" || path === "/api/accounts" ||
+        path === detailPath + "/contributions" || path === detailPath + "/transactions") return ok([]);
+    if (path === detailPath + "/payoff-scenarios") return ok(null);
+    if (path === "/api/settings/display") return ok({ settings: {
+      userId: ids.subject, currency: "ZMW", theme: "light", timezone: "Africa/Lusaka",
+      numberFormat: "US", dateFormat: "MM/DD/YYYY", firstDayOfWeek: "Sunday", viewMode: "comfortable",
+    } });
+    if (path === "/api/household/general") return ok({ household: {
+      id: ids.household, name: "Synthetic household", currency: "ZMW", timeZone: "Africa/Lusaka",
+    } });
+    throw new Error("Unexpected goal-dependent read: " + path);
+  }));
+
+  function CaptureClient() {
+    client = useQueryClient();
+    return null;
+  }
+  const view = render(
+    <Router hook={location.hook} searchHook={location.searchHook}>
+      <TooltipProvider>
+        <SessionProvider>
+          <SessionBoundary>
+            <CaptureClient />
+            <Route path="/goals/:id" component={Goals} />
+          </SessionBoundary>
+        </SessionProvider>
+      </TooltipProvider>
+    </Router>,
+  );
+  return {
+    goal, requests, retrySession, writes,
+    hold(section: Section) {
+      const response = deferredResponse();
+      next.set(section, response);
+      pending.push(response);
+      return response;
+    },
+    refresh(section: Section) {
+      if (!client) throw new Error("The session query client is not ready");
+      void client.refetchQueries({ queryKey: dependent[section].key, exact: true });
+    },
+    dispose() {
+      view.unmount();
+      sessionCheck.resolve(ok(session));
+      pending.forEach(response => response.resolve(failed(503)));
+    },
+  };
+}
+
+afterEach(() => {
+  cleanup();
+  retireOperationLifetime();
+  clearCsrfToken();
+  vi.unstubAllGlobals();
+});
+
+it.each(sections)("withdraws warm %s on refusal and retries only that read", async section => {
+  const user = userEvent.setup();
+  const view = mount(section === "Payments" ? "pay_down" : "save_up");
+  const { old, recovered } = dependent[section];
+  try {
+    const detail = within(await screen.findByRole("dialog", { name: /^Goal details$/ }));
+    expect(await detail.findByRole("heading", { name: view.goal.name })).toBeVisible();
+    const select = async (name: string) => {
+      await user.click(detail.getByRole("tab", { name, exact: true }));
+      return within(detail.getByRole("tabpanel", { name, exact: true }));
+    };
+    const panel = await select(section);
+    expect(await panel.findByText(old)).toBeVisible();
+
+    const refresh = view.hold(section);
+    act(() => view.refresh(section));
+    await waitFor(() => {
+      expect(view.requests[section]).toBe(2);
+      expect(panel.queryByText(old)).not.toBeInTheDocument();
+    });
+    await act(async () => { refresh.resolve(failed(403)); });
+
+    await waitFor(() => expect(view.retrySession).toHaveBeenCalledTimes(1));
+    expect(await panel.findByRole("alert")).toHaveTextContent(/unable to verify/i);
+    expect(panel.queryByText(old)).not.toBeInTheDocument();
+    expect(panel.queryByText(/Synthetic private error detail/)).not.toBeInTheDocument();
+    if (section === "Assignments") {
+      expect(panel.queryByRole("button", { name: "Remove" })).not.toBeInTheDocument();
+      expect(panel.queryByRole("button", { name: "Assign" })).not.toBeInTheDocument();
+    }
+    if (section === "Transfers") expect(panel.getByRole("button", { name: "New transfer" })).toBeEnabled();
+
+    const overview = await select("Overview");
+    expect(overview.getByRole("heading", { name: view.goal.name })).toBeVisible();
+    if (section === "Assignments") {
+      expect(overview.getByRole("button", { name: "Add Contribution" })).toBeDisabled();
+      const transactions = await select("Transactions");
+      expect(transactions.getByRole("button", { name: "Link transaction" })).toBeDisabled();
+    }
+    const currentPanel = await select(section);
+    const siblingCounts = { ...view.requests };
+    const failedRetry = view.hold(section);
+    await user.click(currentPanel.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(view.requests[section]).toBe(3));
+    expect(currentPanel.queryByText(old)).not.toBeInTheDocument();
+    await act(async () => { failedRetry.resolve(failed(503)); });
+    expect(await currentPanel.findByRole("alert")).toHaveTextContent(/unable to verify/i);
+    expect(currentPanel.queryByText(old)).not.toBeInTheDocument();
+
+    const retry = view.hold(section);
+    await user.click(currentPanel.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(view.requests[section]).toBe(4));
+    await act(async () => { retry.resolve(readResponse(section, true)); });
+    expect(await currentPanel.findByText(recovered)).toBeVisible();
+    expect(currentPanel.queryByText(old)).not.toBeInTheDocument();
+    expect(view.requests).toEqual({ ...siblingCounts, [section]: 4 });
+    if (section === "Assignments") {
+      expect((await select("Overview")).getByRole("button", { name: "Add Contribution" })).toBeEnabled();
+      expect((await select("Transactions")).getByRole("button", { name: "Link transaction" })).toBeEnabled();
+    }
+    expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
+
+it.each(["contribution", "link"] as const)("blocks writes from an already open %s draft until assignments recover", async action => {
+  const user = userEvent.setup();
+  const view = mount();
+  try {
+    const detail = within(await screen.findByRole("dialog", { name: /^Goal details$/ }));
+    if (action === "link") await user.click(await detail.findByRole("tab", { name: "Transactions" }));
+    const opener = action === "link" ? "Link transaction" : "Add Contribution";
+    const button = await detail.findByRole("button", { name: opener, exact: true });
+    await waitFor(() => expect(button).toBeEnabled());
+    await user.click(button);
+    const dialog = await screen.findByRole("dialog", { name: action === "link" ? /^Link a transaction$/ : /^Add Contribution to Emergency fund$/ });
+    const draft = within(dialog);
+    if (action === "link") {
+      expect(await draft.findByText("Linkable income")).toBeVisible();
+      await user.click(draft.getByRole("checkbox"));
+      expect(draft.getByRole("button", { name: "Link selected" })).toBeEnabled();
+    } else {
+      await user.type(draft.getByRole("spinbutton", { name: "Amount" }), "15.25");
+      expect(draft.getByRole("button", { name: "Add Contribution" })).toBeEnabled();
+    }
+
+    const refusal = view.hold("Assignments");
+    act(() => view.refresh("Assignments"));
+    await waitFor(() => expect(view.requests.Assignments).toBe(2));
+    await act(async () => { refusal.resolve(failed(403)); });
+    await waitFor(() => expect(view.retrySession).toHaveBeenCalledTimes(1));
+    expect(await draft.findByRole("alert")).toHaveTextContent(/unable to verify assignments/i);
+    if (action === "link") {
+      expect(draft.queryByRole("button", { name: "Link", exact: true })).not.toBeInTheDocument();
+      expect(draft.queryByRole("button", { name: "Link selected" })).not.toBeInTheDocument();
+    } else {
+      expect(draft.getByRole("spinbutton", { name: "Amount" })).toHaveValue(15.25);
+      const submit = draft.getByRole("button", { name: "Add Contribution" });
+      expect(submit).toBeDisabled();
+      await user.click(submit);
+    }
+
+    const retry = view.hold("Assignments");
+    await user.click(draft.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(view.requests.Assignments).toBe(3));
+    await act(async () => { retry.resolve(ok([])); });
+    if (action === "link") {
+      expect(await draft.findByRole("button", { name: "Link selected" })).toBeEnabled();
+      expect(draft.getByRole("checkbox")).toBeChecked();
+    } else {
+      await waitFor(() => expect(draft.getByRole("button", { name: "Add Contribution" })).toBeEnabled());
+      expect(draft.getByRole("spinbutton", { name: "Amount" })).toHaveValue(15.25);
+    }
+    expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
