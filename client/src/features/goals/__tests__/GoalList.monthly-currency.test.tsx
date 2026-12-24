@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsProvider } from "@/contexts/SettingsContext";
@@ -12,6 +12,7 @@ type FixtureCurrency = "USD" | "ZMW";
 const money = (amount: string, currency: FixtureCurrency = "ZMW") => ({ amount, currency });
 const startDate = "2026-12-03";
 const targetDate = "2027-01-03";
+const goalListKey = goalKeys.list({ includeArchived: false, includeCompleted: true });
 
 function goalRows(firstCurrency: FixtureCurrency, secondCurrency: FixtureCurrency): GoalWire[] {
   const common = {
@@ -71,14 +72,8 @@ function withUnavailableProgress(goal: GoalWire): GoalWire {
   };
 }
 
-function renderGoals(
-  firstCurrency: FixtureCurrency,
-  secondCurrency: FixtureCurrency,
-  householdCurrency: FixtureCurrency = "ZMW",
-  mapGoal: (goal: GoalWire) => GoalWire | GoalWire[] = goal => goal,
-) {
+function summaryForRows(rows: GoalWire[], householdCurrency: FixtureCurrency): GoalsSummaryResponse {
   // Summary amounts use household currency. List amounts keep the goal's own currency.
-  const rows = goalRows(firstCurrency, secondCurrency).flatMap(mapGoal);
   const saveUp = rows.filter(goal => goal.type === "save_up");
   const payDown = rows.filter(goal => goal.type === "pay_down");
   const visibleSavings = saveUp.filter(goal => goal.progressAvailability === "available");
@@ -96,7 +91,7 @@ function renderGoals(
   const totalTarget = householdTotal(visibleSavings, "targetAmount");
   const totalDebt = householdTotal(visibleDebts, "currentAmount");
   const totalOriginal = householdTotal(visibleDebts, "originalBalance");
-  const summary: GoalsSummaryResponse = {
+  return {
     saveUp: {
       total: saveUp.length, onTrack: visibleSavings.length, behind: 0, atRisk: 0, completed: 0,
       totalSaved: money(totalSaved.toFixed(2), householdCurrency),
@@ -112,9 +107,23 @@ function renderGoals(
     recentActivity: [],
     upcomingMilestones: [],
   };
+}
+
+function success(data: unknown) {
+  return Response.json({ success: true, data });
+}
+
+function renderGoals(
+  firstCurrency: FixtureCurrency,
+  secondCurrency: FixtureCurrency,
+  householdCurrency: FixtureCurrency = "ZMW",
+  mapGoal: (goal: GoalWire) => GoalWire | GoalWire[] = goal => goal,
+  handleRequest?: (path: string, data: unknown) => Response | Promise<Response> | undefined,
+) {
+  const rows = goalRows(firstCurrency, secondCurrency).flatMap(mapGoal);
   const responses = new Map<string, unknown>([
     ["/api/goals?includeCompleted=true", rows],
-    ["/api/goals/summary", summary],
+    ["/api/goals/summary", summaryForRows(rows, householdCurrency)],
     ["/api/goals/available-funds", []],
     ["/api/settings/display", { settings: { userId: "synthetic-viewer", currency: "ZMW", numberFormat: "US" } }],
   ]);
@@ -122,7 +131,8 @@ function renderGoals(
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
     const path = input instanceof Request ? input.url : String(input);
     if (!responses.has(path)) throw new Error("Unexpected fixture request " + path);
-    return Response.json({ success: true, data: responses.get(path) });
+    const data = responses.get(path);
+    return handleRequest?.(path, data) ?? success(data);
   });
 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
@@ -151,6 +161,12 @@ function monthlyCard(panel: HTMLElement, label: string) {
   const card = labelElement.parentElement;
   if (!card) throw new Error("Monthly card label has no parent: " + label);
   return within(card);
+}
+
+function activeSummary(client: QueryClient) {
+  const queries = client.getQueryCache().findAll({ queryKey: goalKeys.summary(), type: "active" });
+  expect(queries).toHaveLength(1);
+  return queries[0];
 }
 
 function expectNoVisibleAmount(card: ReturnType<typeof within>, amount: string | RegExp) {
@@ -325,16 +341,16 @@ describe.each([
 describe.each([
   {
     tab: "Save Up", card: "Total Saved", firstGoal: "Rainy day", secondGoal: "Home buffer",
-    amount: "20.00", nativeRowAmount: "10.00", convertedAmount: "1.00",
+    amount: "20.00", nativeRowAmount: "10.00", convertedAmount: "1.00", remainingAmount: "0.50",
     selectTotal: (summary: GoalsSummaryResponse) => summary.saveUp.totalSaved,
   },
   {
     tab: "Pay Down", card: "Total Debt", firstGoal: "Car loan", secondGoal: "Credit card",
-    amount: "500.00", nativeRowAmount: "250.00", convertedAmount: "25.00",
+    amount: "500.00", nativeRowAmount: "250.00", convertedAmount: "25.00", remainingAmount: "12.50",
     selectTotal: (summary: GoalsSummaryResponse) => summary.payDown.totalDebt,
   },
 ] as const)("GoalList $card", ({
-  tab, card, firstGoal, secondGoal, amount, nativeRowAmount, convertedAmount, selectTotal,
+  tab, card, firstGoal, secondGoal, amount, nativeRowAmount, convertedAmount, remainingAmount, selectTotal,
 }) => {
   it.each([
     { householdCurrency: "ZMW", visibleTotal: "K" + amount },
@@ -346,7 +362,7 @@ describe.each([
     const panel = await visibleGoalPanel(tab, firstGoal, secondGoal);
 
     await waitFor(() => {
-      const summary = client.getQueryData<GoalsSummaryResponse>(goalKeys.summary());
+      const summary = client.getQueryData<GoalsSummaryResponse>(activeSummary(client).queryKey);
       expect(summary && selectTotal(summary)).toEqual(money(amount, householdCurrency));
       expect(client.getQueryData(["displaySettings"])).toMatchObject({ currency: "ZMW" });
     });
@@ -370,7 +386,7 @@ describe.each([
     );
     expect(goals).toEqual(expect.arrayContaining(nativeRows));
     await waitFor(() => {
-      const summary = client.getQueryData<GoalsSummaryResponse>(goalKeys.summary());
+      const summary = client.getQueryData<GoalsSummaryResponse>(activeSummary(client).queryKey);
       expect(summary && selectTotal(summary)).toEqual(money(convertedAmount, "USD"));
       expect(client.getQueryData(["displaySettings"])).toMatchObject({ currency: "ZMW" });
     });
@@ -391,5 +407,104 @@ describe.each([
     ]) {
       expect(content.queryByText(competing, { exact: true })).not.toBeInTheDocument();
     }
+  });
+
+  it("withdraws the warm total after a list refresh and ignores a late older summary", async () => {
+    const withdrawnRows = goalRows("ZMW", "ZMW").map(goal =>
+      goal.name === firstGoal ? withUnavailableProgress(goal) : goal);
+    const requests: string[] = [];
+    let finishOlder!: (response: Response) => void;
+    const olderResponse = new Promise<Response>(resolve => { finishOlder = resolve; });
+    let olderSnapshot: unknown;
+    let summaryRequests = 0;
+    let listRequests = 0;
+
+    const client = renderGoals("ZMW", "ZMW", "USD", undefined, (path, data) => {
+      requests.push(path);
+      if (path === "/api/goals?includeCompleted=true" && ++listRequests === 2) {
+        return success(withdrawnRows);
+      }
+      if (path !== "/api/goals/summary") return;
+      summaryRequests += 1;
+      if (summaryRequests === 2) {
+        olderSnapshot = data;
+        return olderResponse;
+      }
+      if (summaryRequests === 3) {
+        return Response.json({
+          success: false, error: { code: "FORBIDDEN", message: "Private fixture detail" },
+        }, { status: 403 });
+      }
+      if (summaryRequests === 4) return success(summaryForRows(withdrawnRows, "USD"));
+    });
+
+    const panel = await visibleGoalPanel(tab, firstGoal, secondGoal);
+    const total = monthlyCard(panel, card);
+    const oldAmount = "$" + convertedAmount;
+    expect(await total.findByText(oldAmount, { exact: true })).toBeVisible();
+
+    const olderKey = activeSummary(client).queryKey;
+    let olderRefresh: Promise<void> | undefined;
+    act(() => {
+      olderRefresh = client.invalidateQueries({ queryKey: olderKey, exact: true });
+    });
+    await waitFor(() => expect(summaryRequests).toBe(2));
+
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: goalListKey, exact: true });
+    });
+    const firstRow = within(within(panel).getByRole("button", { name: new RegExp(firstGoal) }));
+    expect(await firstRow.findByText("Progress unavailable", { exact: true })).toBeVisible();
+    expect(total.queryByText(oldAmount, { exact: true })).not.toBeInTheDocument();
+    expectPartialMonthlyTotals(panel, tab === "Save Up" ? "Monthly Projection" : "Monthly Payments", ["K20.50"]);
+    expect(await total.findByRole("alert")).toHaveTextContent("Unable to load total");
+    expect(total.queryByText("Private fixture detail")).not.toBeInTheDocument();
+
+    await act(async () => {
+      finishOlder(success(olderSnapshot));
+      await olderRefresh;
+    });
+    expect(total.queryByText(oldAmount, { exact: true })).not.toBeInTheDocument();
+    expect(total.getByRole("alert")).toBeVisible();
+
+    const beforeRetry = requests.length;
+    await userEvent.setup().click(total.getByRole("button", { name: "Try again" }));
+    expect(await total.findByText("$" + remainingAmount, { exact: true })).toBeVisible();
+    expect(total.queryByText(oldAmount, { exact: true })).not.toBeInTheDocument();
+    expect(total.queryByRole("alert")).not.toBeInTheDocument();
+    expect(firstRow.getByText("Progress unavailable", { exact: true })).toBeVisible();
+    expect(requests.slice(beforeRetry)).toEqual(["/api/goals/summary"]);
+    expect(listRequests).toBe(2);
+    expect(summaryRequests).toBe(4);
+  });
+
+  it("hides a previously confirmed total when a summary-only refresh fails and restores it on retry", async () => {
+    let summaryRequests = 0;
+    let listRequests = 0;
+    const client = renderGoals("ZMW", "ZMW", "USD", undefined, path => {
+      if (path === "/api/goals?includeCompleted=true") listRequests += 1;
+      if (path === "/api/goals/summary" && ++summaryRequests === 2) {
+        return Response.json({ success: false, error: { code: "UNAVAILABLE" } }, { status: 503 });
+      }
+    });
+    const panel = await visibleGoalPanel(tab, firstGoal, secondGoal);
+    const total = monthlyCard(panel, card);
+    const expectedAmount = "$" + convertedAmount;
+    expect(await total.findByText(expectedAmount, { exact: true })).toBeVisible();
+
+    const queryKey = activeSummary(client).queryKey;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey, exact: true });
+    });
+    expect(await total.findByRole("alert")).toHaveTextContent("Unable to load total");
+    expect(total.queryByText(expectedAmount, { exact: true })).not.toBeInTheDocument();
+    expect(within(panel).getByRole("heading", { name: firstGoal })).toBeVisible();
+    expect(within(panel).getByRole("heading", { name: secondGoal })).toBeVisible();
+
+    await userEvent.setup().click(total.getByRole("button", { name: "Try again" }));
+    expect(await total.findByText(expectedAmount, { exact: true })).toBeVisible();
+    expect(activeSummary(client).queryKey).toEqual(queryKey);
+    expect(summaryRequests).toBe(3);
+    expect(listRequests).toBe(1);
   });
 });
