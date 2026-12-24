@@ -34,7 +34,7 @@ async function checkDuplicateGroupName(
   name: string,
   excludeId?: string,
   tx?: TransactionType,
-): Promise<void> {
+): Promise<CategoryGroup[]> {
   const existing = await categoryGroupRepository.findByHousehold(householdId, tx);
   const duplicate = existing.find(
     (g) =>
@@ -47,6 +47,7 @@ async function checkDuplicateGroupName(
       `Category group "${name}" already exists in this household`
     );
   }
+  return existing;
 }
 
 function groupSettings(group: CategoryGroup) {
@@ -116,7 +117,7 @@ export const categoryGroupsController = {
    */
   async createGroup(req: Request, res: Response, next: NextFunction) {
     try {
-      const { householdId } = req.householdContext!;
+      const { householdId, userId } = req.householdContext!;
       const parseResult = createCategoryGroupSchema.safeParse(req.body);
       if (!parseResult.success) {
         throw new ValidationError(
@@ -125,30 +126,27 @@ export const categoryGroupsController = {
         );
       }
 
-      // Check for duplicate name
-      await checkDuplicateGroupName(householdId, parseResult.data.name);
+      const input = parseResult.data;
+      const group = await withTransaction(async (tx) => {
+        await categoryRepository.lockUpdateContext(householdId, userId, tx);
+        const existing = await checkDuplicateGroupName(householdId, input.name, undefined, tx);
+        const displayOrder = existing.reduce((max, row) => Math.max(max, row.displayOrder || 0), 0) + 1;
+        const saved = await categoryGroupRepository.create({
+          householdId,
+          ...input,
+          displayOrder,
+        }, tx);
 
-      const existingGroups =
-        await categoryGroupRepository.findByHousehold(householdId);
-      const maxOrder = Math.max(
-        ...existingGroups.map((g) => g.displayOrder || 0),
-        0,
-      );
-
-      const group = await categoryGroupRepository.create({
-        householdId,
-        ...parseResult.data,
-        displayOrder: maxOrder + 1,
-      });
-
-      // Audit logging
-      await businessAuditService.logCreate({
-        householdId,
-        userId: req.user!.id,
-        entityType: "category_group",
-        entityId: group.id,
-        newValue: { name: group.name, type: group.type },
-        ipAddress: businessAuditService.getIpAddress(req),
+        await businessAuditService.logCreate({
+          tx,
+          householdId,
+          userId,
+          entityType: "category_group",
+          entityId: saved.id,
+          newValue: { name: saved.name, type: saved.type },
+          ipAddress: businessAuditService.getIpAddress(req),
+        });
+        return saved;
       });
 
       logger.info("Created category group", { householdId, groupId: group.id });

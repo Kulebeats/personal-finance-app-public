@@ -110,8 +110,8 @@ export class CategoryRepository {
   /**
    * Create a new category
    */
-  async create(data: InsertCategory): Promise<Category> {
-    const result = await db.insert(categories).values(data).returning();
+  async create(data: InsertCategory, tx: TransactionType): Promise<Category> {
+    const result = await tx.insert(categories).values(data).returning();
     return result[0];
   }
 
