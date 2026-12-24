@@ -22,6 +22,9 @@ const update = (patch: Record<string, unknown>) => member(request(app).put(`/api
 const progress = () => member(request(app).get("/api/budgets/progress").query({ year, month }));
 const stored = async () => (await db.select().from(budgets).where(eq(budgets.id, budgetId)))[0];
 
+/** A limit edited this month before edits saved the earlier months (NEW-16): last month is unproven. */
+const editLimitWithoutHistory = () => db.update(budgets).set({ amount: "1200.00", updatedAt: new Date() }).where(eq(budgets.id, budgetId));
+
 async function clean() {
   await db.delete(transactions).where(eq(transactions.householdId, a));
   await db.delete(budgets).where(eq(budgets.householdId, a));
@@ -80,7 +83,7 @@ describe("NEW-16 budget rollover switch", () => {
     expect(result.body.data).toEqual([expect.objectContaining({ id: budgetId, name: "NEW-16 renamed budget", remaining: zmw("1450.00") })]);
   });
 
-  it("sets only that budget aside after its limit was edited this month, until its rollover is turned off", async () => {
+  it("sets only a budget with an unproven earlier month aside, until its rollover is turned off", async () => {
     await seedLastMonthBudget(true);
     const otherCategory = randomUUID(), otherBudget = randomUUID();
     await db.insert(categories).values({ id: otherCategory, householdId: a, groupId: group, name: "NEW-16 other", includeInBudget: true, displayOrder: 1 });
@@ -97,7 +100,7 @@ describe("NEW-16 budget rollover switch", () => {
       expect(body.meta.unbudgetedSpent.expense).toEqual(zmw("0.00"));
     };
 
-    await update({ amount: zmw("1200.00") });
+    await editLimitWithoutHistory();
     await expectSetAside();
     // The nightly job goes on without it and saves no guessed carry.
     expect(await budgetService.processBudgetRollover(a)).toEqual({ created: 0, updated: 0, total: 0 });
@@ -117,7 +120,7 @@ describe("NEW-16 budget rollover switch", () => {
   it("says the category's rollover must be turned off too when that is what keeps the budget aside", async () => {
     await seedLastMonthBudget(true);
     await db.update(categories).set({ rolloverEnabled: true }).where(eq(categories.id, category));
-    await update({ amount: zmw("1200.00") });
+    await editLimitWithoutHistory();
     await update({ rolloverEnabled: false });
     const { body } = await progress().expect(200);
     expect(body.data).toEqual([]);

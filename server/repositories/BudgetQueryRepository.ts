@@ -9,6 +9,7 @@ import type { BudgetReadContext } from "./BudgetReadContext";
 import { readBudgetProgressInputs, type BudgetProgressInputs } from "./BudgetProgressReadRepository";
 import { assembleBudgetSpentBatch, type BudgetSpentBatch } from "./BudgetSpendBatchQueries";
 import { unbudgetedSpend, type UnbudgetedSpend } from "./BudgetUnbudgetedSpend";
+import { firstLimitMonth, monthBounds, monthsBefore, provesLimitFor } from "./budgets/BudgetLimitHistory";
 
 export type BudgetProgressRow = Budget & { amount: string; spent: Money; remaining: Money; percentUsed: number; rolloverIn: Money };
 type Options = { context: BudgetReadContext; currency?: string; autoRolloverBudget?: boolean; rolloverPercentage?: number; rolloverOnly?: boolean; observedAt?: Date };
@@ -25,26 +26,14 @@ export type BudgetProgressProjection = { progress: BudgetProgressRow[]; unavaila
   /** This month's spending in categories no budget covers (N3). */
   unbudgeted: UnbudgetedSpend };
 
-function bounds(year: number, month: number) {
-  return { from: new Date(Date.UTC(year, month - 1, 1)).toISOString().slice(0, 10), to: new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10) };
-}
-function periodFor(input: BudgetProgressInputs, budgetId: string, range: ReturnType<typeof bounds>) {
+function periodFor(input: BudgetProgressInputs, budgetId: string, range: ReturnType<typeof monthBounds>) {
   const matching = input.periods.filter(row => row.budgetId === budgetId && row.from <= range.to && row.to >= range.from);
   if (matching.length > 1 || matching.some(row => row.from !== range.from || row.to !== range.to)) throw new BudgetDenominationUnavailable();
   return matching[0];
 }
-/** Every month from `anchor` up to, not including, `until` (both YYYY-MM). */
-function monthsBefore(anchor: string, until: string) {
-  const months: Array<ReturnType<typeof bounds>> = [];
-  for (const cursor = new Date(`${anchor}-01T00:00:00Z`); cursor.toISOString().slice(0, 7) < until; cursor.setUTCMonth(cursor.getUTCMonth() + 1)) {
-    months.push(bounds(cursor.getUTCFullYear(), cursor.getUTCMonth() + 1));
-  }
-  return months;
-}
-/** A later recurring-default edit is not evidence of an earlier limit.
- * Missing monthly evidence is explicitly unavailable, never a guess. */
+/** Missing monthly evidence is explicitly unavailable, never a guess. */
 function isLimitUnproven(budget: BudgetProgressInputs["budgets"][number], override: ReturnType<typeof periodFor> | undefined, month: string): boolean {
-  return !override && (budget.amount === null || new Date(budget.updatedAt).toISOString().slice(0, 7) > month);
+  return !override && !provesLimitFor(budget, month);
 }
 type DenominationEvidence = { budget: BudgetProgressInputs["budgets"][number]; current?: { currency: string | null }; enabled: unknown };
 /** The first valid currency this budget's limit is held in that is not the
@@ -72,7 +61,7 @@ export function assembleBudgetProgress(input: BudgetProgressInputs, year: number
   }
   const currency = input.currency;
   if (!isCurrencyCode(currency) || (options.currency !== undefined && options.currency !== currency)) throw new BudgetDenominationUnavailable();
-  const currentRange = bounds(year, month);
+  const currentRange = monthBounds(year, month);
   const categorySettings = new Map(input.categorySettings.map(row => [row.id, row]));
   const groupSettings = new Map(input.groupSettings.map(row => [row.id, row]));
   const autoRollover = options.autoRolloverBudget ?? input.preferences.autoRolloverBudget;
@@ -83,11 +72,8 @@ export function assembleBudgetProgress(input: BudgetProgressInputs, year: number
     const current = periodFor(input, budget.id, currentRange);
     const enabled = autoRollover && (budget.rolloverEnabled || category?.rolloverEnabled || group?.rolloverEnabled);
     const seed = !budget.rolloverEnabled && category?.rolloverEnabled ? category.rolloverStartBalance ?? "0" : budget.rolloverAmount ?? "0";
-    const born = new Date(budget.createdAt).toISOString().slice(0, 7);
-    const earliest = input.periods.filter(row => row.budgetId === budget.id).map(row => row.from.slice(0, 7)).sort()[0];
-    // R5-03: rollover starts at the first month with a limit. A budget with no
-    // recurring default (month-only) has none before its earliest period.
-    const firstLimit = budget.amount === null ? earliest : [born, earliest ?? born].sort()[0];
+    // R5-03: rollover starts at the first month with a limit.
+    const firstLimit = firstLimitMonth(budget, input.periods.filter(row => row.budgetId === budget.id).map(row => row.from));
     const anchor = [firstLimit ?? currentRange.from.slice(0, 7), currentRange.from.slice(0, 7)].sort()[0];
     const isInherited = Boolean(category?.rolloverEnabled || group?.rolloverEnabled);
     return { budget, current, enabled, seed, anchor, isInherited };
@@ -113,7 +99,7 @@ export function assembleBudgetProgress(input: BudgetProgressInputs, year: number
     }
     if (budget.categoryGroupId) groupTypes.set(budget.categoryGroupId, groupSettings.get(budget.categoryGroupId)?.type === "income" ? "income" : "expense");
   }
-  const spentFor = (range: ReturnType<typeof bounds>, rows: typeof configured) => assembleBudgetSpentBatch(
+  const spentFor = (range: ReturnType<typeof monthBounds>, rows: typeof configured) => assembleBudgetSpentBatch(
     { ...input, flows: input.flows.filter(row => row.date >= range.from && row.date <= range.to) },
     rows.map(row => row.budget.categoryId).filter((id): id is string => Boolean(id)),
     rows.map(row => row.budget.categoryGroupId).filter((id): id is string => Boolean(id)), currency,

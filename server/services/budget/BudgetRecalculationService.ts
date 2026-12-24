@@ -14,6 +14,8 @@ import {
 import { BudgetForecastService } from "./BudgetForecastService";
 import { businessAuditService } from "../BusinessAuditService";
 import { lockAccountHousehold } from "../../repositories/AccountCreationGrant";
+import { saveEarlierLimits } from "../../repositories/budgets/BudgetLimitHistory";
+import { householdToday } from "../householdCalendarToday";
 // BUDGET-TIME-001: Import timezone-safe date utilities
 import { getMonthStart, getMonthEnd } from "../../utils/dateUtils";
 
@@ -310,6 +312,7 @@ export class BudgetRecalculationService extends BudgetForecastService {
         .select()
         .from(budgets)
         .where(eq(budgets.householdId, householdId));
+      const editMonth = (await householdToday(tx, householdId)).slice(0, 7);
 
       const budgetsByCategory = new Map(
         existingBudgets
@@ -348,6 +351,7 @@ export class BudgetRecalculationService extends BudgetForecastService {
         const amount = categoryBudget.amount.toString();
 
         if (existing) {
+          await saveEarlierLimits(tx, existing, editMonth);
           await tx
             .update(budgets)
             .set({ amount, updatedAt: new Date() })
@@ -377,6 +381,7 @@ export class BudgetRecalculationService extends BudgetForecastService {
         const amount = amountValue.toString();
 
         if (existing) {
+          await saveEarlierLimits(tx, existing, editMonth);
           await tx
             .update(budgets)
             .set({ amount, updatedAt: new Date() })
