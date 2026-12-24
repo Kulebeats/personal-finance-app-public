@@ -41,6 +41,11 @@ function projection(amount: string, dataSourcesUsed: ("recurring" | "budgets" | 
   };
 }
 
+/** Text queries collapse the page's non-breaking space, so the expected text must too. */
+function shownAmount(amount: number) {
+  return formatCurrency(amount, "ZMW").replace(/\s+/g, " ");
+}
+
 function expectProjectionWithheld() {
   expect(screen.queryByTestId("forecast-chart")).not.toBeInTheDocument();
   expect(screen.queryByText("Avg. Monthly Income")).not.toBeInTheDocument();
@@ -71,7 +76,7 @@ it.each(["FINANCIAL_DATA_UNAVAILABLE", "MISSING_FX_RATE"])(
     expect(await screen.findByText("High Confidence")).toBeInTheDocument();
     expect(screen.getByTestId("forecast-chart")).toBeInTheDocument();
     expect(screen.getByText("Based on:")).toBeInTheDocument();
-    const previousAmount = formatCurrency(123.45, "ZMW");
+    const previousAmount = shownAmount(123.45);
     expect(screen.getAllByText(previousAmount)).toHaveLength(2);
     expect(client.getQueryData(queryKey)).toEqual(previous);
 
@@ -104,7 +109,7 @@ it.each(["FINANCIAL_DATA_UNAVAILABLE", "MISSING_FX_RATE"])(
     expect(await screen.findByText("Medium Confidence")).toBeInTheDocument();
     expect(screen.getByTestId("forecast-chart")).toBeInTheDocument();
     expect(screen.getByText("Based on:")).toBeInTheDocument();
-    expect(screen.getAllByText(formatCurrency(234.56, "ZMW"))).toHaveLength(2);
+    expect(screen.getAllByText(shownAmount(234.56))).toHaveLength(2);
     expect(screen.queryByText(previousAmount)).not.toBeInTheDocument();
     expect(screen.queryByText("Failed to load forecast")).not.toBeInTheDocument();
 
