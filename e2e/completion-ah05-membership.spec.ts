@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
+import type { Route } from "@playwright/test";
+import type { HouseholdMemberDto } from "@shared/household-members";
 import { test, expect, type Page } from "./protected-test";
 import { createCompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
@@ -129,4 +131,78 @@ test("an owner transfers the household to a member and becomes an admin", async 
   expect(await membership(owner.userId)).toEqual([{ household_id: owner.householdId, role: "admin" }]);
   await page.reload();
   await expect(page.getByRole("button", { name: `Make ${member.name} the owner` })).toHaveCount(0);
+});
+
+test("a signed member recovers the roster after the first load fails", async ({ page }) => {
+  const owner = await createCompletionFixture();
+  const member = await createUser("roster-retry");
+  await withFixtureClient((client) => client.query(
+    "INSERT INTO household_members (household_id, user_id, role) VALUES ($1, $2, 'member')",
+    [owner.householdId, member.id]));
+  await signInAs(page, { ...owner, userId: member.id, email: member.email, password: member.password });
+
+  const origin = new URL(page.url()).origin;
+  const settingsPath = "/settings/members";
+  const settingsUrl = `${origin}${settingsPath}`;
+  const membersUrl = `${origin}/api/household/members`;
+  const ownerName = "Synthetic Golden A";
+  const alert = page.getByRole("alert").filter({ hasText: "Could not load members." });
+  const retry = alert.getByRole("button", { name: "Retry", exact: true });
+  let injectedFailures = 0;
+  const failFirstRoster = async (route: Route) => {
+    const request = route.request();
+    if (request.method() !== "GET" || request.frame().url() !== settingsUrl || injectedFailures !== 0) {
+      return route.fallback();
+    }
+    injectedFailures += 1;
+    await route.fulfill({
+      status: 503,
+      json: { success: false, error: { code: "SYNTHETIC_ROSTER_FAILURE", message: "Synthetic roster outage" } },
+    });
+  };
+
+  await page.route(membersUrl, failFirstRoster);
+  try {
+    const denied = page.waitForResponse(response => response.url() === membersUrl &&
+      response.request().method() === "GET" && response.status() === 503);
+    await page.goto(settingsPath);
+    const response = await denied;
+    expect(await response.request().headerValue("x-capital-subject")).toBe(member.id);
+    expect(await response.request().headerValue("x-capital-household")).toBe(owner.householdId);
+    await expect(alert).toBeVisible();
+    await expect(retry).toBeEnabled();
+    await expect(page.getByText("No members found in this household.", { exact: true })).toHaveCount(0);
+    await expect(page.getByText(ownerName, { exact: true })).toHaveCount(0);
+  } finally {
+    await page.unroute(membersUrl, failFirstRoster);
+  }
+  expect(injectedFailures).toBe(1);
+
+  const recovered = page.waitForResponse(response => response.url() === membersUrl &&
+    response.request().method() === "GET");
+  await retry.click();
+  const response = await recovered;
+  expect(response.status()).toBe(200);
+  expect(await response.request().headerValue("x-capital-subject")).toBe(member.id);
+  expect(await response.request().headerValue("x-capital-household")).toBe(owner.householdId);
+  const body = await response.json() as { success: boolean; data: { members: HouseholdMemberDto[] } };
+  expect(body.success).toBe(true);
+  expect(body.data.members).toHaveLength(2);
+  expect(body.data.members).toEqual(expect.arrayContaining([
+    expect.objectContaining({ userId: owner.userId, name: ownerName, role: "owner" }),
+    expect.objectContaining({ userId: member.id, name: member.name, role: "member" }),
+  ]));
+  for (const row of body.data.members) expect(row).not.toHaveProperty("email");
+
+  const ownerLabel = page.getByText(ownerName, { exact: true });
+  const memberLabel = page.getByText(member.name, { exact: true }).and(page.locator("p"));
+  await expect(ownerLabel).toBeVisible();
+  await expect(memberLabel).toBeVisible();
+  await expect(ownerLabel.locator("xpath=../..").getByText("Owner", { exact: true })).toBeVisible();
+  const memberDetails = memberLabel.locator("xpath=../..");
+  await expect(memberDetails.getByText("Member", { exact: true })).toBeVisible();
+  await expect(memberDetails.getByText("You", { exact: true })).toBeVisible();
+  await expect(alert).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add Member", exact: true })).toHaveCount(0);
+  await expect(page).toHaveURL(settingsUrl);
 });

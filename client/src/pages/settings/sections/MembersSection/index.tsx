@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState, type ReactNode } from "react";
 import { ErrorBoundary } from "@/features/settings/components/ErrorBoundary";
 import { LoadingSection } from "@/features/settings/components/LoadingSection";
 import { SettingsCard } from "@/features/settings/components/SettingsCard";
@@ -12,42 +12,57 @@ import { MemberList } from "./components/MemberList";
 import { PendingInvitations } from "./components/PendingInvitations";
 import { RolePermissions } from "./components/RolePermissions";
 
-export default function MembersSection() {
-  const membersQuery = useHouseholdMembers();
-  const { data: members = [], isLoading } = membersQuery;
-  // A failed first load is not an empty household: show the error, not "no members".
-  const hasLoadFailed = membersQuery.isError && membersQuery.data === undefined;
-  const { data: profile } = useProfile();
-  const [addMemberDialogOpen, setAddMemberDialogOpen] = useState(false);
+function InviteMemberAction({ canInviteAdmin, rosterNotice }: { canInviteAdmin: boolean; rosterNotice: ReactNode }) {
+  const [open, setOpen] = useState(false);
 
-  const currentUserRole = members.find((m) => m.userId === profile?.id)?.role;
-  const canManageRoles =
-    currentUserRole === "owner" || currentUserRole === "admin";
-
-  // Keyboard shortcut: 'N' to add new member (only for admins/owners)
   useEffect(() => {
-    if (!canManageRoles) return;
-
-    function handleKeyDown(e: KeyboardEvent) {
-      // Only trigger if not typing in an input/textarea
+    function handleKeyDown(event: KeyboardEvent) {
       if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement
+        event.target instanceof HTMLInputElement ||
+        event.target instanceof HTMLTextAreaElement ||
+        event.target instanceof HTMLSelectElement
       ) {
         return;
       }
 
-      // 'N' key to open Add Member dialog
-      if (e.key === "n" || e.key === "N") {
-        e.preventDefault();
-        setAddMemberDialogOpen(true);
+      if (event.key === "n" || event.key === "N") {
+        event.preventDefault();
+        setOpen(true);
       }
     }
 
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [canManageRoles]);
+  }, []);
+
+  return (
+    <div className="flex items-center gap-2">
+      <AddMemberDialog canInviteAdmin={canInviteAdmin} open={open} onOpenChange={setOpen} rosterNotice={rosterNotice} />
+      <span className="text-xs text-muted-foreground">
+        Press <kbd className="px-1.5 py-0.5 text-xs font-mono bg-muted rounded border">N</kbd> to add
+      </span>
+    </div>
+  );
+}
+
+export default function MembersSection() {
+  const membersQuery = useHouseholdMembers();
+  const { data: members, isLoading, isError: hasLoadFailed } = membersQuery;
+  const { data: profile } = useProfile();
+
+  const currentUserRole = members?.find((m) => m.userId === profile?.id)?.role;
+  const canManageRoles = currentUserRole === "owner" || currentUserRole === "admin";
+  const rosterNotice = hasLoadFailed && (
+    <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
+      <span>
+        Could not load members. {userErrorMessage(membersQuery.error, "Please try again.")}
+      </span>
+      <Button type="button" variant="outline" size="sm" disabled={membersQuery.isFetching}
+        onClick={() => { void membersQuery.refetch({ cancelRefetch: false }); }}>
+        Retry
+      </Button>
+    </div>
+  );
 
   return (
     <ErrorBoundary sectionName="Members">
@@ -58,33 +73,19 @@ export default function MembersSection() {
           isLoading={isLoading}
           action={
             canManageRoles && (
-              <div className="flex items-center gap-2">
-                <AddMemberDialog
-                  canInviteAdmin={currentUserRole === "owner"}
-                  open={addMemberDialogOpen}
-                  onOpenChange={setAddMemberDialogOpen}
-                />
-                <span className="text-xs text-muted-foreground">
-                  Press <kbd className="px-1.5 py-0.5 text-xs font-mono bg-muted rounded border">N</kbd> to add
-                </span>
-              </div>
+              <InviteMemberAction key={currentUserRole} canInviteAdmin={currentUserRole === "owner"} rosterNotice={rosterNotice} />
             )
           }
         >
-          {hasLoadFailed ? (
-            <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
-              <span>
-                Could not load members. {userErrorMessage(membersQuery.error, "Please try again.")}
-              </span>
-              <Button variant="outline" size="sm" onClick={() => membersQuery.refetch()}>
-                Retry
-              </Button>
-            </div>
-          ) : (
-            <MemberList members={members} currentUserId={profile?.id} />
+          {rosterNotice}
+          {(!hasLoadFailed || members !== undefined) && (
+            <MemberList members={members ?? []} currentUserId={profile?.id} />
           )}
 
-          <PendingInvitations canManage={canManageRoles} />
+          <PendingInvitations
+            canManage={canManageRoles}
+            canResendAdminInvitations={currentUserRole === "owner"}
+          />
 
           <div className="mt-4 flex justify-end">
             <LeaveHouseholdButton currentUserRole={currentUserRole} />
@@ -93,7 +94,7 @@ export default function MembersSection() {
           <RolePermissions />
 
           <div className="mt-6">
-            <SharedViewsCard canManage={canManageRoles} />
+            <SharedViewsCard key={canManageRoles ? "manage" : "apply"} canManage={canManageRoles} />
           </div>
         </SettingsCard>
       </Suspense>

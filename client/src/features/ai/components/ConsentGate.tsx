@@ -11,6 +11,7 @@
  * product/privacy review.
  */
 import { Loader2, ShieldCheck } from "lucide-react";
+import { HouseholdRosterRetry } from "@/components/HouseholdRosterRetry";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -29,12 +30,13 @@ interface ConsentGateProps {
 
 export function ConsentGate({ consent }: ConsentGateProps) {
   const { data: profile } = useProfile();
-  const { data: members } = useHouseholdMembers();
+  const { data: members, isError, isFetching, refetch } = useHouseholdMembers();
   const updateConsent = useUpdateAIConsent();
 
   const role =
     members?.find((member) => member.userId === profile?.id)?.role ?? null;
   const canManageConsent = role !== null && ADMIN_ROLES.includes(role);
+  const rosterUnavailable = isError && members === undefined;
 
   return (
     <Card>
@@ -62,6 +64,7 @@ export function ConsentGate({ consent }: ConsentGateProps) {
           Not financial advice. For personalized advice, consult a qualified
           professional.
         </p>
+        {isError && <HouseholdRosterRetry onRetry={refetch} isRetrying={isFetching} />}
         {canManageConsent ? (
           <div>
             <Button
@@ -76,7 +79,7 @@ export function ConsentGate({ consent }: ConsentGateProps) {
               Enable Thandi
             </Button>
           </div>
-        ) : (
+        ) : !rosterUnavailable && (
           <p role="note">
             Ask a household owner or administrator to enable or disable AI
             processing.

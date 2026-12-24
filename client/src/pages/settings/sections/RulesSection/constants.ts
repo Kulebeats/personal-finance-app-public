@@ -55,10 +55,12 @@ export const toTagIds = (value: string | string[] | undefined): string[] => {
   return value ? [value] : [];
 };
 
+export const RULE_OWNER_CHOICE_ERROR = "Choose a household member or Shared for every Set owner action.";
+
 export const getDefaultAction = (type: string): RuleAction => ({
   type: type as RuleAction["type"],
-  // add_tags holds a list of existing tag ids; every other action one string.
-  value: type === "add_tags" ? [] : "",
+  // An empty owner draft uses an array so a stored empty string can still mean Shared.
+  value: type === "add_tags" || type === "set_owner" ? [] : "",
   enabled: true,
   splitConfig:
     type === "split_transaction"

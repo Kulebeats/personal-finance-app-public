@@ -1,6 +1,6 @@
 import { toastActionError } from "@/lib/actionErrorToast";
 import { protectedFetch } from "@/lib/protected-fetch";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { userPreferencesEnvelopeSchema, userPreferencesPatchSchema, type UserPreferencesResponse, type UserPreferencesPatch } from "@shared/user-preferences";
 import { toast } from "sonner";
@@ -11,7 +11,7 @@ import type { HouseholdMemberDto as HouseholdMember, HouseholdRole } from "@shar
 // stale token), so all mutations below MUST go through it — raw fetch 403s in
 // any real browser session (server/app.ts CSRF middleware).
 import { apiCall, securityApi } from "@/lib/api";
-import { throwIfResNotOk } from "@/lib/queryClient";
+import { throwIfResNotOk, type HttpError } from "@/lib/queryClient";
 import { invalidateSession } from "@/lib/session";
 import { assertOperationLifetime, captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import Decimal from "decimal.js";
@@ -639,15 +639,41 @@ export function useUpdateHousehold() {
 export type { HouseholdMemberDto as HouseholdMember } from "@shared/household-members";
 
 // API functions for members
-async function fetchHouseholdMembers(): Promise<HouseholdMember[]> {
-  const response = await protectedFetch("/api/household/members", {
-    credentials: "include",
-  });
+type RosterReadError = HttpError & { authorityWithheld?: true };
 
-  await throwIfResNotOk(response);
+function rosterAuthorityWithheld(error: RosterReadError | null | undefined) {
+  return error?.authorityWithheld === true ||
+    error?.status === 401 || error?.status === 403 || error?.status === 404;
+}
 
-  const data = await response.json();
-  return data.data.members;
+async function fetchHouseholdMembers(signal: AbortSignal, previousError: RosterReadError | null | undefined): Promise<HouseholdMember[]> {
+  try {
+    const response = await protectedFetch("/api/household/members", {
+      credentials: "include",
+      signal,
+    });
+    try {
+      await throwIfResNotOk(response);
+    } catch (cause) {
+      if (cause instanceof Error && (cause as HttpError).status === response.status) throw cause;
+      // The status still determines authority when the response body cannot be read.
+      throw Object.assign(new Error("Could not read roster error", { cause }), { status: response.status });
+    }
+    const body = await response.json() as Envelope<{ members: HouseholdMember[] }> | null;
+    if (body?.success !== true || !Array.isArray(body.data?.members)) throw new Error("Invalid household roster response");
+    return body.data.members;
+  } catch (cause) {
+    if (!rosterAuthorityWithheld(previousError)) throw cause;
+
+    // The query error carries the denial across retries and remounts. A fresh
+    // response clears it. Optimistic member writes already skip error state.
+    const failure = cause instanceof Error ? cause as HttpError : null;
+    throw Object.assign(new Error("Household roster is unavailable", { cause }), {
+      status: failure?.status,
+      code: failure?.code,
+      authorityWithheld: true,
+    } satisfies Partial<RosterReadError>);
+  }
 }
 
 async function updateMemberRole(data: {
@@ -666,13 +692,44 @@ async function removeMember(userId: string): Promise<void> {
   });
 }
 
-// Hooks for members
+const householdMembersKey = ["householdMembers"] as const;
+
 export function useHouseholdMembers() {
-  return useQuery({
-    queryKey: ["householdMembers"],
-    queryFn: fetchHouseholdMembers,
+  const roster = useQuery({
+    queryKey: householdMembersKey,
+    queryFn: ({ client, signal }) => fetchHouseholdMembers(signal, client.getQueryState(householdMembersKey)?.error),
     retry: false,
   });
+  // A failed refresh alone does not revoke the last accepted roster. The
+  // refusal latch still withholds it through later failures until a read succeeds.
+  const withhold = rosterAuthorityWithheld(roster.error);
+  return withhold ? { ...roster, data: undefined } : roster;
+}
+
+async function updateCachedMembers(
+  queryClient: QueryClient,
+  update: (members: HouseholdMember[]) => HouseholdMember[],
+) {
+  await queryClient.cancelQueries({ queryKey: householdMembersKey });
+  const roster = queryClient.getQueryState<HouseholdMember[]>(householdMembersKey);
+  if (roster?.status !== "success" || !roster.data) return undefined;
+
+  queryClient.setQueryData(householdMembersKey, update(roster.data));
+  return {
+    previousMembers: roster.data,
+    dataUpdateCount: queryClient.getQueryState(householdMembersKey)?.dataUpdateCount,
+  };
+}
+
+function restoreCachedMembers(
+  queryClient: QueryClient,
+  edit: Awaited<ReturnType<typeof updateCachedMembers>>,
+) {
+  const roster = queryClient.getQueryState(householdMembersKey);
+  // A failed roster read or a newer cache update supersedes this optimistic edit.
+  if (edit && roster?.status === "success" && roster.dataUpdateCount === edit.dataUpdateCount) {
+    queryClient.setQueryData(householdMembersKey, edit.previousMembers);
+  }
 }
 
 export function useUpdateMemberRole() {
@@ -680,40 +737,17 @@ export function useUpdateMemberRole() {
 
   return useMutation({
     mutationFn: updateMemberRole,
-    onMutate: async (variables) => {
-      // Cancel outgoing refetches
-      await queryClient.cancelQueries({ queryKey: ["householdMembers"] });
-
-      // Snapshot the previous value
-      const previousMembers = queryClient.getQueryData<HouseholdMember[]>([
-        "householdMembers",
-      ]);
-
-      // Optimistically update the cache
-      if (previousMembers) {
-        queryClient.setQueryData<HouseholdMember[]>(
-          ["householdMembers"],
-          previousMembers.map((member) =>
-            member.userId === variables.userId
-              ? { ...member, role: variables.role }
-              : member,
-          ),
-        );
-      }
-
-      // Return context with snapshot
-      return { previousMembers };
-    },
+    onMutate: ({ userId, role }) =>
+      updateCachedMembers(queryClient, members =>
+        members.map(member => member.userId === userId ? { ...member, role } : member)
+      ),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["householdMembers"] });
+      queryClient.invalidateQueries({ queryKey: householdMembersKey });
       toast.success("Member role updated successfully");
       invalidateSession();
     },
-    onError: (error: Error, _variables, context) => {
-      // Rollback to previous value on error
-      if (context?.previousMembers) {
-        queryClient.setQueryData(["householdMembers"], context.previousMembers);
-      }
+    onError: (error: Error, _variables, edit) => {
+      restoreCachedMembers(queryClient, edit);
       toastActionError("Failed to update member role", error);
     },
   });
@@ -724,38 +758,19 @@ export function useRemoveMember() {
 
   return useMutation({
     mutationFn: removeMember,
-    onMutate: async (userId: string) => {
-      // Cancel any outgoing refetches
-      await queryClient.cancelQueries({ queryKey: ["householdMembers"] });
-
-      // Snapshot previous value
-      const previousMembers = queryClient.getQueryData<HouseholdMember[]>([
-        "householdMembers",
-      ]);
-
-      // Optimistically remove the member
-      if (previousMembers) {
-        queryClient.setQueryData<HouseholdMember[]>(
-          ["householdMembers"],
-          previousMembers.filter((member) => member.userId !== userId)
-        );
-      }
-
-      return { previousMembers };
-    },
+    onMutate: (userId) => updateCachedMembers(queryClient, members =>
+      members.filter(member => member.userId !== userId)
+    ),
     onSuccess: () => {
       toast.success("Member removed successfully");
       invalidateSession();
     },
-    onError: (error: Error, _userId, context) => {
-      // Rollback on error
-      if (context?.previousMembers) {
-        queryClient.setQueryData(["householdMembers"], context.previousMembers);
-      }
+    onError: (error: Error, _userId, edit) => {
+      restoreCachedMembers(queryClient, edit);
       toastActionError("Failed to remove member", error);
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ["householdMembers"] });
+      queryClient.invalidateQueries({ queryKey: householdMembersKey });
     },
   });
 }

@@ -27,6 +27,7 @@ interface AddMemberDialogProps {
   /** Only the owner may invite an admin (spec §A3). */
   canInviteAdmin: boolean;
   children?: React.ReactNode;
+  rosterNotice?: React.ReactNode;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }
@@ -50,7 +51,7 @@ const ROLE_OPTIONS: readonly RoleOption[] = ROLE_ICONS.map(option => ({
 }));
 
 /** AH-05: Add Member sends an email invitation (POST /api/household/invite). */
-export function AddMemberDialog({ canInviteAdmin, children, open: controlledOpen, onOpenChange }: AddMemberDialogProps) {
+export function AddMemberDialog({ canInviteAdmin, children, rosterNotice, open: controlledOpen, onOpenChange }: AddMemberDialogProps) {
   const inviteMember = useInviteMember();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const [email, setEmail] = useState("");
@@ -93,6 +94,7 @@ export function AddMemberDialog({ canInviteAdmin, children, open: controlledOpen
             The invitee can join by accepting the invitation while signed in with this email address.
           </DialogDescription>
         </DialogHeader>
+        {rosterNotice}
         <div className="space-y-4 pt-4">
           <div className="space-y-2">
             <Label htmlFor="member-email">Email address</Label>
