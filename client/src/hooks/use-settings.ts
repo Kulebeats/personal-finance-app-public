@@ -1,6 +1,6 @@
 import { toastActionError } from "@/lib/actionErrorToast";
 import { protectedFetch } from "@/lib/protected-fetch";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { userPreferencesEnvelopeSchema, userPreferencesPatchSchema, type UserPreferencesResponse, type UserPreferencesPatch } from "@shared/user-preferences";
 import { toast } from "sonner";
@@ -666,13 +666,40 @@ async function removeMember(userId: string): Promise<void> {
   });
 }
 
-// Hooks for members
+const householdMembersKey = ["householdMembers"] as const;
+
 export function useHouseholdMembers() {
   return useQuery({
-    queryKey: ["householdMembers"],
+    queryKey: householdMembersKey,
     queryFn: fetchHouseholdMembers,
     retry: false,
   });
+}
+
+async function updateCachedMembers(
+  queryClient: QueryClient,
+  update: (members: HouseholdMember[]) => HouseholdMember[],
+) {
+  await queryClient.cancelQueries({ queryKey: householdMembersKey });
+  const roster = queryClient.getQueryState<HouseholdMember[]>(householdMembersKey);
+  if (roster?.status !== "success" || !roster.data) return undefined;
+
+  queryClient.setQueryData(householdMembersKey, update(roster.data));
+  return {
+    previousMembers: roster.data,
+    dataUpdateCount: queryClient.getQueryState(householdMembersKey)?.dataUpdateCount,
+  };
+}
+
+function restoreCachedMembers(
+  queryClient: QueryClient,
+  edit: Awaited<ReturnType<typeof updateCachedMembers>>,
+) {
+  const roster = queryClient.getQueryState(householdMembersKey);
+  // A failed roster read or a newer cache update supersedes this optimistic edit.
+  if (edit && roster?.status === "success" && roster.dataUpdateCount === edit.dataUpdateCount) {
+    queryClient.setQueryData(householdMembersKey, edit.previousMembers);
+  }
 }
 
 export function useUpdateMemberRole() {
@@ -680,40 +707,17 @@ export function useUpdateMemberRole() {
 
   return useMutation({
     mutationFn: updateMemberRole,
-    onMutate: async (variables) => {
-      // Cancel outgoing refetches
-      await queryClient.cancelQueries({ queryKey: ["householdMembers"] });
-
-      // Snapshot the previous value
-      const previousMembers = queryClient.getQueryData<HouseholdMember[]>([
-        "householdMembers",
-      ]);
-
-      // Optimistically update the cache
-      if (previousMembers) {
-        queryClient.setQueryData<HouseholdMember[]>(
-          ["householdMembers"],
-          previousMembers.map((member) =>
-            member.userId === variables.userId
-              ? { ...member, role: variables.role }
-              : member,
-          ),
-        );
-      }
-
-      // Return context with snapshot
-      return { previousMembers };
-    },
+    onMutate: ({ userId, role }) =>
+      updateCachedMembers(queryClient, members =>
+        members.map(member => member.userId === userId ? { ...member, role } : member)
+      ),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["householdMembers"] });
+      queryClient.invalidateQueries({ queryKey: householdMembersKey });
       toast.success("Member role updated successfully");
       invalidateSession();
     },
-    onError: (error: Error, _variables, context) => {
-      // Rollback to previous value on error
-      if (context?.previousMembers) {
-        queryClient.setQueryData(["householdMembers"], context.previousMembers);
-      }
+    onError: (error: Error, _variables, edit) => {
+      restoreCachedMembers(queryClient, edit);
       toastActionError("Failed to update member role", error);
     },
   });
@@ -724,38 +728,19 @@ export function useRemoveMember() {
 
   return useMutation({
     mutationFn: removeMember,
-    onMutate: async (userId: string) => {
-      // Cancel any outgoing refetches
-      await queryClient.cancelQueries({ queryKey: ["householdMembers"] });
-
-      // Snapshot previous value
-      const previousMembers = queryClient.getQueryData<HouseholdMember[]>([
-        "householdMembers",
-      ]);
-
-      // Optimistically remove the member
-      if (previousMembers) {
-        queryClient.setQueryData<HouseholdMember[]>(
-          ["householdMembers"],
-          previousMembers.filter((member) => member.userId !== userId)
-        );
-      }
-
-      return { previousMembers };
-    },
+    onMutate: (userId) => updateCachedMembers(queryClient, members =>
+      members.filter(member => member.userId !== userId)
+    ),
     onSuccess: () => {
       toast.success("Member removed successfully");
       invalidateSession();
     },
-    onError: (error: Error, _userId, context) => {
-      // Rollback on error
-      if (context?.previousMembers) {
-        queryClient.setQueryData(["householdMembers"], context.previousMembers);
-      }
+    onError: (error: Error, _userId, edit) => {
+      restoreCachedMembers(queryClient, edit);
       toastActionError("Failed to remove member", error);
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ["householdMembers"] });
+      queryClient.invalidateQueries({ queryKey: householdMembersKey });
     },
   });
 }
