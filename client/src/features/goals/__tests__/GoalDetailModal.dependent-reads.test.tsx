@@ -67,9 +67,26 @@ const dependent = {
     key: transactionKeys.list({ accountId: ids.account, limit: 50, type: "transfer" }),
     old: /Formerly visible payment/, recovered: /Verified payment/,
   },
+  "Contribution history": {
+    key: goalKeys.contributions(ids.goal), old: /Former contribution note/, recovered: /No contributions recorded/,
+  },
+  "Linked transactions": {
+    key: goalKeys.transactions(ids.goal), old: /Former linked deposit/, recovered: /No linked transactions/,
+  },
 };
 type Section = keyof typeof dependent;
 const sections: Section[] = ["Assignments", "Activity", "Transfers", "Payments"];
+const historySections = ["Contribution history", "Linked transactions"] as const;
+type HistorySection = typeof historySections[number];
+
+const income = (id: string, name: string) => ({ id, date, name, type: "income", amount: money("12"), currency: "ZMW" });
+const linkable = income("synthetic-linkable", "Linkable income");
+const otherLinkable = income("synthetic-other-linkable", "Another income");
+const formerLinked = income("synthetic-former-link", "Former linked deposit");
+const goalLink = (transaction: ReturnType<typeof income>) => ({
+  id: "link-" + transaction.id, transactionId: transaction.id, linkType: "contribution",
+  amount: money("12"), transaction,
+});
 
 function readResponse(section: Section, recovered = false) {
   switch (section) {
@@ -92,22 +109,38 @@ function readResponse(section: Section, recovered = false) {
         id: "synthetic-payment", date, name: recovered ? "Verified payment" : "Formerly visible payment",
         amount: money(recovered ? "20" : "52.50"), type: "transfer", isTransferIn: true,
       }]);
+    case "Contribution history":
+      return ok([{ id: "synthetic-contribution", date, notes: "Former contribution note", amount: money("31.25") }]);
+    case "Linked transactions":
+      return ok([goalLink(formerLinked)]);
   }
 }
 
-function mount(workflow: "save_up" | "pay_down" = "save_up", initialAssignments?: ReturnType<typeof deferredResponse>) {
+function mount(
+  workflow: "save_up" | "pay_down" | "investment" = "save_up",
+  initialAssignments?: ReturnType<typeof deferredResponse>,
+  initialHistory?: { section: HistorySection; response: ReturnType<typeof deferredResponse> },
+) {
   const goal: GoalWire<GoalWithProgress> = workflow === "pay_down"
     ? { ...goalFixture, type: "pay_down", goalType: "credit_card", name: "Card payoff", debtAccountId: ids.account }
-    : goalFixture;
+    : workflow === "investment"
+      ? { ...goalFixture, type: "investment", goalType: "retirement", name: "Retirement", progressSource: "contributions" }
+      : goalFixture;
   const detailPath = "/api/goals/" + ids.goal;
   const location = memoryLocation({ path: "/goals/" + ids.goal });
   const sessionCheck = deferredResponse();
-  const requests: Record<Section, number> = { Assignments: 0, Activity: 0, Transfers: 0, Payments: 0 };
+  const requests: Record<Section, number> = {
+    Assignments: 0, Activity: 0, Transfers: 0, Payments: 0, "Contribution history": 0, "Linked transactions": 0,
+  };
   const next = new Map<Section, ReturnType<typeof deferredResponse>>();
   const pending: Array<ReturnType<typeof deferredResponse>> = [];
   if (initialAssignments) {
     next.set("Assignments", initialAssignments);
     pending.push(initialAssignments);
+  }
+  if (initialHistory) {
+    next.set(initialHistory.section, initialHistory.response);
+    pending.push(initialHistory.response);
   }
   const writes: string[] = [];
   const retrySession = vi.fn(() => sessionCheck.promise);
@@ -118,7 +151,10 @@ function mount(workflow: "save_up" | "pay_down" = "save_up", initialAssignments?
     requests[section] += 1;
     const response = next.get(section);
     next.delete(section);
-    return response?.promise ?? readResponse(section);
+    if (response) return response.promise;
+    return workflow !== "investment" && (section === "Contribution history" || section === "Linked transactions")
+      ? ok([])
+      : readResponse(section);
   }
 
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -134,15 +170,16 @@ function mount(workflow: "save_up" | "pay_down" = "save_up", initialAssignments?
     if (path === detailPath + "/transfers") return read("Transfers");
     if (path === "/api/transactions" && searchParams.get("limit") === "50") {
       if (searchParams.get("accountId") === ids.account && searchParams.get("type") === "transfer") return read("Payments");
-      if (searchParams.size === 1) return transactionPage([{
-        id: "synthetic-linkable", date, name: "Linkable income", type: "income", amount: money("12"), currency: "ZMW",
-      }]);
+      if (searchParams.size === 1) {
+        return transactionPage(workflow === "investment" ? [linkable, otherLinkable] : [linkable]);
+      }
     }
     if (path === detailPath) return ok(goal);
     if (path === "/api/goals") return ok(searchParams.get("type") === workflow ? [goal] : []);
     if (path === "/api/goals/summary") return ok(summary);
-    if (path === "/api/goals/available-funds" || path === "/api/accounts" ||
-        path === detailPath + "/contributions" || path === detailPath + "/transactions") return ok([]);
+    if (path === detailPath + "/contributions") return read("Contribution history");
+    if (path === detailPath + "/transactions") return read("Linked transactions");
+    if (path === "/api/goals/available-funds" || path === "/api/accounts") return ok([]);
     if (path === detailPath + "/payoff-scenarios") return ok(null);
     if (path === "/api/settings/display") return ok({ settings: {
       userId: ids.subject, currency: "ZMW", theme: "light", timezone: "Africa/Lusaka",
@@ -355,6 +392,148 @@ it("requires the initial assignment read and keeps the verified auto-sync restri
     await act(async () => { refresh.resolve(ok([])); });
     await waitFor(() => expect(link).toBeEnabled());
     expect(detail.getByRole("button", { name: "Add Contribution" })).toBeEnabled();
+    expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
+
+async function openHistory(user: ReturnType<typeof userEvent.setup>) {
+  const detail = within(await screen.findByRole("dialog", { name: /^Goal details$/ }));
+  await user.click(await detail.findByRole("tab", { name: "Transactions" }));
+  return { detail, panel: within(detail.getByRole("tabpanel", { name: "Transactions" })) };
+}
+
+it.each(historySections)("distinguishes a cold %s failure from verified empty history", async section => {
+  const user = userEvent.setup();
+  const first = deferredResponse();
+  const view = mount("investment", undefined, { section, response: first });
+  try {
+    const { panel } = await openHistory(user);
+    expect(await panel.findByRole("status")).toHaveTextContent("Checking " + section.toLowerCase());
+    const { recovered } = dependent[section];
+    expect(panel.queryByText(recovered)).not.toBeInTheDocument();
+
+    await act(async () => { first.resolve(failed(503)); });
+    expect(await panel.findByRole("alert")).toHaveTextContent("Unable to verify " + section.toLowerCase());
+    expect(panel.queryByText(recovered)).not.toBeInTheDocument();
+    const retry = view.hold(section);
+    await user.click(panel.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(view.requests[section]).toBe(2));
+    expect(panel.queryByText(recovered)).not.toBeInTheDocument();
+    await act(async () => { retry.resolve(ok([])); });
+    expect(await panel.findByText(recovered)).toBeVisible();
+    expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
+
+it.each(historySections)("withdraws only the refused warm %s and retries through a held session check", async section => {
+  const user = userEvent.setup();
+  const view = mount("investment");
+  try {
+    const { detail, panel } = await openHistory(user);
+    const sibling = section === "Contribution history" ? "Linked transactions" : "Contribution history";
+    const { old, recovered } = dependent[section];
+    expect(await panel.findByText(old)).toBeVisible();
+    expect(await panel.findByText(dependent[sibling].old)).toBeVisible();
+    const add = panel.getByRole("button", { name: "Add Contribution" });
+    const link = panel.getByRole("button", { name: "Link transaction" });
+    await waitFor(() => {
+      expect(add).toBeEnabled();
+      expect(link).toBeEnabled();
+    });
+
+    const refresh = view.hold(section);
+    act(() => view.refresh(section));
+    await waitFor(() => {
+      expect(view.requests[section]).toBe(2);
+      expect(panel.queryByText(old)).not.toBeInTheDocument();
+    });
+    await act(async () => { refresh.resolve(failed(403)); });
+    await waitFor(() => expect(view.retrySession).toHaveBeenCalledTimes(1));
+    expect(await panel.findByRole("alert")).toHaveTextContent("Unable to verify " + section.toLowerCase());
+    expect(panel.queryByText(/Synthetic private error detail/)).not.toBeInTheDocument();
+    expect(panel.queryByText(recovered)).not.toBeInTheDocument();
+    expect(panel.getByText(dependent[sibling].old)).toBeVisible();
+    expect(add).toBeEnabled();
+    if (section === "Linked transactions") {
+      expect(link).toBeDisabled();
+      expect(panel.queryByRole("button", { name: "Unlink" })).not.toBeInTheDocument();
+      expect(panel.queryByRole("button", { name: /View transactions for Former linked deposit/ })).not.toBeInTheDocument();
+    } else {
+      expect(link).toBeEnabled();
+      expect(panel.getByRole("button", { name: "Unlink" })).toBeEnabled();
+    }
+
+    await user.click(detail.getByRole("tab", { name: "Overview" }));
+    expect(detail.getByRole("heading", { name: view.goal.name })).toBeVisible();
+    await user.click(detail.getByRole("tab", { name: "Transactions" }));
+    const history = within(detail.getByRole("tabpanel", { name: "Transactions" }));
+    const counts = { ...view.requests };
+    const unavailable = view.hold(section);
+    await user.click(history.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(view.requests[section]).toBe(3));
+    await act(async () => { unavailable.resolve(failed(503)); });
+    expect(await history.findByRole("alert")).toHaveTextContent("Unable to verify " + section.toLowerCase());
+    expect(history.queryByText(old)).not.toBeInTheDocument();
+    expect(history.queryByText(recovered)).not.toBeInTheDocument();
+    expect(history.getByText(dependent[sibling].old)).toBeVisible();
+
+    const recovery = view.hold(section);
+    await user.click(history.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(view.requests[section]).toBe(4));
+    await act(async () => { recovery.resolve(ok([])); });
+    expect(await history.findByText(recovered)).toBeVisible();
+    expect(history.queryByText(old)).not.toBeInTheDocument();
+    expect(history.getByText(dependent[sibling].old)).toBeVisible();
+    expect(history.getByRole("button", { name: "Add Contribution" })).toBeEnabled();
+    expect(history.getByRole("button", { name: "Link transaction" })).toBeEnabled();
+    expect(view.requests).toEqual({ ...counts, [section]: 4 });
+    expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
+
+it("preserves a link draft through a failed history refresh and excludes newly verified links", async () => {
+  const user = userEvent.setup();
+  const view = mount("investment");
+  try {
+    const { panel } = await openHistory(user);
+    const openLink = panel.getByRole("button", { name: "Link transaction" });
+    await waitFor(() => expect(openLink).toBeEnabled());
+    await user.click(openLink);
+    const dialog = await screen.findByRole("dialog", { name: /^Link a transaction$/ });
+    const draft = within(dialog);
+    expect(await draft.findByText(otherLinkable.name, { exact: true })).toBeVisible();
+    const [firstCandidate] = draft.getAllByRole("checkbox");
+    const [, otherAmount] = draft.getAllByRole("spinbutton");
+    await user.click(firstCandidate);
+    await user.type(otherAmount, "6.25");
+    expect(draft.getByRole("button", { name: "Link selected" })).toBeEnabled();
+
+    const refresh = view.hold("Linked transactions");
+    act(() => view.refresh("Linked transactions"));
+    await waitFor(() => {
+      expect(view.requests["Linked transactions"]).toBe(2);
+      expect(draft.queryByRole("button", { name: "Link", exact: true })).not.toBeInTheDocument();
+      expect(draft.queryByRole("button", { name: "Link selected" })).not.toBeInTheDocument();
+    });
+    await act(async () => { refresh.resolve(failed(503)); });
+    expect(await draft.findByRole("alert")).toHaveTextContent("Unable to verify linked transactions");
+    expect(screen.getByRole("dialog", { name: /^Link a transaction$/ })).toBe(dialog);
+    expect(draft.queryByText(linkable.name, { exact: true })).not.toBeInTheDocument();
+
+    const retry = view.hold("Linked transactions");
+    await user.click(draft.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(view.requests["Linked transactions"]).toBe(3));
+    await act(async () => { retry.resolve(ok([goalLink(linkable)])); });
+    expect(await draft.findByText(otherLinkable.name, { exact: true })).toBeVisible();
+    expect(draft.queryByText(linkable.name, { exact: true })).not.toBeInTheDocument();
+    expect(draft.getByRole("spinbutton")).toHaveValue(6.25);
+    expect(draft.getByRole("button", { name: "Link selected" })).toBeDisabled();
     expect(view.writes).toEqual([]);
   } finally {
     view.dispose();
