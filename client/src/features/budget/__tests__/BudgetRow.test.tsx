@@ -134,24 +134,31 @@ describe("BudgetRow", () => {
     expect(screen.getByText("-")).toBeInTheDocument();
   });
 
-  it("calls onCommitBudget on blur", () => {
+  it("commits a changed amount on blur", () => {
     const onCommitBudget = vi.fn();
-    render(<BudgetRow {...defaultProps} onCommitBudget={onCommitBudget} />);
+    const view = render(<BudgetRow {...defaultProps} onCommitBudget={onCommitBudget} />);
 
     const budgetInput = screen.getByDisplayValue("500");
+    fireEvent.change(budgetInput, { target: { value: "550" } });
+    view.rerender(<BudgetRow {...defaultProps} item={{ ...defaultProps.item, budget: 550 }} onCommitBudget={onCommitBudget} />);
     fireEvent.blur(budgetInput);
 
-    expect(onCommitBudget).toHaveBeenCalledWith("cat-1", 500);
+    expect(onCommitBudget).toHaveBeenCalledExactlyOnceWith("cat-1", 550);
   });
 
-  it("calls onCommitBudget on Enter key", () => {
+  it("commits a changed amount on Enter without opening details or committing again on blur", () => {
     const onCommitBudget = vi.fn();
-    render(<BudgetRow {...defaultProps} onCommitBudget={onCommitBudget} />);
+    const onSelect = vi.fn();
+    const view = render(<BudgetRow {...defaultProps} onCommitBudget={onCommitBudget} onSelect={onSelect} />);
 
     const budgetInput = screen.getByDisplayValue("500");
+    fireEvent.change(budgetInput, { target: { value: "550" } });
+    view.rerender(<BudgetRow {...defaultProps} item={{ ...defaultProps.item, budget: 550 }} onCommitBudget={onCommitBudget} onSelect={onSelect} />);
     fireEvent.keyDown(budgetInput, { key: "Enter" });
+    fireEvent.blur(budgetInput);
 
-    expect(onCommitBudget).toHaveBeenCalledWith("cat-1", 500);
+    expect(onCommitBudget).toHaveBeenCalledExactlyOnceWith("cat-1", 550);
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   // C3-10: clearing the input sends nothing, so the screen must not keep
