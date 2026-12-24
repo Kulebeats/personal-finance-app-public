@@ -28,12 +28,11 @@ type QuickRuleActionBuilderProps = {
   onChange: (action: RuleAction) => void;
 };
 
-// Switching to or from add_tags changes the value's shape (id list vs string),
-// so a stale value from the previous type must not leak across: a category id
-// is not a tag id, so add_tags always starts empty.
+// Tag and owner choices must start empty when switching from another action.
 function defaultValueFor(newType: string, previous: RuleAction): string | string[] {
   if (newType === "add_tags") return [];
-  return Array.isArray(previous.value) ? "" : previous.value;
+  if (newType === "set_owner" || Array.isArray(previous.value)) return "";
+  return previous.value;
 }
 
 export function QuickRuleActionBuilder({

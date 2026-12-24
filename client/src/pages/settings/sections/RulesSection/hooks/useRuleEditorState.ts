@@ -6,7 +6,7 @@ import {
   RuleAction,
   RuleEditorSaveData,
 } from "../types";
-import { getDefaultCondition, getDefaultAction, toTagIds } from "../constants";
+import { getDefaultCondition, getDefaultAction, RULE_OWNER_CHOICE_ERROR, toTagIds } from "../constants";
 
 export const EMPTY_TAGS_ERROR =
   "Choose at least one tag for every Add tags action, or remove the action.";
@@ -118,8 +118,13 @@ export function useRuleEditorState({
     (a) => a.type === "add_tags" && toTagIds(a.value).length === 0,
   );
 
+  // The save contract validates owner references for disabled actions too.
+  const hasUnsetOwnerAction = actions.some(
+    (action) => action.type === "set_owner" && typeof action.value !== "string",
+  );
+
   const handleSave = async () => {
-    if (!name.trim()) return;
+    if (!name.trim() || hasUnsetOwnerAction) return;
     if (hasEmptyTagAction) {
       setHasTriedSave(true);
       return;
@@ -165,7 +170,7 @@ export function useRuleEditorState({
     setApplyToPast,
     previewCount,
     isSaving,
-    saveError: hasTriedSave && hasEmptyTagAction ? EMPTY_TAGS_ERROR : null,
+    saveError: hasTriedSave ? actionError : null,
     hasUnsavedChanges:
       name !== (rule?.name || "") ||
       conditions !== (rule?.conditions || []) ||

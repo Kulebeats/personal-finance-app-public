@@ -37,7 +37,7 @@ export function ActionCard({
 }: ActionCardProps) {
   const actionType = ACTION_TYPES.find((a) => a.value === action.type);
 
-  const selectedOwner = typeof action.value === "string" ? action.value : "";
+  const selectedOwner = typeof action.value === "string" ? action.value || "shared" : "";
   const isOwnerChoice = (id: string) => id === "shared" || members.some((member) => member.id === id);
   const selectionUnavailable = selectedOwner !== "" && !isOwnerChoice(selectedOwner);
 

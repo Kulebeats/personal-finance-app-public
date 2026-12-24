@@ -6,6 +6,7 @@ import { Switch } from "@/components/ui/switch";
 import { Loader2, Wand2, X } from "lucide-react";
 import { QuickRuleConditionBuilder } from "./QuickRuleConditionBuilder";
 import { QuickRuleActionBuilder } from "./QuickRuleActionBuilder";
+import { RULE_OWNER_CHOICE_ERROR } from "../constants";
 import type {
   CreateRuleData,
   RuleAction,
@@ -103,9 +104,10 @@ export function QuickRuleBuilder({
 
   const conditionType = newRule.conditions[0].type;
   const operatorType = newRule.conditions[0].operator;
+  const { type: actionType, value: actionValue } = newRule.actions[0];
+  const ownerChoiceMissing = actionType === "set_owner" && isActionValueEmpty(actionValue);
 
   const handleCreateRule = () => {
-    const actionType = newRule.actions[0].type;
     const valueRequired =
       actionType !== "hide" &&
       actionType !== "mark_reviewed" &&
@@ -116,7 +118,7 @@ export function QuickRuleBuilder({
       !newRule.name ||
       !newRule.conditions[0].value ||
       (rangeRequired && !newRule.conditions[0].value2) ||
-      (valueRequired && isActionValueEmpty(newRule.actions[0].value))
+      (valueRequired && isActionValueEmpty(actionValue))
     ) {
       return;
     }
@@ -187,6 +189,9 @@ export function QuickRuleBuilder({
           </div>
         </div>
 
+        {ownerChoiceMissing && (
+          <p role="alert" className="text-sm text-destructive">{RULE_OWNER_CHOICE_ERROR}</p>
+        )}
         <Button
           onClick={handleCreateRule}
           disabled={createRule.isPending || !newRule.name}
