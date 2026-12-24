@@ -43,6 +43,13 @@ export function BudgetRow({
   // Clearing the input does not clear the budget on the server, so leaving
   // an empty input restores the value it had when editing began.
   const budgetBeforeEdit = useRef<number | null>(item.budget);
+  const isLimitDirty = useRef(false);
+  const commitLimit = (raw: string) => {
+    if (!isLimitDirty.current || !onCommitBudget || raw.trim() === "") return;
+    isLimitDirty.current = false;
+    const value = parseMoney(raw);
+    if (Number.isFinite(value) && value !== budgetBeforeEdit.current) onCommitBudget(item.id, value);
+  };
 
   // Progress bar width calculation - cap at 100%
   const progressWidth = Math.min(100, Math.max(0, utilization));
@@ -63,7 +70,7 @@ export function BudgetRow({
         })
       }
       onKeyDown={(e) => {
-        if ((e.key === "Enter" || e.key === " ") && onSelect) {
+        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ") && onSelect) {
           e.preventDefault();
           onSelect({
             groupId: groupId || "",
@@ -120,28 +127,22 @@ export function BudgetRow({
                 budgetBeforeEdit.current = item.budget;
               }}
               onChange={(e) => {
+                isLimitDirty.current = true;
                 const val = e.target.value.trim() === "" ? null : parseMoney(e.target.value);
                 onUpdate(item.id, "budget", val);
               }}
               onBlur={(event) => {
-                if (event.currentTarget.value.trim() === "") {
+                if (isLimitDirty.current && event.currentTarget.value.trim() === "") {
+                  isLimitDirty.current = false;
                   onUpdate(item.id, "budget", budgetBeforeEdit.current);
                   return;
                 }
-                if (!onCommitBudget) return;
-                const val = parseMoney(event.currentTarget.value);
-                if (Number.isFinite(val)) {
-                  onCommitBudget(item.id, val);
-                }
+                commitLimit(event.currentTarget.value);
               }}
               onKeyDown={(event) => {
-                if (event.key !== "Enter" || !onCommitBudget || (event.currentTarget as HTMLInputElement).value.trim() === "") return;
-                const val = parseMoney(
-                  (event.currentTarget as HTMLInputElement).value
-                );
-                if (Number.isFinite(val)) {
-                  onCommitBudget(item.id, val);
-                }
+                if (event.key !== "Enter") return;
+                event.preventDefault();
+                commitLimit(event.currentTarget.value);
               }}
               aria-label={`Budget amount for ${item.name}`}
               className="w-full text-right py-1 px-2 max-md:min-h-11 rounded-md border border-border/60 bg-background dark:bg-card focus:border-primary focus:ring-1 focus:ring-primary outline-none text-sm font-medium transition-all shadow-sm hover:border-border"

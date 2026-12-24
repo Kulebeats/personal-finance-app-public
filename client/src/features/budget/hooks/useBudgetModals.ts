@@ -39,8 +39,12 @@ import { useDialogOpener } from "./useDialogOpener";
 import { useCommitOutcome } from "./useCommitOutcome";
 
 const NO_UNAVAILABLE_BUDGETS: ReadonlyArray<UnavailableBudget> = [];
+const PROGRESS_RETRY_MESSAGE = "Budget progress could not be confirmed. Try again after it loads.";
+const CHANGED_BUDGET_MESSAGE = "The budget changed. Reopen the editor to review the current amount.";
 
 interface MoveMoneyState {
+  authority: EditAuthority;
+  defaultApplyScope: ApplyScope;
   fromBudgetId: string;
   amount: string;
   year: number;
@@ -63,7 +67,7 @@ interface BudgetEditDraft extends DatedEdit<BudgetEditData> {
   currency?: string;
   withheldReason?: string;
   readUnavailableBudgets?: UseBudgetModalsOptions["readUnavailableBudgets"];
-  canCommitProgress?: () => boolean;
+  restore: () => void;
 }
 
 type BudgetEditPayload = BudgetEditData & { applyScope: ApplyScope };
@@ -93,7 +97,7 @@ interface UseBudgetModalsOptions {
   selectedMonth: number;
   moveMoneyOptions: Array<{ id: string }>;
   /** Budgets for the selected period. */
-  budgets?: ReadonlyArray<BudgetDenomination & { categoryId?: string | null }>;
+  budgets?: ReadonlyArray<BudgetDenomination & { categoryId?: string | null; householdId?: string }>;
   householdId?: string;
   defaultApplyScope?: ApplyScope;
   /** A new budget is created in the household currency; undefined while loading. */
@@ -103,6 +107,7 @@ interface UseBudgetModalsOptions {
   readUnavailableBudgets?: (year: number, month: number) => ReadonlyArray<UnavailableBudget> | undefined;
   canCommitProgress?: () => boolean;
   recognitionDay?: string;
+  restoreItemBudget?: (item: BudgetCategory, value: number) => void;
   createBudget: ReturnType<typeof useCreateBudget>;
   updateBudget: ReturnType<typeof useUpdateBudget>;
   updateBudgetForecast: ReturnType<typeof useUpdateBudgetForecast>;
@@ -121,6 +126,7 @@ export function useBudgetModals({
   readUnavailableBudgets,
   canCommitProgress,
   recognitionDay,
+  restoreItemBudget,
   createBudget,
   updateBudget,
   updateBudgetForecast,
@@ -162,7 +168,8 @@ export function useBudgetModals({
   }, [budgetDraft, budgetEdit, forecastDraft, forecastEdit, currentEditState, settleCommit]);
   useLayoutEffect(() => () => settleCommit(false), [settleCommit]);
   const [moveMoneyDraft, setMoveMoneyDraft] = useState<MoveMoneyState | null>(null);
-  const moveMoneyState = moveMoneyDraft?.year === selectedYear && moveMoneyDraft.month === selectedMonth
+  const moveMoneyState = canEdit && moveMoneyDraft?.authority === authority &&
+    moveMoneyDraft.year === selectedYear && moveMoneyDraft.month === selectedMonth
     ? moveMoneyDraft
     : null;
   const activeMove = useRef<MoveMoneyState | null>(null);
@@ -214,11 +221,19 @@ export function useBudgetModals({
   };
 
   const handleMoveMoney = (item: BudgetCategory) => {
-    const fromBudgetId = moveMoneyOptions[0]?.id || "";
-    if (!fromBudgetId) return;
+    if (!canEdit || !isLiveOperation(operation)) return;
+    const fromBudgetId = moveMoneyOptions[0]?.id;
+    if (!fromBudgetId || canCommitProgress?.() === false) {
+      toast({
+        title: "Money not moved",
+        description: fromBudgetId ? PROGRESS_RETRY_MESSAGE : "No budgets are available to move.",
+        variant: "destructive",
+      });
+      return;
+    }
     const amount =
       item.remaining !== null && item.remaining < 0 ? Math.abs(item.remaining).toFixed(2) : "";
-    setMoveMoneyDraft({ fromBudgetId, amount, year: selectedYear, month: selectedMonth });
+    setMoveMoneyDraft({ authority, defaultApplyScope, fromBudgetId, amount, year: selectedYear, month: selectedMonth });
   };
 
   const handleCommitItemBudget = (
@@ -226,9 +241,14 @@ export function useBudgetModals({
     _group: BudgetGroup,
     value: number
   ): Promise<boolean> => {
-    if (!canEdit || !isLiveOperation(operation) || !Number.isFinite(value) || canCommitProgress?.() === false) {
+    const restore = () => restoreItemBudget?.(item, value);
+    if (!canEdit || !isLiveOperation(operation) || !Number.isFinite(value)) return Promise.resolve(false);
+    if (canCommitProgress?.() === false) {
+      restore();
+      toast({ title: "Budget not saved", description: PROGRESS_RETRY_MESSAGE, variant: "destructive" });
       return Promise.resolve(false);
     }
+    activeEdits.current.budgetEdit?.restore();
     const outcome = beginCommit();
     const budgetId = item.budgetId;
     const withheld = budgetId ? unavailableBudgets.find(row => row.id === budgetId)
@@ -241,7 +261,7 @@ export function useBudgetModals({
       currency: budgetId ? budgetCurrency(budgets, budgetId) : liveCurrency,
       withheldReason: withheld?.reason.message,
       readUnavailableBudgets,
-      canCommitProgress,
+      restore,
       data: {
         budgetId,
         categoryId: item.id,
@@ -260,6 +280,7 @@ export function useBudgetModals({
   const closeBudgetEdit = useCallback(() => {
     if (!budgetEdit || activeEdits.current.budgetEdit !== budgetEdit) return;
     activeEdits.current.budgetEdit = null;
+    budgetEdit.restore();
     settleCommit(false);
     setBudgetDraft(current => current === budgetEdit ? null : current);
   }, [budgetEdit, settleCommit]);
@@ -281,14 +302,17 @@ export function useBudgetModals({
 
       const whenSubmitted = activeEdits.current;
       const isOriginPeriod = (period: typeof viewedPeriod) => period.year === year && period.month === month;
-      if (isOriginPeriod(whenSubmitted.viewedPeriod) && whenSubmitted.canCommitProgress?.() === false) return;
+      const refuse = (description: string) => {
+        budgetEdit.restore();
+        toast({ title: "Budget not saved", description, variant: "destructive" });
+      };
+      if (isOriginPeriod(whenSubmitted.viewedPeriod) && whenSubmitted.canCommitProgress?.() === false) {
+        refuse(PROGRESS_RETRY_MESSAGE);
+        return;
+      }
       if (!budgetId && (budgetEdit.viewedPeriod !== whenSubmitted.viewedPeriod || !whenSubmitted.budgets ||
           whenSubmitted.budgets.some(budget => budget.categoryId === categoryId))) {
-        toast({
-          title: "Budget not saved",
-          description: "Review the current budget in the month you want to set and reopen the editor.",
-          variant: "destructive",
-        });
+        refuse("Review the current budget in the month you want to set and reopen the editor.");
         return;
       }
 
@@ -302,41 +326,37 @@ export function useBudgetModals({
         return byId?.reason.message ?? byCategory?.reason.message ?? budgetEdit.withheldReason;
       };
 
-      const reason = withheldReason(budgetId);
+      const reason = withheldReason(budgetId, true);
       if (reason !== undefined) {
-        toast({ title: "Budget not saved", description: reason, variant: "destructive" });
+        refuse(reason);
         return;
       }
 
-      const targetMatches = (rows: UseBudgetModalsOptions["budgets"], targetId: string, currency: string | undefined) =>
-        rows !== undefined && rows.some(row => row.id === targetId && row.categoryId === categoryId) &&
-        !rows.some(row => row.id !== targetId && row.categoryId === categoryId) &&
-        budgetCurrency(rows, targetId) === currency;
+      // Progress may show a month-only sibling for the same category. Validate the selected parent by id.
+      const targetMatches = (rows: UseBudgetModalsOptions["budgets"], targetId: string, currency: string | undefined) => {
+        const target = rows?.find(row => row.id === targetId);
+        return target !== undefined && target.categoryId === categoryId &&
+          (target.householdId === undefined || budgetEdit.authority.householdId === undefined ||
+            target.householdId === budgetEdit.authority.householdId) &&
+          budgetCurrency(rows, targetId) === currency;
+      };
 
-      if (budgetId && isOriginPeriod(whenSubmitted.viewedPeriod) && budgetEdit.canCommitProgress?.() === false &&
+      if (budgetId && isOriginPeriod(whenSubmitted.viewedPeriod) &&
           !targetMatches(whenSubmitted.budgets, budgetId, budgetEdit.currency)) {
-        toast({
-          title: "Budget not saved",
-          description: "The budget changed. Reopen the editor to review the current amount.",
-          variant: "destructive",
-        });
+        refuse(CHANGED_BUDGET_MESSAGE);
         return;
       }
 
       const currentCurrency = whenSubmitted.liveCurrency;
       if (!budgetId && (!currentCurrency || (budgetEdit.currency && budgetEdit.currency !== currentCurrency))) {
-        toast({
-          title: "Budget not saved",
-          description: currentCurrency
-            ? "The household currency changed. Reopen the budget editor to enter the amount in the current currency."
-            : "The household currency is unavailable. Reopen the budget editor once it is available.",
-          variant: "destructive",
-        });
+        refuse(currentCurrency
+          ? "The household currency changed. Reopen the budget editor to enter the amount in the current currency."
+          : "The household currency is unavailable. Reopen the budget editor once it is available.");
         return;
       }
       const currency = budgetId ? budgetEdit.currency : currentCurrency;
       if (!currency) {
-        toast({ title: "Budget not saved", description: CURRENCY_UNKNOWN_MESSAGE.existing, variant: "destructive" });
+        refuse(CURRENCY_UNKNOWN_MESSAGE.existing);
         return;
       }
 
@@ -349,9 +369,14 @@ export function useBudgetModals({
         phase = "done";
         if (savingBudgetEdit.current === budgetEdit) savingBudgetEdit.current = null;
       };
+      const retry = () => {
+        if (isCurrent()) budgetEdit.restore();
+        releaseForRetry();
+      };
       const finish = (saved: boolean) => {
         if (phase === "done" || !isCurrent()) return;
         releaseForRetry();
+        if (!saved) budgetEdit.restore();
         activeEdits.current.budgetEdit = null;
         settleCommit(saved);
         setBudgetDraft(current => current === budgetEdit ? null : current);
@@ -379,7 +404,7 @@ export function useBudgetModals({
             onSuccess: () => finish(true),
             onError: error => {
               if (afterFirstWrite) partialSave(userErrorMessage(error, "The forecast update could not be confirmed."));
-              else releaseForRetry();
+              else retry();
             },
           }
         );
@@ -413,7 +438,9 @@ export function useBudgetModals({
         const liveBudgets = originVisible ? current.budgets : undefined;
         const needsLiveMatch = originVisible && (crossedRecognitionDay || !!budgetId ||
           liveBudgets?.some(row => row.id === targetId || row.categoryId === categoryId));
-        if (!targetId || signedTargetChanged || (needsLiveMatch && !targetMatches(liveBudgets, targetId, currency))) {
+        const competingCreate = !budgetId && liveBudgets?.some(row => row.id !== targetId && row.categoryId === categoryId);
+        if (!targetId || signedTargetChanged || competingCreate ||
+            (needsLiveMatch && !targetMatches(liveBudgets, targetId, currency))) {
           partialSave("The category budget or its currency has changed.");
           return;
         }
@@ -435,13 +462,13 @@ export function useBudgetModals({
               if (allFuture) continueAfterFirstWrite(created.id, created);
               else finish(true);
             },
-            onError: releaseForRetry,
+            onError: retry,
           }
         );
       } else if (allFuture) {
         updateBudget.mutate(
           { id: budgetId, data: { amount }, deferSuccess: true },
-          { onSuccess: updated => continueAfterFirstWrite(budgetId, updated), onError: releaseForRetry }
+          { onSuccess: updated => continueAfterFirstWrite(budgetId, updated), onError: retry }
         );
       } else {
         applyForecastUpdate(budgetId, false);
@@ -480,7 +507,17 @@ export function useBudgetModals({
   const handleMoveMoneySubmit = useCallback(
     (payload: MoveMoneyPayload) => {
       // The form's options and amounts came from its opening period.
-      if (!moveMoneyState || activeMove.current !== moveMoneyState || canCommitProgress?.() === false) return;
+      if (!moveMoneyState || activeMove.current !== moveMoneyState || !isLiveOperation(moveMoneyState.authority.operation)) return;
+      const targetsAvailable = [payload.fromBudgetId, payload.toBudgetId]
+        .every(id => moveMoneyOptions.some(option => option.id === id));
+      if (canCommitProgress?.() === false || !targetsAvailable) {
+        toast({
+          title: "Money not moved",
+          description: targetsAvailable ? PROGRESS_RETRY_MESSAGE : "The selected budgets changed. Choose available budgets and try again.",
+          variant: "destructive",
+        });
+        return;
+      }
       const currency = writeCurrency(payload.fromBudgetId);
       if (!currency) return;
       moveBudgetAmount.mutate(
@@ -494,7 +531,7 @@ export function useBudgetModals({
         { onSuccess: () => setMoveMoneyDraft(current => current === moveMoneyState ? null : current) }
       );
     },
-    [moveBudgetAmount, moveMoneyState, writeCurrency, canCommitProgress]
+    [moveBudgetAmount, moveMoneyState, writeCurrency, canCommitProgress, moveMoneyOptions, toast]
   );
 
   return {

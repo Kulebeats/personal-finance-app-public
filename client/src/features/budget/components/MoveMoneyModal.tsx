@@ -74,13 +74,14 @@ export function MoveMoneyModal({
   const amountValue = parseMoneyInputDecimal(amount);
   const hasValidAmount =
     amountValue !== null && amountValue.greaterThan(0);
-  const canSubmit =
-    !disabledReason &&
-    fromId &&
-    toId &&
-    fromId !== toId &&
-    hasValidAmount &&
-    !isSaving;
+  const fromAvailable = options.some(option => option.id === fromId);
+  const toAvailable = options.some(option => option.id === toId);
+  const targetsChanged = (fromId && !fromAvailable) || (toId && !toAvailable);
+  const changedTargetMessage = fromLocked && !fromAvailable
+    ? "The source budget changed. Close and reopen Move Money."
+    : "The selected budgets changed. Choose available budgets and try again.";
+  const warning = disabledReason || (targetsChanged ? changedTargetMessage : null);
+  const canSubmit = !disabledReason && fromAvailable && toAvailable && fromId !== toId && hasValidAmount && !isSaving;
 
   const toOptions = options.filter((option) => option.id !== fromId);
 
@@ -107,9 +108,9 @@ export function MoveMoneyModal({
         {/* Content */}
         <div className="p-6 space-y-5">
           {/* Warning */}
-          {disabledReason && (
-            <div className="rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-              {disabledReason}
+          {warning && (
+            <div role="status" className="rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+              {warning}
             </div>
           )}
 
@@ -140,7 +141,7 @@ export function MoveMoneyModal({
             <Select
               value={toId}
               onValueChange={setToId}
-              disabled={Boolean(disabledReason) || !fromId}
+              disabled={Boolean(disabledReason) || !fromAvailable}
             >
               <SelectTrigger id="move-to">
                 <SelectValue placeholder="Select destination budget" />
