@@ -6,7 +6,7 @@
  */
 
 import { userErrorMessage } from "@/lib/errorCopy";
-import { refreshLinkedGoalReads } from "@/lib/linked-goal-refresh";
+import { refreshLinkedGoalReads, refreshTransactionDeleteReads } from "@/lib/linked-goal-refresh";
 import { captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import { useEffect } from "react";
 import {
@@ -382,11 +382,6 @@ export function useDeleteTransaction() {
     meta: { suppressErrorToast: true },
     onSuccess: (_, id) => {
       queryClient.removeQueries({ queryKey: transactionKeys.detail(id) });
-      queryClient.invalidateQueries({ queryKey: transactionKeys.all });
-      queryClient.invalidateQueries({ queryKey: accountKeys.all });
-      queryClient.invalidateQueries({ queryKey: ["budgets"] });
-      queryClient.invalidateQueries({ queryKey: ["categories"] });
-      invalidateReportsForChange(queryClient, "transaction");
       toast({
         title: "Transaction deleted",
         description: "The transaction has been removed.",
@@ -400,8 +395,8 @@ export function useDeleteTransaction() {
       });
     },
     onSettled: (_data, _error, _id, operation) => {
-      // A delete can commit before its reply fails, so verify the linked goals either way.
-      void refreshLinkedGoalReads(queryClient, operation);
+      // A delete can commit before its reply fails, so read back the affected balances either way.
+      void refreshTransactionDeleteReads(queryClient, operation);
     },
   });
 }

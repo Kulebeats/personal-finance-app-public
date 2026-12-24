@@ -6,7 +6,7 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { transactionsApi } from "@/lib/api";
-import { refreshLinkedGoalReads } from "@/lib/linked-goal-refresh";
+import { refreshTransactionDeleteReads } from "@/lib/linked-goal-refresh";
 import { captureOperationLifetime } from "@/lib/operation-lifetime";
 import { invalidateReportsForChange } from "@/hooks/use-reports";
 import { toast } from "sonner";
@@ -62,10 +62,8 @@ export function useTransactionBulkMutations(
     },
     onError: () => toast.error(BULK_DELETE_UNCONFIRMED),
     onSettled: (_data, _error, submitted, operation) => {
-      queryClient.invalidateQueries({ queryKey: ["transactions"] });
-      invalidateReportsForChange(queryClient, "transaction");
       clearSelectionIfCurrent(submitted);
-      void refreshLinkedGoalReads(queryClient, operation);
+      void refreshTransactionDeleteReads(queryClient, operation);
     },
   });
 
