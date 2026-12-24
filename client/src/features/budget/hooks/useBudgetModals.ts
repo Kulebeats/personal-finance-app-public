@@ -376,7 +376,7 @@ export function useBudgetModals({
       const finish = (saved: boolean) => {
         if (phase === "done" || !isCurrent()) return;
         releaseForRetry();
-        if (!saved) budgetEdit.restore();
+        budgetEdit.restore();
         activeEdits.current.budgetEdit = null;
         settleCommit(saved);
         setBudgetDraft(current => current === budgetEdit ? null : current);

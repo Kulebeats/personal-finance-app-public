@@ -20,6 +20,8 @@ export interface BudgetCategory {
   name: string;
   icon: ElementType;
   budget: number | null;
+  /** Identifies a single local limit edit until a save, cancellation, or newer edit replaces it. */
+  budgetDraft?: symbol;
   actual: number | null;
   remaining: number | null;
   budgetId?: string;

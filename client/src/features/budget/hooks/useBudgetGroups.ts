@@ -68,10 +68,12 @@ function mergeBudgetDrafts(fresh: BudgetGroup[], previous: { base: BudgetGroup[]
       const draftItem = draft.items.find(row => row.id === item.id);
       if (!baseItem || !draftItem || item.budgetId !== baseItem.budgetId || item.currency !== baseItem.currency ||
           item.coverage !== baseItem.coverage) return item;
-      const budget = item.budget === baseItem.budget ? draftItem.budget : item.budget;
+      const keepsDraft = item.budget === baseItem.budget;
+      const budget = keepsDraft ? draftItem.budget : item.budget;
       const name = item.name === baseItem.name ? draftItem.name : item.name;
       return {
         ...item, name, budget,
+        budgetDraft: keepsDraft ? draftItem.budgetDraft : undefined,
         remaining: budget === item.budget ? item.remaining : remainingBudget(budget, item.actual),
       };
     });
@@ -208,6 +210,7 @@ export function useBudgetGroups({
           const updatedItems = g.items.map((item) => {
             if (item.id === itemId) {
               const updatedItem = { ...item, [field]: value };
+              if (field === "budget") updatedItem.budgetDraft = Symbol();
               if (field === "budget" || field === "actual") {
                 updatedItem.remaining = remainingBudget(updatedItem.budget, updatedItem.actual);
               }
@@ -223,7 +226,7 @@ export function useBudgetGroups({
   };
 
   const restoreItemBudget = (item: BudgetCategory, value: number) => {
-    if (operation !== captureOperationLifetime() || operation?.active === false) return;
+    if (!item.budgetDraft || operation !== captureOperationLifetime() || operation?.active === false) return;
     setGroupState(current => {
       if (current.periodKey !== periodKey) return current;
       const baseGroup = current.base.find(group => group.items.some(row => row.id === item.id));
@@ -232,8 +235,9 @@ export function useBudgetGroups({
           baseItem.coverage !== item.coverage) return current;
       const groups = current.groups.map(group => group.id === baseGroup.id ? {
         ...group,
-        items: group.items.map(row => row.id === item.id && row.budget === value ? {
-          ...row, budget: baseItem.budget, remaining: remainingBudget(baseItem.budget, row.actual),
+        items: group.items.map(row => row.id === item.id && row.budgetDraft === item.budgetDraft && row.budget === value ? {
+          ...row, budget: baseItem.budget, budgetDraft: undefined,
+          remaining: remainingBudget(baseItem.budget, row.actual),
         } : row),
       } : group);
       return { ...current, groups };
