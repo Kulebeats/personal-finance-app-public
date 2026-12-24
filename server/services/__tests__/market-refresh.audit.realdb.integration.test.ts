@@ -79,26 +79,6 @@ describe("NEW-32 market refresh audit (real DB)", () => {
     expect(row.details.changes.currentPrice).toEqual({ from: "10.0000", to: "12.5" });
   });
 
-  it("attributes a manual refresh to the operator who ran it", async () => {
-    // NEW-13: only a super_admin may refresh the global reference prices.
-    const owner = actors.get("owner")!.id;
-    await db.insert(systemRoles).values({ name: "super_admin" }).onConflictDoNothing();
-    const [{ id: roleId }] = await db.select({ id: systemRoles.id }).from(systemRoles).where(eq(systemRoles.name, "super_admin"));
-    await db.insert(userSystemRoles).values({ userId: owner, roleId });
-    try {
-      quoteOnlyOurs(13);
-      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Synthetic network boundary")));
-      await signed(request(app).post("/api/investments/market/refresh")).expect(200);
-
-      // Global reference prices belong to no household, whoever runs the refresh.
-      const [row] = await auditRows("security_price", securityId);
-      expect(row.user_id).toBe(owner);
-      expect(row.household_id).toBeNull();
-    } finally {
-      await db.delete(userSystemRoles).where(eq(userSystemRoles.userId, owner));
-    }
-  });
-
   it("rolls the price update and history row back when the audit insert fails", async () => {
     quoteOnlyOurs(14);
     await blockAudit("security_price");
@@ -142,6 +122,78 @@ describe("NEW-32 market refresh audit (real DB)", () => {
       expect(row.household_id).toBeNull();
       expect(row.details).toMatchObject({ pair: "USD/ZMW", provider: "yahoo_finance", effectiveDate: monday });
       expect(Number(row.details.rate)).toBe(20);
+    });
+
+    it("refreshes FX for the signed operator and keeps the global share price, history and audit untouched", async () => {
+      const owner = actors.get("owner")!.id;
+      await db.insert(systemRoles).values({ name: "super_admin" }).onConflictDoNothing();
+      const [{ id: roleId }] = await db.select({ id: systemRoles.id }).from(systemRoles).where(eq(systemRoles.name, "super_admin"));
+      await db.insert(userSystemRoles).values({ userId: owner, roleId });
+      try {
+        expect(await db.select().from(fxRates).where(mirror)).toEqual([]);
+        await db.insert(securityPrices).values({ securityId, date: monday, price: "10.0000", source: "synthetic" });
+        const readShare = async () => ({
+          security: await db.select().from(securities).where(eq(securities.id, securityId)),
+          history: await db.select().from(securityPrices).where(eq(securityPrices.securityId, securityId)).orderBy(securityPrices.id),
+          audit: await auditRows("security_price", securityId),
+        });
+        const before = await readShare();
+        expect(before.security).toMatchObject([{ currentPrice: "10.0000" }]);
+        expect(before.history).toMatchObject([{ date: monday, price: "10.0000" }]);
+        let fxQuoted = false;
+        quote.mockImplementation(async (symbol: string) => {
+          if (symbol === "USDZMW=X" && !fxQuoted) {
+            fxQuoted = true;
+            return { symbol, regularMarketTime: observed, regularMarketPrice: 20 };
+          }
+          return symbol === SYMBOL ? { symbol, regularMarketPrice: 13 } : { symbol };
+        });
+
+        // Keep the signed session on the real clock. Only the real FX service
+        // call sees the isolated historical observation date.
+        vi.useRealTimers();
+        const refresh = marketDataService.updateFXRates.bind(marketDataService);
+        const clock = vi.spyOn(marketDataService, "updateFXRates").mockImplementation(async actor => {
+          vi.useFakeTimers({ toFake: ["Date"] });
+          vi.setSystemTime(new Date(`${monday}T16:00:00Z`));
+          try {
+            return await refresh(actor);
+          } finally {
+            vi.useRealTimers();
+          }
+        });
+        let response: request.Response;
+        try {
+          response = await signed(request(app).post("/api/investments/market/refresh")).expect(200);
+        } finally {
+          clock.mockRestore();
+        }
+
+        expect(response.body).toEqual({
+          success: true,
+          fx: { success: true, rate: 20 },
+          prices: {
+            status: "held", reason: "PROVIDER_QUOTE_VALIDATION_PENDING", updated: 0, failed: 0,
+            message: "Share price refresh is on hold pending provider quote validation.",
+          },
+          timestamp: expect.any(String),
+        });
+        expect(quote.mock.calls).toEqual([["USDZMW=X"]]);
+        expect(await readShare()).toEqual(before);
+
+        const [fx] = await db.select().from(providerFxQuotes).where(identity);
+        expect(fx).toMatchObject({ provider: "yahoo_finance", effectiveDate: monday, quotedAt: observed });
+        expect(Number(fx.rate)).toBe(20);
+        expect(await db.select().from(fxRates).where(mirror)).toMatchObject([{
+          id: fx.id, rate: "20.0000", source: "yahoo_finance",
+        }]);
+        expect(await auditRows("fx_rate", fx.id)).toMatchObject([{
+          action: "UPDATE", user_id: owner, household_id: null,
+          details: { pair: "USD/ZMW", provider: "yahoo_finance", rate: fx.rate, effectiveDate: monday },
+        }]);
+      } finally {
+        await db.delete(userSystemRoles).where(eq(userSystemRoles.userId, owner));
+      }
     });
 
     it("audits an out-of-order observation once without replacing the newer rate", async () => {

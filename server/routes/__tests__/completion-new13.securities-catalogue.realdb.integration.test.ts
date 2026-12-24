@@ -13,7 +13,8 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, inArray } from "drizzle-orm";
-import { fxRates, holdings, securities, systemRoles, userSystemRoles, users } from "@shared/schema";
+import { shiftCalendarDate } from "@shared/household-calendar";
+import { fxRates, holdings, householdSecurityPriceOverrides, securities, systemRoles, userSystemRoles, users } from "@shared/schema";
 import { createFXRateRepository, createFXRateService, setGlobalFXService } from "../../core/calculations";
 import { hashPassword } from "../../auth";
 import { db, pool } from "../../db";
@@ -243,22 +244,49 @@ describe("NEW-13 securities catalogue: curated list plus household-private custo
     expect.soft(await wealth("home"), "H unchanged").toEqual(homeBefore);
   });
 
-  it("an operator with no household refreshes prices, and the global rows name no household", async () => {
+  it("an operator without a household can refresh FX while shared prices are held and household marks stay intact", async () => {
+    const sharedPath = `/api/investments/securities/${fixture.referenceSecurityId}`;
+    await signed(app, fixture, "home", "put", sharedPath + "/price").send({
+      price: "9.0000", date: fixture.today, validThrough: shiftCalendarDate(fixture.today, 1),
+    }).expect(200);
+    const { id: customId } = await otherHoldsCustom();
+    const marks = () => db.select().from(householdSecurityPriceOverrides)
+      .where(inArray(householdSecurityPriceOverrides.householdId, [fixture.homeHouseholdId, fixture.otherHouseholdId]))
+      .orderBy(householdSecurityPriceOverrides.id);
+    const before = await marks();
+    expect(before).toHaveLength(2);
+    expect(before).toEqual(expect.arrayContaining([
+      expect.objectContaining({ householdId: fixture.homeHouseholdId, securityId: fixture.referenceSecurityId, price: "9.0000" }),
+      expect.objectContaining({ householdId: fixture.otherHouseholdId, securityId: customId, price: "7.0000" }),
+    ]));
+
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Synthetic network boundary")));
     const curatedSymbol = [...fixture.symbols][0];
-    provider.quote.mockImplementation(async (asked: string) => asked === curatedSymbol ? { regularMarketPrice: 6 } : {});
-    await request(app).post("/api/investments/market/refresh").set("Cookie", operator.cookie).expect(200);
-    const { rows } = await pool.query("select user_id, household_id from audit_logs where entity_type = 'security_price' and entity_id = $1",
-      [fixture.referenceSecurityId]);
-    expect(rows).toEqual([{ user_id: operator.id, household_id: null }]);
+    provider.quote.mockImplementation(async (symbol: string) => symbol === curatedSymbol ? { regularMarketPrice: 6 } : {});
+    const fx = vi.spyOn(marketDataService, "updateFXRates").mockResolvedValue({ success: true, rate: 20 });
+    const response = await request(app).post("/api/investments/market/refresh").set("Cookie", operator.cookie).expect(200);
+    expect(response.body).toMatchObject({
+      success: true, fx: { success: true, rate: 20 }, prices: { status: "held", updated: 0, failed: 0 },
+    });
+    expect(fx).toHaveBeenCalledExactlyOnceWith({ userId: operator.id });
+    expect(provider.quote).not.toHaveBeenCalled();
+    expect(await marks()).toEqual(before);
 
+    const shared = (actor: "home" | "other") => signed(app, fixture, actor, "get", sharedPath).expect(200);
+    expect((await shared("home")).body.data).toMatchObject({ currentPrice: "9.0000", valuationPrice: { source: "manual" } });
+    expect((await shared("other")).body.data).toMatchObject({ currentPrice: "2.0000", valuationPrice: null });
+  });
+
+  it("returns a sanitized failure when the admitted operator's refresh throws", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Synthetic network boundary")));
     vi.spyOn(marketDataService, "updateFXRates").mockRejectedValue(new Error("Synthetic internal detail"));
     const failed = await request(app).post("/api/investments/market/refresh").set("Cookie", operator.cookie).expect(500);
-    expect(JSON.stringify(failed.body), "no internal error text").not.toContain("Synthetic internal detail");
+    expect(failed.body).toEqual({ success: false, message: "Failed to refresh market data" });
+    expect(provider.quote).not.toHaveBeenCalled();
   });
 
   it("only the operator can start a manual market refresh", async () => {
-    const fx = vi.spyOn(marketDataService, "updateFXRates").mockResolvedValue({ updated: 0, failed: 0 } as never);
+    const fx = vi.spyOn(marketDataService, "updateFXRates").mockResolvedValue({ success: true, rate: 20 });
     const prices = vi.spyOn(marketDataService, "updateSecurityPrices").mockResolvedValue({ updated: 0, failed: 0 });
     await setOtherRole(fixture, "owner");
     expect.soft((await signed(app, fixture, "home", "post", "/api/investments/market/refresh")).status, "H owner").toBe(403);
