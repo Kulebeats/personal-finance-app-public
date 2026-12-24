@@ -326,8 +326,9 @@ export function useBudgetModals({
         return byId?.reason.message ?? byCategory?.reason.message ?? budgetEdit.withheldReason;
       };
 
-      // An existing budget is judged by its own id; an unavailable sibling in the category does not block it.
-      const reason = withheldReason(budgetId);
+      // A one-month save judges an existing budget by its own id. All future months writes twice, and the
+      // check before the second write also covers the category, so apply it here before anything is saved.
+      const reason = withheldReason(budgetId, payload.applyScope === "all_future");
       if (reason !== undefined) {
         refuse(reason);
         return;
