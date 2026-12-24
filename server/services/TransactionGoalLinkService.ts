@@ -8,7 +8,9 @@ import {
   transactions,
   type Goal,
 } from "@shared/schema";
+import { isCurrencyCode } from "@shared/denomination";
 import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { HttpError } from "../core/errors";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../utils/errorHandler";
 import { withTransaction, type TransactionType } from "../utils/withTransaction";
 import { goalActivityLogService } from "./GoalActivityLogService";
@@ -44,6 +46,14 @@ export interface LinkTransactionRequest {
 
 const NOT_VISIBLE = "Transaction not found or not visible";
 
+class GoalLinkDenominationUnavailable extends HttpError {
+  readonly statusCode = 422;
+  readonly code = "FINANCIAL_DATA_UNAVAILABLE";
+  constructor() {
+    super("The recorded transaction or goal currency is unavailable.");
+  }
+}
+
 export class TransactionGoalLinkService {
   async linkTransaction(
     goalId: string,
@@ -76,8 +86,9 @@ export class TransactionGoalLinkService {
         or(eq(transactions.isPrivate, false), eq(transactions.ownerUserId, viewer)),
       )).for("no key update").limit(1);
       if (!transaction) throw new NotFoundError(NOT_VISIBLE);
-      const [account] = await tx.select({ currency: accounts.currency }).from(accounts).where(and(
-        eq(accounts.id, transaction.accountId), or(eq(accounts.isPrivate, false), eq(accounts.ownerUserId, viewer)),
+      const [account] = await tx.select({ id: accounts.id }).from(accounts).where(and(
+        eq(accounts.id, transaction.accountId), eq(accounts.householdId, householdId), isNull(accounts.deletedAt),
+        or(eq(accounts.isPrivate, false), eq(accounts.ownerUserId, viewer)),
       )).for("share").limit(1);
       if (!account) throw new NotFoundError(NOT_VISIBLE);
 
@@ -92,7 +103,10 @@ export class TransactionGoalLinkService {
         .limit(1);
       if (existing) throw new ValidationError("Transaction is already linked to this goal");
 
-      const sourceCurrency = transaction.currency ?? account.currency;
+      const sourceCurrency = transaction.currency;
+      if (!isCurrencyCode(sourceCurrency) || !isCurrencyCode(goal.currency)) {
+        throw new GoalLinkDenominationUnavailable();
+      }
       if (data.amount && data.amount.currency !== sourceCurrency) {
         throw new ValidationError("Link amount currency must match the transaction currency", [
           { field: "amount.currency", message: `This transaction is in ${sourceCurrency}` },
