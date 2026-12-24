@@ -42,6 +42,7 @@ import type {
   ReportsSankeyQuery,
 } from "../../modules/reports/reports.validation";
 import type { QueryWithUser } from "./types";
+import { monthOf } from "./netWorthGaps";
 import {
   moneyFromDto,
   percentOf,
@@ -190,14 +191,23 @@ export class CompositeReportRepository extends BaseReportRepository {
     let cumulativeSavings = Money.zero(baseCurrency);
     let cumulativeDebt = Money.zero(baseCurrency);
 
-    const monthLabels = cashflowData.series.map((s) => s.label);
+    // Use the latest recorded value in each month, as the net-worth history reader does.
+    const capturesByMonthStart = new Map<string, (typeof netWorthSeries)[number]>();
+    if (netWorthData.historyCoverage !== "current_only") {
+      for (const point of netWorthSeries) {
+        if (point.x < from || point.x > to) continue;
+        const monthStart = monthOf(point.x) + "-01";
+        const previous = capturesByMonthStart.get(monthStart);
+        if (!previous || point.x > previous.x) capturesByMonthStart.set(monthStart, point);
+      }
+    }
     const incomeData: Array<{ x: string; y: MoneyDto }> = [];
     const expensesData: Array<{ x: string; y: MoneyDto }> = [];
     const savingsData: Array<{ x: string; y: MoneyDto }> = [];
     const debtData: Array<{ x: string; y: MoneyDto }> = [];
     const nwSeriesData: Array<{ x: string; y: MoneyDto }> = [];
 
-    cashflowData.series.forEach((s, idx) => {
+    cashflowData.series.forEach((s) => {
       cumulativeIncome = cumulativeIncome.add(
         moneyFromDto(s.income, baseCurrency)
       );
@@ -215,14 +225,10 @@ export class CompositeReportRepository extends BaseReportRepository {
       expensesData.push({ x: s.label, y: toMoneyValue(cumulativeExpenses) });
       savingsData.push({ x: s.label, y: toMoneyValue(cumulativeSavings) });
       debtData.push({ x: s.label, y: toMoneyValue(cumulativeDebt) });
-      nwSeriesData.push({
-        x: s.label,
-        y: netWorthSeries[idx]?.y
-          ? toMoneyValue(
-              moneyFromDto(netWorthSeries[idx].y as MoneyDto, baseCurrency)
-            )
-          : toMoneyValue(Money.zero(baseCurrency)),
-      });
+      const capture = capturesByMonthStart.get(s.periodStart);
+      if (capture) {
+        nwSeriesData.push({ x: s.label, y: toMoneyValue(moneyFromDto(capture.y, baseCurrency)) });
+      }
     });
 
     const cumulativeSeries: Array<{
