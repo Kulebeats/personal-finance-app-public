@@ -187,7 +187,8 @@ describe("NEW-31 recap capture writers", () => {
     });
 
     await generate().expect(200);
-    expect(fence).toHaveBeenCalledTimes(2);
+    // Two capture attempts and the signed response publication check.
+    expect(fence).toHaveBeenCalledTimes(3);
     const stored = await captures();
     expect(stored).toMatchObject([{
       ...period, sections: {
