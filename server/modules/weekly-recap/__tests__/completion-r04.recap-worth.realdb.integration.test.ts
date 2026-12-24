@@ -351,7 +351,11 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
     expect(await capturedRows()).toEqual(rowsBefore);
   });
 
-  it.each(["private", "retired"] as const)("withdraws frozen third-week spending after custody becomes %s during the first spending read", async state => {
+  it.each([
+    { state: "private", priced: true },
+    { state: "retired", priced: true },
+    { state: "retired", priced: false },
+  ] as const)("rechecks third-week spending after an account becomes $state (priced: $priced)", async ({ state, priced }) => {
     const viewer = actors.get("member")!;
     const owner = actors.get("owner")!;
     const history = () => request(app).get("/api/weekly-recap/history").set("Cookie", viewer.cookie);
@@ -363,7 +367,7 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
     await db.update(accounts).set({ isPrivate: false }).where(eq(accounts.id, ids.privateAccount));
     await db.insert(transactions).values([
       { id: expenseIds[0], accountId: ids.sharedAccount, amount: "17.23", currency: "ZMW" },
-      { id: expenseIds[1], accountId: ids.privateAccount, amount: "873.42", currency: state === "private" ? "ZMW" : "ISK" },
+      { id: expenseIds[1], accountId: ids.privateAccount, amount: "873.42", currency: priced ? "ZMW" : "ISK" },
     ].map(expense => ({
       ...expense, householdId: a, ownerUserId: owner.id, date: thirdWeek.weekStart,
       name: "Synthetic third-week expense", type: "expense" as const, isPrivate: false,
@@ -372,15 +376,15 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
     try {
       const liveThird = () => request(app).get("/api/weekly-recap").set("Cookie", viewer.cookie)
         .query({ weekStart: thirdWeek.weekStart, weekEnd: thirdWeek.weekEnd });
-      if (state === "retired") {
+      if (!priced) {
         const live = await liveThird().expect(422);
         expect(live.body.error.code).toBe("MISSING_FX_RATE");
       }
       await request(app).post("/api/weekly-recap/generate").set("Cookie", viewer.cookie)
-        .send({ weekOf: thirdWeek.weekStart }).expect(state === "private" ? 200 : 422);
+        .send({ weekOf: thirdWeek.weekStart }).expect(priced ? 200 : 422);
       const visible = await history().expect(200);
       const unavailable = { spending: null, spendingMoney: null, spendingUnavailableReason: "FINANCIAL_DATA_UNAVAILABLE" };
-      const visibleSpending = state === "private"
+      const visibleSpending = priced
         ? { spending: 890.65, spendingMoney: { amount: "890.65", currency: "ZMW" } }
         : unavailable;
       expect(visible.body.data.history[2].summary).toMatchObject(visibleSpending);

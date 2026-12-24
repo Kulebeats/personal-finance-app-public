@@ -132,6 +132,43 @@ it("publishes the live preview and saved weeks only after recipient revalidation
   });
 });
 
+it("keeps the original household week and capture cutoff across midnight and a visibility retry", async () => {
+  vi.setSystemTime(new Date("2026-10-31T23:59:59Z"));
+  reads.readCalendar.mockImplementationOnce(async () => {
+    // The calendar sampled Saturday; the service starts its data read after Sunday begins.
+    vi.setSystemTime(new Date("2026-11-01T00:00:00Z"));
+    return { today: "2026-10-31", firstDay: 0 };
+  });
+  for (const revision of ["4", "5", "5", "5"]) {
+    reads.readRevision.mockResolvedValueOnce({ rows: [{ revision }] });
+  }
+  reads.readSpending.mockResolvedValue({ total: { amount: "17.23", currency: "ZAR" }, items: [] });
+  const previewWorth = { ...initialWorth, status: "partial", asOf: "2026-10-31",
+    current: 90, currentMoney: { amount: "90.00", currency: "GBP" } };
+  reads.projectWorth.mockResolvedValue([previewWorth]);
+  const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+  const next = vi.fn();
+
+  await weeklyRecapController.getHistory(request, res as unknown as Response, next);
+
+  expect(next).not.toHaveBeenCalled();
+  expect(reads.readCalendar).toHaveBeenCalledExactlyOnceWith(householdId, userId);
+  expect(reads.readCaptured.mock.calls.map(([, , earliest, cutoff]) => [earliest, cutoff])).toEqual([
+    ["2026-09-06", "2026-10-31"], ["2026-09-06", "2026-10-31"],
+  ]);
+  expect(reads.readSpending.mock.calls.map(([, , window]) => window)).toEqual([
+    { ...weeks[0], groupBy: "category" }, { ...weeks[0], groupBy: "category" },
+  ]);
+  expect(reads.projectWorth.mock.calls.map(([, , , windows]) => windows)).toEqual([[weeks[0]], [weeks[0]]]);
+  expect(reads.lockRecipient).toHaveBeenCalledTimes(2);
+  expect(res.status).toHaveBeenCalledExactlyOnceWith(200);
+  expect(res.json).toHaveBeenCalledOnce();
+  expect(res.json.mock.calls[0][0].data.history[0]).toMatchObject({
+    weekStart: weeks[0].from, weekEnd: weeks[0].to,
+    summary: { netWorth: previewWorth, spending: 17.23, spendingMoney: { amount: "17.23", currency: "ZAR" } },
+  });
+});
+
 it("retains the typed missing-rate failure for the live preview", async () => {
   reads.readSpending.mockRejectedValue(new CalculationError("MISSING_FX_RATE"));
   reads.projectWorth.mockResolvedValue([initialWorth]);

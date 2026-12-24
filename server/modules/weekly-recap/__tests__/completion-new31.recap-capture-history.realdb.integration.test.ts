@@ -1,5 +1,5 @@
 import request from "supertest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   accounts, households, netWorthSnapshots, transactions, userDisplaySettings, weeklyRecapPeriodCaptures,
@@ -106,11 +106,18 @@ describe("NEW-31 signed v1 recap history", () => {
     expect(publication).toHaveBeenCalledTimes(2);
     expect(await readCaptures()).toEqual(baseline);
 
-    // JSONB permits an object with malformed facts. It must not masquerade as the genuine zero.
-    await db.update(captures).set({ sections: { ...emptyCapture.sections, spending: {
-      status: "available", facts: { totalMoney: { amount: "", currency: "ZMW" } }, provenance: { sources: [] },
-    } } }).where(and(eq(captures.recipientUserId, reader.userId), eq(captures.householdId, reader.householdId),
-      eq(captures.periodStart, empty.weekStart), eq(captures.periodEnd, empty.weekEnd)));
+    // Change only the amount in the previously accepted zero, keeping its other facts and sources intact.
+    const zero = emptyCapture.sections.spending;
+    if (zero.status !== "available") throw new Error("The stored zero must be available");
+    const [malformed] = await db.update(captures).set({
+      sections: sql`jsonb_set(${captures.sections}, '{spending,facts,totalMoney,amount}', to_jsonb(''::text), false)`,
+    }).where(and(eq(captures.recipientUserId, reader.userId), eq(captures.householdId, reader.householdId),
+      eq(captures.periodStart, empty.weekStart), eq(captures.periodEnd, empty.weekEnd), eq(captures.version, 1)))
+      .returning({ sections: captures.sections });
+    expect(malformed.sections).toEqual({
+      ...emptyCapture.sections,
+      spending: { ...zero, facts: { ...zero.facts, totalMoney: { amount: "", currency: "ZMW" } } },
+    });
     expect((await history()).find(item => item.weekStart === empty.weekStart)?.summary).toMatchObject(missing);
   }, 30_000);
 });
