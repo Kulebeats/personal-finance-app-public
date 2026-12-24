@@ -10,7 +10,7 @@ import { analyticsCache } from "../../../services/AnalyticsCache";
 
 const date = "2026-10-27";
 const groupId = randomUUID(), otherGroupId = randomUUID();
-const target = { id: randomUUID(), name: "Selected category below the cap", displayOrder: 10 };
+const target = { id: `a${randomUUID().slice(1)}`, name: "Selected category below the cap", displayOrder: 10 };
 const other = { id: randomUUID(), name: "Category in the other group", displayOrder: 0 };
 const top = Array.from({ length: 10 }, (_, displayOrder) => ({
   id: randomUUID(), name: `Top category ${displayOrder + 1}`, displayOrder,
@@ -91,6 +91,15 @@ describe("FIN-05 signed subcategory ranking", () => {
     }
     const missingGroup = await read({ groupId: randomUUID(), categoryId: target.id });
     expect(missingGroup.body.data).toMatchObject({ total: money("0.00"), items: [] });
+  });
+
+  it("selects a category below the cap using an uppercase UUID", async () => {
+    const uppercaseCategoryId = target.id.toUpperCase();
+    const selected = await read({ groupId, categoryId: uppercaseCategoryId });
+    expect(selected.body.data).toMatchObject({
+      categoryId: uppercaseCategoryId, total: money("101.00"),
+      items: [{ id: target.id, label: target.name, value: money("1.00"), percent: 0.99 }],
+    });
   });
 
   it("requires dated FX for all eligible rows in the selected denominator", async () => {
