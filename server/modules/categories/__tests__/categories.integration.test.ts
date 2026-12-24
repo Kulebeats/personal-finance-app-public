@@ -167,11 +167,14 @@ describe("Categories Integration Tests", () => {
       expect(res.body.data.group.name).toBe("Test Group");
       expect(res.body.data.group.type).toBe("expense");
 
-      expect(mockCategoryGroupRepository.create).toHaveBeenCalled();
+      expect(mockCategoryGroupRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "Test Group" }), mockCategoryTx,
+      );
       expect(mockBusinessAuditService.logCreate).toHaveBeenCalledWith(
         expect.objectContaining({
           entityType: "category_group",
           entityId: "group-new",
+          tx: mockCategoryTx,
           householdId: "house-123",
         })
       );
@@ -489,11 +492,14 @@ describe("Categories Integration Tests", () => {
       expect(res.body.success).toBe(true);
       expect(res.body.data.category.name).toBe("New Category");
 
-      expect(mockCategoryRepository.create).toHaveBeenCalled();
+      expect(mockCategoryRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "New Category" }), mockCategoryTx,
+      );
       expect(mockBusinessAuditService.logCreate).toHaveBeenCalledWith(
         expect.objectContaining({
           entityType: "category",
           entityId: "cat-new",
+          tx: mockCategoryTx,
           householdId: "house-123",
         })
       );
