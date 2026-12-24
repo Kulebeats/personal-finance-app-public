@@ -349,16 +349,29 @@ describe("processRecurring materialization: locks, idempotency, audit (R5) — R
   it("catch-up (NEW-30): a trusted run books each missed occurrence once, oldest first, and a re-run books nothing", async () => {
     const ruleId = await seedRule("2024-01-01");
     const balanceBefore = await balanceOf(accountId);
+    const readOccurrences = () => db.select().from(transactions)
+      .where(eq(transactions.recurringTransactionId, ruleId))
+      .orderBy(transactions.date, transactions.id);
+    const dates = ["2024-01-01", "2024-02-01", "2024-03-01", "2024-04-01"];
 
     const first = await recurringService.processRecurring(householdId, "2024-04-15");
     expect(first).toMatchObject({ created: 4, errors: [] });
-    expect(await ledgerDates(ruleId)).toEqual(["2024-01-01", "2024-02-01", "2024-03-01", "2024-04-01"]);
+    const occurrences = await readOccurrences();
+    expect(occurrences).toMatchObject(dates.map(date => ({
+      date, householdId, accountId, recurringTransactionId: ruleId, ownerUserId: null,
+      source: "recurring", type: "expense", amount: "100.00", currency: "ZMW",
+      postingMode: "posted", postedAccountIsAsset: true, postedBalanceDelta: "-100.00",
+    })));
     expect(await nextDueOf(ruleId)).toBe("2024-05-01");
-    expect(new Money(balanceBefore).subtract(new Money(await balanceOf(accountId))).toString()).toBe("400.00");
+    const balanceAfter = await balanceOf(accountId);
+    expect(new Money(balanceBefore).subtract(new Money(balanceAfter)).toString()).toBe("400.00");
 
     const rerun = await recurringService.processRecurring(householdId, "2024-04-15");
     expect(rerun).toMatchObject({ created: 0, errors: [] });
     expect(await txnCountForRule(ruleId)).toBe(4);
+    expect(await readOccurrences()).toEqual(occurrences);
+    expect(await balanceOf(accountId)).toBe(balanceAfter);
+    expect(await nextDueOf(ruleId)).toBe("2024-05-01");
   });
 
   it("catch-up (NEW-30): one run books at most the cap, and the next run continues from the cursor", async () => {
