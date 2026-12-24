@@ -10,6 +10,7 @@ vi.mock("../../householdCalendarToday", async (importOriginal) => ({
 }));
 // createBudget writes the budget and its audit row in one transaction (A-23).
 vi.mock("../../../utils/withTransaction", () => ({ withTransaction: (fn: (tx: object) => unknown) => fn({}) }));
+vi.mock("../../../repositories/AccountCreationGrant", () => ({ lockAccountHousehold: vi.fn(async () => {}) }));
 vi.mock("../../../services/BusinessAuditService", () => ({ businessAuditService: { logCreate: vi.fn(async () => {}) } }));
 vi.mock("../../../repositories/BudgetRepository", () => ({
   budgetRepository: {

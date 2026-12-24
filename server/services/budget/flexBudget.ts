@@ -4,13 +4,14 @@ import { isCurrencyCode } from "@shared/denomination";
 import { ConflictError } from "../../utils/errorHandler";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
 import { businessAuditService } from "../BusinessAuditService";
+import { lockAccountHousehold } from "../../repositories/AccountCreationGrant";
 import { newBudgetEvidence } from "../../repositories/budgets/BudgetLimitHistory";
 import { calendarClock, storedHouseholdCalendarZone } from "../householdCalendarToday";
 
 /**
  * The one way a household's flex budget is created.
  *
- * Every caller locks the household's preferences row first, so two creators
+ * Every caller locks the household, then its preferences row, so two creators
  * (the settings switch and ensureFlexBudget, or two of either) run one after
  * the other: the second sees the first one's bucket and creates nothing. The
  * bucket and its CREATE audit row are written in the caller's transaction, so
@@ -34,6 +35,8 @@ export async function lockHouseholdPreferences(tx: TransactionType, householdId:
 
 /** Returns the household's flex budget, creating and auditing it if none exists. */
 export async function ensureFlexBudgetInTx(tx: TransactionType, actor: FlexBudgetActor, source: string): Promise<Budget> {
+  // Household first: a calendar change in progress finishes before the zone is read.
+  await lockAccountHousehold(tx, actor.householdId);
   await lockHouseholdPreferences(tx, actor.householdId);
   const [existing] = await tx.select().from(budgets)
     .where(and(eq(budgets.householdId, actor.householdId), eq(budgets.isFlexBucket, true))).limit(1);

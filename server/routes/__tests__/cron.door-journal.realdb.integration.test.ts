@@ -249,7 +249,8 @@ describe("the cron door shares the scheduler's lock and journal", () => {
       await db.insert(categories).values({ id: categoryId, householdId, groupId, name: "NEW-16 door spending",
         includeInBudget: true, displayOrder: 0 });
       await db.insert(budgets).values({ id: budgetId, householdId, categoryId, name: "NEW-16 door rollover",
-        amount: "1000.00", currency: "ZMW", period: "monthly", rolloverEnabled: true, createdAt: basis, updatedAt: basis });
+        amount: "1000.00", currency: "ZMW", period: "monthly", rolloverEnabled: true, createdAt: basis, updatedAt: basis,
+        createdMonth: "2026-01-01", limitSinceMonth: "2026-01-01" });
       // The scheduler's completed run of this period, as jobJournal.ts writes it.
       await db.insert(jobs).values({
         name: `${SCHEDULED_RUN_PREFIX}${name}`, status: "completed", attempts: 1, maxAttempts: 1,

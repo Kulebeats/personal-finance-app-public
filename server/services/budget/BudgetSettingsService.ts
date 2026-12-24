@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { householdPreferences } from "@shared/schema";
 import { withTransaction } from "../../utils/withTransaction";
+import { lockAccountHousehold } from "../../repositories/AccountCreationGrant";
 import { businessAuditService } from "../BusinessAuditService";
 import { ensureFlexBudgetInTx, lockHouseholdPreferences, type FlexBudgetActor, type HouseholdPreferences } from "./flexBudget";
 
@@ -57,6 +58,8 @@ const auditedFields = (row: Preferences) => ({
 
 export async function updateBudgetSettings(actor: BudgetSettingsActor, input: BudgetSettingsInput): Promise<BudgetSettingsView> {
   return withTransaction(async (tx) => {
+    // Household before preferences, as the household policy writer locks them.
+    await lockAccountHousehold(tx, actor.householdId);
     const current = await lockHouseholdPreferences(tx, actor.householdId);
     const [updated] = await tx.update(householdPreferences).set({ ...toPatch(input), updatedAt: new Date() })
       .where(eq(householdPreferences.householdId, actor.householdId)).returning();

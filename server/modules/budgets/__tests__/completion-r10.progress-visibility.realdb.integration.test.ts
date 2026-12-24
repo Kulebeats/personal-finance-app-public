@@ -147,7 +147,8 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
       { id: categoryBudget, householdId: a, name: "Progress category", categoryId: categoryA, amount: "20000", currency: "ZMW" },
       { id: groupBudget, householdId: a, name: "Progress group", categoryGroupId: group, amount: "20000", currency: "ZMW" },
       { id: flexBudget, householdId: a, name: "Progress flex", isFlexBucket: true, amount: "20000", currency: "ZMW" },
-    ].map(row => ({ ...row, createdAt: new Date("2026-01-01T00:00:00Z"), updatedAt: new Date("2026-01-01T00:00:00Z") })));
+    ].map(row => ({ ...row, createdAt: new Date("2026-01-01T00:00:00Z"), updatedAt: new Date("2026-01-01T00:00:00Z"),
+      createdMonth: "2026-01-01", limitSinceMonth: "2026-01-01" })));
     await source({ amount: "100" }); await source({ amount: "60", split: ["40", "20"] });
   });
   afterEach(async () => { vi.restoreAllMocks(); vi.clearAllMocks(); vi.useRealTimers(); vi.unstubAllEnvs(); await clean(); });
@@ -273,7 +274,7 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
       // use that month's actual limit without a preseeded carry or period row.
       await db.insert(budgets).values({ id: budgetId, householdId: a, categoryId, name: "NEW-16 monthly rollover",
         amount: "1000.00", currency: "ZMW", period: "monthly", rolloverEnabled: true,
-        createdAt: januaryBasis, updatedAt: januaryBasis });
+        createdAt: januaryBasis, updatedAt: januaryBasis, createdMonth: "2026-01-01", limitSinceMonth: "2026-01-01" });
       await db.insert(accounts).values({ id: accountId, householdId: a, name: "NEW-16 shared checking", type: "checking",
         currency: "ZMW", initialBalance: "1000.00", balance: "1000.00", isAsset: true, isPrivate: false, ownerUserId: null,
         createdAt: januaryBasis, updatedAt: januaryBasis });
@@ -447,7 +448,7 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
 
   it("sets each budget aside when an old default changed and its historical monthly limit cannot be proved", async () => {
     await db.update(householdPreferences).set({ autoRolloverBudget: true }).where(eq(householdPreferences.householdId, a));
-    await db.update(budgets).set({ rolloverEnabled: true, updatedAt: new Date("2026-02-10T00:00:00Z") }).where(eq(budgets.householdId, a));
+    await db.update(budgets).set({ rolloverEnabled: true, limitSinceMonth: "2026-02-01" }).where(eq(budgets.householdId, a));
     const result = await get().expect(200);
     expect(result.body.data).toEqual([]);
     expect(result.body.meta.unavailableBudgets.map((row: { id: string; reason: { code: string } }) => [row.id, row.reason.code]).sort())

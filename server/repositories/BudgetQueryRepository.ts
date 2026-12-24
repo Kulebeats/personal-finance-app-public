@@ -9,7 +9,6 @@ import type { BudgetReadContext } from "./BudgetReadContext";
 import { readBudgetProgressInputs, type BudgetProgressInputs } from "./BudgetProgressReadRepository";
 import { assembleBudgetSpentBatch, type BudgetSpentBatch } from "./BudgetSpendBatchQueries";
 import { unbudgetedSpend, type UnbudgetedSpend } from "./BudgetUnbudgetedSpend";
-import { storedHouseholdCalendarZone } from "../services/householdCalendarToday";
 import { firstLimitMonth, limitEvidence, monthBounds, monthsBefore, provesLimitFor, type LimitEvidence } from "./budgets/BudgetLimitHistory";
 
 export type BudgetProgressRow = Budget & { amount: string; spent: Money; remaining: Money; percentUsed: number; rolloverIn: Money };
@@ -52,7 +51,7 @@ function unavailableBudget(budget: DenominationEvidence["budget"], foreign: stri
 function rolloverHistoryUnavailable(budget: DenominationEvidence["budget"], isInherited: boolean): UnavailableBudget {
   return { id: budget.id, name: budget.name, categoryId: budget.categoryId ?? null, categoryGroupId: budget.categoryGroupId ?? null,
     currency: budget.currency, rolloverEnabled: budget.rolloverEnabled, reason: { code: BUDGET_ROLLOVER_HISTORY_UNAVAILABLE,
-      message: "An earlier month has no saved limit, and the limit that applied then may have been different, so the amount carried over cannot be worked out. "
+      message: "An earlier month has no saved limit, and what applied then cannot be confirmed, so the amount carried over cannot be worked out. "
         + (isInherited ? "Rollover is on for its category or group. Turn it off there and for this budget to show the budget again."
           : "Turn off rollover for this budget to show it again.") } };
 }
@@ -62,7 +61,7 @@ export function assembleBudgetProgress(input: BudgetProgressInputs, year: number
   }
   const currency = input.currency;
   if (!isCurrencyCode(currency) || (options.currency !== undefined && options.currency !== currency)) throw new BudgetDenominationUnavailable();
-  const currentRange = monthBounds(year, month), zone = storedHouseholdCalendarZone(input.timeZone);
+  const currentRange = monthBounds(year, month), currentMonth = currentRange.from.slice(0, 7);
   const categorySettings = new Map(input.categorySettings.map(row => [row.id, row]));
   const groupSettings = new Map(input.groupSettings.map(row => [row.id, row]));
   const autoRollover = options.autoRolloverBudget ?? input.preferences.autoRolloverBudget;
@@ -74,18 +73,21 @@ export function assembleBudgetProgress(input: BudgetProgressInputs, year: number
     const enabled = autoRollover && (budget.rolloverEnabled || category?.rolloverEnabled || group?.rolloverEnabled);
     const seed = !budget.rolloverEnabled && category?.rolloverEnabled ? category.rolloverStartBalance ?? "0" : budget.rolloverAmount ?? "0";
     // R5-03: rollover starts at the first month with a limit.
-    const evidence = limitEvidence(budget, zone);
+    const evidence = limitEvidence(budget);
     const firstLimit = firstLimitMonth(evidence, input.periods.filter(row => row.budgetId === budget.id).map(row => row.from));
-    const anchor = [firstLimit ?? currentRange.from.slice(0, 7), currentRange.from.slice(0, 7)].sort()[0];
+    const startIn = (month = currentMonth) => month < currentMonth ? month : currentMonth;
+    const anchor = startIn(firstLimit?.earliest);
+    // An unknown first month matters only once it could change what is carried here.
+    const isStartUnknown = startIn(firstLimit?.latest) !== anchor;
     const isInherited = Boolean(category?.rolloverEnabled || group?.rolloverEnabled);
-    return { budget, current, enabled, seed, anchor, evidence, isInherited };
+    return { budget, current, enabled, seed, anchor, evidence, isStartUnknown, isInherited };
   }).filter(row => (row.current?.amount ?? row.budget.amount) !== null)
     .map(row => {
       const { budget, current, enabled, anchor, evidence } = row, foreign = foreignDenomination(input, row, currency);
       if (foreign || !enabled) return { ...row, foreign, isUnproven: false };
       // An invalid limit for this month still fails the whole read.
       readBudgetMoney((current?.amount ?? budget.amount)!, current ? current.currency : budget.currency, currency);
-      return { ...row, foreign, isUnproven: monthsBefore(anchor, currentRange.from.slice(0, 7))
+      return { ...row, foreign, isUnproven: row.isStartUnknown || monthsBefore(anchor, currentMonth)
         .some(range => isLimitUnproven(evidence, periodFor(input, budget.id, range), range.from.slice(0, 7))) };
     });
   // A budget that cannot be reported is set aside on its own. It does not change
@@ -117,7 +119,7 @@ export function assembleBudgetProgress(input: BudgetProgressInputs, year: number
     let rolloverIn = Money.zero(currency);
     if (enabled) {
       rolloverIn = new Money(seed, currency).isZero() ? Money.zero(currency) : readBudgetMoney(seed, budget.currency, currency);
-      for (const range of monthsBefore(anchor, currentRange.from.slice(0, 7))) {
+      for (const range of monthsBefore(anchor, currentMonth)) {
         const key = range.from.slice(0, 7), override = periodFor(input, budget.id, range);
         // Such a budget was set aside above; never guess a limit if one gets here.
         if (isLimitUnproven(evidence, override, key)) throw new BudgetDenominationUnavailable();

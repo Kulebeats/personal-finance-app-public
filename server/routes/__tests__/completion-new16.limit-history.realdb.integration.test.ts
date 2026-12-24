@@ -147,16 +147,22 @@ describe("NEW-16 a limit edit keeps the earlier months' limits", () => {
     expect((await progress(4)).data).toEqual([expect.objectContaining({ id: budgetId, amount: zmw("1500.00"), remaining: zmw("4200.00") })]);
   });
 
-  // March alone leaves 1000 - 50 = 950; a February start adds 1000 - 100 = 900.
+  // A row from before the stored months: its month is known only when every zone
+  // from UTC-12 to UTC+14 agrees. March alone leaves 1000 - 50 = 950; a February
+  // start adds 1000 - 100 = 900.
   it.each([
-    { zone: "Africa/Lusaka", createdAt: "2026-02-28T22:30:00Z", first: "March", remaining: "950.00" },
-    { zone: "America/New_York", createdAt: "2026-03-01T00:30:00Z", first: "February", remaining: "1850.00" },
-    { zone: null, createdAt: "2026-02-28T22:30:00Z", first: "February", remaining: "1850.00" },
-    { zone: null, createdAt: "2026-03-01T00:30:00Z", first: "March", remaining: "950.00" },
-  ])("starts a budget created at $createdAt with zone $zone in $first", async ({ zone, createdAt, remaining }) => {
-    if (zone) await setZone(zone);
-    await db.update(budgets).set({ createdAt: new Date(createdAt), updatedAt: new Date(createdAt) }).where(eq(budgets.id, budgetId));
-    expect((await progress(3)).data).toEqual([expect.objectContaining({ id: budgetId, remaining: zmw(remaining) })]);
+    { stamp: "2026-02-28T09:59:59Z", remaining: "1850.00" },
+    { stamp: "2026-02-28T10:00:00Z", remaining: null },
+    { stamp: "2026-03-01T11:59:59Z", remaining: null },
+    { stamp: "2026-03-01T12:00:00Z", remaining: "950.00" },
+  ])("reads a row stamped $stamp without stored months as $remaining", async ({ stamp, remaining }) => {
+    await setZone("Africa/Lusaka");
+    await db.update(budgets).set({ createdAt: new Date(stamp), updatedAt: new Date(stamp) }).where(eq(budgets.id, budgetId));
+    const march = await progress(3);
+    expect(march.data).toEqual(remaining === null ? [] : [expect.objectContaining({ id: budgetId, remaining: zmw(remaining) })]);
+    expect(march.meta.unavailableBudgets).toHaveLength(remaining === null ? 1 : 0);
+    // Nothing can be carried into the earliest month it may have started in.
+    expect((await progress(2)).data).toEqual([expect.objectContaining({ id: budgetId, remaining: zmw("900.00") })]);
   });
 
   it("keeps the UTC month of an edit for a household with no zone", async () => {

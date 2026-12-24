@@ -13,6 +13,7 @@ import { a, actors, app, ids, resetAccountsAndMembership, start, stop } from "..
 const group = randomUUID(), category = randomUUID(), budgetId = randomUUID();
 const zmw = (amount: string) => ({ amount, currency: "ZMW" });
 let year: number, month: number, lastMonth: Date;
+const monthStart = (date: Date) => `${date.toISOString().slice(0, 7)}-01`;
 
 const member = (call: request.Test) => {
   const actor = actors.get("member")!;
@@ -23,7 +24,8 @@ const progress = () => member(request(app).get("/api/budgets/progress").query({ 
 const stored = async () => (await db.select().from(budgets).where(eq(budgets.id, budgetId)))[0];
 
 /** A limit edited this month before edits saved the earlier months (NEW-16): last month is unproven. */
-const editLimitWithoutHistory = () => db.update(budgets).set({ amount: "1200.00", updatedAt: new Date() }).where(eq(budgets.id, budgetId));
+const editLimitWithoutHistory = () => db.update(budgets)
+  .set({ amount: "1200.00", updatedAt: new Date(), limitSinceMonth: monthStart(new Date()) }).where(eq(budgets.id, budgetId));
 
 async function clean() {
   await db.delete(transactions).where(eq(transactions.householdId, a));
@@ -46,7 +48,8 @@ async function seedLastMonthBudget(rolloverEnabled: boolean) {
   await db.insert(categoryGroups).values({ id: group, householdId: a, name: "NEW-16 switch", type: "expenses", budgetMode: "by_category", displayOrder: 0 });
   await db.insert(categories).values({ id: category, householdId: a, groupId: group, name: "NEW-16 switch groceries", includeInBudget: true, displayOrder: 0 });
   await db.insert(budgets).values({ id: budgetId, householdId: a, categoryId: category, name: "NEW-16 switch budget", amount: "1000.00",
-    currency: "ZMW", period: "monthly", rolloverEnabled, createdAt: lastMonth, updatedAt: lastMonth });
+    currency: "ZMW", period: "monthly", rolloverEnabled, createdAt: lastMonth, updatedAt: lastMonth,
+    createdMonth: monthStart(lastMonth), limitSinceMonth: monthStart(lastMonth) });
   await expense(lastMonth, "550.00");
 }
 

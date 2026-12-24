@@ -1,16 +1,31 @@
 ALTER TABLE "budgets" ADD COLUMN "created_month" date;--> statement-breakpoint
 ALTER TABLE "budgets" ADD COLUMN "limit_since_month" date;--> statement-breakpoint
--- Existing rows: read the stored timestamps as UTC, then take the month on the
--- household's calendar. A household with no zone is UTC; an unknown zone name
--- leaves the row null, and readers then use the timestamps as before.
+-- Existing rows: a stored timestamp means UTC. Its month on the household's
+-- calendar is known when it is the same in every zone (UTC-12 to UTC+14), or when
+-- the household's zone has not changed since, so that today's zone (UTC when none
+-- is set) is the one that applied. Only the owner's calendar setting changes it,
+-- and each change is audited in the same transaction, the first one included. The
+-- hour allows for a change still in progress. Any other month stays null: readers
+-- then treat it as unknown.
 UPDATE "budgets" AS b
-SET "created_month" = date_trunc('month', (b."created_at" AT TIME ZONE 'UTC') AT TIME ZONE z."zone")::date,
-    "limit_since_month" = CASE WHEN b."amount" IS NULL THEN NULL
-      ELSE date_trunc('month', (b."updated_at" AT TIME ZONE 'UTC') AT TIME ZONE z."zone")::date END
+SET "created_month" = CASE
+      WHEN date_trunc('month', b."created_at" - interval '12 hours') = date_trunc('month', b."created_at" + interval '14 hours')
+        THEN date_trunc('month', b."created_at")::date
+      WHEN z."changed_at" > b."created_at" - interval '1 hour' THEN NULL
+      ELSE date_trunc('month', (b."created_at" AT TIME ZONE 'UTC') AT TIME ZONE z."zone")::date END,
+    "limit_since_month" = CASE WHEN b."amount" IS NULL THEN NULL ELSE CASE
+      WHEN date_trunc('month', b."updated_at" - interval '12 hours') = date_trunc('month', b."updated_at" + interval '14 hours')
+        THEN date_trunc('month', b."updated_at")::date
+      WHEN z."changed_at" > b."updated_at" - interval '1 hour' THEN NULL
+      ELSE date_trunc('month', (b."updated_at" AT TIME ZONE 'UTC') AT TIME ZONE z."zone")::date END END
 FROM (
   SELECT h."id" AS household_id,
-         CASE WHEN nullif(h."time_zone", '') IS NULL THEN 'UTC' ELSE t."name" END AS "zone"
+         -- An unknown zone name gives null, and so does the month worked out from it.
+         CASE WHEN nullif(h."time_zone", '') IS NULL THEN 'UTC' ELSE t."name" END AS "zone",
+         (SELECT max(a."created_at") FROM "audit_logs" a
+          WHERE a."household_id" = h."id" AND a."action" = 'UPDATE' AND a."entity_type" = 'household_preferences'
+            AND a."details" #> '{newValue,timeZone}' IS NOT NULL) AS "changed_at"
   FROM "households" h
   LEFT JOIN pg_timezone_names t ON lower(t."name") = lower(h."time_zone")
 ) AS z
-WHERE z.household_id = b."household_id" AND z."zone" IS NOT NULL AND b."created_month" IS NULL;
+WHERE z.household_id = b."household_id" AND b."created_month" IS NULL AND b."limit_since_month" IS NULL;

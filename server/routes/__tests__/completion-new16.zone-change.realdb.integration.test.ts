@@ -7,7 +7,7 @@ import { asc, eq } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { auditLogs, budgetPeriods, budgets, categories, categoryGroups, householdPreferences, households, transactions } from "@shared/schema";
-import { db } from "../../db";
+import { db, pool } from "../../db";
 import { calendarClock } from "../../services/householdCalendarToday";
 import { a, actors, app, ids, resetAccountsAndMembership, start, stop } from "../../modules/tags/__tests__/completion-r04.tags.fixture";
 
@@ -96,16 +96,53 @@ describe("NEW-16 a household time zone change moves no budget month", () => {
     expect(await progress(3)).toEqual(before);
   });
 
-  it("reads a row without stored months from its timestamps in the current zone", async () => {
+  it("never takes a month near a month end from the timestamps of a row without stored months", async () => {
     const id = randomUUID();
     await db.insert(budgets).values({ id, householdId: a, categoryId: category, name: "NEW-16 legacy budget", amount: "1000.00", currency: "ZMW",
       period: "monthly", rolloverEnabled: true, createdAt: new Date(LUSAKA_MARCH), updatedAt: new Date(LUSAKA_MARCH) });
-    await changeZone(LUSAKA);
+    for (const zone of [LUSAKA, NEW_YORK]) {
+      await changeZone(zone);
+      const march = await progress(3);
+      expect(march.data).toEqual([]);
+      expect(march.meta.unavailableBudgets).toEqual([expect.objectContaining({ id,
+        reason: expect.objectContaining({ code: "BUDGET_ROLLOVER_HISTORY_UNAVAILABLE" }) })]);
+    }
+    // Its first month does not matter with rollover off.
+    await update(id, "2026-04-10T12:00:00Z", { name: "NEW-16 legacy renamed", rolloverEnabled: false });
     expect((await progress(3)).data).toEqual([expect.objectContaining({ id, remaining: zmw("950.00") })]);
-    await changeZone(NEW_YORK);
-    expect((await progress(3)).data).toEqual([expect.objectContaining({ id, remaining: zmw("1850.00") })]);
-    await update(id, "2026-04-10T12:00:00Z", { name: "NEW-16 legacy renamed" });
     expect(await stored(id)).toMatchObject({ createdMonth: null, limitSinceMonth: null });
+  });
+
+  it.each(["ordinary", "flexible"])("makes a new %s budget wait for a zone change in progress and use the new zone", async kind => {
+    await changeZone(LUSAKA);
+    // The calendar route's own order: household FOR UPDATE, then the new zone.
+    const calendar = await pool.connect();
+    try {
+      await calendar.query("BEGIN");
+      const pid = (await calendar.query("select pg_backend_pid() as pid")).rows[0].pid;
+      await calendar.query("select id from households where id=$1 for update", [a]);
+      await calendar.query("update households set time_zone=$2 where id=$1", [a, NEW_YORK]);
+      const id = await at(LUSAKA_MARCH, async () => {
+        const pending = (kind === "ordinary"
+          ? owner(request(app).post("/api/budgets")).send({ name: "NEW-16 raced", categoryId: category, amount: zmw("1000.00"), period: "monthly" })
+          : owner(request(app).post("/api/budgets/flex")).send({})).then(response => response);
+        let isWaiting = false;
+        for (let tries = 0; tries < 100 && !isWaiting; tries++) {
+          isWaiting = (await pool.query("select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))", [pid])).rows.length > 0;
+          if (!isWaiting) await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        expect(isWaiting).toBe(true);
+        await calendar.query("COMMIT");
+        const response = await pending;
+        expect(response.status).toBe(kind === "ordinary" ? 201 : 200);
+        return response.body.data.id as string;
+      });
+      // 22:30Z on 28 February is March in Lusaka and February in New York.
+      expect(await stored(id)).toMatchObject({ createdMonth: "2026-02-01", limitSinceMonth: "2026-02-01" });
+    } finally {
+      await calendar.query("ROLLBACK").catch(() => undefined);
+      calendar.release();
+    }
   });
 
   it("starts the limit again for a pause, not for a rename or a new starting amount", async () => {
