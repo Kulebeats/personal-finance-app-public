@@ -22,7 +22,7 @@ const novemberActivity = { date: "2026-11-15", income: 3000, expenses: 600 };
 type Activity = typeof novemberActivity;
 type DateBound = { operator: ">=" | "<=" | "<"; parameter: number; date: string };
 type CashRead = {
-  kind: "actual cash" | "actual FX guard" | "forecast category totals" | "forecast FX guard";
+  kind: "actual cash" | "actual FX guard" | "forecast category totals" | "forecast FX guard" | "forecast booked-unit guard";
   dateBounds: DateBound[];
   selectedDates: string[];
 };
@@ -91,6 +91,9 @@ function execute(statement: SQL, activity: readonly Activity[], reads: CashRead[
     return { rows: [] };
   }
   if (normalized.includes("as has_foreign_currency")) {
+    if (normalized.includes('join "categories"')) {
+      readActivity("forecast booked-unit guard", sql, params, activity, reads);
+    }
     return { rows: [{ has_foreign_currency: false, has_unknown_unit: false }] };
   }
   if (normalized.includes("as category_id") && normalized.includes("as total")) {
@@ -168,13 +171,15 @@ describe("NEW-34 cash-flow forecast history cutoff", () => {
     });
 
     // All synthetic rows use the base currency. The independently asserted
-    // oracle is the rendered date selection feeding each FX guard.
-    const evidence = "Rendered FX date bindings and selected fixture rows: " + JSON.stringify(reads);
+    // oracle is the rendered date selection feeding the currency checks.
+    const evidence = "Rendered currency-check dates and selected fixture rows: " + JSON.stringify(reads);
     const elapsedDates = elapsedActivity.map(({ date }) => date);
     const actualGuardDates = reads.filter(({ kind }) => kind === "actual FX guard").map((read) => read.selectedDates);
     const forecastGuardDates = reads.filter(({ kind }) => kind === "forecast FX guard").map((read) => read.selectedDates);
+    const bookedUnitGuardDates = reads.filter(({ kind }) => kind === "forecast booked-unit guard").map((read) => read.selectedDates);
     expect(actualGuardDates, evidence).toEqual([[...elapsedDates, novemberActivity.date]]);
     expect(forecastGuardDates, evidence).toEqual([elapsedDates]);
+    expect(bookedUnitGuardDates, evidence).toEqual([elapsedDates]);
   });
 
   it("keeps November amounts out of January's historical forecast", async () => {
@@ -227,7 +232,7 @@ describe("NEW-34 cash-flow forecast history cutoff", () => {
     // The January override contributes even when there is no eligible history.
     expect(january?.expenses).toEqual(zmw("125.00"));
 
-    const historyReads = reads.filter(({ kind }) => kind === "forecast FX guard" || kind === "forecast category totals");
+    const historyReads = reads.filter(({ kind }) => kind.startsWith("forecast"));
     expect({
       historyReads,
       january,

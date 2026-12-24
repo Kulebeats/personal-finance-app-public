@@ -336,9 +336,14 @@ describe("C3 cashflow uses household-scoped sources and their actual rate needs"
       date, name: "Synthetic transfer outside the forecast history", idempotencyKey: randomUUID(),
     }).expect(201);
 
-    const forecast = () => cashflow(reader, date, {
+    const forecast = (includeForecast = true) => cashflow(reader, date, {
       interval: "month", includeTransfers: "false", includePending: "false",
-      includeForecast: "true", forecastMonths: "1",
+      includeForecast: String(includeForecast), forecastMonths: "1",
+    });
+    const exportForecast = () => post(reader, "/api/reports/exports", {
+      reportType: "cashflow", format: "csv", scope: "household", interval: "month",
+      startDate: date, endDate: date, includeForecast: true, forecastMonths: 1,
+      includePending: false, includeTransfers: false,
     });
     const projection = await forecast().expect(200);
     expect(projection.body.data).toMatchObject({
@@ -349,11 +354,7 @@ describe("C3 cashflow uses household-scoped sources and their actual rate needs"
       ],
     });
 
-    const created = await post(reader, "/api/reports/exports", {
-      reportType: "cashflow", format: "csv", scope: "household", interval: "month",
-      startDate: date, endDate: date, includeForecast: true, forecastMonths: 1,
-      includePending: false, includeTransfers: false,
-    }).expect(200);
+    const created = await exportForecast().expect(200);
     expect(created.body.data).toMatchObject({ status: "completed", recordCount: 2 });
     const csv = await request(reader.app).get(`/api/reports/exports/${created.body.data.id}?download=true`)
       .set(reader.headers).expect(200).expect("Content-Type", /text\/csv/);
@@ -362,11 +363,41 @@ describe("C3 cashflow uses household-scoped sources and their actual rate needs"
       { periodStart: "2026-11-01", expenses: "35.00", currency: "ZMW", dataType: "forecast" },
     ]);
 
+    const forecastOnly = randomUUID();
     await db.insert(transactions).values({
-      ...expense, accountId: hiddenXts, categoryId, currency: "XTS", amount: "8.00", name: "Synthetic unrated categorized history",
+      ...expense, id: forecastOnly, accountId: hiddenXts, categoryId, currency: null,
+      amount: "8.00", name: "Synthetic forecast-only history",
     });
-    const missing = await forecast().expect(422);
-    expectMissingRate(missing.body, date, "XTS");
+    const actuals = await forecast(false).expect(200);
+    expect(actuals.body.data.series).toMatchObject([{ periodStart: "2026-10-01", expenses: money("62.00") }]);
+    for (const currency of [null, "U1D"]) {
+      await db.update(transactions).set({ currency }).where(eq(transactions.id, forecastOnly));
+      for (const refused of [await forecast().expect(422), await exportForecast().expect(422)]) {
+        expect(refused.body).toMatchObject({ success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } });
+        expect(refused.body).not.toHaveProperty("data");
+        expect(refused.body.error).not.toHaveProperty("details");
+      }
+    }
+
+    await db.update(transactions).set({ currency: "XTS" }).where(eq(transactions.id, forecastOnly));
+    for (const missing of [await forecast().expect(422), await exportForecast().expect(422)]) {
+      expectMissingRate(missing.body, date, "XTS");
+      expect(missing.body).not.toHaveProperty("data");
+    }
+
+    await db.update(transactions).set({ currency: "usd" }).where(eq(transactions.id, forecastOnly));
+    const priced = await forecast().expect(200);
+    expect(priced.body.data.series).toMatchObject([
+      { periodStart: "2026-10-01", expenses: money("62.00") },
+      { periodStart: "2026-11-01", isForecast: true, expenses: money("55.00") },
+    ]);
+    const pricedExport = await exportForecast().expect(200);
+    const pricedCsv = await request(reader.app).get(`/api/reports/exports/${pricedExport.body.data.id}?download=true`)
+      .set(reader.headers).expect(200).expect("Content-Type", /text\/csv/);
+    expect(parse(pricedCsv.text, { columns: true })).toMatchObject([
+      { periodStart: "2026-10-01", expenses: "62.00", currency: "ZMW", dataType: "actual" },
+      { periodStart: "2026-11-01", expenses: "55.00", currency: "ZMW", dataType: "forecast" },
+    ]);
   });
 
   it("checks live holding custody for standalone investment income and its FX rates", async () => {
