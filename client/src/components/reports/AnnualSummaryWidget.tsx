@@ -1,4 +1,6 @@
+import type { ReactNode } from "react";
 import { Card, CardContent } from "@/components/ui/card";
+import { WidgetErrorState } from "@/components/dashboard/WidgetErrorState";
 import {
   Loader2,
   TrendingDown,
@@ -13,7 +15,7 @@ import {
 import { useReportsAnnual, useCurrentYearRange } from "@/hooks/use-reports";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { cn } from "@/lib/utils";
-import { useMemo } from "react";
+import { userErrorMessage } from "@/lib/errorCopy";
 import { toMoneyNumber } from "@/lib/money";
 import {
   INCOME_COLOR,
@@ -79,10 +81,9 @@ interface SummaryCardProps {
   subtitle: string;
   changePct?: number;
   invertChange?: boolean;
-  icon: React.ReactNode;
+  icon: ReactNode;
   accentColor: string;
   sparklineData?: number[];
-  isLoading?: boolean;
   formatValue: (v: number) => string;
 }
 
@@ -95,7 +96,6 @@ function SummaryCard({
   icon,
   accentColor,
   sparklineData,
-  isLoading,
   formatValue,
 }: SummaryCardProps) {
   const isPositive =
@@ -167,11 +167,7 @@ function SummaryCard({
           </p>
           <div className="flex items-end justify-between gap-2">
             <h3 className="text-2xl font-bold tracking-tight text-foreground">
-              {isLoading ? (
-                <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
-              ) : (
-                formatValue(value)
-              )}
+              {formatValue(value)}
             </h3>
             {sparklineData && sparklineData.length > 0 && (
               <Sparkline data={sparklineData} color={accentColor} />
@@ -191,41 +187,53 @@ function SummaryCard({
 export default function AnnualSummaryWidget() {
   const { year } = useCurrentYearRange();
   const { formatCurrency } = useFormatters();
-  const { data, isLoading } = useReportsAnnual({
+  const { data, isLoading, isFetching, isPaused, error, refetch } = useReportsAnnual({
     year,
     compareYear: year - 1,
   });
 
-  const totals = data?.totals;
-  const totalsValue = {
-    income: toMoneyNumber(totals?.income ?? 0),
-    expenses: toMoneyNumber(totals?.expenses ?? 0),
-    savingsContributions: toMoneyNumber(totals?.savingsContributions ?? 0),
-    netSavings: toMoneyNumber(totals?.netSavings ?? 0),
-    debtPaid: toMoneyNumber(totals?.debtPaid ?? 0),
-    netWorth: toMoneyNumber(totals?.netWorth ?? 0),
-    savingsRate: totals?.savingsRate ?? 0,
-    netSavingsRate: totals?.netSavingsRate ?? 0,
-    totalNetWorthChange: toMoneyNumber(totals?.totalNetWorthChange ?? 0),
-    avgMonthlyNetWorthChange: toMoneyNumber(
-      totals?.avgMonthlyNetWorthChange ?? 0,
-    ),
-  };
-  const comparison = data?.comparison;
-  const monthsInRange = data?.monthsInRange ?? 12;
-  const monthly = data?.monthly ?? [];
+  if (isLoading || isFetching || isPaused) {
+    return (
+      <Card>
+        <CardContent
+          role="status"
+          aria-label="Loading annual summary"
+          className="flex min-h-[160px] items-center justify-center"
+        >
+          <Loader2 aria-hidden="true" className="h-6 w-6 animate-spin text-muted-foreground" />
+        </CardContent>
+      </Card>
+    );
+  }
 
-  // Extract sparkline data from monthly series
-  const sparklines = useMemo(
-    () => ({
-      income: monthly.map((m) => toMoneyNumber(m.income)),
-      expenses: monthly.map((m) => toMoneyNumber(m.expenses)),
-      savings: monthly.map((m) => toMoneyNumber(m.savingsContributions)),
-      debt: monthly.map((m) => toMoneyNumber(m.debtPaid)),
-      netWorth: monthly.map((m) => toMoneyNumber(m.netWorthChange)),
-    }),
-    [monthly],
-  );
+  if (error || !data?.totals || !Number.isInteger(data.monthsInRange) || data.monthsInRange < 1) {
+    return (
+      <WidgetErrorState
+        title="Unable to load annual summary"
+        message={userErrorMessage(error, "The annual summary could not be loaded. Try again.")}
+        onRetry={() => void refetch()}
+      />
+    );
+  }
+
+  const { totals, comparison, monthsInRange } = data;
+  const totalsValue = {
+    income: toMoneyNumber(totals.income),
+    expenses: toMoneyNumber(totals.expenses),
+    savingsContributions: toMoneyNumber(totals.savingsContributions),
+    debtPaid: toMoneyNumber(totals.debtPaid),
+    netWorth: toMoneyNumber(totals.netWorth),
+    savingsRate: totals.savingsRate,
+    totalNetWorthChange: toMoneyNumber(totals.totalNetWorthChange),
+  };
+  const monthly = data.monthly ?? [];
+  const sparklines = {
+    income: monthly.map((m) => toMoneyNumber(m.income)),
+    expenses: monthly.map((m) => toMoneyNumber(m.expenses)),
+    savings: monthly.map((m) => toMoneyNumber(m.savingsContributions)),
+    debt: monthly.map((m) => toMoneyNumber(m.debtPaid)),
+    netWorth: monthly.map((m) => toMoneyNumber(m.netWorthChange)),
+  };
 
   const cards = [
     {
@@ -284,7 +292,6 @@ export default function AnnualSummaryWidget() {
         <SummaryCard
           key={card.title}
           {...card}
-          isLoading={isLoading}
           formatValue={formatCurrency}
         />
       ))}
