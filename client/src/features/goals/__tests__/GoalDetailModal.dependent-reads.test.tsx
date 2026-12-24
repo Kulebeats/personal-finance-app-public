@@ -45,7 +45,11 @@ const summary: GoalsSummaryResponse = {
 
 const ok = (data: unknown) => Response.json({ success: true, data });
 const failed = (status: number) => Response.json({
-  success: false, error: { code: status === 403 ? "FORBIDDEN" : "INTERNAL_ERROR", message: "Synthetic private error detail" },
+  success: false,
+  error: {
+    code: ({ 401: "UNAUTHENTICATED", 403: "FORBIDDEN", 404: "NOT_FOUND" } as Record<number, string>)[status] ?? "INTERNAL_ERROR",
+    message: "Synthetic private error detail",
+  },
 }, { status });
 const transactionPage = (data: object[]) => Response.json({
   success: true, data, pagination: {
@@ -179,7 +183,11 @@ function mount(
     if (path === "/api/goals/summary") return ok(summary);
     if (path === detailPath + "/contributions") return read("Contribution history");
     if (path === detailPath + "/transactions") return read("Linked transactions");
-    if (path === "/api/goals/available-funds" || path === "/api/accounts") return ok([]);
+    if (path === "/api/goals/available-funds") return ok([]);
+    if (path === "/api/accounts") return ok([{
+      id: "55555555-5555-4555-8555-555555555555", householdId: ids.household,
+      name: "Available cash", type: "checking", currency: "ZMW", balance: "100.00",
+    }]);
     if (path === detailPath + "/payoff-scenarios") return ok(null);
     if (path === "/api/settings/display") return ok({ settings: {
       userId: ids.subject, currency: "ZMW", theme: "light", timezone: "Africa/Lusaka",
@@ -219,6 +227,7 @@ function mount(
       if (!client) throw new Error("The session query client is not ready");
       void client.refetchQueries({ queryKey: dependent[section].key, exact: true });
     },
+    resumeSession() { sessionCheck.resolve(ok(session)); },
     dispose() {
       view.unmount();
       sessionCheck.resolve(ok(session));
@@ -252,7 +261,7 @@ it.each(sections)("withdraws warm %s on refusal and retries only that read", asy
     act(() => view.refresh(section));
     await waitFor(() => {
       expect(view.requests[section]).toBe(2);
-      expect(panel.queryByText(old)).not.toBeInTheDocument();
+      expect(panel.getByText(old)).toBeVisible();
     });
     await act(async () => { refresh.resolve(failed(403)); });
 
@@ -302,7 +311,7 @@ it.each(sections)("withdraws warm %s on refusal and retries only that read", asy
     if (section === "Activity") {
       const transfers = await select("Transfers");
       expect(transfers.getByRole("alert")).toHaveTextContent(/unable to verify transfers/i);
-      expect(transfers.queryByText(dependent.Transfers.old)).not.toBeInTheDocument();
+      expect(transfers.getByText(dependent.Transfers.old)).toBeVisible();
     }
     if (section === "Assignments") {
       expect((await select("Overview")).getByRole("button", { name: "Add Contribution" })).toBeEnabled();
@@ -437,7 +446,8 @@ it.each([
   }
 });
 
-it.each(historySections)("withdraws only the refused warm %s and retries through a held session check", async section => {
+const warmDenials = historySections.flatMap(section => [403, 404].map(status => ({ section, status })));
+it.each(warmDenials)("withdraws warm $section on $status and holds denial through failed retry", async ({ section, status }) => {
   const user = userEvent.setup();
   const view = mount("investment");
   try {
@@ -457,11 +467,12 @@ it.each(historySections)("withdraws only the refused warm %s and retries through
     act(() => view.refresh(section));
     await waitFor(() => {
       expect(view.requests[section]).toBe(2);
-      expect(panel.queryByText(old)).not.toBeInTheDocument();
+      expect(panel.getByText(old)).toBeVisible();
     });
-    await act(async () => { refresh.resolve(failed(403)); });
-    await waitFor(() => expect(view.retrySession).toHaveBeenCalledTimes(1));
+    await act(async () => { refresh.resolve(failed(status)); });
     expect(await panel.findByRole("alert")).toHaveTextContent("Unable to verify " + section.toLowerCase());
+    if (status === 403) await waitFor(() => expect(view.retrySession).toHaveBeenCalledTimes(1));
+    else expect(view.retrySession).not.toHaveBeenCalled();
     expect(panel.queryByText(/Synthetic private error detail/)).not.toBeInTheDocument();
     expect(panel.queryByText(recovered)).not.toBeInTheDocument();
     expect(panel.getByText(dependent[sibling].old)).toBeVisible();
@@ -483,6 +494,11 @@ it.each(historySections)("withdraws only the refused warm %s and retries through
     const unavailable = view.hold(section);
     await user.click(history.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(view.requests[section]).toBe(3));
+    expect(history.queryByText(old)).not.toBeInTheDocument();
+    if (section === "Linked transactions") {
+      expect(history.getByRole("button", { name: "Link transaction" })).toBeDisabled();
+      expect(history.queryByRole("button", { name: "Unlink" })).not.toBeInTheDocument();
+    }
     await act(async () => { unavailable.resolve(failed(503)); });
     expect(await history.findByRole("alert")).toHaveTextContent("Unable to verify " + section.toLowerCase());
     expect(history.queryByText(old)).not.toBeInTheDocument();
@@ -499,6 +515,160 @@ it.each(historySections)("withdraws only the refused warm %s and retries through
     expect(history.getByRole("button", { name: "Add Contribution" })).toBeEnabled();
     expect(history.getByRole("button", { name: "Link transaction" })).toBeEnabled();
     expect(view.requests).toEqual({ ...counts, [section]: 4 });
+    expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
+
+it.each([
+  { section: "Assignments", workflow: "save_up", tab: "Assignments" },
+  { section: "Activity", workflow: "save_up", tab: "Activity" },
+  { section: "Transfers", workflow: "save_up", tab: "Transfers" },
+  { section: "Payments", workflow: "pay_down", tab: "Payments" },
+  { section: "Contribution history", workflow: "investment", tab: "Transactions" },
+  { section: "Linked transactions", workflow: "investment", tab: "Transactions" },
+] as const)("retains warm $section through background and 503 with source-based write gating", async ({ section, workflow, tab }) => {
+  const user = userEvent.setup();
+  const view = mount(workflow);
+  const { old, recovered } = dependent[section];
+  try {
+    const detail = within(await screen.findByRole("dialog", { name: /^Goal details$/ }));
+    const select = async (name: string) => {
+      await user.click(await detail.findByRole("tab", { name }));
+      return within(detail.getByRole("tabpanel", { name }));
+    };
+    let panel = await select(tab);
+    expect(await panel.findByText(old)).toBeVisible();
+
+    if (section === "Assignments") {
+      await user.click(panel.getByText("Select account"));
+      await user.click(await screen.findByRole("option", { name: "Available cash" }));
+      expect(panel.getByRole("button", { name: "Assign" })).toBeEnabled();
+      expect(panel.getByRole("button", { name: "Remove" })).toBeEnabled();
+    }
+    if (section === "Linked transactions") {
+      await waitFor(() => expect(panel.getByRole("button", { name: "Link transaction" })).toBeEnabled());
+      expect(panel.getByRole("button", { name: "Unlink" })).toBeEnabled();
+    }
+
+    const expectBlocked = (button: HTMLElement | null) => {
+      if (button) expect(button).toBeDisabled();
+    };
+    const expectLocalGates = () => {
+      if (section === "Assignments") {
+        expectBlocked(panel.queryByRole("button", { name: "Assign" }));
+        expectBlocked(panel.queryByRole("button", { name: "Remove" }));
+      }
+      if (section === "Linked transactions") {
+        expect(panel.getByRole("button", { name: "Link transaction" })).toBeDisabled();
+        expectBlocked(panel.queryByRole("button", { name: "Unlink" }));
+        expect(panel.getByRole("button", { name: "Add Contribution" })).toBeEnabled();
+      }
+      if (section === "Contribution history") {
+        expect(panel.getByRole("button", { name: "Link transaction" })).toBeEnabled();
+        expect(panel.getByRole("button", { name: "Unlink" })).toBeEnabled();
+      }
+    };
+
+    const before = { ...view.requests };
+    const refresh = view.hold(section);
+    act(() => view.refresh(section));
+    await waitFor(() => {
+      expect(view.requests[section]).toBe(2);
+      expect(panel.getByRole("status")).toBeVisible();
+      expect(panel.getByText(old)).toBeVisible();
+      expectLocalGates();
+    });
+
+    await act(async () => { refresh.resolve(failed(503)); });
+    expect(await panel.findByRole("alert")).toHaveTextContent(/unable to verify/i);
+    expect(panel.getByText(old)).toBeVisible();
+    expect(panel.queryByText(/Synthetic private error detail/)).not.toBeInTheDocument();
+    expectLocalGates();
+
+    if (section === "Assignments") {
+      const overview = await select("Overview");
+      expect(overview.getByRole("button", { name: "Add Contribution" })).toBeDisabled();
+      const transactions = await select("Transactions");
+      expect(transactions.getByRole("button", { name: "Link transaction" })).toBeDisabled();
+      panel = await select(tab);
+      expect(panel.getByText(old)).toBeVisible();
+      expectLocalGates();
+    }
+
+    const retry = view.hold(section);
+    await user.click(panel.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(view.requests[section]).toBe(3);
+      expect(panel.getByText(old)).toBeVisible();
+      expectLocalGates();
+    });
+
+    await act(async () => {
+      retry.resolve(section === "Contribution history" || section === "Linked transactions"
+        ? ok([]) : readResponse(section, true));
+    });
+    expect(await panel.findByText(recovered)).toBeVisible();
+    expect(panel.queryByText(old)).not.toBeInTheDocument();
+    if (section === "Assignments") {
+      expect(panel.getByRole("button", { name: "Assign" })).toBeEnabled();
+      expect(panel.getByRole("button", { name: "Remove" })).toBeEnabled();
+      expect((await select("Overview")).getByRole("button", { name: "Add Contribution" })).toBeEnabled();
+      expect((await select("Transactions")).getByRole("button", { name: "Link transaction" })).toBeEnabled();
+    }
+    if (section === "Linked transactions") {
+      expect(panel.getByRole("button", { name: "Link transaction" })).toBeEnabled();
+    }
+    expect(view.requests).toEqual({ ...before, [section]: 3 });
+    expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
+
+it("retires warm history on 401 before a fresh session can retry and recover", async () => {
+  const user = userEvent.setup();
+  const view = mount("investment");
+  const section = "Linked transactions";
+  const { old, recovered } = dependent[section];
+  try {
+    const initial = await openHistory(user);
+    expect(await initial.panel.findByText(old)).toBeVisible();
+    const denial = view.hold(section);
+    act(() => view.refresh(section));
+    await waitFor(() => expect(view.requests[section]).toBe(2));
+    await act(async () => { denial.resolve(failed(401)); });
+    await waitFor(() => expect(view.retrySession).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Goal details$/ })).not.toBeInTheDocument());
+
+    const firstNewSessionRead = view.hold(section);
+    await act(async () => view.resumeSession());
+    const { detail, panel } = await openHistory(user);
+    await waitFor(() => expect(view.requests[section]).toBe(3));
+    expect(panel.queryByText(old)).not.toBeInTheDocument();
+    expect(panel.getByRole("button", { name: "Link transaction" })).toBeDisabled();
+    await act(async () => { firstNewSessionRead.resolve(failed(503)); });
+    expect(await panel.findByRole("alert")).toHaveTextContent(/unable to verify linked transactions/i);
+
+    await user.click(detail.getByRole("tab", { name: "Overview" }));
+    await user.click(detail.getByRole("tab", { name: "Transactions" }));
+    const current = within(detail.getByRole("tabpanel", { name: "Transactions" }));
+    const failedRetry = view.hold(section);
+    await user.click(current.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(view.requests[section]).toBe(4));
+    await act(async () => { failedRetry.resolve(failed(503)); });
+    expect(await current.findByRole("alert")).toHaveTextContent(/unable to verify linked transactions/i);
+    expect(current.queryByText(old)).not.toBeInTheDocument();
+    expect(current.getByRole("button", { name: "Link transaction" })).toBeDisabled();
+    expect(current.queryByRole("button", { name: "Unlink" })).not.toBeInTheDocument();
+
+    const success = view.hold(section);
+    await user.click(current.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(view.requests[section]).toBe(5));
+    await act(async () => { success.resolve(ok([])); });
+    expect(await current.findByText(recovered)).toBeVisible();
+    expect(current.getByRole("button", { name: "Link transaction" })).toBeEnabled();
     expect(view.writes).toEqual([]);
   } finally {
     view.dispose();
