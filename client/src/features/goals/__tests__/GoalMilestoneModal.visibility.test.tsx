@@ -10,7 +10,7 @@ import { SessionBoundary } from "@/components/session/SessionBoundary";
 import { CommandPaletteProvider } from "@/contexts/CommandPaletteContext";
 import { SessionProvider } from "@/contexts/SessionContext";
 import { normalizeGoal, type GoalWire } from "@/features/goals/goalMoney";
-import { goalKeys, type GoalWithProgress } from "@/hooks/useGoals";
+import { goalKeys, useGoal, type GoalWithProgress } from "@/hooks/useGoals";
 import { clearCsrfToken } from "@/lib/api";
 import { retireOperationLifetime } from "@/lib/operation-lifetime";
 import { NOTIFICATION_TYPES } from "@shared/notificationTypes";
@@ -65,10 +65,11 @@ type FixtureNotice = Omit<typeof savedNotice, "type" | "metadata"> & {
   metadata: typeof savedNotice.metadata & { milestone?: number };
 };
 
-function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, notice = savedNotice }: {
+function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, observeDetail = false, notice = savedNotice }: {
   goal?: GoalWire<GoalWithProgress>;
   holdFirstGoal?: boolean;
   primeDetail?: boolean;
+  observeDetail?: boolean;
   notice?: FixtureNotice;
 } = {}) {
   const location = memoryLocation({ path: "/goals" });
@@ -120,6 +121,11 @@ function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, no
     throw new Error("Unexpected milestone read " + path);
   }));
 
+  function OrdinaryGoalObserver() {
+    useGoal(ids.goal);
+    return null;
+  }
+
   function Shell() {
     const queryClient = useQueryClient();
     client = queryClient;
@@ -130,7 +136,12 @@ function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, no
       setReady(true);
     }, [primeDetail, queryClient]);
     if (!ready) return null;
-    return <Layout><h1>Goals page</h1></Layout>;
+    return (
+      <Layout>
+        {observeDetail && <OrdinaryGoalObserver />}
+        <h1>Goals page</h1>
+      </Layout>
+    );
   }
 
   const view = render(
@@ -155,9 +166,13 @@ function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, no
       if (!client) throw new Error("Session query client is not mounted");
       void client.refetchQueries({ queryKey: ["notifications", { limit: 20, unreadOnly: true }], exact: true });
     },
-    refreshGoal() {
+    invalidateGoal() {
       if (!client) throw new Error("Session query client is not mounted");
-      void client.refetchQueries({ queryKey: goalKeys.detail(ids.goal) });
+      void client.invalidateQueries({ queryKey: goalKeys.detail(ids.goal) });
+    },
+    refreshOrdinaryGoal() {
+      if (!client) throw new Error("Session query client is not mounted");
+      void client.refetchQueries({ queryKey: goalKeys.detail(ids.goal), exact: true });
     },
     dispose() {
       view.unmount();
@@ -186,7 +201,7 @@ it("withdraws a warm completion through a delayed 403 and failed retry, then ack
     expect(initial.getByText("100%", { exact: true })).toBeVisible();
 
     const refusal = view.holdGoal();
-    act(() => view.refreshGoal());
+    act(() => view.invalidateGoal());
     await waitFor(() => {
       expect(view.reads.goal).toBe(2);
       expect(screen.queryByRole("dialog", completedDialog)).not.toBeInTheDocument();
@@ -322,6 +337,72 @@ it("rechecks goal visibility after a refused notification read recovers", async 
     await act(async () => { goal.resolve(ok(unavailable)); });
     const masked = within(await screen.findByRole("dialog", unavailableDialog));
     expect(await masked.findByText("Target: $500.00")).toBeVisible();
+    expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
+
+it("withdraws a cached milestone on ordinary detail refusal even when notifications refresh successfully", async () => {
+  const user = userEvent.setup();
+  const view = mount({ primeDetail: true, observeDetail: true });
+  try {
+    const visible = within(await screen.findByRole("dialog", completedDialog));
+    expect(await visible.findByText("$321.25", { exact: true })).toBeVisible();
+
+    const refusal = view.holdGoal();
+    act(() => view.refreshOrdinaryGoal());
+    await waitFor(() => {
+      expect(view.reads.goal).toBe(2);
+      expect(screen.queryByRole("dialog", completedDialog)).not.toBeInTheDocument();
+    });
+    await act(async () => { refusal.resolve(failed(403)); });
+    await waitFor(() => expect(view.reads.session).toBe(2));
+    const refused = within(await screen.findByRole("dialog", unavailableDialog));
+    expect(refused.queryByText(/321\.25|100%|Emergency fund/)).not.toBeInTheDocument();
+
+    const poll = view.holdNotices();
+    act(() => view.refreshNotices());
+    await waitFor(() => expect(view.reads.notices).toBe(2));
+    await act(async () => { poll.resolve(ok([savedNotice])); });
+    const stillRefused = within(await screen.findByRole("dialog", unavailableDialog));
+    expect(stillRefused.queryByText(/321\.25|100%|Emergency fund/)).not.toBeInTheDocument();
+    expect(view.reads.goal).toBe(2);
+
+    const ordinary = view.holdGoal();
+    const milestone = view.holdGoal();
+    await user.click(stillRefused.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(view.reads.goal).toBe(3));
+    await act(async () => { ordinary.resolve(ok(complete)); });
+    await waitFor(() => expect(view.reads.goal).toBe(4));
+    expect(screen.queryByRole("dialog", completedDialog)).not.toBeInTheDocument();
+    expect(screen.queryByText(/\$321\.25/)).not.toBeInTheDocument();
+
+    await act(async () => { milestone.resolve(ok({
+      ...complete, currentAmount: money("415.75"), targetAmount: money("415.75"),
+    })); });
+    const recovered = within(await screen.findByRole("dialog", completedDialog));
+    expect(recovered.getByText("$415.75", { exact: true })).toBeVisible();
+    expect(recovered.queryByText(/\$321\.25/)).not.toBeInTheDocument();
+    expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
+
+it("formats both milestone amounts in the goal's native currency", async () => {
+  const notice = { ...savedNotice, type: NOTIFICATION_TYPES.GOAL_PROGRESS, metadata: {
+    ...savedNotice.metadata, milestone: 25,
+  } };
+  const view = mount({ goal: {
+    ...complete, currency: "EUR", currentAmount: { amount: "125.50", currency: "EUR" },
+    targetAmount: { amount: "500.00", currency: "EUR" }, isCompleted: false,
+  }, notice });
+  try {
+    const visible = within(await screen.findByRole("dialog", { name: "Great Start!" }));
+    expect(visible.getByText("€125.50", { exact: true })).toBeVisible();
+    expect(visible.getByText("of €500.00", { exact: true })).toBeVisible();
+    expect(visible.queryByText(/\$125\.50|\$500\.00/)).not.toBeInTheDocument();
     expect(view.writes).toEqual([]);
   } finally {
     view.dispose();
