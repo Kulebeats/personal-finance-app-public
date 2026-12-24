@@ -1,9 +1,11 @@
+import { useState, type SetStateAction } from "react";
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
 import { useFormatters } from "@/contexts/SettingsContext";
 
 import { GoalEditModal } from "./GoalEditModal";
@@ -13,19 +15,86 @@ import { GoalTransferModal } from "./GoalTransferModal";
 import { GoalDetailTabs } from "./GoalDetailTabs";
 import { useGoalDetailData, useGoalDetailState } from "./detail";
 
-export function GoalDetailModal({
-  goalId,
-  open,
-  onClose,
-}: {
+interface GoalDetailModalProps {
   goalId: string;
   open: boolean;
   onClose: () => void;
-}) {
-  const { formatCurrency } = useFormatters();
+}
 
+type GoalAction = "transfer" | "edit" | "link" | "contribution";
+
+interface OpenGoalAction {
+  name: GoalAction;
+}
+
+interface GoalInteraction {
+  goalId: string;
+  action: OpenGoalAction | null;
+  discarded: boolean;
+}
+
+export function GoalDetailModal({ goalId, open, onClose }: GoalDetailModalProps) {
   const data = useGoalDetailData({ goalId, open });
+  const [interaction, setInteraction] = useState<GoalInteraction>({ goalId, action: null, discarded: false });
+
+  // Retire the action before rendering a different goal or a failed detail read.
+  if (interaction.goalId !== goalId ||
+      (!open && (interaction.action !== null || interaction.discarded)) ||
+      (data.isError && interaction.action !== null)) {
+    setInteraction({ goalId, action: null, discarded: open && interaction.action !== null });
+  }
+
+  return (
+    <GoalDetailDialog
+      key={goalId}
+      goalId={goalId}
+      open={open}
+      onClose={onClose}
+      data={data}
+      action={interaction.action}
+      discarded={interaction.discarded}
+      openAction={(name) => setInteraction(current => current.goalId === goalId
+        ? { goalId, action: { name }, discarded: false }
+        : current)}
+      closeAction={(action) => setInteraction(current => current.action === action
+        ? { ...current, action: null }
+        : current)}
+    />
+  );
+}
+
+interface GoalDetailDialogProps extends GoalDetailModalProps {
+  data: ReturnType<typeof useGoalDetailData>;
+  action: OpenGoalAction | null;
+  discarded: boolean;
+  openAction: (name: GoalAction) => void;
+  closeAction: (action: OpenGoalAction) => void;
+}
+
+function GoalDetailDialog({
+  goalId,
+  open,
+  onClose,
+  data,
+  action,
+  discarded,
+  openAction,
+  closeAction,
+}: GoalDetailDialogProps) {
+  const { formatCurrency } = useFormatters();
   const state = useGoalDetailState(data);
+
+  function closeChild() {
+    if (action) closeAction(action);
+  }
+
+  function setChildOpen(name: GoalAction, value: SetStateAction<boolean>) {
+    const isOpen = action?.name === name;
+    const next = typeof value === "function" ? value(isOpen) : value;
+    if (next === isOpen) return;
+    if (next) openAction(name);
+    else closeChild();
+  }
 
   return (
     <Dialog open={open} onOpenChange={(value) => (!value ? onClose() : null)}>
@@ -34,14 +103,32 @@ export function GoalDetailModal({
           <DialogTitle>Goal details</DialogTitle>
         </DialogHeader>
 
-        {data.isLoading || !data.goal ? (
+        {discarded && (
+          <p role="status" className="text-sm text-muted-foreground">
+            The goal form closed. Any unsaved changes were discarded.
+          </p>
+        )}
+
+        {data.isError ? (
+          <div className="space-y-3">
+            <p role="alert" className="text-sm text-muted-foreground">Unable to load goal details.</p>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={data.isFetching}
+              onClick={() => { void data.refetchGoal(); }}
+            >
+              Try again
+            </Button>
+          </div>
+        ) : data.isLoading || !data.goal ? (
           <div className="text-sm text-muted-foreground" role="status" aria-live="polite">Loading goal...</div>
         ) : (
           <GoalDetailTabs
             goal={data.goal}
             goalId={goalId}
             formatCurrency={formatCurrency}
-            onEdit={() => state.setEditOpen(true)}
+            onEdit={() => openAction("edit")}
             onClose={onClose}
             percentComplete={data.percentComplete}
             progressAmount={data.progressAmount}
@@ -69,9 +156,9 @@ export function GoalDetailModal({
             contributionEnabled={data.contributionEnabled}
             hasAutoSyncAssignments={data.hasAutoSyncAssignments}
             canContribute={data.canContribute}
-            setContributionModalOpen={state.setContributionModalOpen}
+            setContributionModalOpen={(value) => setChildOpen("contribution", value)}
             canLinkTransactions={data.canLinkTransactions}
-            setLinkModalOpen={state.setLinkModalOpen}
+            setLinkModalOpen={(value) => setChildOpen("link", value)}
             assignments={data.assignments}
             usesContributionSource={data.usesContributionSource}
             filteredAccounts={data.filteredAccounts}
@@ -86,7 +173,7 @@ export function GoalDetailModal({
             canAssign={state.canAssign}
             isAssigning={data.assignAccount.isPending}
             transfers={data.transfers}
-            setTransferOpen={state.setTransferOpen}
+            setTransferOpen={(value) => setChildOpen("transfer", value)}
             transferDisabled={data.transferDisabled}
             transferDisabledReason={data.transferDisabledReason}
             activity={data.activity}
@@ -101,31 +188,20 @@ export function GoalDetailModal({
         )}
       </DialogContent>
 
-      <GoalTransferModal
-        open={state.transferOpen}
-        onClose={() => state.setTransferOpen(false)}
-        sourceGoal={data.goal ?? undefined}
-      />
+      {data.goal && action?.name === "transfer" && (
+        <GoalTransferModal open onClose={closeChild} sourceGoal={data.goal} />
+      )}
 
-      <GoalEditModal
-        goal={data.goal ?? null}
-        open={state.editOpen}
-        onClose={() => state.setEditOpen(false)}
-      />
+      {data.goal && action?.name === "edit" && (
+        <GoalEditModal open onClose={closeChild} goal={data.goal} />
+      )}
 
-      <GoalTransactionLinkModal
-        open={state.linkModalOpen}
-        onClose={() => state.setLinkModalOpen(false)}
-        goal={data.goal ?? null}
-        linkedIds={data.linkedTransactionIds}
-      />
+      {data.goal && action?.name === "link" && (
+        <GoalTransactionLinkModal open onClose={closeChild} goal={data.goal} linkedIds={data.linkedTransactionIds} />
+      )}
 
-      {data.goal && (
-        <GoalContributionModal
-          goal={data.goal}
-          open={state.contributionModalOpen}
-          onClose={() => state.setContributionModalOpen(false)}
-        />
+      {data.goal && action?.name === "contribution" && (
+        <GoalContributionModal open onClose={closeChild} goal={data.goal} />
       )}
     </Dialog>
   );

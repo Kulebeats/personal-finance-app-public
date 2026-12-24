@@ -31,7 +31,9 @@ export interface UseGoalDetailDataProps {
 
 export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
   // Core goal data
-  const { data: goal, isLoading } = useGoal(open ? goalId : "");
+  const { data: cachedGoal, isLoading, isError, isFetching, refetch: refetchGoal } = useGoal(open ? goalId : "");
+  // A failed refresh leaves the last successful result in the query cache.
+  const goal = isError ? undefined : cachedGoal;
   const { data: assignments = [] } = useGoalAssignments(open ? goalId : "");
   const { data: transfers = [] } = useGoalTransfersForGoal(open ? goalId : "");
   const { data: activity = [] } = useGoalActivity(open ? goalId : "", {
@@ -219,6 +221,9 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     paymentsLoading,
 
     // Core data
+    isError,
+    isFetching,
+    refetchGoal,
     goal,
     assignments,
     transfers,
