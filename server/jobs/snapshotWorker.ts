@@ -10,6 +10,7 @@ import {
 import { productionRedis, redis } from "../config/redis";
 import { logger } from "../utils/logger";
 import { portfolioValuationService } from "../services/PortfolioValuationService";
+import { assertJobRunCurrent, isRunFenced } from "../core/scheduling/jobRunFence";
 import { CalculationError } from "../core/calculations/errors";
 import Decimal from "decimal.js";
 import { isPostgresError } from "../utils/postgresError";
@@ -41,7 +42,7 @@ export type SnapshotRunTotals = { readonly processed: number; readonly failed: n
  */
 export class SnapshotWorker {
   /**
-   * Process snapshots for all households. One household's failure does not
+   * Process snapshots for all households. An ordinary household failure does not
    * stop the others. The scheduled caller counts failed and lock-busy
    * households, leaving the current day open for a recovery tick.
    */
@@ -61,6 +62,7 @@ export class SnapshotWorker {
         if (await this.processHousehold(household.id, scheduledDate)) processed++;
         else busy++;
       } catch (error) {
+        if (isRunFenced(error)) throw error;
         failed++;
         logger.error("Snapshot processing failed for household", {
           householdId: household.id,
@@ -321,6 +323,7 @@ export class SnapshotWorker {
               ...createSnapshotProvenance(householdId, today, baseCurrency, inventory, contributions, omittedEligibleAccounts, accountCapture.captureId),
               ...(receipt && { scheduledCapture: receipt }),
             };
+            await assertJobRunCurrent(tx);
             const aggregate = tx
               .insert(netWorthSnapshots)
               .values({
@@ -390,6 +393,7 @@ export class SnapshotWorker {
               // A failed refresh cannot alter the last genuine household
               // receipt. The independent native generation records only what
               // this observation can prove, without borrowing its prior total.
+              await assertJobRunCurrent(tx);
               await persistNativeAccountCapture(tx, accountCapture);
               return { failure: error };
             }
