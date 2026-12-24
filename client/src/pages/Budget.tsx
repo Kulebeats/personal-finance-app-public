@@ -52,8 +52,10 @@ export default function Budget() {
     defaultApplyScope: budgetData.defaultApplyScope,
     householdCurrency: budgetData.householdCurrency,
     unavailableBudgets: budgetData.unavailableBudgets,
+    canCommitProgress: budgetData.canCommitProgress,
+    recognitionDay: budgetData.recognitionDay,
     readUnavailableBudgets: (year, month) =>
-      queryClient.getQueryData<UnavailableBudget[]>(unavailableBudgetsKey(year, month)),
+      queryClient.getQueryData<UnavailableBudget[]>(unavailableBudgetsKey(year, month, budgetData.recognitionDay)),
     createBudget: budgetData.createBudget,
     updateBudget: budgetData.updateBudget,
     updateBudgetForecast: budgetData.updateBudgetForecast,
@@ -85,7 +87,7 @@ export default function Budget() {
       <Layout>
         <BudgetErrorState
           error={budgetData.error as Error}
-          onRetry={() => window.location.reload()}
+          onRetry={() => { void budgetData.refetchProgress(); }}
         />
         {datedEditors}
       </Layout>

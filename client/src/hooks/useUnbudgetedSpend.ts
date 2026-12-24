@@ -25,8 +25,8 @@ const NONE: UnbudgetedSpend = {};
 /** True when the server could not report this section's unbudgeted spending. */
 export const isUnbudgetedUnavailable = (section: UnbudgetedSection): section is null => section === null;
 
-export const unbudgetedSpendKey = (year: number, month: number) =>
-  ["budgets", "progress-unbudgeted", year, month] as const;
+export const unbudgetedSpendKey = (year: number, month: number, recognitionDay?: string) =>
+  ["budgets", "progress-unbudgeted", year, month, ...(recognitionDay === undefined ? [] : [recognitionDay])] as const;
 
 /** Absent stays not reported; null or anything malformed is unavailable, never zero. */
 function section(value: unknown): UnbudgetedSection {
@@ -39,18 +39,18 @@ function section(value: unknown): UnbudgetedSection {
 }
 
 /** Called with the progress response's `meta`. */
-export function storeUnbudgetedSpend(queryClient: QueryClient, year: number, month: number, meta: unknown): void {
+export function storeUnbudgetedSpend(queryClient: QueryClient, year: number, month: number, meta: unknown, recognitionDay?: string): void {
   const spend = (meta as { unbudgetedSpent?: Record<string, unknown> } | null | undefined)?.unbudgetedSpent;
-  queryClient.setQueryData<UnbudgetedSpend>(unbudgetedSpendKey(year, month), {
+  queryClient.setQueryData<UnbudgetedSpend>(unbudgetedSpendKey(year, month, recognitionDay), {
     expense: section(spend?.expense),
     income: section(spend?.income),
   });
 }
 
 /** Read-only: filled by the progress query, never fetched on its own. */
-export function useUnbudgetedSpend(year: number, month: number): UnbudgetedSpend {
+export function useUnbudgetedSpend(year: number, month: number, recognitionDay?: string): UnbudgetedSpend {
   const { data } = useQuery<UnbudgetedSpend>({
-    queryKey: unbudgetedSpendKey(year, month),
+    queryKey: unbudgetedSpendKey(year, month, recognitionDay),
     queryFn: async () => NONE,
     enabled: false,
   });

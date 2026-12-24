@@ -5,7 +5,7 @@
  * Extracted from useBudgetPageData to reduce complexity.
  */
 
-import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useState, useLayoutEffect, useMemo, useRef } from "react";
 import { type Category, type CategoryGroup } from "@/hooks/use-settings";
 import {
   type BudgetWithProgress,
@@ -45,6 +45,7 @@ interface UseBudgetGroupsProps {
   unavailableBudgets?: ReadonlyArray<UnavailableBudget>;
   /** This month's spending in categories no budget covers, counted in the totals. */
   unbudgetedSpend?: UnbudgetedSpend;
+  canCommitProgress?: () => boolean;
   createBudget: ReturnType<typeof useCreateBudget>;
   setLocation: (path: string) => void;
 }
@@ -52,6 +53,31 @@ interface UseBudgetGroupsProps {
 const initialGroups: BudgetGroup[] = [];
 const noUnavailableBudgets: readonly UnavailableBudget[] = [];
 const noCollapsedGroups: ReadonlySet<string> = new Set();
+
+// Keep an edit only while the fresh response still describes the same target
+// and saved limit. Spending and withholding always come from the fresh read.
+function mergeBudgetDrafts(fresh: BudgetGroup[], previous: { base: BudgetGroup[]; groups: BudgetGroup[] }): BudgetGroup[] {
+  return fresh.map(group => {
+    const base = previous.base.find(row => row.id === group.id);
+    const draft = previous.groups.find(row => row.id === group.id);
+    if (!base || !draft || base.isGroupBudget !== group.isGroupBudget) return group;
+    const groupBudget = group.budgetId === base.budgetId && group.currency === base.currency &&
+      group.budget === base.budget && !group.hasWithheldLimit ? draft.budget : group.budget;
+    const items = group.items.map(item => {
+      const baseItem = base.items.find(row => row.id === item.id);
+      const draftItem = draft.items.find(row => row.id === item.id);
+      if (!baseItem || !draftItem || item.budgetId !== baseItem.budgetId || item.currency !== baseItem.currency ||
+          item.coverage !== baseItem.coverage) return item;
+      const budget = item.budget === baseItem.budget ? draftItem.budget : item.budget;
+      const name = item.name === baseItem.name ? draftItem.name : item.name;
+      return {
+        ...item, name, budget,
+        remaining: budget === item.budget ? item.remaining : remainingBudget(budget, item.actual),
+      };
+    });
+    return { ...group, expanded: draft.expanded, budget: groupBudget, items };
+  });
+}
 
 export function useBudgetGroups({
   apiBudgets,
@@ -66,15 +92,26 @@ export function useBudgetGroups({
   reportingCurrency,
   unavailableBudgets = noUnavailableBudgets,
   unbudgetedSpend,
+  canCommitProgress = () => true,
   createBudget,
   setLocation,
 }: UseBudgetGroupsProps) {
   const periodKey = `${selectedYear}-${selectedMonth}`;
-  const [groupState, setGroupState] = useState({ periodKey, groups: initialGroups });
-  // Inline drafts belong to the period whose progress populated the rows.
-  const groups = groupState.periodKey === periodKey ? groupState.groups : initialGroups;
+  const serverGroups = useMemo(() => apiBudgets
+    ? buildBudgetGroupsFromApi(apiBudgets, categories, categoryGroups, unavailableBudgets, reportingCurrency)
+    : initialGroups, [apiBudgets, categories, categoryGroups, unavailableBudgets, reportingCurrency]);
+  const [groupState, setGroupState] = useState({ periodKey, base: serverGroups, groups: serverGroups });
+  const groups = useMemo(() => {
+    if (groupState.periodKey !== periodKey) return serverGroups;
+    return groupState.base === serverGroups ? groupState.groups : mergeBudgetDrafts(serverGroups, groupState);
+  }, [groupState, periodKey, serverGroups]);
+  useLayoutEffect(() => {
+    setGroupState(current => current.periodKey === periodKey && current.base === serverGroups
+      ? current : { periodKey, base: serverGroups, groups });
+  }, [groups, periodKey, serverGroups]);
   const setGroups = (next: BudgetGroup[]) => {
-    setGroupState(current => current.periodKey === periodKey ? { periodKey, groups: next } : current);
+    setGroupState(current => current.periodKey === periodKey && current.base === serverGroups
+      ? { ...current, groups: next } : current);
   };
   // Flex mode's Fixed / Flexible / Non-Monthly groups exist only in the display.
   const [collapsedDisplayGroups, setCollapsedDisplayGroups] = useState<ReadonlySet<string>>(noCollapsedGroups);
@@ -139,18 +176,6 @@ export function useBudgetGroups({
     return map;
   }, [apiBudgets]);
 
-  // Transform API data to UI format
-  useEffect(() => {
-    if (!apiBudgets || !categories || !categoryGroups) return;
-    const apiGroups = buildBudgetGroupsFromApi(
-      apiBudgets || [],
-      categories,
-      categoryGroups,
-      unavailableBudgets,
-      reportingCurrency,
-    );
-    setGroupState({ periodKey, groups: apiGroups });
-  }, [periodKey, apiBudgets, categories, categoryGroups, unavailableBudgets, reportingCurrency]);
 
   // Actions
   const toggleGroup = (id: string) => {
@@ -239,7 +264,7 @@ export function useBudgetGroups({
 
     try {
       const target = flexBudget ?? await ensureFlexBudget();
-      if (!isCurrentSave()) return;
+      if (!isCurrentSave() || !canCommitProgress()) return;
       // Ensure can return an existing bucket in a different currency.
       if (!target.id || !target.isFlexBucket || target.householdId !== flexScope.householdId) {
         return refuseFlexDraft("The flexible budget could not be verified. Reload the page before changing it.");
@@ -270,7 +295,7 @@ export function useBudgetGroups({
   };
 
   const commitGroupBudget = (groupId: string, val: number) => {
-    if (!Number.isFinite(val)) return;
+    if (!Number.isFinite(val) || !canCommitProgress()) return;
 
     if (groupId === flexBudgetGroupId) {
       if (!isCurrentFlexScope() || admittedFlexSave.current) return;

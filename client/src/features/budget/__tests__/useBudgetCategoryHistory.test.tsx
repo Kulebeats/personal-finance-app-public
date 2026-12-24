@@ -14,6 +14,7 @@ import type { Category, CategoryGroup } from "@/hooks/use-settings";
 import type { BudgetWithProgress } from "@/hooks/useBudgets";
 import { useBudgetCategoryHistory } from "../hooks/useBudgetCategoryHistory";
 import { unbudgetedSpendKey } from "@/hooks/useUnbudgetedSpend";
+import { householdCalendarToday } from "@/lib/calendarZone";
 import { BudgetHistoryChart } from "../components/BudgetHistoryChart";
 import { BudgetDetailModal } from "../components/BudgetDetailModal";
 import { buildBudgetGroupsFromApi } from "../hooks/budgetGroupUtils";
@@ -106,7 +107,7 @@ describe("useBudgetCategoryHistory", () => {
     });
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     expect(result.current).toMatchObject({ currency: null, hasData: false, average: null });
-    expect(client.getQueryData(unbudgetedSpendKey(2026, 3))).toEqual(unbudgetedSpent);
+    expect(client.getQueryData([...unbudgetedSpendKey(2026, 3), "UTC:" + householdCalendarToday()])).toEqual(unbudgetedSpent);
   });
 
   it("keeps withheld and unreported months unknown while retaining observed spend", async () => {

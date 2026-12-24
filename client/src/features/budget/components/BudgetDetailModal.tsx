@@ -13,7 +13,6 @@ import {
   RotateCcw,
   CreditCard,
   Palette,
-  Trash,
   Smile,
   Receipt,
 } from "lucide-react";
@@ -283,9 +282,6 @@ export function BudgetDetailModal({
 
         {/* Footer */}
         <div className="p-4 border-t border-border flex justify-between bg-muted/5">
-          <button className="flex items-center gap-2 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 px-3 py-2 rounded-md transition-colors text-sm font-medium">
-            <Trash className="w-4 h-4" /> Delete Category
-          </button>
           <button
             onClick={onClose}
             className="bg-orange-500 text-white px-6 py-2 rounded-md hover:bg-orange-600 transition-colors text-sm font-bold shadow-sm"
