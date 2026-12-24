@@ -149,7 +149,7 @@ describe("security settings read states and session controls", () => {
 
     await user.click(screen.getByRole("button", { name: "Revoke All Others" }));
     const confirmation = screen.getByRole("alertdialog", { name: "Revoke all other sessions?" });
-    await user.click(within(confirmation).getByRole("button", { name: "Revoke All", exact: true }));
+    await user.click(within(confirmation).getByRole("button", { name: /^Revoke All$/ }));
     expect(revokeAll).toHaveBeenCalledOnce();
     expect(revoke).not.toHaveBeenCalled();
   });
