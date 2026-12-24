@@ -130,9 +130,17 @@ async function runJourney(page: Page) {
   const txDialog = page.getByRole("dialog", { name: "Add Transaction", exact: true });
   await txDialog.getByPlaceholder("0.00", { exact: true }).fill("42.50");
   // An expense needs a merchant name (form schema); a typed new name is kept.
-  await txDialog.getByRole("combobox").filter({ hasText: "Select merchant" }).click();
-  await page.getByPlaceholder("Search merchants...", { exact: true }).fill("Journey corner shop");
-  await page.getByPlaceholder("Search merchants...", { exact: true }).press("Escape");
+  const merchantPicker = txDialog.getByRole("combobox").filter({ hasText: "Select merchant" });
+  const merchantSearch = page.getByPlaceholder("Search merchants...", { exact: true });
+  await expect(async () => {
+    // A form re-render may close the popover before its search is ready.
+    if (await merchantPicker.getAttribute("aria-expanded", { timeout: 1_500 }) !== "true") {
+      await merchantPicker.click({ timeout: 1_500 });
+    }
+    await expect(merchantSearch).toBeVisible({ timeout: 1_500 });
+  }).toPass({ timeout: 20_000 });
+  await merchantSearch.fill("Journey corner shop");
+  await merchantSearch.press("Escape");
   await txDialog.getByRole("combobox", { name: "Account", exact: true }).click();
   await page.getByRole("option", { name: accountName, exact: true }).click();
   await txDialog.getByRole("combobox", { name: "Category", exact: true }).click();
