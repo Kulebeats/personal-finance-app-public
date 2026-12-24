@@ -6,7 +6,7 @@
  * @module modules/weekly-recap/service
  */
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { db } from "../../db";
 import { analyticsService } from "../../services/AnalyticsService";
 import { recurringService } from "../../services/RecurringService";
@@ -21,7 +21,7 @@ import type { HouseholdContext } from "../../middleware/householdGuard";
 import { logger } from "../../utils/logger";
 import { Money, toMoneyDto } from "../../core/money";
 import type { MoneyDto } from "@shared/money";
-import { householdMembers, households, type RecurringTransaction } from "@shared/schema";
+import { householdMembers, households, users, type RecurringTransaction } from "@shared/schema";
 import type { ReportsSpendingBreakdownResponse } from "@shared/reports";
 import { totalRecapBills } from "./recap-bills";
 import { projectRecipientWorth, readRecipientWorth } from "./recap-worth.reader";
@@ -29,6 +29,11 @@ import {
   assertReportExportVisibility, readReportExportVisibilityRevision, ReportExportVisibilityConflict,
 } from "../reports/reportExportVisibility";
 import { addDays, daysBetween, readHouseholdToday, RECAP_WEEK_DAYS, type RecapWeek } from "./recap-week";
+import {
+  readCapturedRecapHistory, unavailableHistorySpending, unavailableHistoryWorth,
+} from "./recap-period-capture.reader";
+import type { TransactionType } from "../../utils/withTransaction";
+import { getPostgresError } from "../../utils/postgresError";
 import { getWeeklyRecapSettings } from "../../repositories/UserDisplayPreferences";
 import type {
   WeeklyRecapData,
@@ -124,6 +129,36 @@ export async function requireRecapRecipient(householdId: string, userId: string)
   return { householdId, userId, role: membership.role };
 }
 
+type RecapHistoryEntry = WeeklyRecapHistoryData["history"][number];
+
+function assignCapturedWeeks(weeks: RecapWeek[], captures: RecapHistoryEntry[]) {
+  const assignments = new Map<RecapWeek, RecapHistoryEntry>();
+  const remaining = new Map(captures.map(capture => [capture.weekStart, capture]));
+  for (const week of weeks) {
+    const exact = remaining.get(week.from);
+    if (!exact || exact.weekEnd !== week.to) continue;
+    assignments.set(week, exact);
+    remaining.delete(week.from);
+  }
+
+  // Consider the remaining slots together so a range cannot take a weak
+  // overlap in a newer slot before its stronger overlap in an older one.
+  const overlaps = weeks.filter(week => !assignments.has(week)).flatMap(week =>
+    [...remaining.values()].flatMap(capture => {
+      const from = week.from > capture.weekStart ? week.from : capture.weekStart;
+      const to = week.to < capture.weekEnd ? week.to : capture.weekEnd;
+      return from <= to ? [{ week, capture, days: daysBetween(from, to) + 1 }] : [];
+    }));
+  overlaps.sort((left, right) => right.days - left.days || right.capture.weekEnd.localeCompare(left.capture.weekEnd));
+
+  for (const { week, capture } of overlaps) {
+    if (assignments.has(week) || !remaining.has(capture.weekStart)) continue;
+    assignments.set(week, capture);
+    remaining.delete(capture.weekStart);
+  }
+  return assignments;
+}
+
 class WeeklyRecapService {
   /**
    * Get complete weekly recap data
@@ -188,62 +223,69 @@ class WeeklyRecapService {
     };
   }
 
-  async getHistory(householdId: string, userId: string, weeks: RecapWeek[]): Promise<WeeklyRecapHistoryData> {
+  async getHistory(householdId: string, userId: string, weeks: RecapWeek[], today: string): Promise<WeeklyRecapHistoryData> {
+    const [preview, ...completed] = weeks;
+    if (!preview) return { history: [] };
     for (let attempt = 0; ; attempt++) {
-      await requireRecapRecipient(householdId, userId);
       try {
-        const { revision, history } = await this.withSpendingSnapshot(householdId, async (snapshot) => {
-          const revision = await readReportExportVisibilityRevision(snapshot.tx, householdId);
-          const spending = await this.readHistorySpending(householdId, userId, weeks, {
-            ...snapshot, activeAccountsOnly: true,
-          });
-          const worth = await projectRecipientWorth(snapshot.tx, householdId, userId, weeks);
-          const history = weeks.map(({ from, to }, index) => ({
-            weekStart: from,
-            weekEnd: to,
-            summary: { netWorth: worth[index], ...spending[index] },
-          }));
-          return { revision, history };
-        });
+        const { actor, revision, history } = await db.transaction(async tx => {
+          const actor = await this.readHistoryRecipient(tx, householdId, userId);
+          const revision = await readReportExportVisibilityRevision(tx, householdId);
+          const [household] = await tx.select({ currency: households.currency })
+            .from(households).where(eq(households.id, householdId)).limit(1);
+          const captured = await readCapturedRecapHistory(tx, actor, weeks.at(-1)!.from, today);
+          const assignments = assignCapturedWeeks(completed, captured);
+          const currency = household?.currency?.trim().toUpperCase();
+          const spending = currency && /^[A-Z]{3}$/.test(currency)
+            ? await this.readHistorySpending(householdId, userId, preview, { tx, currency, activeAccountsOnly: true })
+            : unavailableHistorySpending;
+          const [netWorth] = await projectRecipientWorth(tx, householdId, userId, [preview]);
+          const history = [
+            { weekStart: preview.from, weekEnd: preview.to, summary: { netWorth, ...spending } },
+            ...completed.map(week => assignments.get(week) ?? {
+              weekStart: week.from, weekEnd: week.to,
+              summary: { netWorth: unavailableHistoryWorth, ...unavailableHistorySpending },
+            }),
+          ];
+          return { actor, revision, history };
+        }, { isolationLevel: "repeatable read", accessMode: "read only" });
 
-        // The same revision protects both projections, including unavailable
-        // spending markers. A commit that changed eligibility requires a fresh read.
-        await db.transaction(async (tx) => {
-          const [grant] = await tx.select({ role: householdMembers.role }).from(householdMembers).where(and(
-            eq(householdMembers.householdId, householdId), eq(householdMembers.userId, userId),
-          )).for("share");
-          if (!grant || !can(grant.role, "financial.read")) throw new ForbiddenError("Weekly recap access denied");
+        // Membership and source visibility must still match the projection at publication.
+        await db.transaction(async tx => {
+          const current = await this.readHistoryRecipient(tx, householdId, userId, true);
+          if (current.role !== actor.role) throw new ReportExportVisibilityConflict();
           await assertReportExportVisibility(tx, householdId, revision);
         }, { isolationLevel: "read committed" });
         return { history };
       } catch (error) {
-        if (!(error instanceof ReportExportVisibilityConflict)) throw error;
+        if (!(error instanceof ReportExportVisibilityConflict) && getPostgresError(error)?.code !== "40001") throw error;
         if (attempt === 1) throw new ConflictError("Weekly recap sources changed. Retry recap history.");
       }
     }
   }
 
-  /** History has a total per displayed week and no week-on-week spending comparison. */
+  private async readHistoryRecipient(tx: TransactionType, householdId: string, userId: string, lock = false): Promise<HouseholdContext> {
+    const query = tx.select({ role: householdMembers.role }).from(householdMembers)
+      .innerJoin(users, eq(users.id, householdMembers.userId)).where(and(
+        eq(householdMembers.householdId, householdId), eq(householdMembers.userId, userId), isNull(users.erasedAt),
+      ));
+    const [grant] = await (lock ? query.for("share") : query);
+    if (!grant || !can(grant.role, "financial.read")) throw new ForbiddenError("Weekly recap access denied");
+    return { householdId, userId, role: grant.role };
+  }
+
   private async readHistorySpending(
-    householdId: string, userId: string, weeks: RecapWeek[], snapshot: SpendingBreakdownSnapshot,
-  ): Promise<RecapHistorySpending[]> {
-    const totals: RecapHistorySpending[] = [];
-    for (const { from, to } of weeks) {
-      try {
-        const { total } = await this.getSpendingInternal(householdId, userId, from, to, snapshot);
-        totals.push({ spending: total.toNumber(), spendingMoney: toMoneyDto(total) });
-      } catch (error) {
-        // The spending guards raise these after successful queries. Database
-        // failures still abort the response.
-        const missingDenomination = error instanceof SpendingDenominationUnavailable;
-        if (!missingDenomination && (!(error instanceof CalculationError) || error.code !== "MISSING_FX_RATE")) throw error;
-        totals.push({
-          spending: null, spendingMoney: null,
-          spendingUnavailableReason: missingDenomination ? "FINANCIAL_DATA_UNAVAILABLE" : "MISSING_FX_RATE",
-        });
-      }
+    householdId: string, userId: string, { from, to }: RecapWeek, snapshot: SpendingBreakdownSnapshot,
+  ): Promise<RecapHistorySpending> {
+    try {
+      const { total } = await this.getSpendingInternal(householdId, userId, from, to, snapshot);
+      return { spending: total.toNumber(), spendingMoney: toMoneyDto(total) };
+    } catch (error) {
+      // Database failures still reject the entire history response.
+      if (error instanceof SpendingDenominationUnavailable) return unavailableHistorySpending;
+      if (!(error instanceof CalculationError) || error.code !== "MISSING_FX_RATE") throw error;
+      return { spending: null, spendingMoney: null, spendingUnavailableReason: "MISSING_FX_RATE" };
     }
-    return totals;
   }
 
   private withSpendingSnapshot<T>(

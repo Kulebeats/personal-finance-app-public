@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import request from "supertest";
 import type { NetWorthData } from "@shared/weekly-recap";
-import { accountBalanceSnapshots, accounts, fxRates, grzTBills, holdings, households, userNotificationPreferences, netWorthSnapshots, pensionHoldings, securities, transactions, userDisplaySettings, users } from "@shared/schema";
+import { accountBalanceSnapshots, accounts, fxRates, grzTBills, holdings, householdMembers, households, userNotificationPreferences, netWorthSnapshots, pensionHoldings, securities, transactions, userDisplaySettings, users, weeklyRecapPeriodCaptures } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { snapshotWorker } from "../../../jobs/snapshotWorker";
 import { sendEmail } from "../../../services/emailService";
@@ -36,6 +36,7 @@ async function captureToday() {
   expect(await snapshotWorker.processHousehold(a)).toBe(true);
 }
 async function cleanupSnapshots() {
+  await db.delete(weeklyRecapPeriodCaptures).where(eq(weeklyRecapPeriodCaptures.householdId, a));
   await db.delete(netWorthSnapshots).where(eq(netWorthSnapshots.householdId, a));
   await db.delete(accountBalanceSnapshots).where(inArray(accountBalanceSnapshots.accountId, [ids.sharedAccount, ids.privateAccount]));
   await db.delete(pensionHoldings).where(eq(pensionHoldings.id, pensionId));
@@ -320,6 +321,17 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
       name: "Synthetic recap history expense", type: "expense" as const, isPrivate: false,
     })));
 
+    const viewerGrant = and(eq(householdMembers.householdId, a), eq(householdMembers.userId, viewer.id));
+    await db.update(householdMembers).set({ role: "member" }).where(viewerGrant);
+    try {
+      for (const week of [fundedWeek, emptyWeek]) {
+        await request(app).post("/api/weekly-recap/generate").set("Cookie", viewer.cookie)
+          .send({ weekOf: week.weekStart }).expect(200);
+      }
+    } finally {
+      await db.update(householdMembers).set({ role: "view_only" }).where(viewerGrant);
+    }
+
     const live = await signedWindow(affectedWeek).expect(422);
     expect(live.body).toMatchObject({ success: false, error: { code: "MISSING_FX_RATE" } });
     const { body } = await history().expect(200);
@@ -339,7 +351,11 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
     expect(await capturedRows()).toEqual(rowsBefore);
   });
 
-  it.each(["private", "retired"] as const)("refreshes third-week spending after custody becomes %s during the first spending read", async state => {
+  it.each([
+    { state: "private", priced: true },
+    { state: "retired", priced: true },
+    { state: "retired", priced: false },
+  ] as const)("rechecks third-week spending after an account becomes $state (priced: $priced)", async ({ state, priced }) => {
     const viewer = actors.get("member")!;
     const owner = actors.get("owner")!;
     const history = () => request(app).get("/api/weekly-recap/history").set("Cookie", viewer.cookie);
@@ -351,17 +367,26 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
     await db.update(accounts).set({ isPrivate: false }).where(eq(accounts.id, ids.privateAccount));
     await db.insert(transactions).values([
       { id: expenseIds[0], accountId: ids.sharedAccount, amount: "17.23", currency: "ZMW" },
-      { id: expenseIds[1], accountId: ids.privateAccount, amount: "873.42", currency: state === "private" ? "ZMW" : "ISK" },
+      { id: expenseIds[1], accountId: ids.privateAccount, amount: "873.42", currency: priced ? "ZMW" : "ISK" },
     ].map(expense => ({
       ...expense, householdId: a, ownerUserId: owner.id, date: thirdWeek.weekStart,
       name: "Synthetic third-week expense", type: "expense" as const, isPrivate: false,
     })));
 
     try {
+      const liveThird = () => request(app).get("/api/weekly-recap").set("Cookie", viewer.cookie)
+        .query({ weekStart: thirdWeek.weekStart, weekEnd: thirdWeek.weekEnd });
+      if (!priced) {
+        const live = await liveThird().expect(422);
+        expect(live.body.error.code).toBe("MISSING_FX_RATE");
+      }
+      await request(app).post("/api/weekly-recap/generate").set("Cookie", viewer.cookie)
+        .send({ weekOf: thirdWeek.weekStart }).expect(priced ? 200 : 422);
       const visible = await history().expect(200);
-      const visibleSpending = state === "private"
+      const unavailable = { spending: null, spendingMoney: null, spendingUnavailableReason: "FINANCIAL_DATA_UNAVAILABLE" };
+      const visibleSpending = priced
         ? { spending: 890.65, spendingMoney: { amount: "890.65", currency: "ZMW" } }
-        : { spending: null, spendingMoney: null, spendingUnavailableReason: "MISSING_FX_RATE" };
+        : unavailable;
       expect(visible.body.data.history[2].summary).toMatchObject(visibleSpending);
 
       const read = analyticsService.getSpendingBreakdown.bind(analyticsService);
@@ -369,7 +394,7 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
         await db.update(accounts).set(state === "private" ? { isPrivate: true } : { deletedAt: new Date() })
           .where(eq(accounts.id, ids.privateAccount));
       });
-      vi.spyOn(analyticsService, "getSpendingBreakdown").mockImplementationOnce(async (...args) => {
+      const preview = vi.spyOn(analyticsService, "getSpendingBreakdown").mockImplementationOnce(async (...args) => {
         const spending = await read(...args);
         expect(args[2]).toMatchObject({ from: firstWeek.weekStart, to: firstWeek.weekEnd });
         await withdraw();
@@ -378,12 +403,14 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
 
       const published = await history().expect(200);
       expect(withdraw).toHaveBeenCalledOnce();
+      expect(preview).toHaveBeenCalledTimes(2);
       expect(published.body.data.history[2]).toMatchObject({
         weekStart: thirdWeek.weekStart,
         weekEnd: thirdWeek.weekEnd,
-        summary: { spending: 17.23, spendingMoney: { amount: "17.23", currency: "ZMW" } },
+        summary: unavailable,
       });
-      expect(published.body.data.history[2].summary).not.toHaveProperty("spendingUnavailableReason");
+      const live = await liveThird().expect(200);
+      expect(live.body.data.spending).toMatchObject({ total: 17.23, totalMoney: { amount: "17.23", currency: "ZMW" } });
       expect(JSON.stringify(published.body.data.history)).not.toContain("890.65");
       expect(await householdRepository.findMember(a, viewer.id)).toMatchObject({ role: "member" });
     } finally {
