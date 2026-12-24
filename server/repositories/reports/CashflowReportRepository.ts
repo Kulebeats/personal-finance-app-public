@@ -16,7 +16,6 @@ import { db } from "../../db";
 import { sql } from "drizzle-orm";
 import {
   transactions,
-  transactionSplits,
   categories,
   accounts,
 } from "@shared/schema";
@@ -34,6 +33,7 @@ import type {
   ReportsSavingsRateQuery,
 } from "../../modules/reports/reports.validation";
 import type { QueryWithUser } from "./types";
+import { bookedSpendingCurrency, spendingBreakdownSelection, withSpendingBreakdownSnapshot } from "./spendingBreakdownInputs";
 import {
   moneyFromDto,
   moneyFromValue,
@@ -56,13 +56,10 @@ export {
   cashflowBudgetComparisonRepository,
 } from "./CashflowBudgetComparisonRepository";
 
-// ISSUE-RPT-005 FIX: Define proper types for raw SQL query results
-interface CategoryMonthlyRow {
+type CategoryMonthlyRow = {
   category_id: string | null;
-  category_name: string | null;
-  month: string;
-  total: string | null;
-}
+  total: string;
+};
 
 /**
  * Repository for cashflow analytics.
@@ -129,68 +126,32 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
     householdId: string,
     query: { from: string; to: string; scope?: string; userId: string },
   ) {
-    const { from, to, scope = "household", userId } = query;
-    const currency = await this.getHouseholdCurrency(householdId);
-    const currencyExpr = this.buildCurrencyExpr(currency);
-    const fxRateExpr = this.buildFxRateExpr(currencyExpr, currency, sql`t.date`, { householdId });
+    const { from, to, userId } = query;
+    const scope = (query.scope ?? "household") as "household" | "mine";
+    const breakdownQuery = { from, to, scope, userId, groupBy: "category", type: "expense", includePending: false } as const;
+    const { spendingReportRepository } = await import("./SpendingReportRepository");
 
-    // SCP-321: fail closed before aggregating. The guard checks the rows the
-    // monthly query reads (A-24): pending included, hidden accounts and other
-    // types left out, so an excluded row can never 422 the report.
-    await this.assertFxRatesAvailable(householdId, currency, {
-      from,
-      to,
-      includePending: true,
-      scope,
-      userId,
-      transactionFilter: sql`t.type = 'expense'`,
+    const { breakdown, months } = await withSpendingBreakdownSnapshot(householdId, userId, scope, false, async snapshot => {
+      const breakdown = await spendingReportRepository.getSpendingBreakdown(householdId, breakdownQuery, snapshot);
+      const { effectiveTransactions, scopedEntries } = spendingBreakdownSelection(householdId, breakdownQuery, false);
+      const fxRateExpr = this.buildFxRateExpr(bookedSpendingCurrency, snapshot.currency, sql`et.date`, { householdId });
+      const { rows: months } = await snapshot.tx.execute<CategoryMonthlyRow>(sql`
+        ${effectiveTransactions}
+        SELECT c.id AS category_id, DATE_TRUNC('month', et.date) AS month,
+          COALESCE(SUM(ABS(et.amount) * ${fxRateExpr}), 0) AS total
+        ${scopedEntries}
+        GROUP BY c.id, DATE_TRUNC('month', et.date)
+        ORDER BY c.id, month
+      `);
+      return { breakdown, months };
     });
-
-    // Import SpendingReportRepository to get breakdown
-    const { SpendingReportRepository } = await import("./SpendingReportRepository");
-    const spendingRepo = new SpendingReportRepository();
-
-    const breakdown = await spendingRepo.getSpendingBreakdown(householdId, {
-      from,
-      to,
-      groupBy: "category",
-      type: "expense",
-      scope: scope as "household" | "mine",
-      userId,
-    });
-
-    // Get monthly amounts per category
-    const monthlyQuery = await db.execute(sql`
-      SELECT
-        c.id as category_id,
-        c.name as category_name,
-        DATE_TRUNC('month', t.date) as month,
-        COALESCE(SUM(ABS(COALESCE(ts.amount, t.amount))::numeric * ${fxRateExpr}), 0) as total
-      FROM ${transactions} t
-      LEFT JOIN ${transactionSplits} ts ON ts.transaction_id = t.id
-      LEFT JOIN ${categories} c ON c.id = COALESCE(ts.category_id, t.category_id)
-      JOIN ${accounts} a ON a.id = t.account_id
-      WHERE t.household_id = ${householdId}::uuid
-        AND t.deleted_at IS NULL
-        AND t.is_excluded_from_reports = FALSE
-        AND t.date >= ${from}::date
-        AND t.date <= ${to}::date
-        AND t.type = 'expense'
-        AND (${scope}::text = 'household' OR t.owner_user_id = ${userId}::uuid)
-        -- Same visibility as the breakdown and getCashflow: another member's
-        -- private rows must not move this user's labels.
-        AND (t.is_private = FALSE OR t.owner_user_id = ${userId}::uuid)
-        AND (a.is_private = FALSE OR a.owner_user_id = ${userId}::uuid)
-        AND (a.hide_transactions = FALSE OR a.hide_transactions IS NULL)
-      GROUP BY c.id, c.name, DATE_TRUNC('month', t.date)
-      ORDER BY c.id, month
-    `);
+    const currency = breakdown.range.baseCurrency;
 
     // REPORTS-MONEY-001 FIX: Build monthly amounts for classification algorithm
     // Note: classifyExpense needs numeric values for statistical analysis (CV calculation)
     // but we use Money.toNumber() safely here as it's for variance analysis, not display
     const categoryMonthlyAmounts = new Map<string, number[]>();
-    for (const row of monthlyQuery.rows as unknown as CategoryMonthlyRow[]) {
+    for (const row of months) {
       const catId = row.category_id || "uncategorized";
       const amounts = categoryMonthlyAmounts.get(catId) || [];
       try {

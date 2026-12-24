@@ -13,14 +13,6 @@
 
 import { db } from "../../db";
 import { sql, eq } from "drizzle-orm";
-import {
-  transactionTags,
-  tags,
-  categories,
-  categoryGroups,
-  merchants,
-  accounts,
-} from "@shared/schema";
 import { BaseReportRepository } from "./BaseReportRepository";
 import type {
   ReportsSpendingBreakdownResponse,
@@ -45,7 +37,7 @@ import {
 import { CashflowReportRepository } from "./CashflowReportRepository";
 import { footToTotal } from "./footing";
 import {
-  assertSpendingInputs, bookedSpendingCurrency, effectiveSpendingEntries, withSpendingBreakdownSnapshot,
+  assertSpendingInputs, bookedSpendingCurrency, spendingBreakdownSelection, withSpendingBreakdownSnapshot,
 } from "./spendingBreakdownInputs";
 
 /**
@@ -88,26 +80,11 @@ export class SpendingReportRepository extends BaseReportRepository {
     snapshot: SpendingBreakdownSnapshot,
     merchantScoped: boolean,
   ): Promise<ReportsSpendingBreakdownResponse> {
-    const {
-      from,
-      to,
-      groupBy = "categoryGroup",
-      limit = 10,
-      includeOther = false,
-      includePending = false,
-      includeTransfers = false,
-      scope = "household",
-      type = "expense",
-      merchantId,
-      categoryGroupId,
-      userId,
-    } = query;
-
-    const merchantFilterId = merchantId ?? null;
-    const categoryGroupFilterId = categoryGroupId ?? null;
-    const groupUsesCategory = groupBy === "categoryGroup" || groupBy === "category";
-
+    const { from, to, limit = 10, includeOther = false } = query;
     const { currency, tx: executor, activeAccountsOnly } = snapshot;
+    const { groupBy, effectiveTransactions, scopedEntries } = spendingBreakdownSelection(
+      householdId, query, merchantScoped, activeAccountsOnly,
+    );
     const fxRateExpr = this.buildFxRateExpr(
       bookedSpendingCurrency,
       currency,
@@ -142,60 +119,6 @@ export class SpendingReportRepository extends BaseReportRepository {
         : groupBy === "tag"
         ? sql`tg.color`
         : sql`NULL`;
-
-    const merchantJoin = merchantScoped
-      ? sql`LEFT JOIN ${merchants} m ON m.id = et.merchant_id AND m.household_id = et.household_id`
-      : sql``;
-    const merchantFilter = merchantFilterId === null
-      ? sql``
-      : sql`AND m.id = ${merchantFilterId}::uuid`;
-
-    // Expand only scoped tag links. With no scoped match the outer join
-    // supplies one untagged row for each effective transaction entry.
-    const groupingJoins =
-      groupBy === "tag"
-        ? sql`
-            LEFT JOIN LATERAL (
-              SELECT tag.id, tag.name, tag.color
-              FROM ${transactionTags} tt
-              JOIN ${tags} tag ON tag.id = tt.tag_id AND tag.household_id = et.household_id
-              WHERE tt.transaction_id = et.id
-            ) tg ON TRUE
-          `
-        : groupUsesCategory
-        ? sql`
-            LEFT JOIN ${categories} c ON c.id = et.category_id AND c.household_id = et.household_id
-            LEFT JOIN ${categoryGroups} cg ON cg.id = c.group_id AND cg.household_id = et.household_id
-          `
-        : sql``;
-
-    const categoryGroupFilterClause =
-      groupUsesCategory
-        ? sql`AND (et.category_id IS NULL OR c.id IS NOT NULL) AND (c.group_id IS NULL OR cg.id IS NOT NULL)
-              AND (${categoryGroupFilterId}::uuid IS NULL OR cg.id = ${categoryGroupFilterId}::uuid)`
-        : sql``;
-
-    const effectiveTransactions = effectiveSpendingEntries(merchantScoped);
-    const scopedEntries = sql`
-      FROM effective_transactions et
-      JOIN ${accounts} a ON a.id = et.account_id AND a.household_id = et.household_id
-      ${merchantJoin}
-      ${groupingJoins}
-      WHERE et.household_id = ${householdId}::uuid
-        AND et.type::text = ${type}::text
-        AND et.is_excluded_from_reports = FALSE ${activeAccountsOnly ? sql`AND a.deleted_at IS NULL` : sql``}
-        AND et.date >= ${from}::date
-        AND et.date <= ${to}::date
-        ${merchantFilter}
-        ${categoryGroupFilterClause}
-        AND (${includePending}::boolean = TRUE OR et.is_pending = FALSE)
-        AND (${includeTransfers}::boolean = TRUE OR et.type::text != 'transfer')
-        AND (${scope}::text = 'household' OR et.owner_user_id = ${userId}::uuid)
-        AND (a.is_private = FALSE OR a.owner_user_id = ${userId}::uuid)
-        AND (et.is_private = FALSE OR et.owner_user_id = ${userId}::uuid)
-        AND (a.hide_transactions = FALSE OR a.hide_transactions IS NULL)
-        ${merchantScoped ? sql`AND a.deleted_at IS NULL` : sql``}
-    `;
 
     await assertSpendingInputs(executor, effectiveTransactions, scopedEntries);
 
