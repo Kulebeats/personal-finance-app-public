@@ -135,6 +135,8 @@ describe("FIN-07 explicitly confirmed signed budget suggestion apply", () => {
     expect((await state()).budgets.find(row => row.id === diningBudget)?.amount).toBe("500.00");
   });
   it("creates an absent category limit only for the confirmed month and keeps every other month unbudgeted", async () => {
+    // This fixture uses the legacy household calendar (UTC).
+    const clock = vi.spyOn(calendarClock, "now").mockReturnValue(new Date(`${targetPeriod}-15T12:00:00Z`));
     const shown = (await preview()).suggestions.find(row => row.categoryId === transport)!;
     expect(shown.currentBudget).toBeNull();
     await signed("/recalculate/apply").send(intent([shown])).expect(200);
@@ -160,11 +162,20 @@ describe("FIN-07 explicitly confirmed signed budget suggestion apply", () => {
       const first = date.toISOString().slice(0, 10), last = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).toISOString().slice(0, 10);
       await db.insert(transactions).values({ householdId: a, accountId: ids.sharedAccount, categoryId: transport, ownerUserId: actors.get("member")!.id,
         date: first, name: "Synthetic report readback", amount: "15", type: "expense", currency: "ZMW" });
-      const report = await request(app).get(`/api/reports/cashflow/budget?from=${first}&to=${last}&interval=month`)
-        .set("Cookie", actors.get("member")!.cookie).expect(200);
-      const row = report.body.data.comparison.find((item: { categoryId: string }) => item.categoryId === transport);
-      expect(row.budgeted).toEqual({ amount: offset === 0 ? "40.00" : "0.00", currency: "ZMW" });
-      if (offset !== 0) expect(row.status).toBe("unbudgeted");
+      const comparisonRow = async () => {
+        const report = await request(app).get(`/api/reports/cashflow/budget?from=${first}&to=${last}&interval=month`)
+          .set("Cookie", actors.get("member")!.cookie).expect(200);
+        return report.body.data.comparison.find((item: { categoryId: string }) => item.categoryId === transport);
+      };
+      if (offset === 1) {
+        clock.mockReturnValue(new Date(date.getTime() - 1_000));
+        expect(await comparisonRow()).toBeUndefined();
+        clock.mockReturnValue(date);
+      }
+      const row = await comparisonRow();
+      expect(row?.budgeted).toEqual({ amount: offset === 0 ? "40.00" : "0.00", currency: "ZMW" });
+      if (offset !== 0) expect(row?.status).toBe("unbudgeted");
+      if (offset === 1) expect(row?.actual).toEqual({ amount: "15.00", currency: "ZMW" });
     }
   });
   it("replays one operation without writes after source changes, but rejects changed intent with that UUID", async () => {

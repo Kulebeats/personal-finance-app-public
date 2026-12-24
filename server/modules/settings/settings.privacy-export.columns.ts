@@ -14,7 +14,7 @@ import {
 } from "./settings.privacy-export.data";
 import { holdingColumns, receiptColumns, tagColumns } from "./settings.privacy-export.sections";
 import {
-  aiConversationColumns, aiMessageColumns, investmentActivityColumns, recapFeedbackColumns,
+  aiConversationColumns, aiMessageColumns, investmentActivityColumns, recapFeedbackColumns, recapPeriodCaptureColumns,
 } from "./settings.privacy-export.activity";
 
 export interface SectionColumns {
@@ -105,6 +105,7 @@ export const SECTION_COLUMNS: Readonly<Record<PersonalExportCsvSection, SectionC
   aiConversations: { columns: keysOf(aiConversationColumns), amounts: [] },
   aiMessages: { columns: keysOf(aiMessageColumns), amounts: [] },
   recapFeedback: { columns: keysOf(recapFeedbackColumns), amounts: [] },
+  recapPeriodCaptures: { columns: keysOf(recapPeriodCaptureColumns, [], ["sectionsStatus"]), amounts: [] },
   savedViews: { columns: ["id", "name", "filter", "restricted", "createdByYou", "createdAt", "updatedAt", "version"], amounts: [] },
   investmentActivity: {
     columns: keysOf(investmentActivityColumns), amounts: ACTIVITY_AMOUNTS,

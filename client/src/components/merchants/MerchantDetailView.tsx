@@ -179,7 +179,11 @@ export function MerchantDetailView({
         </div>
 
         {/* Category Breakdown */}
-        <MerchantCategoryBreakdown items={data.breakdownItems} />
+        <MerchantCategoryBreakdown
+          items={data.breakdownItems}
+          unavailable={data.breakdownUnavailable}
+          loading={data.breakdownLoading}
+        />
 
         {/* Aliases Section */}
         <MerchantAliasSection
@@ -201,6 +205,7 @@ export function MerchantDetailView({
         {/* Transactions List */}
         <MerchantTransactionsList
           transactions={data.formattedTransactions}
+          unavailable={data.transactionsUnavailable}
           page={state.page}
           onPageChange={actions.setPage}
           onExport={actions.handleExport}

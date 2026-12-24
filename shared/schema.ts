@@ -29,6 +29,7 @@ import { z } from "zod";
 import { createSipAuthorizationSchema } from "./sip-authorization-schema";
 import { createSipOccurrenceSchema } from "./sip-occurrence-schema";
 import type { CustomChartPeriod } from "./reports";
+import type { RecapPeriodCaptureSections } from "./weekly-recap";
 
 // ============================================================================
 // ENUMS
@@ -471,6 +472,32 @@ export const weeklyRecapFeedback = pgTable("weekly_recap_feedback", {
   knownStep: check("chk_weekly_recap_feedback_step", sql`${table.step} IN ('net-worth', 'spending', 'recurring', 'goals', 'wrap-up', 'overall')`),
   knownChoice: check("chk_weekly_recap_feedback_choice", sql`${table.choice} IN ('positive', 'negative')`),
   boundedComment: check("chk_weekly_recap_feedback_comment", sql`${table.comment} IS NULL OR char_length(${table.comment}) <= 500`),
+}));
+
+/** NEW-31: one version-one financial capture per recipient and exact household period. */
+export const weeklyRecapPeriodCaptures = pgTable("weekly_recap_period_captures", {
+  recipientUserId: uuid("recipient_user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  householdId: uuid("household_id").notNull().references(() => households.id, { onDelete: "cascade" }),
+  periodStart: date("period_start").notNull(),
+  periodEnd: date("period_end").notNull(),
+  version: integer("version").default(1).notNull(),
+  reportingCurrency: varchar("reporting_currency", { length: 3 }).notNull(),
+  sections: jsonb("sections").$type<RecapPeriodCaptureSections>().notNull(),
+  capturedAt: timestamp("captured_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => ({
+  identity: primaryKey({
+    name: "weekly_recap_period_captures_pk",
+    columns: [table.recipientUserId, table.householdId, table.periodStart, table.periodEnd, table.version],
+  }),
+  householdIdx: index("idx_weekly_recap_period_captures_household").on(table.householdId),
+  sevenDates: check("chk_weekly_recap_capture_period",
+    sql`isfinite(${table.periodStart}) AND isfinite(${table.periodEnd}) AND ${table.periodEnd} = ${table.periodStart} + 6`),
+  versionOne: check("chk_weekly_recap_capture_version", sql`${table.version} = 1`),
+  currencyCode: check("chk_weekly_recap_capture_currency", sql`${table.reportingCurrency} ~ '^[A-Z]{3}$'`),
+  financialSections: check("chk_weekly_recap_capture_sections", sql`
+    jsonb_typeof(${table.sections}) = 'object'
+    AND jsonb_typeof(${table.sections}->'netWorth') IS NOT DISTINCT FROM 'object'
+    AND jsonb_typeof(${table.sections}->'spending') IS NOT DISTINCT FROM 'object'`),
 }));
 
 export const userPushSubscriptions = pgTable("user_push_subscriptions", {

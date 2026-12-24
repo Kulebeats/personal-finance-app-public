@@ -251,7 +251,7 @@ type HeldLockBudget = { fixtureMs: number; cleanupReserveMs: number };
  * several at once as an AggregateError.
  */
 async function withHeldLock(
-  table: "categories" | "grz_bond_payments", scenario: (held: HeldLock) => Promise<void>,
+  table: "categories" | "grz_tbills", scenario: (held: HeldLock) => Promise<void>,
   budget: HeldLockBudget = { fixtureMs: FIXTURE_MS, cleanupReserveMs: CLEANUP_RESERVE_MS },
 ): Promise<void> {
   assertFixtureIdle();
@@ -483,13 +483,12 @@ describe("NEW-13 flow readers prefer the household's own dated override", () => 
   it("merchant list checks rates and reads rows in one snapshot, so a late unpriced row stays out", async () => {
     const own = fixtures[ownHousehold];
     await spend(own, DAY);
-    // Only the row read (coupon-cash projection) touches this table; the rate preflight does not.
-    await withHeldLock("grz_bond_payments", async ({ waiters, release, track, valueOf, act }) => {
+    // The page reads the T-bill description after checking the eligible merchant rows' FX.
+    await withHeldLock("grz_tbills", async ({ waiters, release, track, valueOf, act }) => {
       const pending = track(() => listMerchantTransactions(own.actor, own.merchant, { limit: 50, offset: 0 }));
-      // The reader that waits is the merchant row read, queued on the projection table's lock.
       const waiting = await waiters(1);
       expect(waiting.length).toBeGreaterThanOrEqual(1);
-      expect([...new Set(waiting)]).toEqual(["grz_bond_payments"]);
+      expect([...new Set(waiting)]).toEqual(["grz_tbills"]);
       // The production writer (the create route's validation schema and the transaction service,
       // called directly rather than over HTTP) commits an unpriced, posted row meanwhile.
       const balanceOf = async () => (await db.select({ balance: accounts.balance }).from(accounts).where(eq(accounts.id, own.account)))[0].balance;

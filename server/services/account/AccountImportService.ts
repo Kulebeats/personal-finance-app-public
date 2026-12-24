@@ -26,6 +26,7 @@ import { lockImportAccount } from "../import/ledger";
 import { accountImportKey, ImportAdmissionError, withImportAdmission } from "../import/admission";
 import { lockTransactionCreateGrant } from "../../repositories/TransactionCreateBoundary";
 import type { TransactionRunner, TransactionType } from "../../utils/withTransaction";
+import { assertTransactionWriteDate, latestTransactionWriteDate } from "../transaction/writeDateHorizon";
 
 /** Lock the actor's current grant and target account: a lost grant is 403, a hidden or gone account 404. */
 async function lockCurrentImportTarget(tx: TransactionType, householdId: string, userId: string, accountId: string) {
@@ -123,31 +124,28 @@ export class AccountImportService extends AccountReportingService {
     userId: string,
     options: { startDate?: string; endDate?: string },
   ): Promise<string> {
-    const { account, rows: txns } = await readAccountTransactionExport(accountId, householdId, userId, options);
+    return readAccountTransactionExport(accountId, householdId, userId, options, ({ account, rows }) => {
+      const lines = ["Date,Merchant,Category,Account,Original Statement,Notes,Amount,Tags"];
 
-    const lines: string[] = [];
-    lines.push(
-      "Date,Merchant,Category,Account,Original Statement,Notes,Amount,Tags",
-    );
+      for (const tx of rows) {
+        const tags = tx.tags ? tx.tags.join(", ") : "";
+        lines.push(
+          sanitizeCsvRow([
+            tx.date,
+            tx.name,
+            tx.categoryName || "",
+            account.name,
+            tx.originalName || "",
+            tx.notes || "",
+            // FIN-04: signed by direction so the import posts the same effect back.
+            new CsvDecimal(accountCsvAmount(account, tx).toString()),
+            tags,
+          ]),
+        );
+      }
 
-    for (const tx of txns) {
-      const tags = tx.tags ? tx.tags.join(", ") : "";
-      lines.push(
-        sanitizeCsvRow([
-          tx.date,
-          tx.name,
-          tx.categoryName || "",
-          account.name,
-          tx.originalName || "",
-          tx.notes || "",
-          // FIN-04: signed by direction so the import posts the same effect back.
-          new CsvDecimal(accountCsvAmount(account, tx).toString()),
-          tags,
-        ]),
-      );
-    }
-
-    return lines.join("\n");
+      return lines.join("\n");
+    });
   }
 
   /**
@@ -228,9 +226,21 @@ export class AccountImportService extends AccountReportingService {
         throw new ConflictError(`Row ${index + 1}: import posting mode differs from the recorded row; reconciliation is required. No rows were imported.`);
       }
     }
+    const open = idempotencyKeys.flatMap((key, index) => existingByKey.has(key) ? [] : [index + 1]);
+    if (open.length) {
+      // Check every fresh row under the current grant before duplicate review, including later skips.
+      await accountImportTransaction(async tx => {
+        await lockCurrentImportTarget(tx, householdId, userId, account.id);
+        const latestDate = await latestTransactionWriteDate(tx, householdId);
+        for (const ordinal of open) {
+          const index = ordinal - 1;
+          assertTransactionWriteDate(data[index].date, latestDate, "transactions." + index + ".date");
+        }
+      });
+    }
+
     // A row that does not replay by key but matches a visible ledger row is never dropped and never
     // posted silently (A-01): the whole file waits for the member's decision on its current match.
-    const open = idempotencyKeys.flatMap((key, index) => existingByKey.has(key) ? [] : [index + 1]);
     const reviewMatches = await findPossibleDuplicates({ householdId, accountId, userId, rows: statementRows, open,
       ownedKeys: new Set(idempotencyKeys.filter(key => existingByKey.has(key))) });
     const reviewSkips = decidedSkips(reviewMatches, decisions, new Set(open));

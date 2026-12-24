@@ -15,15 +15,14 @@ import { ExportStorageUnavailableError, personalExportRoot, personalExportRootPr
 export { ExportStorageUnavailableError };
 
 const DIRECTORY_MODE = 0o700;
-/** Write failures that mean the store is unusable, not that this export is bad. */
-const STORAGE_WRITE_ERRNO = new Set(["EACCES", "EPERM", "EROFS", "ENOSPC", "EDQUOT", "ENOTDIR", "ENOENT"]);
+
 /**
  * Failures of the readiness probe (resolve, create, access) that mean the store is unusable. Only
  * these operating-system errnos count: a coded error from the runtime itself (ERR_INVALID_ARG_TYPE,
  * a custom code) is a defect and must not be reported as a storage outage.
  */
 const STORAGE_PROBE_ERRNO: ReadonlySet<string> = new Set([
-  ...STORAGE_WRITE_ERRNO, "ELOOP", "ENAMETOOLONG", "EIO", "EEXIST", "EISDIR",
+  "EACCES", "EPERM", "EROFS", "ENOSPC", "EDQUOT", "ENOTDIR", "ENOENT", "ELOOP", "ENAMETOOLONG", "EIO", "EEXIST", "EISDIR",
 ]);
 
 /**
@@ -71,10 +70,16 @@ export async function assertPersonalExportStorage(): Promise<void> {
   throw new ExportStorageUnavailableError();
 }
 
-/** A file write that failed for a storage reason becomes the same 503; anything else is unchanged. */
-export function asStorageFailure(error: unknown): unknown {
+/** Operational I/O failures during staging or publication can use the worker's retry budget. */
+const STORAGE_WRITE_ERRNO: ReadonlySet<string> = new Set([
+  ...STORAGE_PROBE_ERRNO, "EBUSY", "EAGAIN", "EINTR", "EMFILE", "ENFILE", "ETIMEDOUT", "ESTALE", "EXDEV", "EFBIG",
+]);
+
+export class ExportStorageWriteError extends ExportStorageUnavailableError {}
+
+export function asStorageWriteFailure(error: unknown): unknown {
   const code = (error as NodeJS.ErrnoException | null)?.code;
   if (!code || !STORAGE_WRITE_ERRNO.has(code)) return error;
   logger.error("Personal-data export file write failed", { root: personalExportRoot(), code });
-  return new ExportStorageUnavailableError();
+  return new ExportStorageWriteError();
 }

@@ -857,6 +857,16 @@ describe("Budgets Integration Tests", () => {
   // ===========================================================================
   // Progress & Calculations (8 tests)
   // ===========================================================================
+  // This fixture has no stored household zone, so recognition uses the UTC day.
+  function currentUtcBudgetMonth() {
+    const now = new Date();
+    return {
+      date: now.toISOString().slice(0, 10),
+      year: now.getUTCFullYear(),
+      month: now.getUTCMonth() + 1,
+    };
+  }
+
   describe("Progress & Calculations", () => {
     let progressCategoryId: string;
     let progressBudgetId: string;
@@ -894,8 +904,7 @@ describe("Budgets Integration Tests", () => {
     });
 
     it("should calculate spent from transactions", async () => {
-      const now = new Date();
-      const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-15`;
+      const { date, year, month } = currentUtcBudgetMonth();
 
       // Create expense transactions
       await db.insert(transactions).values([
@@ -905,7 +914,7 @@ describe("Budgets Integration Tests", () => {
           currency: "ZMW",
           accountId: testAccountId,
           categoryId: progressCategoryId,
-          date: dateStr,
+          date,
           amount: "250.00",
           type: "expense",
           name: "Test expense 1",
@@ -917,7 +926,7 @@ describe("Budgets Integration Tests", () => {
           currency: "ZMW",
           accountId: testAccountId,
           categoryId: progressCategoryId,
-          date: dateStr,
+          date,
           amount: "150.00",
           type: "expense",
           name: "Test expense 2",
@@ -927,7 +936,7 @@ describe("Budgets Integration Tests", () => {
 
       const res = await request(app)
         .get(
-          `/api/budgets/progress?year=${now.getFullYear()}&month=${now.getMonth() + 1}`,
+          `/api/budgets/progress?year=${year}&month=${month}`,
         )
         .set("Cookie", authCookie)
         .set("X-CSRF-Token", csrfToken)
@@ -943,8 +952,7 @@ describe("Budgets Integration Tests", () => {
     });
 
     it("should calculate budget progress percentage", async () => {
-      const now = new Date();
-      const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-10`;
+      const { date, year, month } = currentUtcBudgetMonth();
 
       // Create expense for 50% of budget
       await db.insert(transactions).values({
@@ -953,7 +961,7 @@ describe("Budgets Integration Tests", () => {
         currency: "ZMW",
         accountId: testAccountId,
         categoryId: progressCategoryId,
-        date: dateStr,
+        date,
         amount: "500.00",
         type: "expense",
         name: "Half budget expense",
@@ -962,7 +970,7 @@ describe("Budgets Integration Tests", () => {
 
       const res = await request(app)
         .get(
-          `/api/budgets/progress?year=${now.getFullYear()}&month=${now.getMonth() + 1}`,
+          `/api/budgets/progress?year=${year}&month=${month}`,
         )
         .set("Cookie", authCookie)
         .set("X-CSRF-Token", csrfToken)
@@ -977,8 +985,7 @@ describe("Budgets Integration Tests", () => {
     });
 
     it("should detect over-budget status", async () => {
-      const now = new Date();
-      const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-05`;
+      const { date, year, month } = currentUtcBudgetMonth();
 
       // Create expense exceeding budget
       await db.insert(transactions).values({
@@ -987,7 +994,7 @@ describe("Budgets Integration Tests", () => {
         currency: "ZMW",
         accountId: testAccountId,
         categoryId: progressCategoryId,
-        date: dateStr,
+        date,
         amount: "1200.00",
         type: "expense",
         name: "Over budget expense",
@@ -996,7 +1003,7 @@ describe("Budgets Integration Tests", () => {
 
       const res = await request(app)
         .get(
-          `/api/budgets/progress?year=${now.getFullYear()}&month=${now.getMonth() + 1}`,
+          `/api/budgets/progress?year=${year}&month=${month}`,
         )
         .set("Cookie", authCookie)
         .set("X-CSRF-Token", csrfToken)
@@ -1011,8 +1018,7 @@ describe("Budgets Integration Tests", () => {
     });
 
     it("should calculate remaining budget correctly", async () => {
-      const now = new Date();
-      const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-12`;
+      const { date, year, month } = currentUtcBudgetMonth();
 
       await db.insert(transactions).values({
         id: randomUUID(),
@@ -1020,7 +1026,7 @@ describe("Budgets Integration Tests", () => {
         currency: "ZMW",
         accountId: testAccountId,
         categoryId: progressCategoryId,
-        date: dateStr,
+        date,
         amount: "300.00",
         type: "expense",
         name: "Partial expense",
@@ -1029,7 +1035,7 @@ describe("Budgets Integration Tests", () => {
 
       const res = await request(app)
         .get(
-          `/api/budgets/progress?year=${now.getFullYear()}&month=${now.getMonth() + 1}`,
+          `/api/budgets/progress?year=${year}&month=${month}`,
         )
         .set("Cookie", authCookie)
         .set("X-CSRF-Token", csrfToken)
@@ -1044,8 +1050,7 @@ describe("Budgets Integration Tests", () => {
     });
 
     it("should exclude transactions marked as excluded from budget", async () => {
-      const now = new Date();
-      const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-08`;
+      const { date, year, month } = currentUtcBudgetMonth();
 
       await db.insert(transactions).values([
         {
@@ -1054,7 +1059,7 @@ describe("Budgets Integration Tests", () => {
           currency: "ZMW",
           accountId: testAccountId,
           categoryId: progressCategoryId,
-          date: dateStr,
+          date,
           amount: "100.00",
           type: "expense",
           name: "Included expense",
@@ -1066,7 +1071,7 @@ describe("Budgets Integration Tests", () => {
           currency: "ZMW",
           accountId: testAccountId,
           categoryId: progressCategoryId,
-          date: dateStr,
+          date,
           amount: "500.00",
           type: "expense",
           name: "Excluded expense",
@@ -1076,7 +1081,7 @@ describe("Budgets Integration Tests", () => {
 
       const res = await request(app)
         .get(
-          `/api/budgets/progress?year=${now.getFullYear()}&month=${now.getMonth() + 1}`,
+          `/api/budgets/progress?year=${year}&month=${month}`,
         )
         .set("Cookie", authCookie)
         .set("X-CSRF-Token", csrfToken)
@@ -1085,6 +1090,7 @@ describe("Budgets Integration Tests", () => {
       const progressBudget = res.body.data.find(
         (b: any) => b.id === progressBudgetId,
       );
+      expect(progressBudget).toBeDefined();
       // Should only include 100.00, not the excluded 500.00
       expect(parseFloat(progressBudget.spent.amount)).toBeCloseTo(100, 2);
     });
@@ -1318,8 +1324,7 @@ describe("Budgets Integration Tests", () => {
         })
         .returning();
 
-      const now = new Date();
-      const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-10`;
+      const { date, year, month } = currentUtcBudgetMonth();
 
       // Spend 80% of budget
       await db.insert(transactions).values({
@@ -1328,7 +1333,7 @@ describe("Budgets Integration Tests", () => {
         currency: "ZMW",
         accountId: testAccountId,
         categoryId: alertCategoryId,
-        date: dateStr,
+        date,
         amount: "80.00",
         type: "expense",
         name: "Warning level expense",
@@ -1337,7 +1342,7 @@ describe("Budgets Integration Tests", () => {
 
       const res = await request(app)
         .get(
-          `/api/budgets/alerts?year=${now.getFullYear()}&month=${now.getMonth() + 1}`,
+          `/api/budgets/alerts?year=${year}&month=${month}`,
         )
         .set("Cookie", authCookie)
         .set("X-CSRF-Token", csrfToken)
@@ -1366,8 +1371,7 @@ describe("Budgets Integration Tests", () => {
         })
         .returning();
 
-      const now = new Date();
-      const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-15`;
+      const { date, year, month } = currentUtcBudgetMonth();
 
       // Spend 110% of budget
       await db.insert(transactions).values({
@@ -1376,7 +1380,7 @@ describe("Budgets Integration Tests", () => {
         currency: "ZMW",
         accountId: testAccountId,
         categoryId: alertCategoryId,
-        date: dateStr,
+        date,
         amount: "110.00",
         type: "expense",
         name: "Over budget expense",
@@ -1385,7 +1389,7 @@ describe("Budgets Integration Tests", () => {
 
       const res = await request(app)
         .get(
-          `/api/budgets/alerts?year=${now.getFullYear()}&month=${now.getMonth() + 1}`,
+          `/api/budgets/alerts?year=${year}&month=${month}`,
         )
         .set("Cookie", authCookie)
         .set("X-CSRF-Token", csrfToken)
@@ -1415,8 +1419,7 @@ describe("Budgets Integration Tests", () => {
         })
         .returning();
 
-      const now = new Date();
-      const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-20`;
+      const { date, year, month } = currentUtcBudgetMonth();
 
       // Spend only 50% (under warning threshold)
       await db.insert(transactions).values({
@@ -1425,16 +1428,25 @@ describe("Budgets Integration Tests", () => {
         currency: "ZMW",
         accountId: testAccountId,
         categoryId: alertCategoryId,
-        date: dateStr,
+        date,
         amount: "500.00",
         type: "expense",
         name: "Under threshold expense",
         isExcludedFromBudget: false,
       });
 
+      const progress = await authRequest(
+        request(app).get(`/api/budgets/progress?year=${year}&month=${month}`),
+      ).expect(200);
+      expect(progress.body.data).toContainEqual(expect.objectContaining({
+        id: budget.id,
+        spent: { amount: "500.00", currency: "ZMW" },
+        percentUsed: 50,
+      }));
+
       const res = await request(app)
         .get(
-          `/api/budgets/alerts?year=${now.getFullYear()}&month=${now.getMonth() + 1}`,
+          `/api/budgets/alerts?year=${year}&month=${month}`,
         )
         .set("Cookie", authCookie)
         .set("X-CSRF-Token", csrfToken)
@@ -1460,8 +1472,7 @@ describe("Budgets Integration Tests", () => {
         })
         .returning();
 
-      const now = new Date();
-      const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-25`;
+      const { date, year, month } = currentUtcBudgetMonth();
 
       await db.insert(transactions).values({
         id: randomUUID(),
@@ -1469,7 +1480,7 @@ describe("Budgets Integration Tests", () => {
         currency: "ZMW",
         accountId: testAccountId,
         categoryId: alertCategoryId,
-        date: dateStr,
+        date,
         amount: "85.00",
         type: "expense",
         name: "Alert level expense",
@@ -1478,7 +1489,7 @@ describe("Budgets Integration Tests", () => {
 
       const res = await request(app)
         .get(
-          `/api/budgets/alerts?year=${now.getFullYear()}&month=${now.getMonth() + 1}`,
+          `/api/budgets/alerts?year=${year}&month=${month}`,
         )
         .set("Cookie", authCookie)
         .set("X-CSRF-Token", csrfToken)
@@ -1486,11 +1497,12 @@ describe("Budgets Integration Tests", () => {
 
       const alert = res.body.data.find((a: any) => a.budget.id === budget.id);
       expect(alert).toBeDefined();
-      expect(alert).toHaveProperty("budget");
-      expect(alert).toHaveProperty("spent");
-      expect(alert).toHaveProperty("percentUsed");
-      expect(alert).toHaveProperty("alertLevel");
-      expect(["warning", "alert", "exceeded"]).toContain(alert.alertLevel);
+      expect(alert).toMatchObject({
+        budget: { id: budget.id },
+        spent: { amount: "85.00", currency: "ZMW" },
+        percentUsed: 85,
+        alertLevel: "warning",
+      });
     });
   });
 

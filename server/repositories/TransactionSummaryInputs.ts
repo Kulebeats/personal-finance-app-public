@@ -3,6 +3,7 @@ import { households, householdPreferences } from "@shared/schema";
 import { isCurrencyCode } from "@shared/denomination";
 import { HttpError } from "../core/errors";
 import { db } from "../db";
+import { householdToday } from "../services/householdCalendarToday";
 import { readAccountActor } from "./AccountReadAudience";
 import { transactionQueryRepository } from "./TransactionQueryRepository";
 
@@ -36,8 +37,10 @@ export async function readTransactionSummaryInputs(householdId: string, userId: 
       .from(households).leftJoin(householdPreferences, eq(householdPreferences.householdId, households.id))
       .where(eq(households.id, householdId));
     if (!isCurrencyCode(household?.currency)) throw new SummaryDataUnavailable("The household reporting currency is unavailable.");
+    const today = await householdToday(tx, householdId);
+    if (startDate > today) return { rows: [], currency: household.currency };
     const rows = await transactionQueryRepository.findByHouseholdWithVisibility(householdId, userId, {
-      ...options, startDate, endDate, summaryCurrency: household.currency,
+      ...options, startDate, endDate: endDate < today ? endDate : today, summaryCurrency: household.currency,
       amountMin: options?.amountMin?.toString(), amountMax: options?.amountMax?.toString(),
       includePending: options?.includePending ?? household.pending ?? true,
     }, tx);

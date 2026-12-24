@@ -163,7 +163,13 @@ export default function Login() {
     setIsResendingVerification(true);
     try {
       const result = await handleResendVerificationApi(loginEmail);
-      toast[result.success ? "success" : "error"](result.success ? "Verification email sent" : result.message!);
+      if (result.success) {
+        toast.success("If verification is needed, a new link has been requested.", {
+          description: "Check your inbox and spam folder.",
+        });
+      } else {
+        toast.error(result.message!);
+      }
     } catch { toast.error("Failed to connect to server"); }
     finally { setIsResendingVerification(false); }
   };

@@ -2,7 +2,7 @@ import { throwIfResNotOk } from "@/lib/queryClient";
 import { protectedFetch } from "@/lib/protected-fetch";
 import { useState } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import type { NetWorthData } from "@shared/weekly-recap";
+import type { NetWorthData, RecapHistorySpending, WeeklyRecapHistoryData } from "@shared/weekly-recap";
 import type { MoneyDto } from "@shared/money";
 import {
   Card,
@@ -18,26 +18,12 @@ import { cn } from "@/lib/utils";
 import { formatCapturedWorth, formatPreviousWorth, snapshotCalendarDate } from "./formatCapturedWorth";
 import { formatSpendingMoney } from "./formatSpendingMoney";
 
-interface HistoricalRecap {
-  weekStart: string;
-  weekEnd: string;
-  summary: {
-    netWorth: NetWorthData;
-    spending: number;
-    spendingMoney?: MoneyDto;
-  };
-}
-
-interface HistoryResponse {
-  history: HistoricalRecap[];
-}
-
 export default function WeeklyRecapHistory() {
   const { formatCurrency } = useFormatters();
   const queryClient = useQueryClient();
   const [selection, setSelection] = useState<{ key: string; client: QueryClient } | null>(null);
 
-  const { data, isLoading, fetchStatus, error, refetch } = useQuery<HistoryResponse>({
+  const { data, isLoading, fetchStatus, error, refetch } = useQuery<WeeklyRecapHistoryData>({
     queryKey: ["weekly-recap-history"],
     staleTime: 0,
     refetchOnMount: "always",
@@ -79,6 +65,10 @@ export default function WeeklyRecapHistory() {
     ? history.find(recap => `${recap.weekStart}-${recap.weekEnd}` === selection.key) : undefined;
   const formatWorth = (value: number | null, worth: NetWorthData, money?: MoneyDto | null) => value === null
     ? "Historical net worth is unavailable" : formatCapturedWorth(money?.amount ?? value, money?.currency ?? worth.currency, formatCurrency);
+  const formatSpending = (summary: RecapHistorySpending) =>
+    "spendingUnavailableReason" in summary && summary.spendingUnavailableReason === "MISSING_FX_RATE"
+      ? "Amount unavailable (missing exchange rate)"
+      : formatSpendingMoney(summary.spendingMoney, formatCurrency);
 
   const formatWeekLabel = (start: string, end: string) => {
     const startDate = snapshotCalendarDate(start);
@@ -166,7 +156,7 @@ export default function WeeklyRecapHistory() {
                 <div>
                   <p className="text-xs text-muted-foreground mb-1">Spending</p>
                   <p className="text-lg font-semibold">
-                    {formatSpendingMoney(recap.summary.spendingMoney, formatCurrency)}
+                    {formatSpending(recap.summary)}
                   </p>
                 </div>
               </CardContent>
@@ -224,7 +214,7 @@ export default function WeeklyRecapHistory() {
                 <div>
                   <p className="text-sm text-muted-foreground">Total Spending</p>
                   <p className="text-2xl font-bold">
-                    {formatSpendingMoney(selectedWeek.summary.spendingMoney, formatCurrency)}
+                    {formatSpending(selectedWeek.summary)}
                   </p>
                 </div>
               </div>

@@ -81,7 +81,7 @@ describe("R13 evidenced holding edits cannot silently replace acquisition declar
     const created = await request(app).post("/api/investments/holdings").set("Cookie", actors.get("owner")!.cookie)
       .send({ operationId: randomUUID(), expectedCurrency: "ZMW", accountId: ids.sharedAccount, securityId: privateBasisSecurityId, quantity: "2", costBasis: "100", acquiredDate: date }).expect(201);
     const receipt = await request(app).post("/api/transactions").set("Cookie", actors.get("owner")!.cookie).send({ accountId: ids.sharedAccount,
-      name: "Private original acquisition", type: "expense", date, amount: { amount: "100", currency: "ZMW" }, isPrivate: true, idempotencyKey: randomUUID() }).expect(201);
+      name: "Private original acquisition", type: "expense", date: "2026-10-15", amount: { amount: "100", currency: "ZMW" }, isPrivate: true, idempotencyKey: randomUUID() }).expect(201);
     await db.update(investmentTransactions).set({ linkedTransactionId: receipt.body.data.id }).where(eq(investmentTransactions.holdingId, created.body.data.id));
     const before = await snapshot(), missing = await edit({}, "member", randomUUID()).expect(404);
     for (const input of [{}, { costBasis: "100" }, { costBasis: "101" }]) {

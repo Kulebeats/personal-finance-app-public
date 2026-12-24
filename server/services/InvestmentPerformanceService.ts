@@ -7,7 +7,8 @@ import {
   investmentTransactions,
 } from "@shared/schema";
 import { eq, and, inArray, gt, gte, lte, asc, sql } from "drizzle-orm";
-import { subMonths, subYears } from "date-fns";
+import { addCalendarMonths } from "./goal/goalCalendarDays";
+import { householdToday } from "./householdCalendarToday";
 import { visibleAccountPredicate } from "../core/authz/transaction-visibility";
 import { visibleInvestmentTransactionPredicate } from "../core/authz/investment-visibility";
 import { CalculationError } from "../core/calculations/errors";
@@ -23,13 +24,10 @@ const CASH_FLOW_TYPES: ("transfer_in" | "transfer_out")[] = ["transfer_in", "tra
 // A household with no stored currency reads as ZMW everywhere.
 const DEFAULT_CURRENCY = "ZMW";
 
-function startDateFor(timeframe: TimeFrame, now: Date): string {
-  const start = timeframe === "3M" ? subMonths(now, 3)
-    : timeframe === "1Y" ? subYears(now, 1)
-      : timeframe === "YTD" ? new Date(now.getFullYear(), 0, 1)
-        : timeframe === "ALL" ? new Date(0)
-          : subMonths(now, 1);
-  return start.toISOString().split("T")[0];
+function startDateFor(timeframe: Exclude<TimeFrame, "ALL">, today: string): string {
+  if (timeframe === "YTD") return today.slice(0, 4) + "-01-01";
+  const months = timeframe === "3M" ? 3 : timeframe === "1Y" ? 12 : 1;
+  return addCalendarMonths(today, -months);
 }
 
 interface StoredFlow { date: string; type: string; amount: string; currency: string; amountZmw: string | null; rate: string | null }
@@ -62,11 +60,12 @@ export class InvestmentPerformanceService {
     timeframe: TimeFrame = "1M"
   ): Promise<PerformanceDataPoint[]> {
     if (!caller?.householdId || !caller.userId) throw new ForbiddenError("Financial read access required");
-    const startDate = startDateFor(timeframe, new Date());
     return db.transaction(async tx => {
       const visible = await tx.select({ id: accounts.id }).from(accounts)
         .where(and(eq(accounts.type, "investment"), visibleAccountPredicate(caller)));
       if (visible.length === 0) return [];
+      const startDate = timeframe === "ALL" ? "1970-01-01"
+        : startDateFor(timeframe, await householdToday(tx, caller.householdId));
       const accountIds = visible.map(account => account.id);
 
       const snapshots = await tx.select({ date: accountBalanceSnapshots.date, balance: accountBalanceSnapshots.balance })

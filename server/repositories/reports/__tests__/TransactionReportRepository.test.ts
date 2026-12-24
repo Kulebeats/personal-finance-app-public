@@ -5,12 +5,15 @@ vi.mock("../../../db", () => {
   const mockDb = {
     select: vi.fn(),
     execute: vi.fn(),
+    transaction: vi.fn(),
   };
   return { db: mockDb };
 });
 
 import { db } from "../../../db";
 import { TransactionReportRepository } from "../TransactionReportRepository";
+
+const actorQuery = { from: "2024-01-01", to: "2024-01-31", userId: "user-1" } as const;
 
 const money = (value: number, currency: string = "USD") => ({
   amount: value.toFixed(2),
@@ -20,10 +23,12 @@ const money = (value: number, currency: string = "USD") => ({
 function createSelectResult<T>(result: T[]) {
   const chain: any = {
     from: vi.fn().mockReturnThis(),
+    $dynamic: vi.fn().mockReturnThis(),
     where: vi.fn().mockReturnThis(),
     limit: vi.fn().mockReturnThis(),
     orderBy: vi.fn().mockReturnThis(),
     leftJoin: vi.fn().mockReturnThis(),
+    innerJoin: vi.fn().mockReturnThis(),
     then: (resolve: (value: T[]) => void) =>
       Promise.resolve(result).then(resolve),
   };
@@ -36,8 +41,7 @@ describe("TransactionReportRepository", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     repository = new TransactionReportRepository();
-    // The SCP-321 pre-aggregation FX guard runs one db.execute query; an
-    // empty result means "no missing rates" so getTransactions proceeds.
+    vi.mocked(db.transaction).mockImplementation((read) => read(db as never));
     vi.mocked(db.execute).mockResolvedValue({
       rows: [],
       command: "SELECT",
@@ -52,10 +56,31 @@ describe("TransactionReportRepository", () => {
   });
 
   describe("getTransactions", () => {
+    it("refuses an unknown booked unit before FX and the page read", async () => {
+      vi.mocked(db.select)
+        .mockReturnValueOnce(createSelectResult([{ role: "owner" }]))
+        .mockReturnValueOnce(createSelectResult([{ currency: "USD" }]))
+        .mockReturnValueOnce(createSelectResult([]));
+      vi.mocked(db.execute).mockResolvedValueOnce({
+        rows: [{ missing: true }], command: "SELECT", rowCount: 1, oid: 0, fields: [],
+      });
+
+      await expect(repository.getTransactions("household-1", actorQuery)).rejects.toMatchObject({
+        code: "FINANCIAL_DATA_UNAVAILABLE", statusCode: 422,
+      });
+      expect(db.transaction).toHaveBeenCalledWith(expect.any(Function), {
+        isolationLevel: "repeatable read", accessMode: "read only",
+      });
+      expect(db.execute).toHaveBeenCalledOnce();
+      expect(db.select).toHaveBeenCalledTimes(3);
+    });
+
     it("returns paginated transactions", async () => {
       // Mock household currency
       (db.select as any)
+        .mockReturnValueOnce(createSelectResult([{ role: "owner" }]))
         .mockReturnValueOnce(createSelectResult([{ currency: "USD" }]))
+        .mockReturnValueOnce(createSelectResult([])) // Scoped rate source
         // Mock transactions
         .mockReturnValueOnce(
           createSelectResult([
@@ -95,8 +120,7 @@ describe("TransactionReportRepository", () => {
         .mockReturnValueOnce(createSelectResult([]));
 
       const result = await repository.getTransactions("household-1", {
-        from: "2024-01-01",
-        to: "2024-01-31",
+        ...actorQuery,
       });
 
       expect(result.items).toHaveLength(2);
@@ -105,7 +129,9 @@ describe("TransactionReportRepository", () => {
 
     it("converts foreign currency to base currency", async () => {
       (db.select as any)
+        .mockReturnValueOnce(createSelectResult([{ role: "owner" }]))
         .mockReturnValueOnce(createSelectResult([{ currency: "USD" }]))
+        .mockReturnValueOnce(createSelectResult([])) // Scoped rate source
         .mockReturnValueOnce(
           createSelectResult([
             {
@@ -116,7 +142,7 @@ describe("TransactionReportRepository", () => {
               amount: "10",
               amountBase: "11",
               transactionCurrency: "EUR",
-              accountCurrency: "EUR",
+              accountCurrency: "USD",
               isPending: false,
               accountId: "acc-1",
               accountName: "Euro Account",
@@ -126,8 +152,7 @@ describe("TransactionReportRepository", () => {
         .mockReturnValueOnce(createSelectResult([]));
 
       const result = await repository.getTransactions("household-1", {
-        from: "2024-01-01",
-        to: "2024-01-31",
+        ...actorQuery,
       });
 
       expect(result.items[0].currency).toBe("EUR");
@@ -137,7 +162,9 @@ describe("TransactionReportRepository", () => {
 
     it("applies type filter correctly", async () => {
       (db.select as any)
+        .mockReturnValueOnce(createSelectResult([{ role: "owner" }]))
         .mockReturnValueOnce(createSelectResult([{ currency: "USD" }]))
+        .mockReturnValueOnce(createSelectResult([])) // Scoped rate source
         .mockReturnValueOnce(
           createSelectResult([
             {
@@ -158,8 +185,7 @@ describe("TransactionReportRepository", () => {
         .mockReturnValueOnce(createSelectResult([]));
 
       const result = await repository.getTransactions("household-1", {
-        from: "2024-01-01",
-        to: "2024-01-31",
+        ...actorQuery,
         type: "expense",
       });
 
@@ -169,7 +195,9 @@ describe("TransactionReportRepository", () => {
 
     it("includes transaction tags", async () => {
       (db.select as any)
+        .mockReturnValueOnce(createSelectResult([{ role: "owner" }]))
         .mockReturnValueOnce(createSelectResult([{ currency: "USD" }]))
+        .mockReturnValueOnce(createSelectResult([])) // Scoped rate source
         .mockReturnValueOnce(
           createSelectResult([
             {
@@ -199,8 +227,7 @@ describe("TransactionReportRepository", () => {
         );
 
       const result = await repository.getTransactions("household-1", {
-        from: "2024-01-01",
-        to: "2024-01-31",
+        ...actorQuery,
       });
 
       expect(result.items[0].tags).toHaveLength(1);
@@ -209,13 +236,14 @@ describe("TransactionReportRepository", () => {
 
     it("handles empty result set (no transactions in period)", async () => {
       (db.select as any)
+        .mockReturnValueOnce(createSelectResult([{ role: "owner" }]))
         .mockReturnValueOnce(createSelectResult([{ currency: "USD" }]))
+        .mockReturnValueOnce(createSelectResult([])) // Scoped rate source
         .mockReturnValueOnce(createSelectResult([])) // No transactions
         .mockReturnValueOnce(createSelectResult([])); // No tags
 
       const result = await repository.getTransactions("household-1", {
-        from: "2024-01-01",
-        to: "2024-01-31",
+        ...actorQuery,
       });
 
       expect(result.items).toHaveLength(0);
@@ -251,8 +279,7 @@ describe("TransactionReportRepository", () => {
       });
 
       const result = await repository.getTransactions("household-1", {
-        from: "2024-01-01",
-        to: "2024-01-31",
+        ...actorQuery,
         limit: 50,
       });
 

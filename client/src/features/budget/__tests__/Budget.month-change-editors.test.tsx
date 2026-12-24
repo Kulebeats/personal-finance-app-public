@@ -57,6 +57,10 @@ vi.mock("@/hooks/useBudgets", async (original) => ({
   useUpdateBudgetForecast: () => ({ mutate: mocks.forecast, isPending: false }),
 }));
 
+const periodDay = (month: number) => month === 3 ? "UTC:2026-03-31" : "Africa/Lusaka:2026-04-01";
+const periodProgressKey = (year: number, month: number) => [...budgetKeys.progress(year, month), periodDay(month)] as const;
+const periodUnavailableKey = (year: number, month: number) => [...unavailableBudgetsKey(year, month), periodDay(month)] as const;
+
 let client: QueryClient;
 let operation: OperationLifetime;
 
@@ -96,8 +100,8 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
 
   const groceries = progress("groceries", "Groceries", "900.00");
-  client.setQueryData(budgetKeys.progress(2026, 3), [progress("dining", "Dining", "500.00"), groceries]);
-  client.setQueryData(budgetKeys.progress(2026, 4), [progress("dining", "Dining", "800.00"), groceries]);
+  client.setQueryData(periodProgressKey(2026, 3), [progress("dining", "Dining", "500.00"), groceries]);
+  client.setQueryData(periodProgressKey(2026, 4), [progress("dining", "Dining", "800.00"), groceries]);
 });
 
 afterEach(async () => {
@@ -161,6 +165,153 @@ it("retires a March Move Money draft before it can send to cached April", async 
     months: undefined,
   }, expect.anything());
 });
+
+it("updates the selected sibling budget and follows through on its forecast only", () => {
+  mocks.settings.defaultApplyScope = "all_future";
+  const selected = progress("dining", "Dining", "500.00");
+  const sibling = { ...progress("dining", "Dining", "275.00"), id: "month-only-parent" };
+  client.setQueryData(periodProgressKey(2026, 3), [sibling, selected]);
+  mountMarch();
+
+  const chooser = openBudgetChooser();
+  fireEvent.click(chooser.getByRole("button", { name: "Save" }));
+  expect(mocks.update).toHaveBeenCalledExactlyOnceWith({
+    id: selected.id, data: { amount: { amount: "525.00", currency: "ZMW" } }, deferSuccess: true,
+  }, expect.anything());
+  act(() => mocks.update.mock.calls[0][1].onSuccess(selected));
+
+  expect(mocks.forecast).toHaveBeenCalledExactlyOnceWith({
+    id: selected.id,
+    data: { year: 2026, month: 3, amount: { amount: "525.00", currency: "ZMW" }, applyScope: "all_future", months: 12 },
+    reportPartialFailure: true,
+  }, expect.anything());
+});
+
+it.each([
+  { changed: "identity", newer: { id: "replacement" } },
+  { changed: "denomination", newer: { amount: { amount: "500.00", currency: "USD" } } },
+])("refuses the first write if the selected $changed changed while the chooser was open", async ({ newer }) => {
+  mocks.settings.defaultApplyScope = "all_future";
+  mountMarch();
+  const chooser = openBudgetChooser();
+  act(() => {
+    client.setQueryData(periodProgressKey(2026, 3), [{ ...progress("dining", "Dining", "500.00"), ...newer }]);
+  });
+  await waitFor(() => expect(screen.getByLabelText("Budget amount for Dining")).toHaveValue("500"));
+
+  fireEvent.click(chooser.getByRole("button", { name: "Save" }));
+  expect(mocks.update).not.toHaveBeenCalled();
+  expect(mocks.forecast).not.toHaveBeenCalled();
+  expect(mocks.create).not.toHaveBeenCalled();
+  expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({
+    title: "Budget not saved", description: expect.stringMatching(/budget changed.*reopen/i),
+  }));
+});
+
+it("Enter opens only Edit Budget, and Cancel restores only that draft without committing it on blur", async () => {
+  mountMarch();
+  const dining = screen.getByLabelText("Budget amount for Dining");
+  const groceries = screen.getByLabelText("Budget amount for Groceries");
+  fireEvent.change(groceries, { target: { value: "950" } });
+  act(() => dining.focus());
+  const chooser = openBudgetChooser();
+  expect(screen.queryByLabelText("Monthly budget amount")).not.toBeInTheDocument();
+
+  fireEvent.click(chooser.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(dining).toHaveValue("500"));
+  expect(groceries).toHaveValue("950");
+  await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+  expect(screen.getByRole("dialog", { name: "Budget Settings" })).toBeVisible();
+  expect(screen.queryByLabelText("Budget Amount", { exact: true })).not.toBeInTheDocument();
+  expect(mocks.forecast).not.toHaveBeenCalled();
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Budget Settings" })).getByRole("button", { name: "Cancel" }));
+
+  act(() => {
+    client.setQueryData(periodProgressKey(2026, 3), [
+      { ...progress("dining", "Dining", "500.00"), spent: { amount: "50.00", currency: "ZMW" }, remaining: { amount: "450.00", currency: "ZMW" } },
+      progress("groceries", "Groceries", "900.00"),
+    ]);
+  });
+  await waitFor(() => expect(screen.getByRole("button", { name: /^Dining budget category/ })).toHaveAccessibleName(/450\.00 remaining/));
+  expect(dining).toHaveValue("500");
+  expect(groceries).toHaveValue("950");
+});
+
+it("reverts only the rejected category draft and retains the amount in its retryable chooser", async () => {
+  mountMarch();
+  const groceries = screen.getByLabelText("Budget amount for Groceries");
+  fireEvent.change(groceries, { target: { value: "950" } });
+  const chooser = openBudgetChooser();
+  fireEvent.click(chooser.getByRole("button", { name: "Save" }));
+  expect(mocks.forecast).toHaveBeenCalledTimes(1);
+  act(() => mocks.forecast.mock.calls[0][1].onError(new Error("Synthetic forecast failure")));
+
+  expect(screen.getByLabelText("Budget amount for Dining")).toHaveValue("500");
+  expect(groceries).toHaveValue("950");
+  expect(chooser.getByLabelText("Budget Amount")).toHaveValue(525);
+  fireEvent.click(chooser.getByRole("button", { name: "Save" }));
+  expect(mocks.forecast).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  { newer: false, expectedLimit: "500", expectedTotal: "1450.00" },
+  { newer: true, expectedLimit: "600", expectedTotal: "1550.00" },
+])("retires only the submitted inline draft after saving the original amount (newer edit: $newer)",
+  async ({ newer, expectedLimit, expectedTotal }) => {
+    mountMarch();
+    const dining = screen.getByLabelText("Budget amount for Dining");
+    const groceries = screen.getByLabelText("Budget amount for Groceries");
+    fireEvent.change(groceries, { target: { value: "950" } });
+    fireEvent.change(dining, { target: { value: "600" } });
+    fireEvent.keyDown(dining, { key: "Enter" });
+    const chooser = within(screen.getByRole("dialog", { name: "Edit Budget" }));
+    fireEvent.change(chooser.getByLabelText("Budget Amount"), { target: { value: "500.00" } });
+    fireEvent.click(chooser.getByRole("button", { name: "Save" }));
+    expect(mocks.forecast).toHaveBeenCalledExactlyOnceWith({
+      id: "dining-budget",
+      data: {
+        year: 2026, month: 3, amount: { amount: "500.00", currency: "ZMW" },
+        applyScope: "this_month", months: undefined,
+      },
+    }, expect.anything());
+
+    if (newer) {
+      // A distinct edit can arrive with the very same displayed value.
+      fireEvent.change(dining, { target: { value: "601" } });
+      fireEvent.change(dining, { target: { value: "600" } });
+    }
+
+    const refreshProgress = async (spent: string, remaining: string) => {
+      vi.mocked(protectedFetch).mockImplementationOnce(async input => {
+        expect(input).toBe("/api/budgets/progress?year=2026&month=3");
+        return Response.json({ success: true, data: [
+          {
+            ...progress("dining", "Dining", "500.00"),
+            spent: { amount: spent, currency: "ZMW" }, remaining: { amount: remaining, currency: "ZMW" },
+          },
+          progress("groceries", "Groceries", "900.00"),
+        ] });
+      });
+      await act(async () => {
+        await client.refetchQueries({ queryKey: periodProgressKey(2026, 3), exact: true });
+      });
+    };
+    await refreshProgress("50.00", "450.00");
+    const diningRow = () => dining.closest<HTMLElement>('[role="button"]')!;
+    await waitFor(() => expect(within(diningRow()).getByTestId("budget-actual")).toHaveTextContent("50.00"));
+    expect(dining).toHaveValue("600");
+
+    act(() => mocks.forecast.mock.calls[0][1].onSuccess({ budgetId: "dining-budget" }));
+    expect(screen.queryByRole("dialog", { name: "Edit Budget" })).not.toBeInTheDocument();
+
+    await refreshProgress("75.00", "425.00");
+    await waitFor(() => expect(within(diningRow()).getByTestId("budget-actual")).toHaveTextContent("75.00"));
+    expect(dining).toHaveValue(expectedLimit);
+    expect(groceries).toHaveValue("950");
+    const expenses = screen.getByRole("progressbar", { name: /^Expenses progress:/ }).parentElement!;
+    expect(within(expenses).getByText("ZMW " + expectedTotal + " budget", { exact: true })).toBeVisible();
+  },
+);
 
 it("allows changing April to March's former amount after the detail period changes", async () => {
   mountMarch();
@@ -241,7 +392,7 @@ it("keeps an explicitly dated March confirmation bound to March after the rollov
 const aprilProgressPath = "/api/budgets/progress?year=2026&month=4";
 
 function deferUncachedApril() {
-  client.removeQueries({ queryKey: budgetKeys.progress(2026, 4), exact: true });
+  client.removeQueries({ queryKey: periodProgressKey(2026, 4), exact: true });
   let resolve!: (response: Response) => void;
   const response = new Promise<Response>((ready) => { resolve = ready; });
   vi.mocked(protectedFetch).mockImplementation(async (input, init) => {
@@ -252,7 +403,7 @@ function deferUncachedApril() {
   });
   return async (data: BudgetWithProgress[]) => {
     await act(async () => { resolve(Response.json({ success: true, data })); });
-    await waitFor(() => expect(client.getQueryData(budgetKeys.progress(2026, 4))).toEqual(data));
+    await waitFor(() => expect(client.getQueryData(periodProgressKey(2026, 4))).toEqual(data));
   };
 }
 
@@ -275,7 +426,7 @@ function editAmountForMarch(chooser: Pick<typeof screen, "getByRole" | "getByLab
 async function startLoadingApril() {
   await act(async () => { setHouseholdCalendarTimeZone("Africa/Lusaka"); });
   await waitFor(() => expect(vi.mocked(protectedFetch).mock.calls.some(([input]) => input === aprilProgressPath)).toBe(true));
-  expect(client.getQueryState(budgetKeys.progress(2026, 4))).toMatchObject({ status: "pending", fetchStatus: "fetching" });
+  expect(client.getQueryState(periodProgressKey(2026, 4))).toMatchObject({ status: "pending", fetchStatus: "fetching" });
   expect(screen.getByText("Loading budgets...")).toBeInTheDocument();
   expect(screen.queryByLabelText("Budget amount for Dining")).not.toBeInTheDocument();
 }
@@ -359,8 +510,8 @@ it("keeps the March Forecast amount, denomination, and chosen scope through unca
 });
 
 it("saves a March-only budget without taking its currency from unavailable April progress", async () => {
-  client.setQueryData(budgetKeys.progress(2026, 4), [progress("groceries", "Groceries", "900.00")]);
-  client.setQueryData(unavailableBudgetsKey(2026, 4), [{
+  client.setQueryData(periodProgressKey(2026, 4), [progress("groceries", "Groceries", "900.00")]);
+  client.setQueryData(periodUnavailableKey(2026, 4), [{
     id: "dining-budget", name: "Dining", categoryId: "dining", categoryGroupId: null, currency: "USD",
     reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "April's limit is denominated in USD." },
   }]);
@@ -368,7 +519,7 @@ it("saves a March-only budget without taking its currency from unavailable April
   const chooser = openBudgetChooser();
 
   await act(async () => {
-    client.setQueryData(unavailableBudgetsKey(2026, 3), [{
+    client.setQueryData(periodUnavailableKey(2026, 3), [{
       id: "other-dining-budget", name: "Dining", categoryId: "dining", categoryGroupId: null, currency: "USD",
       reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "A different March budget is denominated in USD." },
     }]);
@@ -380,16 +531,34 @@ it("saves a March-only budget without taking its currency from unavailable April
   expectForecastWrite("525.00", "ZMW");
 });
 
+it("writes nothing for all future months when a same-category budget became unavailable before Save", async () => {
+  mountMarch();
+  const chooser = openBudgetChooser();
+  await act(async () => {
+    client.setQueryData(periodUnavailableKey(2026, 3), [{
+      id: "other-dining-budget", name: "Dining", categoryId: "dining", categoryGroupId: null, currency: "USD",
+      reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "A different March budget is denominated in USD." },
+    }]);
+  });
+  fireEvent.click(chooser.getByRole("radio", { name: "This and all future months" }));
+  fireEvent.click(chooser.getByRole("button", { name: "Save" }));
+
+  expect(mocks.create).not.toHaveBeenCalled();
+  expect(mocks.update).not.toHaveBeenCalled();
+  expect(mocks.forecast).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "Edit Budget" })).toBeInTheDocument();
+});
+
 it.each(["available", "withheld", "pending"] as const)(
   "refuses a March create when April's same-category progress is %s",
   async (state) => {
     const groceries = progress("groceries", "Groceries", "900.00");
-    client.setQueryData(budgetKeys.progress(2026, 3), [groceries]);
-    client.setQueryData(budgetKeys.progress(2026, 4), state === "available"
+    client.setQueryData(periodProgressKey(2026, 3), [groceries]);
+    client.setQueryData(periodProgressKey(2026, 4), state === "available"
       ? [progress("dining", "Dining", "800.00"), groceries]
       : [groceries]);
     if (state === "withheld") {
-      client.setQueryData(unavailableBudgetsKey(2026, 4), [{
+      client.setQueryData(periodUnavailableKey(2026, 4), [{
         id: "withheld-april-dining", name: "Dining", categoryId: "dining", categoryGroupId: null, currency: "USD",
         reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "April's limit is denominated in USD." },
       }]);
@@ -434,13 +603,13 @@ it("retires a pending follow-up when the authority that opened March's confirmat
 
 it("blocks a March create if the March cache becomes withheld after opening the chooser", async () => {
   const groceries = progress("groceries", "Groceries", "900.00");
-  client.setQueryData(budgetKeys.progress(2026, 3), [groceries]);
+  client.setQueryData(periodProgressKey(2026, 3), [groceries]);
   render(budgetTree());
   fireEvent.click(await screen.findByRole("button", { name: "Show 1 unbudgeted" }));
   const chooser = openBudgetChooser();
 
   await act(async () => {
-    client.setQueryData(unavailableBudgetsKey(2026, 3), [{
+    client.setQueryData(periodUnavailableKey(2026, 3), [{
       id: "withheld-march-dining", name: "Dining", categoryId: "dining", categoryGroupId: null, currency: "USD",
       reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "March's limit is denominated in USD." },
     }]);
@@ -462,11 +631,11 @@ it.each(["this_month", "all_future"] as const)(
     openBudgetChooser();
 
     await act(async () => {
-      client.setQueryData(unavailableBudgetsKey(2026, 3), [{
+      client.setQueryData(periodUnavailableKey(2026, 3), [{
         id: "dining-budget", name: "Dining", categoryId: "dining", categoryGroupId: null, currency: "USD",
         reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "The March Dining budget is unavailable in ZMW." },
       }]);
-      client.setQueryData(budgetKeys.progress(2026, 3), [progress("groceries", "Groceries", "900.00")]);
+      client.setQueryData(periodProgressKey(2026, 3), [progress("groceries", "Groceries", "900.00")]);
       setHouseholdCalendarTimeZone("Africa/Lusaka");
     });
     expect(screen.getByText("April 2026", { selector: "h1" })).toBeInTheDocument();
@@ -488,7 +657,7 @@ it.each(["this_month", "all_future"] as const)(
 it.each(["USD", undefined])(
   "refuses a ZMW create when live household currency becomes %s and accepts a fresh USD confirmation",
   async (liveCurrency) => {
-    client.setQueryData(budgetKeys.progress(2026, 3), [progress("groceries", "Groceries", "900.00")]);
+    client.setQueryData(periodProgressKey(2026, 3), [progress("groceries", "Groceries", "900.00")]);
     const view = render(budgetTree());
     fireEvent.click(await screen.findByRole("button", { name: "Show 1 unbudgeted" }));
     openBudgetChooser();
@@ -524,7 +693,7 @@ it.each(["USD", undefined])(
 
 it("stops the delayed all-future follow-up when March withholds the newly created budget ID", async () => {
   mocks.settings.defaultApplyScope = "all_future";
-  client.setQueryData(budgetKeys.progress(2026, 3), [progress("groceries", "Groceries", "900.00")]);
+  client.setQueryData(periodProgressKey(2026, 3), [progress("groceries", "Groceries", "900.00")]);
   render(budgetTree());
   fireEvent.click(await screen.findByRole("button", { name: "Show 1 unbudgeted" }));
   const chooser = openBudgetChooser();
@@ -537,12 +706,13 @@ it("stops the delayed all-future follow-up when March withholds the newly create
     categoryId: "dining",
     period: "monthly",
     amount: { amount: "525.00", currency: "ZMW" },
+    deferSuccess: true,
   }, expect.anything());
   expect(mocks.forecast).not.toHaveBeenCalled();
   const afterCreate = mocks.create.mock.calls[0][1].onSuccess;
 
   await act(async () => {
-    client.setQueryData(unavailableBudgetsKey(2026, 3), [{
+    client.setQueryData(periodUnavailableKey(2026, 3), [{
       id: "created-dining-budget", name: "Dining", categoryId: "dining", categoryGroupId: null, currency: "USD",
       reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "The new March Dining budget is unavailable in ZMW." },
     }]);
@@ -553,6 +723,7 @@ it("stops the delayed all-future follow-up when March withholds the newly create
   expect(mocks.update).not.toHaveBeenCalled();
   expect(mocks.forecast).not.toHaveBeenCalled();
   expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({
-    description: "The new March Dining budget is unavailable in ZMW.",
+    title: "Budget partially saved",
+    description: expect.stringContaining("The new March Dining budget is unavailable in ZMW."),
   }));
 });

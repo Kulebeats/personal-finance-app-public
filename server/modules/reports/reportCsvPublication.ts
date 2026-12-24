@@ -2,7 +2,11 @@ import { and, eq, inArray } from "drizzle-orm";
 import { accounts, auditLogs, dataExports, grzBondPayments, grzBonds, transactions } from "@shared/schema";
 import type { HouseholdContext } from "../../middleware/householdGuard";
 import { businessAuditService } from "../../services/BusinessAuditService";
+import { householdCalendarDate } from "@shared/household-calendar";
+import { calendarClock, householdCalendarZone } from "../../services/householdCalendarToday";
 import { ForbiddenError, HttpError, NotFoundError, ValidationError } from "../../core/errors";
+import { CalculationError } from "../../core/calculations/errors";
+import { TransactionReportDenominationUnavailable } from "../../repositories/reports/TransactionReportRepository";
 import type { TransactionType } from "../../utils/withTransaction";
 import { reportExportAudience, reportsExportService } from "./reports.export.service";
 import { exportReportSchema, type ExportReportInput } from "./reports.validation";
@@ -11,7 +15,7 @@ import { withReportExportAuthority, type TransactionCsvSession } from "./reportE
 import { transactionCsvColumns } from "./transactionCsvData";
 import {
   assertCurrentExportIntent, assertReportExportVisibility, captureAggregateResult,
-  readReportExportVisibilityRevision, ReportExportVisibilityConflict,
+  readReportExportVisibilityRevision, ReportExportVisibilityConflict, type AggregateReportResult,
 } from "./reportExportVisibility";
 
 /** Lock the emitted sources after reading the candidate. Repeatable-read row
@@ -43,6 +47,23 @@ export async function lockEmittedSources(tx: TransactionType, householdId: strin
 
 type StoredExport = typeof dataExports.$inferSelect;
 type GeneratedCsv = Awaited<ReturnType<typeof reportsExportService.generateExportFile>>;
+
+export type TransactionCsvSourceFailure = {
+  sourceError: CalculationError | TransactionReportDenominationUnavailable;
+  revision: string;
+};
+
+export async function readTransactionCsvCandidate(tx: TransactionType, actor: HouseholdContext, scope: ReportScope,
+  input: ExportReportInput): Promise<GeneratedCsv | TransactionCsvSourceFailure> {
+  try {
+    return await reportsExportService.generateExportFile(actor.householdId, actor.userId, scope, input, tx);
+  } catch (error) {
+    if (!(error instanceof TransactionReportDenominationUnavailable)
+      && !(error instanceof CalculationError && error.code === "MISSING_FX_RATE")) throw error;
+    // Capture the revision from the same repeatable-read cut as the failed source read.
+    return { sourceError: error, revision: await readReportExportVisibilityRevision(tx, actor.householdId) };
+  }
+}
 
 class ReportCsvArtifactError extends HttpError {
   readonly statusCode = 400;
@@ -96,18 +117,30 @@ function assertPublishableExport(record: StoredExport): void {
   if (record.status !== "completed") throw new ValidationError("Export is not completed");
 }
 
+export async function readBudgetExportRecognitionDate(tx: TransactionType, householdId: string): Promise<string> {
+  const timeZone = await householdCalendarZone(tx, householdId);
+  return householdCalendarDate(calendarClock.now(), timeZone);
+}
+
+export async function assertBudgetExportRecognitionDate(tx: TransactionType, householdId: string, expected?: string): Promise<void> {
+  if (expected !== undefined && await readBudgetExportRecognitionDate(tx, householdId) !== expected) {
+    throw new ReportExportVisibilityConflict();
+  }
+}
+
 type DownloadPlan =
   | { published: { content: string; fileName: string } }
-  | { record: StoredExport; scope: ReportScope; input: ExportReportInput; revision: string };
+  | { record: StoredExport; scope: ReportScope; input: ExportReportInput; revision: string;
+    budgetRecognitionDate?: string; sourceError?: TransactionCsvSourceFailure["sourceError"] };
 
 /** Every report type is published under the current `financial.export` grant,
  * and only after its mandatory PROCESS audit has committed: a failed audit or
  * a withdrawn grant releases no bytes. Transaction CSV reads, source locks and
- * the audit share one authority cut. The other report repositories read
- * through their own snapshot transactions, so they run between two authority
- * cuts rather than under the membership lock (a membership writer must not
- * wait on a report read). The second cut rechecks the current grant and stored
- * intent, and holds the captured visibility revision through audit commit.
+ * the audit share one authority cut. A creator's transaction source error uses
+ * a second cut to verify its visibility revision. The other report repositories
+ * read through their own snapshots between two authority cuts so membership
+ * writers can proceed during generation. The second cut rechecks the grant and
+ * stored intent, and holds the captured visibility revision through commit.
  */
 export async function generateAuthorizedReportCsv(actor: HouseholdContext, exportId: string, session: TransactionCsvSession, ipAddress?: string) {
   const plan = await withReportExportAuthority(actor, session, async (tx, role): Promise<DownloadPlan> => {
@@ -116,7 +149,8 @@ export async function generateAuthorizedReportCsv(actor: HouseholdContext, expor
     if (record.exportType !== "transactions") {
       const terms = storedExportInput(record, householdAllowed);
       const revision = await readReportExportVisibilityRevision(tx, actor.householdId);
-      return { record, ...terms, revision };
+      const budgetRecognitionDate = terms.input.reportType === "budget" ? await readBudgetExportRecognitionDate(tx, actor.householdId) : undefined;
+      return { record, ...terms, revision, budgetRecognitionDate };
     }
     let generated: GeneratedCsv;
     if (record.userId !== actor.userId) {
@@ -127,16 +161,21 @@ export async function generateAuthorizedReportCsv(actor: HouseholdContext, expor
       generated = { content: transactionCsvColumns.join(",") + "\n", fileName: "transactions.csv", recordCount: 0, transactionIds: [] };
     } else {
       const { scope, input } = storedExportInput(record, householdAllowed);
-      generated = await reportsExportService.generateExportFile(actor.householdId, actor.userId, scope, input, tx);
+      const candidate = await readTransactionCsvCandidate(tx, actor, scope, input);
+      if ("sourceError" in candidate) return { record, scope, input, ...candidate };
+      generated = candidate;
       await lockEmittedSources(tx, actor.householdId, generated.transactionIds ?? []);
     }
     await logProcess(tx, actor, record, generated, ipAddress);
     return { published: { content: generated.content, fileName: generated.fileName } };
   });
   if ("published" in plan) return plan.published;
-  const candidate = await captureAggregateResult(
-    () => reportsExportService.generateExportFile(actor.householdId, actor.userId, plan.scope, plan.input),
-  );
+  const candidate: AggregateReportResult<GeneratedCsv> = plan.sourceError
+    ? { ok: false, error: plan.sourceError }
+    : await captureAggregateResult(
+      () => reportsExportService.generateExportFile(actor.householdId, actor.userId, plan.scope, plan.input,
+        undefined, plan.budgetRecognitionDate),
+    );
   await withReportExportAuthority(actor, session, async (tx, role) => {
     const { record, householdAllowed } = await lockVisibleExport(tx, actor, role, exportId);
     if (plan.scope === "household" && !householdAllowed) throw new ForbiddenError("Report access unavailable");
@@ -148,6 +187,7 @@ export async function generateAuthorizedReportCsv(actor: HouseholdContext, expor
     if (currentScope !== plan.scope) throw new ReportExportVisibilityConflict();
     await assertReportExportVisibility(tx, actor.householdId, plan.revision);
     if (candidate.ok) await logProcess(tx, actor, record, candidate.value, ipAddress);
+    await assertBudgetExportRecognitionDate(tx, actor.householdId, plan.budgetRecognitionDate);
   }, { aggregatePhase: "publication" });
   if (!candidate.ok) throw candidate.error;
   return { content: candidate.value.content, fileName: candidate.value.fileName };

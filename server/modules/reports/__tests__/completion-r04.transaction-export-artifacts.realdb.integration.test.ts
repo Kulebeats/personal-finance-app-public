@@ -2,7 +2,7 @@ import request from "supertest";
 import { randomUUID } from "node:crypto";
 import { inArray } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { dataExports } from "@shared/schema";
+import { dataExports, transactions } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { a, b, actors, app, ids, reset, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
 
@@ -20,7 +20,11 @@ const cash = (role: Role, name: string, amount: string) => signed(request(app).p
 
 describe("R04 transaction export creation and artifact metadata protect private source intent", () => {
   beforeAll(start, 30_000);
-  beforeEach(async () => { await clean(); await reset(); });
+  beforeEach(async () => {
+    await clean(); await reset();
+    // The shared fixture seeds legacy postings with no booked unit; exports refuse those (FIN-05).
+    await db.update(transactions).set({ currency: "ZMW" }).where(inArray(transactions.householdId, [a, b]));
+  });
   afterAll(async () => { await clean(); await stop(); });
   it.each(["view_only", "professional"] as const)("denies %s transaction-export creation without a job or audit", async role => {
     const before = (await pool.query("select * from audit_logs where user_id=$1 order by id", [actors.get(role)!.id])).rows;

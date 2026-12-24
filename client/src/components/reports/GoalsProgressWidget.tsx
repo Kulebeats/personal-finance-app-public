@@ -10,12 +10,25 @@ import { useReportsGoalsProgress } from "@/hooks/use-reports";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
 import { Target, CheckCircle2, Clock, AlertTriangle } from "lucide-react";
-import { formatCurrency, toMoneyNumber, type MoneyDto } from "@/lib/money";
-import { useFormatters } from "@/contexts/SettingsContext";
+import { isZeroMoneyDto, type MoneyDto } from "@/lib/money";
+import { isCurrencyCode } from "@shared/denomination";
 
 // ============================================================================
 // GOAL ITEM COMPONENT
 // ============================================================================
+
+function hasNativeAmount(money: MoneyDto | null | undefined): money is MoneyDto {
+  return isCurrencyCode(money?.currency?.toUpperCase());
+}
+
+function formatGoalAmount({ amount, currency }: MoneyDto, compact = false) {
+  const whole = compact && amount.endsWith(".00");
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency,
+    ...(whole ? { minimumFractionDigits: 0, maximumFractionDigits: 0 } : {}),
+  }).format(amount as `${number}`);
+}
 
 function GoalItem({
   name,
@@ -28,23 +41,14 @@ function GoalItem({
 }: {
   name: string;
   type: "save_up" | "pay_down" | "investment";
-  targetAmount: number;
+  targetAmount: MoneyDto;
   currentAmount: MoneyDto;
   progress: number;
   onTrack: boolean;
-  monthlyRequired: number | null;
+  monthlyRequired?: MoneyDto | null;
 }) {
   const isComplete = progress >= 100;
   const isPayDown = type === "pay_down";
-  const { currency } = useFormatters();
-
-  const formatSavedAmount = (amount: number) =>
-    new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency,
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(amount);
 
   return (
     <div className="space-y-2">
@@ -74,32 +78,35 @@ function GoalItem({
 
       <div className="flex justify-between text-xs text-muted-foreground">
         {isPayDown ? (
-          <span>{formatCurrency(currentAmount, currency, "en-US")} remaining</span>
+          <span>{formatGoalAmount(currentAmount)} remaining</span>
         ) : (
           <>
-            <span>{formatSavedAmount(toMoneyNumber(currentAmount))} saved</span>
-            <span>of {formatSavedAmount(targetAmount)}</span>
+            <span>{formatGoalAmount(currentAmount, true)} saved</span>
+            <span>of {formatGoalAmount(targetAmount, true)}</span>
           </>
         )}
       </div>
 
-      {!isComplete && !isPayDown && monthlyRequired && (
+      {!isComplete && !isPayDown && hasNativeAmount(monthlyRequired) && !isZeroMoneyDto(monthlyRequired) && (
         <p className="text-xs text-muted-foreground">
-          {formatSavedAmount(monthlyRequired)}/mo needed
+          {formatGoalAmount(monthlyRequired, true)}/mo needed
         </p>
       )}
     </div>
   );
 }
 
-/** A goal some of whose progress sources the viewer cannot see: no amount or percent. */
-function UnavailableGoalItem({ name }: { name: string }) {
+/** An explicit target can still be shown when progress is unavailable. */
+function UnavailableGoalItem({ name, targetAmount }: { name: string; targetAmount: MoneyDto | null }) {
   return (
     <div className="space-y-1">
       <span className="text-sm font-medium truncate block">{name}</span>
       <p className="text-xs text-muted-foreground">
-        Progress unavailable: it includes sources you cannot see.
+        Progress unavailable
       </p>
+      {hasNativeAmount(targetAmount) && (
+        <p className="text-xs text-muted-foreground">Target: {formatGoalAmount(targetAmount)}</p>
+      )}
     </div>
   );
 }
@@ -135,22 +142,22 @@ export function GoalsProgressWidget({
         <div className="space-y-4">
           {data.goals.slice(0, 4).map((goal) =>
             goal.progressAvailability === "unavailable" || goal.progress === null ||
-            !goal.currentAmount || !goal.targetAmount ? (
-              <UnavailableGoalItem key={goal.id} name={goal.name} />
+            !hasNativeAmount(goal.currentAmount) || !hasNativeAmount(goal.targetAmount) ? (
+              <UnavailableGoalItem
+                key={goal.id}
+                name={goal.name}
+                targetAmount={goal.type === "pay_down" ? null : goal.targetAmount}
+              />
             ) : (
               <GoalItem
                 key={goal.id}
                 name={goal.name}
                 type={goal.type}
-                targetAmount={toMoneyNumber(goal.targetAmount)}
+                targetAmount={goal.targetAmount}
                 currentAmount={goal.currentAmount}
                 progress={goal.progress}
                 onTrack={goal.onTrack === true}
-                monthlyRequired={
-                  goal.monthlyRequired
-                    ? toMoneyNumber(goal.monthlyRequired)
-                    : null
-                }
+                monthlyRequired={goal.monthlyRequired}
               />
             ),
           )}

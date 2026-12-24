@@ -35,8 +35,14 @@ describe("account transaction export lock query parameter cardinality", () => {
     const tx = drizzle(client as unknown as Client);
     mocks.transaction.mockImplementation((callback: (database: NodePgDatabase) => Promise<unknown>) => callback(tx));
 
-    const result = await readAccountTransactionExport(accountId, householdId, userId, {});
-    expect(result.rows.map(row => row.id)).toEqual(ids);
+    const format = vi.fn(({ rows }: { rows: { id: string }[] }) => {
+      expect(statements.at(-1)?.text).toMatch(/from "accounts".*for share$/i);
+      expect(mocks.audit).not.toHaveBeenCalled();
+      return rows.map(row => row.id).join("\n");
+    });
+    const result = await readAccountTransactionExport(accountId, householdId, userId, {}, format);
+    expect(format).toHaveBeenCalledTimes(1);
+    expect(result).toBe(ids.join("\n"));
     const locks = statements.filter(statement => statement.text.includes('from "transactions"') && /for share$/i.test(statement.text));
     expect(locks).toHaveLength(1);
     const lock = locks[0];

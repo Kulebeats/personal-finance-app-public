@@ -6,7 +6,7 @@ import { isHouseholdRole } from "../../core/authz/capabilities";
 import { ConflictError } from "../../core/errors";
 import { assembleBudgetProgress } from "../../repositories/BudgetQueryRepository";
 import { budgetProgressInputsQuery, readBudgetProgressInputs, type BudgetProgressInputs } from "../../repositories/BudgetProgressReadRepository";
-import type { BudgetReadContext } from "../../repositories/BudgetReadContext";
+import { readBudgetRecognitionDate, type BudgetReadContext } from "../../repositories/BudgetReadContext";
 import type { TransactionType } from "../../utils/withTransaction";
 
 type Preferences = { inAppEnabled: boolean; emailEnabled: boolean; pushEnabled: boolean };
@@ -77,6 +77,17 @@ async function withCurrentCrossing<T>(userId: string, householdId: string, year:
   return absent;
 }
 
+async function assertCurrentRecognitionDate(tx: TransactionType, householdId: string, context: BudgetReadContext, expected: string) {
+  const recognitionDate = await readBudgetRecognitionDate(tx, householdId, context);
+  if (recognitionDate !== expected) throw new ConflictError("Budget publication date changed");
+}
+
+async function finalProgressQuery(tx: TransactionType, householdId: string, year: number, month: number,
+  context: BudgetReadContext, input: BudgetProgressInputs) {
+  await assertCurrentRecognitionDate(tx, householdId, context, input.recognitionDate);
+  return budgetProgressInputsQuery(householdId, year, month, context, input.recognitionDate);
+}
+
 /** Archived records are durable claims for external-only recipients. They are
  * hidden from the normal in-app list and prevent implicit duplicate dispatch. */
 export async function publishBudgetReview(userId: string, householdId: string, year: number, month: number): Promise<Admission> {
@@ -89,8 +100,9 @@ export async function publishBudgetReview(userId: string, householdId: string, y
       delivery: { email: channels.emailEnabled ? "claimed" : "disabled", push: channels.pushEnabled ? "claimed" : "disabled" } };
     // The final financial read and insert share one statement snapshot. A new
     // competing rate (or other phantom source) cannot enter between them.
+    const finalQuery = await finalProgressQuery(tx, householdId, year, month, context, input);
     const created = await tx.execute<{ id: string }>(sql`with final_input as materialized (
-      ${budgetProgressInputsQuery(householdId, year, month, context)}
+      ${finalQuery}
     ) insert into ${notifications} (user_id, household_id, type, title, body, action_url, dedupe_key, is_archived, metadata)
       select ${userId}::uuid,${householdId}::uuid,${NOTIFICATION_TYPES.BUDGET_WARNING},${payload.title},${payload.body},
         ${payload.actionUrl},${payload.dedupeKey},${!channels.inAppEnabled},${JSON.stringify(metadata)}::jsonb
@@ -103,6 +115,8 @@ export async function publishBudgetReview(userId: string, householdId: string, y
       throw new ConflictError("Budget publication inputs changed");
     }
     const [notification] = await tx.select().from(notifications).where(eq(notifications.id, created.rows[0].id));
+    // Dedupe can block the INSERT after its financial snapshot was taken.
+    await assertCurrentRecognitionDate(tx, householdId, context, input.recognitionDate);
     return { admitted: true, notification, preferences: channels };
   });
 }
@@ -125,11 +139,13 @@ export async function canDispatchBudgetReview(userId: string, householdId: strin
     const consent = email ? userNotificationPreferences.emailEnabled : userNotificationPreferences.pushEnabled;
     // No later preference/address/subscription SELECT can separate destination
     // admission from the final financial cut used to authorize this dispatch.
+    const finalQuery = await finalProgressQuery(tx, householdId, year, month, context, input);
     const current = await tx.execute<{ admitted: boolean }>(sql`with final_input as materialized (
-      ${budgetProgressInputsQuery(householdId, year, month, context)}
+      ${finalQuery}
     ) select (to_jsonb(final_input)=${JSON.stringify(input)}::jsonb and ${matchesDestination}
       and exists(select 1 from ${userNotificationPreferences} where ${userNotificationPreferences.userId}=${userId}::uuid
         and ${userNotificationPreferences.notificationType}=${type} and ${consent}=true)) as admitted from final_input`);
+    await assertCurrentRecognitionDate(tx, householdId, context, input.recognitionDate);
     return current.rows[0]?.admitted === true;
   });
 }

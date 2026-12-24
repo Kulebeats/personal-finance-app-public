@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
+import type { PoolClient } from "pg";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { accounts, households } from "@shared/schema";
+import { accountBalanceSnapshots, accounts, households } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { calendarClock } from "../../../services/householdCalendarToday";
 import { a, actors, app, ids, reset, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
@@ -61,6 +62,50 @@ async function state() {
 type State = Awaited<ReturnType<typeof state>>;
 const added = (before: State, after: State) => after.audits.filter(row => !before.audits.some(prior => prior.id === row.id));
 
+function importHistory(role: Role, accountId = ids.sharedAccount) {
+  return signed(request(app).post(`/api/accounts/${accountId}/balance-history/import`), role)
+    .send({ data: [{ date: "2026-10-01", amount: "900.00" }, { date: "2026-10-06", amount: "950.00" }] })
+    .timeout({ deadline: 10_000 });
+}
+
+async function waitForBlockedRequest(blockerPid: number) {
+  for (let tries = 0; tries < 100; tries++) {
+    const blocked = await pool.query("select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))", [blockerPid]);
+    if (blocked.rows.length > 0) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  throw new Error("The request did not wait for the held database row");
+}
+
+async function importAfterConcurrentChange(
+  role: Role,
+  change: (side: PoolClient) => Promise<void>,
+  beforeCommit?: (side: PoolClient) => Promise<void>,
+) {
+  const side = await pool.connect();
+  let pending: Promise<request.Response> | undefined;
+  try {
+    await side.query("BEGIN");
+    const { rows: [{ pid }] } = await side.query("select pg_backend_pid() as pid");
+    await change(side);
+    // Ordinary admission reads can still see the previously committed grant and custody.
+    pending = importHistory(role).then(result => result);
+    await waitForBlockedRequest(pid);
+    await beforeCommit?.(side);
+    await side.query("COMMIT");
+    return await pending;
+  } finally {
+    await side.query("ROLLBACK").catch(() => undefined);
+    side.release();
+    await pending?.catch(() => undefined);
+  }
+}
+
+async function privatizeAccount(side: PoolClient) {
+  await side.query("select id from accounts where id=$1 for update", [ids.sharedAccount]);
+  await side.query("update accounts set is_private=true, name=$2 where id=$1", [ids.sharedAccount, "NEW32 private"]);
+}
+
 async function dropFailure() {
   await pool.query(`DROP TRIGGER IF EXISTS ${trigger} ON audit_logs; DROP FUNCTION IF EXISTS ${trigger}()`);
 }
@@ -103,6 +148,114 @@ describe("NEW-32 account writes commit with exactly one audit row", () => {
       expect(rows[0].entity_id).toBe(ids.sharedAccount);
     }
     if (write.name === "settings") expect(rows[0].details.operation).toBe("updateSettings");
+  });
+
+  it("audits the earliest and latest imported dates even when the request is unsorted", async () => {
+    await db.insert(accountBalanceSnapshots).values({
+      accountId: ids.sharedAccount, date: "2026-10-04", balance: "25.00",
+    });
+    const before = await state();
+    const result = await signed(request(app).post(`/api/accounts/${ids.sharedAccount}/balance-history/import`))
+      .send({ data: [
+        { date: "2026-10-04", amount: "904.25" },
+        { date: "2026-10-06", amount: "906.75" },
+        { date: "2026-10-01", amount: "901.50" },
+      ] }).expect(200);
+
+    expect(result.body.data).toEqual({ imported: 3 });
+    expect(await db.select({ date: accountBalanceSnapshots.date, balance: accountBalanceSnapshots.balance })
+      .from(accountBalanceSnapshots).where(eq(accountBalanceSnapshots.accountId, ids.sharedAccount))
+      .orderBy(accountBalanceSnapshots.date)).toEqual([
+      { date: "2026-10-01", balance: "901.50" },
+      { date: "2026-10-04", balance: "904.25" },
+      { date: "2026-10-06", balance: "906.75" },
+    ]);
+    const after = await state();
+    expect(after.accounts).toEqual(before.accounts);
+    expect(after.transactions).toEqual(before.transactions);
+    expect(added(before, after)).toEqual([expect.objectContaining({
+      household_id: a, user_id: actors.get("member")!.id, action: "CREATE",
+      entity_type: "balance_history_import", entity_id: ids.sharedAccount,
+      details: { newValue: {
+        accountId: ids.sharedAccount, accountName: "A5 SHARED", imported: 3,
+        dateRange: { start: "2026-10-01", end: "2026-10-06" },
+      } },
+    })]);
+  });
+
+  it("refuses a signed member when the target becomes another user's private account", async () => {
+    await db.insert(accountBalanceSnapshots).values({ accountId: ids.sharedAccount, date: "2026-10-01", balance: "25.00" });
+    const before = await state();
+    const denied = await importAfterConcurrentChange("member", privatizeAccount);
+    const missing = await importHistory("member", randomUUID()).expect(404);
+    expect.soft(denied.status).toBe(404);
+    expect.soft(denied.body.error).toMatchObject({ code: missing.body.error.code, message: missing.body.error.message });
+    const after = await state();
+    expect(after.snapshots).toEqual(before.snapshots);
+    expect(after.transactions).toEqual(before.transactions);
+    expect(after.audits).toEqual(before.audits);
+  });
+
+  it("uses the locked private audience and name when the signed owner can still import", async () => {
+    const before = await state();
+    const result = await importAfterConcurrentChange("owner", privatizeAccount);
+    expect(result.status).toBe(200);
+    expect(result.body.data).toEqual({ imported: 2 });
+    const after = await state();
+    expect(added(before, after)).toEqual([expect.objectContaining({
+      household_id: null, user_id: actors.get("owner")!.id, action: "CREATE",
+      entity_type: "balance_history_import", entity_id: ids.sharedAccount,
+      details: { newValue: {
+        accountId: ids.sharedAccount, accountName: "NEW32 private", imported: 2,
+        dateRange: { start: "2026-10-01", end: "2026-10-06" },
+      } },
+    })]);
+    expect(after.snapshots.filter(row => row.account_id === ids.sharedAccount).map(row => row.balance))
+      .toEqual(["900.00", "950.00"]);
+    expect(after.transactions).toEqual(before.transactions);
+  });
+
+  it("refuses an admitted import after its member loses financial write authority", async () => {
+    const before = await state();
+    const denied = await importAfterConcurrentChange("member", async side => {
+      // Role changes lock the household before changing a member.
+      await side.query("select id from households where id=$1 for update", [a]);
+      await side.query("update household_members set role='view_only' where household_id=$1 and user_id=$2",
+        [a, actors.get("member")!.id]);
+    });
+    expect.soft(denied.status).toBe(403);
+    expect.soft(denied.body.error).toMatchObject({ code: "FORBIDDEN" });
+    expect(await state()).toEqual(before);
+  });
+
+  it("completes a visible import while the snapshot worker's lock order is in use", async () => {
+    await db.insert(accountBalanceSnapshots).values({ accountId: ids.sharedAccount, date: "2026-10-01", balance: "25.00" });
+    const before = await state();
+    const result = await importAfterConcurrentChange("member", async side => {
+      await side.query("update account_balance_snapshots set balance=30 where account_id=$1 and date=$2",
+        [ids.sharedAccount, "2026-10-01"]);
+    }, async side => {
+      // The snapshot worker takes this lock after its snapshot upserts.
+      await side.query("select id from accounts where id=$1 for share nowait", [ids.sharedAccount]);
+    });
+    expect(result.status).toBe(200);
+    expect(result.body.data).toEqual({ imported: 2 });
+    const after = await state();
+    expect(after.snapshots.filter(row => row.account_id === ids.sharedAccount).map(row => row.balance))
+      .toEqual(["900.00", "950.00"]);
+    expect(added(before, after)).toEqual([expect.objectContaining({
+      household_id: a, user_id: actors.get("member")!.id, action: "CREATE",
+      entity_type: "balance_history_import", entity_id: ids.sharedAccount,
+    })]);
+  });
+
+  it("rolls back both the replacement and insertion when a private import's audit fails", async () => {
+    await db.update(accounts).set({ isPrivate: true }).where(eq(accounts.id, ids.sharedAccount));
+    await db.insert(accountBalanceSnapshots).values({ accountId: ids.sharedAccount, date: "2026-10-01", balance: "25.00" });
+    const before = await state();
+    await rejectAuditsBy("owner");
+    await importHistory("owner").expect(500);
+    expect(await state()).toEqual(before);
   });
 
   it.each(writes)("$name leaves no write behind when its audit insert fails", async write => {
@@ -157,14 +310,7 @@ describe("NEW-32 account writes commit with exactly one audit row", () => {
       const sidePid = (await side.query("select pg_backend_pid() as pid")).rows[0].pid;
       await side.query("select id from accounts where id=$1 for update", [ids.sharedAccount]);
       pending = write.send().then(result => result);
-      let isWaiting = false;
-      for (let tries = 0; tries < 100 && !isWaiting; tries++) {
-        const blocked = await pool.query(
-          "select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))", [sidePid]);
-        isWaiting = blocked.rows.length > 0;
-        if (!isWaiting) await new Promise(resolve => setTimeout(resolve, 50));
-      }
-      expect(isWaiting).toBe(true);
+      await waitForBlockedRequest(sidePid);
       // What a ledger writer on this account does next; NOWAIT fails at once
       // if the waiting writer already holds the household FOR UPDATE.
       await side.query("select id from households where id=$1 for key share nowait", [a]);

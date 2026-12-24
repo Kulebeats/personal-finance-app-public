@@ -11,7 +11,7 @@ import { HouseholdCalendarZone } from "@/components/session/HouseholdCalendarZon
 import { SettingsProvider } from "@/contexts/SettingsContext";
 import type { Category, CategoryGroup, DisplaySettings, HouseholdData } from "@/hooks/use-settings";
 import type { MoneyDto } from "@shared/money";
-import { budgetKeys, fetchBudgetProgress, type BudgetForecastData, type BudgetSettings } from "@/hooks/useBudgets";
+import { budgetKeys, type BudgetForecastData, type BudgetSettings } from "@/hooks/useBudgets";
 import { unavailableBudgetsKey } from "@/hooks/useUnavailableBudgets";
 import { unbudgetedSpendKey, type UnbudgetedSpend } from "@/hooks/useUnbudgetedSpend";
 import { calendarToday, setCalendarTimeZone, setHouseholdCalendarTimeZone } from "@/lib/calendarZone";
@@ -143,10 +143,10 @@ function expectSelectedAndQueriedMonth(view: BudgetView, year: number, month: nu
     .filter((query) => query.getObserversCount() > 0)
     .map((query) => query.queryKey);
   expect(activeKeys).toEqual(expect.arrayContaining([
-    budgetKeys.progress(year, month),
+    [...budgetKeys.progress(year, month), "Africa/Lusaka:" + calendarToday()],
     budgetKeys.forecast(year, month, 8),
-    unavailableBudgetsKey(year, month),
-    unbudgetedSpendKey(year, month),
+    [...unavailableBudgetsKey(year, month), "Africa/Lusaka:" + calendarToday()],
+    [...unbudgetedSpendKey(year, month), "Africa/Lusaka:" + calendarToday()],
   ]));
 
   const categoryKeys = activeKeys.filter(([scope]) => scope === "categories");
@@ -264,12 +264,10 @@ describe("useBudgetPageData household month", () => {
   });
 
   it("retains a manually selected prior month and its cached data when the saved zone arrives", async () => {
-    // Seed a previous visit through the real loader. The page can defer its reads
-    // until the pending household response is resolved.
-    await client.fetchQuery({
-      queryKey: budgetKeys.progress(2026, 2),
-      queryFn: () => fetchBudgetProgress(client, 2026, 2),
-    });
+    // Seed a previous visit under the saved household zone.
+    const recognitionDay = "Africa/Lusaka:2026-04-01";
+    client.setQueryData([...budgetKeys.progress(2026, 2), recognitionDay], []);
+    client.setQueryData([...unbudgetedSpendKey(2026, 2), recognitionDay], { expense: februarySpend });
     const deliver = holdHouseholdRead();
     const view = mountBudget();
     await expectHouseholdReadPending(view);

@@ -17,7 +17,6 @@ const check = (condition, message) => {
 const contains = (text, expected) => text.includes(expected);
 
 const packageJson = JSON.parse(readText("package.json"));
-const replit = readText(".replit");
 const render = readText("render.yaml");
 
 check(
@@ -33,23 +32,6 @@ check(
 check(
   packageJson.scripts?.["db:migrate"] === "drizzle-kit migrate",
   "package.json must expose db:migrate for versioned production migrations",
-);
-
-check(
-  contains(replit, 'deploymentTarget = "cloudrun"'),
-  ".replit deployment target must run a backend, not static hosting",
-);
-check(
-  contains(replit, 'build = ["npm", "run", "build"]'),
-  ".replit deployment build must use npm run build",
-);
-check(
-  contains(replit, 'run = ["npm", "run", "start"]'),
-  ".replit deployment run command must start the production backend",
-);
-check(
-  !contains(replit, 'deploymentTarget = "static"'),
-  ".replit must not use the static deployment target",
 );
 
 check(

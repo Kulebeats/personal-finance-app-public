@@ -33,7 +33,9 @@ export function useInviteMember() {
       }),
     onSuccess: (_result, request) => {
       queryClient.invalidateQueries({ queryKey: ["householdInvitations"] });
-      toast.success(`Invitation sent to ${request.email}`);
+      toast.success(`Invitation created for ${request.email}`, {
+        description: "If no email arrives, use Resend in Pending invitations.",
+      });
     },
     onError: (error: Error) => {
       toastActionError("Failed to send the invitation", error);

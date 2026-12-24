@@ -7,7 +7,7 @@ import {
   users, userLoginHistory, passwordHistory, userPushSubscriptions,
   userQuietHours, csdAccounts, userTwoFactorAuth, userAIPreferences,
   userPreferences, userDisplaySettings, userNotificationPreferences, notifications, passwordResetTokens, investmentOpeningOperationReceipts, investmentHoldingDeletionReceipts,
-  investmentManualTradeReceipts, transactionRefundLinks, weeklyRecapFeedback,
+  investmentManualTradeReceipts, transactionRefundLinks, weeklyRecapFeedback, weeklyRecapPeriodCaptures,
 } from "@shared/schema";
 export async function anonymiseUser(
   tx: TransactionType,
@@ -45,6 +45,9 @@ export async function anonymiseUser(
   // FIN-06: the same tombstone keeps linked_by's ON DELETE SET NULL from running.
   // A shared refund link stays, because it changes the household's budgets; who made it does not.
   await tx.update(transactionRefundLinks).set({ linkedBy: null }).where(eq(transactionRefundLinks.linkedBy, userId));
+  // Replay uses this same erasure transaction. Capture payloads are personal
+  // to the recipient, including captures from former households.
+  await tx.delete(weeklyRecapPeriodCaptures).where(eq(weeklyRecapPeriodCaptures.recipientUserId, userId));
 
   await tx
     .update(users)

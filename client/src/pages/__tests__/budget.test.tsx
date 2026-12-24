@@ -203,6 +203,9 @@ const categories = [
   },
 ];
 
+// Progress metadata is stored per household day; these households have no saved zone, so UTC.
+const RECOGNITION_DAY = "UTC:2025-06-15";
+
 describe("Budget page", () => {
   const renderBudget = async (seed?: (queryClient: QueryClient) => void) => {
     const Budget = (await import("@/pages/Budget")).default;
@@ -226,25 +229,8 @@ describe("Budget page", () => {
     return { ...view, refreshBudget: () => view.rerender(tree()) };
   };
 
-  const RealDate = Date;
-
   beforeEach(() => {
-    const fixedDate = new RealDate("2025-06-15T12:00:00Z");
-    vi.stubGlobal(
-      "Date",
-      class extends RealDate {
-        constructor(...args: any[]) {
-          super(...(args as [any]));
-          if (args.length === 0) {
-            // @ts-ignore
-            return fixedDate;
-          }
-        }
-        static now() {
-          return fixedDate.valueOf();
-        }
-      }
-    );
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2025-06-15T12:00:00Z") });
 
     mockUseBudgetProgress.mockReturnValue({
       data: budgetProgress,
@@ -295,7 +281,7 @@ describe("Budget page", () => {
 
   afterEach(() => {
     retireOperationLifetime();
-    vi.stubGlobal("Date", RealDate);
+    vi.useRealTimers();
     vi.clearAllMocks();
   });
 
@@ -305,7 +291,7 @@ describe("Budget page", () => {
     const { storeUnavailableBudgets } = await import("@/hooks/useUnavailableBudgets");
     await renderBudget(queryClient => storeUnavailableBudgets(queryClient, 2025, 6, { unavailableBudgets: [{
       id: "budget-travel", name: "Travel", categoryId: "cat-travel", categoryGroupId: null, currency: "USD",
-      reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "This budget's limit is in USD but the household reports in ZMW." } }] }));
+      reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "This budget's limit is in USD but the household reports in ZMW." } }] }, RECOGNITION_DAY));
 
     const notice = await screen.findByRole("status", { name: "Budgets not shown this month" });
     expect(notice).toHaveTextContent("1 budget is not shown this month");
@@ -333,12 +319,12 @@ describe("Budget page", () => {
     ], isLoading: false, error: null });
     let clearWithheld!: () => void;
     await renderBudget(queryClient => {
-      clearWithheld = () => storeUnavailableBudgets(queryClient, 2025, 6, {});
+      clearWithheld = () => storeUnavailableBudgets(queryClient, 2025, 6, {}, RECOGNITION_DAY);
       storeUnavailableBudgets(queryClient, 2025, 6, { unavailableBudgets: [{
         id: "withheld-flex", name: "Flexible Budget", categoryId: null, categoryGroupId: null, currency: "USD",
         reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "Flexible limit is in USD." },
-      }] });
-      storeUnbudgetedSpend(queryClient, 2025, 6, { unbudgetedSpent: { expense: zmw("2.50") } });
+      }] }, RECOGNITION_DAY);
+      storeUnbudgetedSpend(queryClient, 2025, 6, { unbudgetedSpent: { expense: zmw("2.50") } }, RECOGNITION_DAY);
     });
     const flex = within((await screen.findByRole("button", { name: "Flexible budget group, expanded" })).parentElement!);
     const summaryHeader = within(screen.getByText("Left to budget").parentElement!);

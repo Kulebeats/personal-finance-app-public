@@ -26,6 +26,7 @@ import { withTransaction } from "../utils/withTransaction";
 import { Money } from "../core/money";
 import { ValidationError } from "../utils/errorHandler";
 import { businessAuditService } from "../services/BusinessAuditService";
+import { assertTransactionWriteDate, latestTransactionWriteDate } from "../services/transaction/writeDateHorizon";
 import { lockTransactionCreateGrant, prepareTransactionCreate, type TransactionCreateOptions } from "./TransactionCreateBoundary";
 import { tagWriteRepository } from "./TagWriteRepository";
 import { buildPostingReceipt } from "./TransactionPostingEffect";
@@ -69,6 +70,12 @@ export async function createTransactionWithTx(
   const lockedAccount = coupon ? coupon.account : await lockAccountForBalanceMutation(tx, txnData.accountId, txnData.householdId);
   await prepareTransactionCreate(tx, lockedAccount, txnData,
     coupon && coupon.genericDescription ? { ...options, merchantAlias: undefined, requestedMerchantId: undefined } : options, createActor);
+  // User-selected dates on the signed posting path are checked against the
+  // household calendar. System-owned postings use their own admission.
+  if (createActor || options?.recurringActor) {
+    const latestDate = await latestTransactionWriteDate(tx, txnData.householdId);
+    assertTransactionWriteDate(txnData.date, latestDate);
+  }
   const receipt = buildPostingReceipt(lockedAccount, txnData, options?.postingMode);
   const delta = new Money(receipt.postedBalanceDelta, receipt.currency);
 

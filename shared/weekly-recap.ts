@@ -186,6 +186,31 @@ export interface WeeklyRecapResponse {
   data: WeeklyRecapData;
 }
 
+/** An unpriceable week withholds both representations of the spending total. */
+export type RecapHistorySpending =
+  | { spending: number; spendingMoney?: MoneyDto }
+  | { spending: null; spendingMoney: null; spendingUnavailableReason: "MISSING_FX_RATE" | "FINANCIAL_DATA_UNAVAILABLE" };
+
+export interface WeeklyRecapHistoryData {
+  history: Array<{
+    weekStart: string;
+    weekEnd: string;
+    summary: { netWorth: NetWorthData } & RecapHistorySpending;
+  }>;
+}
+
+/** Stored section evidence stays internal. A reader must validate and authorize it before release. */
+type RecapCaptureSection =
+  | { status: "available"; facts: Record<string, unknown>; provenance: Record<string, unknown> }
+  | { status: "unavailable"; reason: "MISSING_FX_RATE" | "FINANCIAL_DATA_UNAVAILABLE" };
+
+export interface RecapPeriodCaptureSections {
+  netWorth: RecapCaptureSection;
+  spending: RecapCaptureSection;
+  recurring?: RecapCaptureSection;
+  goals?: RecapCaptureSection;
+}
+
 // ============================================================================
 // Feedback Types
 // ============================================================================

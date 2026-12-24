@@ -40,6 +40,7 @@ export type AuditEntityType =
   | "budget_period" // NEW-32: rollover writes to budget_periods
   | "price_alert" // NEW-32: price-alert trigger state
   | "investment_transaction"
+  | "recurring_investment"
   | "account"
   | "goal_transfer"
   | "goal_assignment"
@@ -74,6 +75,8 @@ export type AuditEntityType =
   | "grz_auction_result" // GRZ auction results (SCP-312)
   | "data_export" // Financial/PII data export egress (SCP-336)
   | "storage_object"; // Uploaded file moved into / out of the ObjectStore (OPS-001)
+
+export const SIP_PENDING_OCCURRENCE_AUDIT_EVENT = "sip_occurrence_materialized_v1";
 
 export interface AuditLogEntry {
   householdId?: string | null;

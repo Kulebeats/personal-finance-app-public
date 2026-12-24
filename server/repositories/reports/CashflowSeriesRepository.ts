@@ -18,7 +18,10 @@ import {
   holdings,
   investmentTransactions,
 } from "@shared/schema";
+import { ForbiddenError, HttpError } from "../../core/errors";
 import { Money } from "../../core/money";
+import type { TransactionType } from "../../utils/withTransaction";
+import { readAccountActor } from "../AccountReadAudience";
 import { householdToday } from "../../services/householdCalendarToday";
 import { BaseReportRepository } from "./BaseReportRepository";
 import { bucketKeys, bucketLabel } from "./cashflowBuckets";
@@ -37,9 +40,16 @@ const flowCols = {
   accountId: sql`t.account_id`, transferAccountId: sql`t.transfer_account_id`,
 };
 
-/**
- * Cashflow series analytics; extended by CashflowReportRepository.
- */
+export class CashflowDenominationUnavailable extends HttpError {
+  readonly statusCode = 422;
+  readonly code = "FINANCIAL_DATA_UNAVAILABLE";
+
+  constructor() {
+    super("Required booked currency information is unavailable for this cash flow report.");
+  }
+}
+
+/** Actual cash-flow series shared by JSON, CSV and the reports that use them. */
 export class CashflowSeriesRepository extends BaseReportRepository {
   /**
    * Get cashflow (income vs expenses over time)
@@ -47,6 +57,13 @@ export class CashflowSeriesRepository extends BaseReportRepository {
   async getCashflow(
     householdId: string,
     query: QueryWithUser<ReportsCashflowQuery>,
+  ): Promise<ReportsCashflowResponse> {
+    return db.transaction(tx => this.readCashflow(tx, householdId, query),
+      { isolationLevel: "repeatable read", accessMode: "read only" });
+  }
+
+  private async readCashflow(
+    tx: TransactionType, householdId: string, query: QueryWithUser<ReportsCashflowQuery>,
   ): Promise<ReportsCashflowResponse> {
     const {
       from,
@@ -59,7 +76,14 @@ export class CashflowSeriesRepository extends BaseReportRepository {
       userId,
     } = query;
 
-    const currency = await this.getHouseholdCurrency(householdId);
+    if (userId) {
+      const { role } = await readAccountActor(tx, householdId, userId, "financial.read");
+      // Signed routes supply their resolved scope; direct readers retain the existing default.
+      if (query.scope === "household" && role !== "owner" && role !== "admin") {
+        throw new ForbiddenError("Household scope requires admin or owner role");
+      }
+    }
+    const currency = await this.getHouseholdCurrency(householdId, tx);
     const merchantFilterId = merchantId ?? null;
 
     const truncInterval = interval === "week" ? "week" : interval;
@@ -69,7 +93,8 @@ export class CashflowSeriesRepository extends BaseReportRepository {
     // session zone and moved every day east of UTC back by one).
     const periodExpr = sql`date_trunc(${truncInterval}::text, t.date::timestamp)::date`;
 
-    const currencyExpr = sql`COALESCE(t.currency, a.currency, ${currency}::text)`;
+    const currencyExpr = sql`CASE WHEN t.currency COLLATE "C" ~ '^[A-Za-z]{3}$'
+      THEN upper(t.currency COLLATE "C") END`;
     const incomeFlow = flowIncome(flowCols, includeTransfers);
     const expenseFlow = flowExpense(flowCols, includeTransfers);
     const debtFlow = flowDebtRepayment(flowCols);
@@ -134,9 +159,16 @@ export class CashflowSeriesRepository extends BaseReportRepository {
       AND (${incomeFlow} OR ${expenseFlow} OR ${debtFlow})
       ${orphanRateSources}
     `;
-    await this.assertFxRatesAvailable(householdId, currency, { from, to, rateSources });
+    const { rows: [units] } = await tx.execute<{ has_unknown_unit: boolean; has_foreign_currency: boolean }>(sql`
+      SELECT COALESCE(bool_or(currency IS NULL), false) AS has_unknown_unit,
+        COALESCE(bool_or(currency <> ${currency}::text), false) AS has_foreign_currency
+      FROM (${rateSources}) contributing
+    `);
+    if (!units) throw new Error("Cash flow report could not verify contributing currencies");
+    if (units.has_unknown_unit) throw new CashflowDenominationUnavailable();
+    await this.assertFxRatesAvailable(householdId, currency, { from, to, rateSources }, tx);
 
-    const result = await db.execute<{
+    const result = await tx.execute<{
       period_start: string;
       income: string;
       expenses: string;
@@ -160,7 +192,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
       merchantFilterId !== null
         ? []
         : (
-            await db.execute<{
+            await tx.execute<{
               period_start: string;
               income: string;
             }>(sql`
@@ -212,7 +244,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
     };
     // NEW-34: averages divide by the periods that have started on the household
     // calendar, and add only those periods, never future ones.
-    const today = await householdToday(db, householdId);
+    const today = await householdToday(tx, householdId);
     const elapsed = { periods: 0, income: Money.zero(currency), expenses: Money.zero(currency), savings: Money.zero(currency) };
 
     for (const key of bucketKeys(from, to, interval)) {
@@ -249,16 +281,6 @@ export class CashflowSeriesRepository extends BaseReportRepository {
       }
     }
 
-    const currencyCheckResult = await db.execute<{ has_foreign_currency: boolean }>(sql`
-      SELECT EXISTS (
-        SELECT 1
-        FROM (${rateSources}) rate_source
-        WHERE rate_source.currency != ${currency}::text
-      ) as has_foreign_currency
-    `);
-
-    const hasForeignCurrency = currencyCheckResult.rows?.[0]?.has_foreign_currency ?? false;
-
     return {
       range: { from, to, interval, baseCurrency: currency, elapsedPeriods: elapsed.periods },
       elapsedTotals: {
@@ -275,7 +297,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
         savingsRate: totals.savingsRate,
       },
       metadata: {
-        currencyMode: hasForeignCurrency ? "mixed" : "household",
+        currencyMode: units.has_foreign_currency ? "mixed" : "household",
         baseCurrency: currency,
         generatedAt: new Date().toISOString(),
       },

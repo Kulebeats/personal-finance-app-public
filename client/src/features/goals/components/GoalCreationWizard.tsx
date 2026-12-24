@@ -23,7 +23,6 @@ import {
   useAvailableFunds,
 } from "@/hooks/useGoals";
 import { useFormatters } from "@/contexts/SettingsContext";
-import { useCalendarYearMonth } from "@/lib/calendarZone";
 import { SaveUpGoalForm, type SaveUpGoalDraft } from "./SaveUpGoalForm";
 import { PayDownGoalForm, type PayDownGoalDraft } from "./PayDownGoalForm";
 import {
@@ -39,7 +38,6 @@ import {
   DEFAULT_PAY_DOWN,
   DEFAULT_INVESTMENT,
   parseAmount,
-  getMonthsRemaining,
   buildSaveUpPayload,
   buildInvestmentPayload,
   buildPayDownPayload,
@@ -47,7 +45,7 @@ import {
   calculateTotalAssigned,
 } from "./GoalCreationWizardData";
 import { GoalValidationSummary } from "./GoalValidationSummary";
-import { saveUpRequiredErrors, payDownRequiredErrors, investmentRequiredErrors } from "./goalRequiredFields";
+import { useGoalCreationValidation } from "./useGoalCreationValidation";
 
 export function GoalCreationWizard({
   open,
@@ -61,7 +59,6 @@ export function GoalCreationWizard({
   const createGoal = useCreateGoal();
   const assignAccount = useAssignAccountForGoal();
   const { formatCurrency, currency: defaultCurrency } = useFormatters();
-  const currentMonth = useCalendarYearMonth();
   const { data: accounts = [], isLoading: accountsLoading } = useAccounts({
     includeArchived: false,
     includeHidden: false,
@@ -69,8 +66,6 @@ export function GoalCreationWizard({
   const { data: availableFunds = [] } = useAvailableFunds();
 
   const [goalType, setGoalType] = useState<GoalType>(initialType ?? "save_up");
-  const [validationAttempt, setValidationAttempt] = useState(0);
-  useEffect(() => { setValidationAttempt(0); }, [open]);
   const [saveUpDraft, setSaveUpDraft] =
     useState<SaveUpGoalDraft>(DEFAULT_SAVE_UP);
   const [payDownDraft, setPayDownDraft] =
@@ -83,6 +78,17 @@ export function GoalCreationWizard({
   const [assignments, setAssignments] = useState<
     Record<string, AssignmentDraft>
   >({});
+
+  const validation = useGoalCreationValidation({
+    open,
+    goalType,
+    saveUpDraft,
+    payDownDraft,
+    investmentDraft,
+    onInvalid: () => {
+      if (goalType === "save_up") setSaveUpStep("details");
+    },
+  });
 
   const investmentAccounts = useMemo(
     () => accounts.filter((account) => account.type === "investment"),
@@ -120,7 +126,7 @@ export function GoalCreationWizard({
   );
 
   const targetAmount = parseAmount(saveUpDraft.targetAmount);
-  const monthsRemaining = getMonthsRemaining(saveUpDraft.targetDate, currentMonth);
+  const { saveUpMonthsRemaining: monthsRemaining } = validation;
   const remainingAmount = Math.max(0, targetAmount - totalAssigned);
   const monthlyNeeded =
     monthsRemaining && remainingAmount > 0
@@ -148,7 +154,7 @@ export function GoalCreationWizard({
   };
 
   const handleSubmit = async () => {
-    if (Object.keys(requiredErrors).length) { setValidationAttempt(value => value + 1); return; }
+    if (!validation.validateForSubmit()) return;
     const currency = defaultCurrency || "ZMW";
 
     if (goalType === "save_up") {
@@ -158,6 +164,7 @@ export function GoalCreationWizard({
       }
 
       const payload = buildSaveUpPayload(saveUpDraft, currency);
+      const showDateRefusal = validation.captureDateRefusal();
 
       try {
         const created = await createGoal.mutateAsync(payload);
@@ -172,8 +179,8 @@ export function GoalCreationWizard({
           }
         }
         onClose();
-      } catch {
-        return;
+      } catch (error) {
+        showDateRefusal(error);
       }
       return;
     }
@@ -182,6 +189,7 @@ export function GoalCreationWizard({
       const payload = buildInvestmentPayload(investmentDraft, currency);
       createGoal.mutate(payload, {
         onSuccess: () => onClose(),
+        onError: validation.captureDateRefusal(),
       });
       return;
     }
@@ -192,14 +200,6 @@ export function GoalCreationWizard({
     });
   };
 
-  const requiredErrors =
-    goalType === "save_up"
-      ? saveUpRequiredErrors(saveUpDraft)
-      : goalType === "pay_down"
-        ? payDownRequiredErrors(payDownDraft)
-        : investmentRequiredErrors(investmentDraft);
-  const visibleErrors = validationAttempt ? requiredErrors : {};
-
   return (
     <Dialog open={open} onOpenChange={(value) => (!value ? onClose() : null)}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
@@ -207,11 +207,14 @@ export function GoalCreationWizard({
           <DialogTitle>Create a goal</DialogTitle>
           <DialogDescription>Choose a goal type and enter its details. Save Up goals can then be linked to accounts.</DialogDescription>
         </DialogHeader>
-        <GoalValidationSummary errors={requiredErrors} attempt={validationAttempt} />
+        <GoalValidationSummary errors={validation.errors} attempt={validation.validationAttempt} />
 
         <Tabs
           value={goalType}
-          onValueChange={(val) => { setGoalType(val as GoalType); setValidationAttempt(0); }}
+          onValueChange={(val) => {
+            validation.resetValidation();
+            setGoalType(val as GoalType);
+          }}
         >
           <TabsList className="grid w-full grid-cols-3">
             <TabsTrigger value="save_up">Save Up</TabsTrigger>
@@ -220,7 +223,11 @@ export function GoalCreationWizard({
           </TabsList>
           <TabsContent value="save_up" className="mt-4">
             {saveUpStep === "details" ? (
-              <SaveUpGoalForm value={saveUpDraft} onChange={setSaveUpDraft} errors={visibleErrors} />
+              <SaveUpGoalForm
+                value={saveUpDraft}
+                onChange={next => validation.changeDatedDraft(saveUpDraft, next, setSaveUpDraft)}
+                errors={validation.visibleErrors}
+              />
             ) : (
               <GoalAssignmentStep
                 accounts={accounts}
@@ -242,15 +249,15 @@ export function GoalCreationWizard({
               onChange={setPayDownDraft}
               accounts={debtAccounts}
               accountsLoading={accountsLoading}
-              errors={visibleErrors}
+              errors={validation.visibleErrors}
             />
           </TabsContent>
           <TabsContent value="investment" className="mt-4">
             <InvestmentGoalForm
               value={investmentDraft}
-              onChange={setInvestmentDraft}
+              onChange={next => validation.changeDatedDraft(investmentDraft, next, setInvestmentDraft)}
               accounts={investmentAccounts}
-              errors={visibleErrors}
+              errors={validation.visibleErrors}
             />
           </TabsContent>
         </Tabs>

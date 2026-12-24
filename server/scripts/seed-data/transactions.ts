@@ -1,9 +1,27 @@
+type SeedTransactionAccount = { accountId: string; currency: string };
+
+export function seedTransactionAccount({
+  id,
+  currency,
+}: {
+  id: string;
+  currency: string | null;
+}): SeedTransactionAccount {
+  if (!currency || !/^[A-Za-z]{3}$/.test(currency)) {
+    throw new Error(`Seed account ${id} does not have a valid currency.`);
+  }
+  return { accountId: id, currency };
+}
+
 /**
  * Seed transactions for server/scripts/seed.ts (synthetic dev data, last
- * 3 months). Moved verbatim from the script; `days` is days before today and
- * `category` is a category name from SEED_CATEGORIES. Inserted in this order.
+ * 3 months). `days` is days before today and `category` is a category name
+ * from SEED_CATEGORIES. Inserted in this order.
  */
-export function buildSeedTransactions(mainAccountId: string, creditCardId: string) {
+export function buildSeedTransactions(
+  mainAccount: SeedTransactionAccount,
+  creditCard: SeedTransactionAccount,
+) {
   return [
     // This month - Income
     {
@@ -12,7 +30,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "15000.00",
       type: "income" as const,
       category: "Salary",
-      accountId: mainAccountId,
+      ...mainAccount,
     },
     {
       days: 5,
@@ -20,7 +38,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "2500.00",
       type: "income" as const,
       category: "Freelance",
-      accountId: mainAccountId,
+      ...mainAccount,
     },
 
     // This month - Expenses
@@ -30,7 +48,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "850.00",
       type: "expense" as const,
       category: "Groceries",
-      accountId: mainAccountId,
+      ...mainAccount,
     },
     {
       days: 3,
@@ -38,7 +56,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "350.00",
       type: "expense" as const,
       category: "Transport",
-      accountId: mainAccountId,
+      ...mainAccount,
     },
     {
       days: 4,
@@ -46,7 +64,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "480.00",
       type: "expense" as const,
       category: "Utilities",
-      accountId: mainAccountId,
+      ...mainAccount,
     },
     {
       days: 6,
@@ -54,7 +72,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "45.00",
       type: "expense" as const,
       category: "Entertainment",
-      accountId: creditCardId,
+      ...creditCard,
     },
     {
       days: 7,
@@ -62,7 +80,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "320.00",
       type: "expense" as const,
       category: "Dining Out",
-      accountId: creditCardId,
+      ...creditCard,
     },
     {
       days: 8,
@@ -70,7 +88,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "180.00",
       type: "expense" as const,
       category: "Shopping",
-      accountId: creditCardId,
+      ...creditCard,
     },
 
     // Last month
@@ -80,7 +98,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "15000.00",
       type: "income" as const,
       category: "Salary",
-      accountId: mainAccountId,
+      ...mainAccount,
     },
     {
       days: 35,
@@ -88,7 +106,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "720.00",
       type: "expense" as const,
       category: "Groceries",
-      accountId: mainAccountId,
+      ...mainAccount,
     },
     {
       days: 36,
@@ -96,7 +114,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "400.00",
       type: "expense" as const,
       category: "Transport",
-      accountId: mainAccountId,
+      ...mainAccount,
     },
     {
       days: 38,
@@ -104,7 +122,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "520.00",
       type: "expense" as const,
       category: "Utilities",
-      accountId: mainAccountId,
+      ...mainAccount,
     },
     {
       days: 40,
@@ -112,7 +130,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "150.00",
       type: "expense" as const,
       category: "Healthcare",
-      accountId: mainAccountId,
+      ...mainAccount,
     },
     {
       days: 42,
@@ -120,7 +138,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "25.00",
       type: "expense" as const,
       category: "Entertainment",
-      accountId: creditCardId,
+      ...creditCard,
     },
 
     // Two months ago
@@ -130,7 +148,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "15000.00",
       type: "income" as const,
       category: "Salary",
-      accountId: mainAccountId,
+      ...mainAccount,
     },
     {
       days: 65,
@@ -138,7 +156,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "680.00",
       type: "expense" as const,
       category: "Groceries",
-      accountId: mainAccountId,
+      ...mainAccount,
     },
     {
       days: 68,
@@ -146,7 +164,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "180.00",
       type: "expense" as const,
       category: "Utilities",
-      accountId: mainAccountId,
+      ...mainAccount,
     },
     {
       days: 70,
@@ -154,7 +172,7 @@ export function buildSeedTransactions(mainAccountId: string, creditCardId: strin
       amount: "120.00",
       type: "expense" as const,
       category: "Entertainment",
-      accountId: mainAccountId,
+      ...mainAccount,
     },
   ];
 }

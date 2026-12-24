@@ -53,13 +53,15 @@ async function stagePendingEmailChange(userId: string, token: string): Promise<v
 }
 const login = (email: string, secret: string) => request(app).post("/api/auth/login").send({ email, password: secret });
 
-async function seedUser(user: typeof changer, label: string): Promise<void> {
+async function seedUser(user: typeof changer, label: string, role: "owner" | "member" = "owner"): Promise<void> {
   user.email = `replay-${label}-${user.id}@example.invalid`;
-  await db.insert(households).values({ id: user.householdId, name: `Synthetic replay ${label}`, currency: "ZMW" });
+  if (role === "owner") {
+    await db.insert(households).values({ id: user.householdId, name: `Synthetic replay ${label}`, currency: "ZMW" });
+  }
   await db.insert(users).values({
     id: user.id, email: user.email, username: `replay-${label}-${user.id}`, passwordHash: await hashPassword(password), emailVerified: true,
   });
-  await db.insert(householdMembers).values({ userId: user.id, householdId: user.householdId, role: "owner" });
+  await db.insert(householdMembers).values({ userId: user.id, householdId: user.householdId, role });
 }
 
 async function signIn(email: string, secret: string): Promise<string> {
@@ -330,6 +332,54 @@ describe("replay on the restored database", () => {
 
     expect(response.body).toMatchObject({ success: false, error: { code: "RESTORE_LOCK" } });
     expect((await userRow(changer.id)).lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
+  }, 60_000);
+
+  it("replays post-cut erasure of a restored recap capture without deleting the survivor's capture", async () => {
+    const householdId = randomUUID();
+    const survivor = { id: randomUUID(), householdId, email: "" };
+    const erasedMember = { id: randomUUID(), householdId, email: "" };
+    everyone.push(survivor, erasedMember);
+    await seedUser(survivor, "recap-survivor");
+    await seedUser(erasedMember, "recap-erased", "member");
+
+    const since = new Date(Date.now() - 60_000);
+    const capturedAt = new Date(since.getTime() - 60_000).toISOString();
+    const sections = (amount: string) => JSON.stringify({
+      netWorth: { status: "unavailable", reason: "FINANCIAL_DATA_UNAVAILABLE" },
+      spending: { status: "available", facts: { total: { amount, currency: "ZMW" } }, provenance: { transactionIds: [randomUUID()] } },
+    });
+    await pool.query(
+      `INSERT INTO public.weekly_recap_period_captures
+       (household_id, recipient_user_id, period_start, period_end, reporting_currency, sections, captured_at)
+       VALUES ($1, $2, '2024-02-26', '2024-03-03', 'ZMW', $4::jsonb, $6::timestamptz),
+              ($1, $3, '2024-02-26', '2024-03-03', 'ZMW', $5::jsonb, $6::timestamptz)`,
+      [householdId, survivor.id, erasedMember.id, sections("11.11"), sections("22.22"), capturedAt],
+    );
+    const captures = async (userId: string) => (await pool.query(
+      "SELECT to_jsonb(c) AS capture FROM public.weekly_recap_period_captures c WHERE recipient_user_id = $1",
+      [userId],
+    )).rows;
+    const survivorBefore = await captures(survivor.id);
+    expect(survivorBefore).toHaveLength(1);
+    expect(await captures(erasedMember.id)).toHaveLength(1);
+
+    const recapLog = path.join(scratch, "recap-capture");
+    await fs.mkdir(recapLog);
+    vi.stubEnv("AUTHORITY_LOG_DIR", recapLog);
+    vi.stubEnv("RESTORE_PENDING", "true");
+    const event = await recordAuthorityIntent("account_erased", erasedMember.id);
+    expect(event).not.toBeNull();
+    await recordAuthorityCommitted(event, "account_erased", erasedMember.id);
+
+    const replay = await replayAuthorityLog({ since, sessionSecretRotated: true });
+    expect(replay).toMatchObject({ outcome: "complete", erased: [erasedMember.id], erasureFailures: [] });
+    expect((await userRow(erasedMember.id))?.erasedAt).toBeInstanceOf(Date);
+    expect(await captures(erasedMember.id)).toEqual([]);
+    expect(await captures(survivor.id)).toEqual(survivorBefore);
+    const repeat = await replayAuthorityLog({ since, sessionSecretRotated: true });
+    expect(repeat).toMatchObject({ outcome: "complete", erased: [], alreadyErased: [erasedMember.id], erasureFailures: [] });
+    expect(await captures(erasedMember.id)).toEqual([]);
+    expect(await captures(survivor.id)).toEqual(survivorBefore);
   }, 60_000);
 
   it("refuses the locked user's password, even the right one, and any e-mail link, until forgot-password clears the lock", async () => {

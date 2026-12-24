@@ -178,6 +178,7 @@ export function SaveUpGoalForm({
         <Label htmlFor="save-up-target-date">Target date (optional)</Label>
         <Input
           id="save-up-target-date"
+          {...goalFieldErrorProps(errors, "save-up-target-date")}
           type="date"
           value={value.targetDate}
           onChange={(event) => update({ targetDate: event.target.value })}

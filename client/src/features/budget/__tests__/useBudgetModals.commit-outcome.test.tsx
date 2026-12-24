@@ -27,7 +27,7 @@ function setup() {
   const updateBudgetForecast = mutation();
   const options = {
     selectedYear: 2026, selectedMonth: 2, moveMoneyOptions: [], householdCurrency: "ZMW",
-    budgets: [{ id: "budget-zmw", currency: "ZMW" }],
+    budgets: [{ id: "budget-zmw", categoryId: "cat-1", currency: "ZMW" }],
     createBudget: mutation() as unknown as Options["createBudget"],
     updateBudget: mutation() as unknown as Options["updateBudget"],
     updateBudgetForecast: updateBudgetForecast as unknown as Options["updateBudgetForecast"],
@@ -173,7 +173,7 @@ describe("useBudgetModals commit outcome (A-17)", () => {
       await waitFor(() => expect(write).toHaveBeenCalledWith("PUT", "/api/budgets/flex-1", expect.any(Object)));
       const updates = client.getMutationCache().getAll();
       expect(updates.map(({ state }) => state.variables)).toEqual([
-        { id: categoryBudget.id, data: { amount } },
+        { id: categoryBudget.id, data: { amount }, deferSuccess: true },
         expect.objectContaining({ id: flexBudget.id, data: { amount: flexAmount } }),
       ]);
       expect(updates.map(({ state }) => state.status)).toEqual(["pending", "pending"]);

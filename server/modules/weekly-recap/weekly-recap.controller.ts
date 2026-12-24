@@ -8,10 +8,9 @@
  */
 
 import { Request, Response, NextFunction } from "express";
-import { requireRecapRecipient, weeklyRecapService } from "./weekly-recap.service";
+import { weeklyRecapService } from "./weekly-recap.service";
 import { logger } from "../../utils/logger";
 import { z } from "zod";
-import type { MoneyDto } from "@shared/money";
 import { businessAuditService } from "../../services/BusinessAuditService";
 import { resolveRequestHousehold } from "../../core/authz/session-preconditions";
 import { ValidationError } from "../../core/errors";
@@ -21,7 +20,8 @@ import {
   weeklyRecapQuerySchema,
   generateRecapSchema,
 } from "./weekly-recap.validation";
-import { readRecipientWorth, readRecipientWorthBatch } from "./recap-worth.reader";
+import { readPublishedRecap } from "./recap-publication";
+import { captureRecapPeriod } from "./recap-period-capture.writer";
 import { parseRecapWeek, readRecapCalendar, recentWeeks, weekContaining, type RecapWeek } from "./recap-week";
 import { feedbackSchema, recordRecapFeedback } from "./weekly-recap.feedback";
 
@@ -74,17 +74,8 @@ export const weeklyRecapController = {
       const userId = req.session.userId!;
       const { from, to } = await requestedWeek(req.query, householdId, userId);
 
-      // Get real recap data from service
-      const weeklyRecap = await weeklyRecapService.getRecap(
-        householdId,
-        userId,
-        from,
-        to
-      );
-
-      await requireRecapRecipient(householdId, userId);
-      weeklyRecap.netWorth = await readRecipientWorth(householdId, userId, from, to);
-      return success(res, weeklyRecap);
+      const recap = await readPublishedRecap(householdId, userId, { from, to }, { kind: "read" });
+      return success(res, recap);
     } catch (error) {
       logger.error("GET /api/weekly-recap error", {}, error as Error);
       next(error);
@@ -179,41 +170,9 @@ export const weeklyRecapController = {
         });
       }
 
-      const history: Array<{
-        weekStart: string;
-        weekEnd: string;
-        summary: {
-          netWorth: Awaited<
-            ReturnType<typeof weeklyRecapService.getRecap>
-          >["netWorth"];
-          spending: number;
-          spendingMoney?: MoneyDto;
-        };
-      }> = [];
       const weeks = recentWeeks(await readRecapCalendar(householdId, userId), HISTORY_WEEKS);
-
-      for (const { from, to } of weeks) {
-        const recap = await weeklyRecapService.getRecap(
-          householdId,
-          userId,
-          from,
-          to
-        );
-        history.push({
-          weekStart: from,
-          weekEnd: to,
-          summary: {
-            netWorth: recap.netWorth,
-            spending: recap.spending?.total || 0,
-            spendingMoney: recap.spending?.totalMoney,
-          },
-        });
-      }
-
-      await requireRecapRecipient(householdId, userId);
-      const worth = await readRecipientWorthBatch(householdId, userId, history.map(item => ({ from: item.weekStart, to: item.weekEnd })));
-      history.forEach((item, index) => { item.summary.netWorth = worth[index]; });
-      return success(res, { history });
+      const history = await weeklyRecapService.getHistory(householdId, userId, weeks);
+      return success(res, history);
     } catch (error) {
       next(error);
     }
@@ -237,38 +196,28 @@ export const weeklyRecapController = {
       }
 
       const { weekOf } = parseResult.data;
-      const { firstDay } = await readRecapCalendar(householdId, userId);
+      const { today, firstDay } = await readRecapCalendar(householdId, userId);
       const { from, to } = weekContaining(weekOf, firstDay);
+      if (to < today) await captureRecapPeriod(householdId, userId, { from, to }, { kind: "explicit" });
 
-      // Generate recap
-      const recap = await weeklyRecapService.getRecap(
-        householdId,
-        userId,
-        from,
-        to
-      );
-
-      // Audit logging
-      try {
-        await businessAuditService.log({
-          householdId,
-          userId,
-          action: "CREATE",
-          entityType: "user",
-          entityId: userId,
-          details: {
-            action: "weekly_recap_generated",
-            weekStart: from,
-            weekEnd: to,
-          },
-          ipAddress: businessAuditService.getIpAddress(req),
-        });
-      } catch {
-        // Non-blocking
-      }
-
-      await requireRecapRecipient(householdId, userId);
-      recap.netWorth = await readRecipientWorth(householdId, userId, from, to);
+      const recap = await readPublishedRecap(householdId, userId, { from, to }, {
+        kind: "generate",
+        audit: async () => {
+          try {
+            await businessAuditService.log({
+              householdId,
+              userId,
+              action: "CREATE",
+              entityType: "user",
+              entityId: userId,
+              details: { action: "weekly_recap_generated", weekStart: from, weekEnd: to },
+              ipAddress: businessAuditService.getIpAddress(req),
+            });
+          } catch {
+            // The generation audit remains best effort.
+          }
+        },
+      });
       return success(res, recap);
     } catch (error) {
       next(error);

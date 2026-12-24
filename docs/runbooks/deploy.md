@@ -7,11 +7,9 @@
 
 ## Why this exists
 
-Previously `.replit` deployed a `static` target that published only the React bundle
-(`dist/public`) to a CDN and never started a Node process — so the Express API, auth,
-sessions, DB, and cron never ran. In production the **same Node process serves the API and
-the built client** (`server/index-prod.ts`), so the fix is to run `node dist/index.js`, not
-to publish static files.
+The same Node process serves the API and the built client (`server/index-prod.ts`).
+Run `npm run start` to launch `node dist/index.js` so authentication, sessions,
+database access, and scheduled jobs are available alongside the client.
 
 ---
 
@@ -226,10 +224,10 @@ Before opening or merging a deploy change, run the repo-level readiness guard:
 npm run deploy:verify
 ```
 
-This checks that `.replit`, `render.yaml`, and `package.json` still deploy the
-Express backend, run versioned migrations, configure Redis, and health-check `/health/ready`.
-CI runs it in the quick and verify jobs. It does not replace the live Render smoke tests in
-the definition of done.
+The guard reads `package.json` and `render.yaml`. It checks the client, Express, and
+restore-replay builds, backend startup, versioned migrations, database and Redis
+settings, and the `/health/ready` health check. CI runs it in the quick and verify
+jobs. Run the live Render smoke tests for deployment acceptance.
 
 ### Database / migrations
 

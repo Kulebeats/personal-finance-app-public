@@ -6,26 +6,32 @@
  * @module modules/weekly-recap/service
  */
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "../../db";
 import { analyticsService } from "../../services/AnalyticsService";
 import { recurringService } from "../../services/RecurringService";
 import { householdRepository } from "../../repositories/HouseholdRepository";
 import type { SpendingBreakdownSnapshot } from "../../repositories/reports/types";
+import { SpendingDenominationUnavailable } from "../../repositories/reports/spendingBreakdownInputs";
 import { can } from "../../core/authz/capabilities";
-import { ForbiddenError, HttpError } from "../../core/errors";
+import { ConflictError, ForbiddenError, HttpError } from "../../core/errors";
 import { CalculationError } from "../../core/calculations/errors";
 import type { HouseholdContext } from "../../middleware/householdGuard";
 import { logger } from "../../utils/logger";
 import { Money, toMoneyDto } from "../../core/money";
 import type { MoneyDto } from "@shared/money";
-import { households, type RecurringTransaction } from "@shared/schema";
+import { householdMembers, households, type RecurringTransaction } from "@shared/schema";
 import type { ReportsSpendingBreakdownResponse } from "@shared/reports";
-import { readRecipientWorth } from "./recap-worth.reader";
-import { addDays, daysBetween, readHouseholdToday, RECAP_WEEK_DAYS } from "./recap-week";
+import { projectRecipientWorth, readRecipientWorth } from "./recap-worth.reader";
+import {
+  assertReportExportVisibility, readReportExportVisibilityRevision, ReportExportVisibilityConflict,
+} from "../reports/reportExportVisibility";
+import { addDays, daysBetween, readHouseholdToday, RECAP_WEEK_DAYS, type RecapWeek } from "./recap-week";
 import { getWeeklyRecapSettings } from "../../repositories/UserDisplayPreferences";
 import type {
   WeeklyRecapData,
+  WeeklyRecapHistoryData,
+  RecapHistorySpending,
   SpendingData,
   RecurringData,
   CategorySpending,
@@ -135,19 +141,12 @@ class WeeklyRecapService {
     const prevTo = addDays(from, -1);
 
     const [[spendingData, prevSpendingData], upcomingBills] = await Promise.all([
-      db.transaction(async (tx) => {
-        const [household] = await tx.select({ currency: households.currency }).from(households)
-          .where(eq(households.id, householdId)).limit(1);
-        const savedCurrency = household?.currency?.trim();
-        if (!savedCurrency || !/^[A-Za-z]{3}$/.test(savedCurrency)) {
-          throw new RecapReportingCurrencyUnavailable();
-        }
-
-        const snapshot = { tx, currency: savedCurrency.toUpperCase() };
-        const spending = await this.getSpendingInternal(householdId, userId, from, to, snapshot);
-        const previous = await this.getSpendingInternal(householdId, userId, prevFrom, prevTo, snapshot);
+      this.withSpendingSnapshot(householdId, async (snapshot) => {
+        const activeSnapshot = { ...snapshot, activeAccountsOnly: true };
+        const spending = await this.getSpendingInternal(householdId, userId, from, to, activeSnapshot);
+        const previous = await this.getSpendingInternal(householdId, userId, prevFrom, prevTo, activeSnapshot);
         return [spending, previous] as const;
-      }, { isolationLevel: "repeatable read", accessMode: "read only" }),
+      }),
       sections.recurring ? this.getUpcomingRecurring(recipient, from, to) : formatRecurringBills([]),
     ]);
 
@@ -183,6 +182,79 @@ class WeeklyRecapService {
       recurring: upcomingBills,
       sections,
     };
+  }
+
+  async getHistory(householdId: string, userId: string, weeks: RecapWeek[]): Promise<WeeklyRecapHistoryData> {
+    for (let attempt = 0; ; attempt++) {
+      await requireRecapRecipient(householdId, userId);
+      try {
+        const { revision, history } = await this.withSpendingSnapshot(householdId, async (snapshot) => {
+          const revision = await readReportExportVisibilityRevision(snapshot.tx, householdId);
+          const spending = await this.readHistorySpending(householdId, userId, weeks, {
+            ...snapshot, activeAccountsOnly: true,
+          });
+          const worth = await projectRecipientWorth(snapshot.tx, householdId, userId, weeks);
+          const history = weeks.map(({ from, to }, index) => ({
+            weekStart: from,
+            weekEnd: to,
+            summary: { netWorth: worth[index], ...spending[index] },
+          }));
+          return { revision, history };
+        });
+
+        // The same revision protects both projections, including unavailable
+        // spending markers. A commit that changed eligibility requires a fresh read.
+        await db.transaction(async (tx) => {
+          const [grant] = await tx.select({ role: householdMembers.role }).from(householdMembers).where(and(
+            eq(householdMembers.householdId, householdId), eq(householdMembers.userId, userId),
+          )).for("share");
+          if (!grant || !can(grant.role, "financial.read")) throw new ForbiddenError("Weekly recap access denied");
+          await assertReportExportVisibility(tx, householdId, revision);
+        }, { isolationLevel: "read committed" });
+        return { history };
+      } catch (error) {
+        if (!(error instanceof ReportExportVisibilityConflict)) throw error;
+        if (attempt === 1) throw new ConflictError("Weekly recap sources changed. Retry recap history.");
+      }
+    }
+  }
+
+  /** History has a total per displayed week and no week-on-week spending comparison. */
+  private async readHistorySpending(
+    householdId: string, userId: string, weeks: RecapWeek[], snapshot: SpendingBreakdownSnapshot,
+  ): Promise<RecapHistorySpending[]> {
+    const totals: RecapHistorySpending[] = [];
+    for (const { from, to } of weeks) {
+      try {
+        const { total } = await this.getSpendingInternal(householdId, userId, from, to, snapshot);
+        totals.push({ spending: total.toNumber(), spendingMoney: toMoneyDto(total) });
+      } catch (error) {
+        // The spending guards raise these after successful queries. Database
+        // failures still abort the response.
+        const missingDenomination = error instanceof SpendingDenominationUnavailable;
+        if (!missingDenomination && (!(error instanceof CalculationError) || error.code !== "MISSING_FX_RATE")) throw error;
+        totals.push({
+          spending: null, spendingMoney: null,
+          spendingUnavailableReason: missingDenomination ? "FINANCIAL_DATA_UNAVAILABLE" : "MISSING_FX_RATE",
+        });
+      }
+    }
+    return totals;
+  }
+
+  private withSpendingSnapshot<T>(
+    householdId: string,
+    read: (snapshot: SpendingBreakdownSnapshot) => Promise<T>,
+  ): Promise<T> {
+    return db.transaction(async (tx) => {
+      const [household] = await tx.select({ currency: households.currency }).from(households)
+        .where(eq(households.id, householdId)).limit(1);
+      const savedCurrency = household?.currency?.trim();
+      if (!savedCurrency || !/^[A-Za-z]{3}$/.test(savedCurrency)) {
+        throw new RecapReportingCurrencyUnavailable();
+      }
+      return read({ tx, currency: savedCurrency.toUpperCase() });
+    }, { isolationLevel: "repeatable read", accessMode: "read only" });
   }
 
   /**
@@ -226,9 +298,8 @@ class WeeklyRecapService {
 
       return { total, categories };
     } catch (error) {
-      // OPS-006: never report a spending total of 0 for a week whose spending
-      // could not be read. A missing rate reaches the error handler as the
-      // 422 MISSING_FX_RATE answer, exactly as the emailed digest refuses.
+      // OPS-006: the caller must distinguish missing FX from zero spending
+      // and from unexpected read failures.
       logger.warn("Failed to fetch spending for weekly recap", { error });
       throw error;
     }

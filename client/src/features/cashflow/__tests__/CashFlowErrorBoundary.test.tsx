@@ -40,11 +40,7 @@ vi.mock("@nivo/sankey", () => ({
   ResponsiveSankey: () => <div data-testid="sankey-chart">Sankey Chart</div>,
 }));
 
-// Mock all cashflow components
-vi.mock("@/features/cashflow/components/CashFlowSummary", () => ({
-  CashFlowSummary: () => <div data-testid="cashflow-summary">Summary</div>,
-}));
-
+// Use the real summary so unavailable values are exercised with the page's data hook.
 vi.mock("@/features/cashflow/components/CashFlowFilters", () => ({
   CashFlowFilters: () => <div data-testid="cashflow-filters">Filters</div>,
 }));
@@ -181,11 +177,11 @@ describe("CashFlow Error Handling", () => {
     };
   });
 
-  it("should display error message when cashflow fetch fails", async () => {
+  it("shows the cashflow error and withholds the summary numbers when FX is missing", async () => {
     reportsState.cashflow = {
       data: undefined,
       isLoading: false,
-      error: new Error("Failed to fetch cashflow data"),
+      error: Object.assign(new Error("Rate unavailable"), { status: 422, code: "MISSING_FX_RATE" }),
       refetch: mockRefetch,
     };
 
@@ -206,6 +202,43 @@ describe("CashFlow Error Handling", () => {
     // Should show retry button
     const retryButton = screen.getByRole("button", { name: /try again/i });
     expect(retryButton).toBeInTheDocument();
+    expect(screen.getAllByText("—", { exact: true })).toHaveLength(4);
+    expect(screen.queryByText("$0", { exact: true })).not.toBeInTheDocument();
+    expect(screen.queryByText("0.0% Rate")).not.toBeInTheDocument();
+  });
+
+  it("keeps the real zero amounts when only Sankey fails", async () => {
+    const user = userEvent.setup();
+    const zero = { amount: "0.00", currency: "USD" };
+    const amounts = { income: zero, expenses: zero, savings: zero };
+    reportsState.cashflow = {
+      data: {
+        range: { from: "2024-01-01", to: "2024-01-31", interval: "month", baseCurrency: "USD", elapsedPeriods: 1 },
+        series: [{ ...amounts, debt: zero, savingsRate: 0, label: "Jan 2024",
+          periodStart: "2024-01-01", periodEnd: "2024-01-01" }],
+        totals: { ...amounts, debt: zero, savingsRate: 0 },
+        elapsedTotals: amounts,
+      },
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    };
+    reportsState.sankey = {
+      isLoading: false,
+      error: Object.assign(new Error("Rate unavailable"), { status: 422, code: "MISSING_FX_RATE" }),
+    };
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CashFlow />
+      </QueryClientProvider>
+    );
+    expect(screen.getAllByText("$0", { exact: true })).toHaveLength(4);
+    await user.click(screen.getByRole("button", { name: "Sankey" }));
+    expect(await screen.findByTestId("chart-error")).toBeInTheDocument();
+    expect(screen.queryByTestId("table-error")).not.toBeInTheDocument();
+    expect(screen.getAllByText("$0", { exact: true })).toHaveLength(4);
+    expect(screen.getByText("0.0% Rate")).toBeInTheDocument();
   });
 
   it("should allow user to retry after error", async () => {

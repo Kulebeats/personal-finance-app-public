@@ -10,6 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, act } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { clearCsrfToken } from "@/lib/api";
+import { toast } from "sonner";
 import {
   useChangeEmail,
   useVerifyEmail,
@@ -68,7 +69,11 @@ describe("useSecurity email mutations", () => {
 
   it("useChangeEmail POSTs with x-csrf-token and JSON body", async () => {
     mockFetch.mockResolvedValueOnce(
-      jsonResponse({ success: true, message: "Verification email sent" }),
+      jsonResponse({
+        success: true,
+        data: { delivery: "unknown" },
+        message: "Verification request created; email delivery is not confirmed",
+      }),
     );
 
     const { result } = renderHook(() => useChangeEmail(), {
@@ -91,6 +96,9 @@ describe("useSecurity email mutations", () => {
     expect(init?.body).toBe(
       JSON.stringify({ newEmail: "new@example.com", password: "pw-123456" }),
     );
+    expect(toast.success).toHaveBeenCalledWith("Verification requested. Email delivery is not confirmed.", {
+      description: "If no link arrives, try resending.",
+    });
   });
 
   it("useVerifyEmail POSTs the token with x-csrf-token", async () => {
@@ -126,6 +134,36 @@ describe("useSecurity email mutations", () => {
     expect(url).toBe("/api/settings/security/email/resend");
     expect(init?.method).toBe("POST");
     expect(headerOf(init, "x-csrf-token")).toBe("test-csrf");
+    expect(toast.success).toHaveBeenCalledWith("Verification requested. Email delivery is not confirmed.", {
+      description: "If no link arrives, try resending.",
+    });
+  });
+
+  it.each([
+    {
+      delivery: "accepted",
+      title: "Verification email accepted for delivery.",
+      description: "Check your inbox and spam folder.",
+    },
+    {
+      delivery: "unavailable",
+      title: "Verification requested. Email delivery is not confirmed.",
+      description: "If no link arrives, try resending.",
+    },
+    {
+      delivery: "not_required",
+      title: "Your email is already verified.",
+      description: "Reload the page to refresh your verification status.",
+    },
+  ])("describes a resend response with delivery=$delivery", async ({ delivery, title, description }) => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ success: true, data: { delivery } }));
+    const { result } = renderHook(() => useResendVerification(), { wrapper: createWrapper() });
+
+    await act(async () => {
+      await result.current.mutateAsync();
+    });
+
+    expect(toast.success).toHaveBeenCalledWith(title, { description });
   });
 
   it("useCancelEmailChange POSTs with x-csrf-token", async () => {

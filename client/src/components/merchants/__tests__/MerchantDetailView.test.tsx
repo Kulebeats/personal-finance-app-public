@@ -163,6 +163,24 @@ describe("MerchantDetailView", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("withholds stale category amounts after a failed breakdown read", () => {
+    const details = mockedUseMerchantDetailState.getMockImplementation()!(null);
+    const data = {
+      ...details.data,
+      merchant: mockMerchant,
+      breakdownUnavailable: true as const,
+      breakdownItems: [{ id: "cached", label: "Cached category", value: { amount: "9.00", currency: "ZMW" },
+        percent: 100, entityType: "category" as const, entityId: "cached" }],
+    };
+    mockedUseMerchantDetailState.mockReturnValueOnce({ ...details, data });
+
+    render(<MerchantDetailView merchantId="1" onClose={vi.fn()} />, { wrapper: createWrapper() });
+
+    expect(screen.getByText("Category breakdown unavailable.")).toHaveAttribute("role", "status");
+    expect(screen.queryByText("Cached category")).not.toBeInTheDocument();
+    expect(screen.queryByText("No category breakdown for this range.")).not.toBeInTheDocument();
+  });
+
   it("renders merchant details when merchantId is provided", () => {
     mockedUseMerchantDetailState.mockReturnValue({
       state: {
@@ -684,6 +702,17 @@ describe("MerchantDetailView", () => {
 
     const editButton = screen.getByRole("button", { name: /edit/i });
     expect(editButton).toBeDisabled();
+  });
+
+  it("announces an unavailable filtered transaction read instead of an empty result", () => {
+    const defaults = mockedUseMerchantDetailState.getMockImplementation()!(null);
+    const data = { ...defaults.data, merchant: mockMerchant, formattedTransactions: [], transactionsUnavailable: true as const };
+    mockedUseMerchantDetailState.mockReturnValueOnce({ ...defaults, data });
+
+    render(<MerchantDetailView merchantId="1" onClose={vi.fn()} />, { wrapper: createWrapper() });
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Unable to load merchant transactions.");
+    expect(screen.queryByText("No transactions found.")).not.toBeInTheDocument();
   });
 
   it("displays stats cards with merchant analytics", () => {

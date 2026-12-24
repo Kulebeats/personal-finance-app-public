@@ -63,7 +63,7 @@ describe("GoalsWidget", () => {
     expect(activityLink).toHaveAttribute("href", "/goals/goal-42");
   });
 
-  it("links the Save Up and Pay Down gauges to the Goals page", () => {
+  it("links each gauge to its Goals tab", () => {
     mockedUseGoalsSummary.mockReturnValue({
       data: summary,
       isLoading: false,
@@ -77,6 +77,6 @@ describe("GoalsWidget", () => {
     expect(saveUpLink).toHaveAttribute("href", "/goals");
 
     const payDownLink = screen.getByRole("link", { name: /pay down/i });
-    expect(payDownLink).toHaveAttribute("href", "/goals");
+    expect(payDownLink).toHaveAttribute("href", "/goals?tab=pay_down");
   });
 });

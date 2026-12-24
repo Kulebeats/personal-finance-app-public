@@ -202,6 +202,7 @@ export async function collectPersonalData(
     aiConversations: activity.aiConversations.length,
     aiMessages: activity.aiMessages.length,
     recapFeedback: activity.recapFeedback.length,
+    recapPeriodCaptures: activity.recapPeriodCaptures.length,
     savedViews: activity.savedViews.length,
     investmentActivity: activity.investmentActivity.length,
   };

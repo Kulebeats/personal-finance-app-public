@@ -12,7 +12,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../../../db", () => ({ db: { select: vi.fn(), execute: vi.fn() } }));
+vi.mock("../../../db", () => ({ db: { select: vi.fn(), execute: vi.fn(), transaction: vi.fn() } }));
 
 import { db } from "../../../db";
 import {
@@ -172,33 +172,65 @@ describe("report reads", () => {
 
   it("the Sankey response keeps each node's label", async () => {
     const repository = new CompositeReportRepository();
-    vi.spyOn(repository as unknown as ReportInternals, "getHouseholdCurrency").mockResolvedValue("ZMW");
-    vi.spyOn(repository as unknown as ReportInternals, "assertFxRatesAvailable").mockResolvedValue();
-    selectReturns([{ amountBase: "1000" }], [group("rent", "100"), group("food", "90")]);
+    const preflight = vi.spyOn(repository as unknown as ReportInternals, "assertFxRatesAvailable").mockResolvedValue();
+    const tx = {
+      select: vi.fn()
+        .mockReturnValueOnce(rows([{ role: "owner" }]))
+        .mockReturnValueOnce(rows([{ currency: "ZMW" }]))
+        .mockReturnValueOnce(rows([{ amountBase: "1000" }]))
+        .mockReturnValueOnce(rows([group("rent", "100"), group("food", "90")])),
+      execute: vi.fn().mockResolvedValue({ rows: [] }),
+    };
+    vi.mocked(db.transaction).mockImplementationOnce(async operation => operation(tx as never));
 
     const result = await repository.getSankey("household-1", {
-      from: "2026-10-01", to: "2026-10-31", mode: "income_to_expense_groups", maxNodes: 1, includeSavingsNode: false,
+      from: "2026-10-01", to: "2026-10-31", userId: "actor-1", mode: "income_to_expense_groups", maxNodes: 1, includeSavingsNode: false,
     });
 
+    expect(db.transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "repeatable read", accessMode: "read only" });
+    expect(preflight).toHaveBeenCalledWith("household-1", "ZMW", expect.objectContaining({ rateSources: expect.anything() }), tx);
+    expect(tx.select).toHaveBeenCalledTimes(4);
+    expect(tx.execute).toHaveBeenCalledTimes(1);
+    expect(db.select).not.toHaveBeenCalled();
+    expect(db.execute).not.toHaveBeenCalled();
     expect(result.sankey.nodes.find((node) => node.id === "synthetic:other")?.label).toBe("Other");
     expect(result.sankey.nodes.find((node) => node.id === "synthetic:income")?.label).toBe("Income");
   });
 
   it("the breakdown's rows and total come from one statement, so a later write cannot invent an Other", async () => {
     const repository = new SpendingReportRepository();
-    vi.spyOn(repository as unknown as ReportInternals, "getHouseholdCurrency").mockResolvedValue("ZMW");
-    vi.spyOn(repository as unknown as ReportInternals, "assertFxRatesAvailable").mockResolvedValue();
-    // The first read sees Rent at 100.00; a write lands before any second read.
-    vi.mocked(db.execute)
-      .mockResolvedValueOnce({ rows: [{ entity_id: "rent", label: "Rent", value: "100", color: null, grand_total: "100" }] } as never)
-      .mockResolvedValueOnce({ rows: [{ total: "75" }] } as never);
+    const preflight = vi.spyOn(repository as unknown as ReportInternals, "assertFxRatesAvailable").mockResolvedValue();
+    const tx = {
+      select: vi.fn().mockReturnValueOnce(rows([{ role: "owner" }])).mockReturnValueOnce(rows([{ currency: "ZMW" }])),
+      execute: vi.fn()
+        .mockResolvedValueOnce({ rows: [{ missing: false }] })
+        .mockResolvedValueOnce({ rows: [{ entity_id: "rent", label: "Rent", value: "100", color: null, grand_total: "100" }] })
+        .mockResolvedValueOnce({ rows: [{ total: "75" }] }),
+    };
+    vi.mocked(db.transaction).mockImplementationOnce(async operation => operation(tx as never));
 
     const result = await repository.getSpendingBreakdown("household-1", {
-      from: "2026-10-01", to: "2026-10-31", groupBy: "categoryGroup", limit: 1, includeOther: true,
+      from: "2026-10-01", to: "2026-10-31", userId: "actor-1", groupBy: "categoryGroup", limit: 1, includeOther: true,
     });
 
-    expect(db.execute).toHaveBeenCalledTimes(1);
+    expect(db.transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "repeatable read", accessMode: "read only" });
+    expect(preflight).toHaveBeenCalledWith("household-1", "ZMW", expect.objectContaining({ rateSources: expect.anything() }), tx);
+    expect(tx.execute).toHaveBeenCalledTimes(2);
+    expect(db.select).not.toHaveBeenCalled();
+    expect(db.execute).not.toHaveBeenCalled();
     expect(result.total.amount).toBe("100.00");
     expect(result.items.map((item) => [item.id, item.value.amount])).toEqual([["rent", "100.00"]]);
+  });
+
+  it("refuses household spending after a role change before selecting currency or inputs", async () => {
+    const repository = new SpendingReportRepository();
+    const tx = { select: vi.fn().mockReturnValue(rows([{ role: "member" }])), execute: vi.fn() };
+    vi.mocked(db.transaction).mockImplementationOnce(async operation => operation(tx as never));
+
+    await expect(repository.getSpendingBreakdown("household-1", {
+      from: "2026-10-01", to: "2026-10-31", userId: "actor-1", groupBy: "tag", scope: "household",
+    })).rejects.toMatchObject({ statusCode: 403, code: "FORBIDDEN" });
+    expect(tx.select).toHaveBeenCalledTimes(1);
+    expect(tx.execute).not.toHaveBeenCalled();
   });
 });

@@ -20,6 +20,7 @@ import {
   users,
 } from "@shared/schema";
 import { eq } from "drizzle-orm";
+import { seedTransactionAccount } from "./seed-data/transactions";
 
 const TRANSACTION_COUNT = 10000;
 const DATE_RANGE_DAYS = 730; // 2 years
@@ -86,9 +87,9 @@ async function main() {
   }
 
   // Get asset accounts for transactions
-  const assetAccounts = testAccounts.filter(
-    (a) => a.type !== "credit" && a.type !== "loan"
-  );
+  const assetPostingAccounts = testAccounts
+    .filter((account) => account.type !== "credit" && account.type !== "loan")
+    .map(seedTransactionAccount);
 
   // Generate transactions
   console.log(`Generating ${TRANSACTION_COUNT} transactions...`);
@@ -126,13 +127,14 @@ async function main() {
       testCategories[Math.floor(Math.random() * testCategories.length)];
 
     // Random account
-    const account =
-      assetAccounts[Math.floor(Math.random() * assetAccounts.length)];
+    const postingAccount =
+      assetPostingAccounts[Math.floor(Math.random() * assetPostingAccounts.length)];
 
     try {
       await db.insert(transactions).values({
         householdId: household.id,
-        accountId: account.id,
+        accountId: postingAccount.accountId,
+        currency: postingAccount.currency,
         ownerUserId: user.id,
         date: dateStr,
         name: `Test ${type} ${i + 1}`,

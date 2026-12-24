@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, inArray } from "drizzle-orm";
 import {
   accounts, auditLogs, budgets, categories, categoryGroups, fxRates, holdings, householdMembers,
@@ -11,6 +11,7 @@ import { createFXRateRepository, createFXRateService, setGlobalFXService } from 
 import { db, pool } from "../../db";
 import { getTestApp } from "../../__tests__/fixtures";
 import { calculateHoldingsValue } from "../../services/goal/assignment.calculations";
+import { calendarClock } from "../../services/householdCalendarToday";
 
 // R12 / NEW-13 + NEW-34: a manual exchange rate belongs to the household that
 // recorded it. Only an owner or admin records one; another household can neither
@@ -223,25 +224,43 @@ describe("R12 household-scoped manual exchange rates", () => {
       .query({ startDate: RANGE.from, endDate: RANGE.to }).expect(422);
     expect(summary.body.error.message).toContain(FOREIGN);
 
-    // The budget limit exists only from its creation month, so the budget proof
-    // uses a current-month expense; only the missing ISK rate can refuse it.
-    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Lusaka" }).format(new Date());
-    await db.insert(transactions).values({
-      householdId: householdB, accountId: ids.cashB, ownerUserId: actors.get("bOwner")!.id, date: today,
-      name: "R12 ISK budget expense", amount: "10.00", currency: FOREIGN, type: "expense",
-      isPrivate: false, categoryId: ids.categoryB,
-    });
-    const [year, month] = today.split("-");
-    const budget = await as("bOwner", "get", "/api/budgets/progress")
-      .query({ year, month: String(Number.parseInt(month, 10)) }).expect(422);
-    // Budget progress keeps its R10 privacy-safe body: the currency is not disclosed.
-    expect(budget.body.error.code).toBe("FINANCIAL_DATA_UNAVAILABLE");
-
     const holdingsB = await as("bOwner", "get", "/api/investments/holdings").query({ currency: BASE }).expect(422);
     // The holdings read keeps its existing privacy-safe body: no pair is disclosed.
     expect(holdingsB.body.error.code).toBe("FINANCIAL_DATA_UNAVAILABLE");
 
     await expect(calculateHoldingsValue([ids.brokerB], BASE, householdB, db))
       .rejects.toMatchObject({ code: "MISSING_FX_RATE" });
+
+    // At this instant the actor in Lusaka is already in January. The household
+    // has a null timezone and still recognizes December 31 in UTC.
+    const budgetInstant = new Date("2026-12-31T22:30:00Z");
+    const budgetDate = budgetInstant.toISOString().slice(0, 10);
+    const [year, month] = budgetDate.split("-");
+    const budgetPeriod = { year, month: String(Number.parseInt(month, 10)) };
+
+    // The budget takes effect in its UTC creation month.
+    await db.update(budgets).set({ createdAt: budgetInstant, updatedAt: budgetInstant })
+      .where(eq(budgets.id, ids.budgetB));
+    await db.insert(transactions).values({
+      householdId: householdB, accountId: ids.cashB, ownerUserId: actors.get("bOwner")!.id, date: budgetDate,
+      name: "R12 ISK budget expense", amount: "10.00", currency: FOREIGN, type: "expense",
+      isPrivate: false, categoryId: ids.categoryB,
+    });
+
+    const clock = vi.spyOn(calendarClock, "now").mockReturnValue(budgetInstant);
+    try {
+      const budget = await as("bOwner", "get", "/api/budgets/progress").query(budgetPeriod).expect(422);
+      // Budget progress keeps its R10 privacy-safe body: the currency is not disclosed.
+      expect(budget.body.error.code).toBe("FINANCIAL_DATA_UNAVAILABLE");
+
+      await writeRate("bOwner", "30", { date: budgetDate, validThrough: budgetDate }).expect(201);
+      const pricedBudget = await as("bOwner", "get", "/api/budgets/progress").query(budgetPeriod).expect(200);
+      expect(pricedBudget.body.data).toContainEqual(expect.objectContaining({
+        id: ids.budgetB,
+        spent: { amount: "300.00", currency: BASE },
+      }));
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

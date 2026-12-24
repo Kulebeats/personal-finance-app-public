@@ -155,11 +155,7 @@ export class AIAnalyticsService {
   async getBudgetStatus(context: QueryContext): Promise<BudgetStatusResult[]> {
     try {
       const { householdId, currency, userId } = context;
-      const currentMonth = new Date().toISOString().slice(0, 7);
-      const monthStart = `${currentMonth}-01`;
-      const last = new Date(`${monthStart}T00:00:00Z`); last.setUTCMonth(last.getUTCMonth() + 1); last.setUTCDate(0);
-
-      const limits = await readCurrentCategoryBudgetLimits(householdId, userId, currency, monthStart, last.toISOString().slice(0, 10));
+      const limits = await readCurrentCategoryBudgetLimits(householdId, userId, currency);
       return limits.map(budget => {
         const budgeted = readBudgetMoney(budget.amount, budget.currency, currency);
         const spent = Money.from(budget.spent, currency);

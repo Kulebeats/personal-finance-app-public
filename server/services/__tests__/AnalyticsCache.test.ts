@@ -20,7 +20,10 @@ describe("AnalyticsCache", () => {
     redisMock.setex.mockResolvedValue("OK");
   });
 
-  it.each(["spendingBreakdown", "cashflow"] as const)("computes identical %s requests without using an old ordinary cache entry", async endpoint => {
+  it.each([
+    "spendingBreakdown", "cashflow", "transactions", "sankey",
+    "customChart", "spendingTrend", "subcategoryBreakdown", "expenseClassification",
+  ] as const)("computes identical %s requests without using an old ordinary cache entry", async endpoint => {
     const { AnalyticsCache } = await import("../AnalyticsCache");
     const cache = new AnalyticsCache();
     const priorEntry = { data: { total: "987.65" }, generatedAt: "2026-01-30T12:00:00.000Z" };
@@ -52,6 +55,24 @@ describe("AnalyticsCache", () => {
     }
   });
 
+  it.each([
+    "transactions", "sankey", "customChart", "spendingTrend", "subcategoryBreakdown", "expenseClassification",
+  ] as const)("%s refuses an invalidated required backend generation before returning the live result", async endpoint => {
+    const { AnalyticsCache } = await import("../AnalyticsCache");
+    const failure = new Error("Analytics binding was replaced");
+    const getJson = vi.fn(async () => null);
+    const setJson = vi.fn(async () => {});
+    const assertCurrent = vi.fn().mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw failure; });
+    const cache = new AnalyticsCache({ assertCurrent, getJson, setJson, invalidate: async () => 0 });
+
+    await expect(cache.getOrCompute(endpoint, "household-1", { userId: "user-1" }, async () => ({
+      value: "7.50",
+    }))).rejects.toBe(failure);
+    expect(assertCurrent).toHaveBeenCalledTimes(2);
+    expect(getJson).not.toHaveBeenCalled();
+    expect(setJson).not.toHaveBeenCalled();
+  });
+
   it("isolates cached report data by user, scope, and filters", async () => {
     const { AnalyticsCache } = await import("../AnalyticsCache");
     const cache = new AnalyticsCache();
@@ -63,7 +84,7 @@ describe("AnalyticsCache", () => {
       .mockResolvedValueOnce({ label: "user-1-mine-category" });
 
     await cache.getOrCompute(
-      "transactions",
+      "dashboard",
       "household-1",
       {
         from: "2026-01-01",
@@ -75,7 +96,7 @@ describe("AnalyticsCache", () => {
     );
 
     await cache.getOrCompute(
-      "transactions",
+      "dashboard",
       "household-1",
       {
         from: "2026-01-01",
@@ -87,7 +108,7 @@ describe("AnalyticsCache", () => {
     );
 
     await cache.getOrCompute(
-      "transactions",
+      "dashboard",
       "household-1",
       {
         from: "2026-01-01",
@@ -99,7 +120,7 @@ describe("AnalyticsCache", () => {
     );
 
     await cache.getOrCompute(
-      "transactions",
+      "dashboard",
       "household-1",
       {
         categoryId: "category-1",
@@ -115,9 +136,9 @@ describe("AnalyticsCache", () => {
 
     expect(keys).toHaveLength(4);
     expect(new Set(keys).size).toBe(4);
-    expect(keys[0]).toContain("analytics:transactions:household-1:user-1:v");
-    expect(keys[1]).toContain("analytics:transactions:household-1:user-1:v");
-    expect(keys[2]).toContain("analytics:transactions:household-1:user-2:v");
-    expect(keys[3]).toContain("analytics:transactions:household-1:user-1:v");
+    expect(keys[0]).toContain("analytics:dashboard:household-1:user-1:v");
+    expect(keys[1]).toContain("analytics:dashboard:household-1:user-1:v");
+    expect(keys[2]).toContain("analytics:dashboard:household-1:user-2:v");
+    expect(keys[3]).toContain("analytics:dashboard:household-1:user-1:v");
   });
 });

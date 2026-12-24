@@ -1180,8 +1180,8 @@ export interface MerchantTransactionsResponse {
     date: string;
     name: string;
     type: string;
-    /** In the household currency. */
-    amount: MoneyDto;
+    /** In the household currency, or null when the posting's unit is unavailable. */
+    amount: MoneyDto | null;
     isPending: boolean;
     notes?: string | null;
     accountId: string;

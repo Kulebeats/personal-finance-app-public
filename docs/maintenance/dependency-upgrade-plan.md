@@ -361,7 +361,7 @@ These should stay pinned or require careful consideration:
 |---------|--------|
 | `passport` | 0.7.0 is stable, authentication is critical |
 | `passport-local` | 1.0.0 is stable, avoid auth changes |
-| `@replit/*` plugins | Replit-specific, follow their guidance |
+| Vite plugins for the previous host | Follow the previous host's guidance for its plugins |
 
 ---
 

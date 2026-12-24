@@ -61,6 +61,7 @@ const TO = "2026-01-31";
 // Budget comparison requires a persisted reader membership, even for shared rows.
 const USER_ID = randomUUID();
 const OUTSIDER_USER_ID = randomUUID();
+const REPORT_ADMIN_ID = randomUUID();
 // Currency of the household that has NO rate row → reports must fail closed.
 const UNRATED_CURRENCY = "TZS";
 // Currency of the household whose rate IS seeded → reports must convert.
@@ -195,7 +196,7 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
   const compositeRepo = new CompositeReportRepository();
 
   beforeAll(async () => {
-    await db.insert(users).values([USER_ID, OUTSIDER_USER_ID].map((id) => ({
+    await db.insert(users).values([USER_ID, OUTSIDER_USER_ID, REPORT_ADMIN_ID].map((id) => ({
       id,
       username: `report-fx-${id}`,
       email: `report-fx-${id}@example.com`,
@@ -225,6 +226,11 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
       { hideTransactions: true },
     );
 
+    // Household report scope reads the ownerless fixture rows.
+    await db.insert(householdMembers).values([noRate, withRate, hiddenNoRate].map(({ householdId }) => ({
+      householdId, userId: REPORT_ADMIN_ID, role: "admin" as const,
+    })));
+
     await db.insert(providerFxQuotes).values(["2026-01-10", "2026-01-15"].map((effectiveDate, index) =>
       providerFlowObservation({ id: observationIds[index], fromCurrency: RATED_CURRENCY, toCurrency: "USD", rate: "0.0450", effectiveDate })));
   });
@@ -236,6 +242,7 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
     if (hiddenNoRate) await cleanupHousehold(hiddenNoRate.householdId);
     await db.delete(users).where(eq(users.id, USER_ID));
     await db.delete(users).where(eq(users.id, OUTSIDER_USER_ID));
+    await db.delete(users).where(eq(users.id, REPORT_ADMIN_ID));
   });
 
   describe("CashflowReportRepository.getCashflow", () => {
@@ -272,7 +279,7 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
         spendingRepo.getSpendingBreakdown(noRate.householdId, {
           from: FROM,
           to: TO,
-          userId: USER_ID,
+          userId: REPORT_ADMIN_ID,
           groupBy: "category",
           type: "expense",
         }),
@@ -285,7 +292,7 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
         {
           from: FROM,
           to: TO,
-          userId: USER_ID,
+          userId: REPORT_ADMIN_ID,
           groupBy: "category",
           type: "expense",
         },
@@ -304,7 +311,8 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
         transactionRepo.getTransactions(noRate.householdId, {
           from: FROM,
           to: TO,
-          userId: USER_ID,
+          userId: REPORT_ADMIN_ID,
+          scope: "household",
           sort: "date_desc",
           limit: 50,
         }),
@@ -317,7 +325,8 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
         {
           from: FROM,
           to: TO,
-          userId: USER_ID,
+          userId: REPORT_ADMIN_ID,
+          scope: "household",
           sort: "date_desc",
           limit: 50,
         },
@@ -386,7 +395,7 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
         cashflowRepo.getExpenseClassification(noRate.householdId, {
           from: FROM,
           to: TO,
-          userId: USER_ID,
+          userId: REPORT_ADMIN_ID,
         }),
       ).rejects.toThrow(MISSING_RATE_ERROR);
     });
@@ -395,7 +404,7 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
       const result = await cashflowRepo.getExpenseClassification(hiddenNoRate.householdId, {
         from: FROM,
         to: TO,
-        userId: USER_ID,
+        userId: REPORT_ADMIN_ID,
       });
       expect(result.total.currency).toBe("USD");
       expect(result.total.amount).toMatch(/^0(\.0+)?$/);
@@ -426,7 +435,8 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
         compositeRepo.getSankey(noRate.householdId, {
           from: FROM,
           to: TO,
-          userId: USER_ID,
+          userId: REPORT_ADMIN_ID,
+          scope: "household",
           mode: "income_to_expense_groups",
           maxNodes: 10,
         }),
@@ -437,7 +447,8 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
       const result = await compositeRepo.getSankey(withRate.householdId, {
         from: FROM,
         to: TO,
-        userId: USER_ID,
+        userId: REPORT_ADMIN_ID,
+        scope: "household",
         mode: "income_to_expense_groups",
         maxNodes: 10,
       });

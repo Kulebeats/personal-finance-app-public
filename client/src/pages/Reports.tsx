@@ -31,10 +31,7 @@ import {
 } from "@/features/reports";
 import { useActiveReportTabStatus } from "./Reports/useActiveReportTabStatus";
 import { buildReportExportRequest } from "./Reports/buildReportExportRequest";
-import {
-  ReportChartCard,
-  type ReportSelectedNode,
-} from "./Reports/ReportChartCard";
+import { ReportChartCard } from "./Reports/ReportChartCard";
 
 export default function Reports() {
   // Core state
@@ -42,7 +39,6 @@ export default function Reports() {
   const [aggregation, setAggregation] = useState<AggregationLevel>("monthly");
   const [showExportHistory, setShowExportHistory] = useState(false);
   const [showCustomizeModal, setShowCustomizeModal] = useState(false);
-  const [selectedNode, setSelectedNode] = useState<ReportSelectedNode>(null);
   const [spendingGroupBy, setSpendingGroupBy] = useState<
     "categoryGroup" | "category" | "merchant"
   >("categoryGroup");
@@ -202,10 +198,9 @@ export default function Reports() {
           </Card>
         ) : (
           <ReportChartCard
+            key={`${dateRange.from}/${dateRange.to}`}
             activeTab={activeTab}
             reportsData={reportsData}
-            selectedNode={selectedNode}
-            onSelectNode={setSelectedNode}
             spendingGroupBy={spendingGroupBy}
             dateRange={dateRange}
             drillDown={drillDown}

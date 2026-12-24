@@ -15,6 +15,10 @@
  * @module repositories/reports/CompositeReportRepository
  */
 
+import { db } from "../../db";
+import { ForbiddenError } from "../../core/errors";
+import { readAccountActor } from "../AccountReadAudience";
+import type { TransactionType } from "../../utils/withTransaction";
 import { BaseReportRepository } from "./BaseReportRepository";
 import { SpendingReportRepository } from "./SpendingReportRepository";
 import { CashflowReportRepository } from "./CashflowReportRepository";
@@ -23,10 +27,9 @@ import {
   buildIncomeToExpenseGroups,
   buildAccountToExpenseGroups,
   buildIncomeToCategories,
-  sankeyFxTransactionFilter,
+  checkedSankeyRateSources,
+  requireSankeyReportingCurrency,
   type SankeyFilters,
-  type SankeyNode,
-  type SankeyLink,
 } from "./SankeyHelpers";
 import type {
   ReportsAnnualResponse,
@@ -86,17 +89,6 @@ export class CompositeReportRepository extends BaseReportRepository {
     const from = `${year}-01-01`;
     const to = `${year}-12-31`;
 
-    const fromDate = new Date(from);
-    const toDate = new Date(to);
-    const today = new Date();
-    const effectiveEnd = toDate > today ? today : toDate;
-    const monthsInRange = Math.max(
-      1,
-      (effectiveEnd.getFullYear() - fromDate.getFullYear()) * 12 +
-        (effectiveEnd.getMonth() - fromDate.getMonth()) +
-        1
-    );
-
     // Get cashflow data using injected repository
     const cashflowData = await this.cashflow.getCashflow(householdId, {
       from,
@@ -108,6 +100,9 @@ export class CompositeReportRepository extends BaseReportRepository {
       userId,
       timezone,
     });
+    // Cashflow counts started household months, including months with no activity.
+    // Keep the annual report's minimum divisor for a wholly future year.
+    const monthsInRange = Math.max(1, cashflowData.range.elapsedPeriods ?? 0);
 
     // Get net worth for beginning and end of year
     const netWorthData = await this.netWorth.getNetWorth(householdId, {
@@ -130,10 +125,7 @@ export class CompositeReportRepository extends BaseReportRepository {
           )
         : beginningNetWorth;
     const totalNetWorthChange = endingNetWorth.subtract(beginningNetWorth);
-    const avgMonthlyNetWorthChange =
-      monthsInRange > 0
-        ? totalNetWorthChange.divide(monthsInRange)
-        : Money.zero(baseCurrency);
+    const avgMonthlyNetWorthChange = totalNetWorthChange.divide(monthsInRange);
 
     // Calculate totals
     const incomeTotal = moneyFromDto(cashflowData.totals.income, baseCurrency);
@@ -395,18 +387,16 @@ export class CompositeReportRepository extends BaseReportRepository {
     };
   }
 
-  // =====================================================================
-  // Sankey Diagram (uses helper functions)
-  // =====================================================================
+  async getSankey(householdId: string, query: QueryWithUser<ReportsSankeyQuery>): Promise<ReportsSankeyResponse> {
+    const { userId } = query;
+    if (!userId) throw new ForbiddenError("Report access unavailable");
+    return db.transaction(tx => this.readSankey(householdId, query, userId, tx), {
+      isolationLevel: "repeatable read", accessMode: "read only",
+    });
+  }
 
-  /**
-   * Get Sankey diagram data
-   * Original: ReportRepository lines 1258-1822 (~560 LOC)
-   * Now uses focused helper functions for better testability
-   */
-  async getSankey(
-    householdId: string,
-    query: QueryWithUser<ReportsSankeyQuery>
+  private async readSankey(
+    householdId: string, query: ReportsSankeyQuery, userId: string, tx: TransactionType,
   ): Promise<ReportsSankeyResponse> {
     const {
       mode = "income_to_expense_groups",
@@ -414,47 +404,46 @@ export class CompositeReportRepository extends BaseReportRepository {
       includeSavingsNode = true,
     } = query;
 
-    const baseCurrency = await this.getHouseholdCurrency(householdId);
+    const { role } = await readAccountActor(tx, householdId, userId, "financial.read");
+    const canReadHousehold = role === "owner" || role === "admin";
+    const scope = query.scope ?? (canReadHousehold ? "household" : "mine");
+    if (scope === "household" && !canReadHousehold) {
+      throw new ForbiddenError("Household scope requires admin or owner role");
+    }
+    const baseCurrency = await requireSankeyReportingCurrency(tx, householdId);
     const filters: SankeyFilters = {
       householdId,
       from: query.from,
       to: query.to,
       baseCurrency,
-      scope: query.scope ?? "household",
-      userId: query.userId,
+      scope,
+      userId,
       includePending: query.includePending ?? false,
       includeTransfers: query.includeTransfers ?? false,
     };
 
-    // SCP-321: report missing rates before the builders convert eligible rows.
-    await this.assertFxRatesAvailable(householdId, baseCurrency, {
-      ...filters,
-      transactionFilter: sankeyFxTransactionFilter,
-    });
+    const rateSources = await checkedSankeyRateSources(tx, filters);
+    await this.assertFxRatesAvailable(householdId, baseCurrency, { ...filters, rateSources }, tx);
 
-    let result: {
-      nodes: SankeyNode[];
-      links: SankeyLink[];
-      totalIncome: Money;
-      totalExpenses: Money;
-    };
+    let result: Awaited<ReturnType<typeof buildIncomeToExpenseGroups>>;
 
     switch (mode) {
       case "income_to_expense_groups":
         result = await buildIncomeToExpenseGroups(
           filters,
           maxNodes,
-          includeSavingsNode
+          includeSavingsNode,
+          tx
         );
         break;
 
       case "account_to_expense_groups":
-        result = await buildAccountToExpenseGroups(filters, maxNodes);
+        result = await buildAccountToExpenseGroups(filters, maxNodes, tx);
         break;
 
       case "expense_groups_to_categories":
       default:
-        result = await buildIncomeToCategories(filters, maxNodes);
+        result = await buildIncomeToCategories(filters, maxNodes, tx);
         break;
     }
 

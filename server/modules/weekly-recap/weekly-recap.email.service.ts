@@ -21,6 +21,7 @@ import { classifyRecapBuildFailure, RecapCurrencyMissingError } from "./recap-fa
 import { businessAuditService } from "../../services/BusinessAuditService";
 import { effectiveRecapEmail } from "../../repositories/UserNotificationPreferences";
 import { readDigestRelease, type DigestData } from "./digest-release";
+import { captureRecapPeriod } from "./recap-period-capture.writer";
 import { getWeeklyRecapSettings } from "../../repositories/UserDisplayPreferences";
 import { previousCompleteWeek, readHouseholdToday, upcomingBillsWindow, type RecapWeek } from "./recap-week";
 import { deliverWeeklyRecapOnce, isRecapDay, type RecapSendOutcome } from "./recap-schedule";
@@ -244,7 +245,7 @@ function generateEmailTemplate(data: DigestData, currency: string): string {
             </li>
           `).join('')}
         </ul>
-      ` : '<p style="margin-top: 12px; color: #6b7280;">No spending this week</p>'}
+      ` : data.spending.hasData ? "" : '<p style="margin-top: 12px; color: #6b7280;">No spending this week</p>'}
     </div>
 
     ${data.bills.length > 0 ? `
@@ -309,6 +310,7 @@ async function readDeliveryGrant(userId: string, householdId: string, email: str
 /** The digest HTML, or why there is none to send. Nothing has left the server yet. */
 async function prepareRecapEmail(
   userId: string, householdId: string, email: string, weekStart: string, weekEnd: string, bills?: RecapWeek,
+  scheduledAt?: Date,
 ): Promise<{ outcome: "ready"; html: string } | { outcome: Exclude<RecapSendOutcome, "sent" | "sent_unaudited" | "unknown"> }> {
   try {
     // SCP-319: DPA consent gate. A weekly recap is a financial-PII digest, so it
@@ -318,6 +320,8 @@ async function prepareRecapEmail(
     const grant = await readDeliveryGrant(userId, householdId, email);
     if (grant.outcome !== "ready") return { outcome: grant.outcome };
     if (!grant.currency) throw new RecapCurrencyMissingError();
+    if (scheduledAt) await captureRecapPeriod(householdId, userId, { from: weekStart, to: weekEnd },
+      { kind: "scheduled", now: scheduledAt, email });
     const actor = await requireRecapRecipient(householdId, userId);
     // OPS-007: excluded upcoming bills are never read for the digest.
     const { includeRecurring } = await getWeeklyRecapSettings(userId);
@@ -344,14 +348,17 @@ async function prepareRecapEmail(
  * "sent_unaudited"; the ledger never repeats either.
  */
 export async function sendWeeklyRecapEmail(
-  userId: string,
-  householdId: string,
-  email: string,
-  weekStart: string,
-  weekEnd: string,
-  bills?: RecapWeek,
+  userId: string, householdId: string, email: string,
+  weekStart: string, weekEnd: string, bills?: RecapWeek,
 ): Promise<RecapSendOutcome> {
-  const prepared = await prepareRecapEmail(userId, householdId, email, weekStart, weekEnd, bills);
+  return sendRecapEmail(userId, householdId, email, weekStart, weekEnd, bills);
+}
+
+async function sendRecapEmail(
+  userId: string, householdId: string, email: string, weekStart: string, weekEnd: string, bills?: RecapWeek,
+  scheduledAt?: Date,
+): Promise<RecapSendOutcome> {
+  const prepared = await prepareRecapEmail(userId, householdId, email, weekStart, weekEnd, bills, scheduledAt);
   if (prepared.outcome !== "ready") return prepared.outcome;
 
   try {
@@ -398,9 +405,6 @@ export async function sendWeeklyRecapEmail(
   return "sent";
 }
 
-/**
- * Process weekly recap emails for all users who have it enabled
- */
 export async function processWeeklyRecapEmails(
   now: Date = new Date(),
 ): Promise<{ sent: number; failed: number; skipped: number; unknown: number }> {
@@ -470,8 +474,8 @@ export async function processWeeklyRecapEmails(
         // A-26: spending is the week that ended; bills are the next seven household dates.
         const week = previousCompleteWeek(today, dayOfWeek);
         const address = user.email;
-        const outcome = await deliverWeeklyRecapOnce(user.id, today, () => sendWeeklyRecapEmail(
-          user.id, householdId, address, week.from, week.to, upcomingBillsWindow(today),
+        const outcome = await deliverWeeklyRecapOnce(user.id, today, () => sendRecapEmail(
+          user.id, householdId, address, week.from, week.to, upcomingBillsWindow(today), now,
         ));
 
         if (outcome === "sent") sent++;

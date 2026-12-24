@@ -27,6 +27,7 @@ import { can } from "../../core/authz/capabilities";
 import { BaseReportRepository } from "./BaseReportRepository";
 import { resolvedDatedFlowFxRate } from "../fx/resolvedFxRate";
 import { linkedRefundCtes } from "../linkedRefundCredits";
+import { readBudgetRecognitionDate } from "../BudgetReadContext";
 import { toMoneyDtoSafe } from "./moneyUtils";
 import {
   compareBudgetsToActuals,
@@ -70,10 +71,11 @@ export class CashflowBudgetComparisonRepository extends BaseReportRepository {
   async getBudgetComparison(
     householdId: string,
     query: ComparisonQuery,
+    recognitionDate?: string,
   ) {
     // The renderer also reads defaults and period overrides. Keep every query
     // on this same coherent audience/source/rate/limit snapshot for JSON+CSV.
-    return db.transaction(tx => this.readComparisonSnapshot(householdId, query, tx), {
+    return db.transaction(tx => this.readComparisonSnapshot(householdId, query, tx, recognitionDate), {
       isolationLevel: "repeatable read", accessMode: "read only",
     });
   }
@@ -82,6 +84,7 @@ export class CashflowBudgetComparisonRepository extends BaseReportRepository {
     householdId: string,
     query: ComparisonQuery,
     tx: ReadTransaction,
+    recognitionDate?: string,
   ): Promise<{
     comparison: Array<{
       period: string;
@@ -133,7 +136,7 @@ export class CashflowBudgetComparisonRepository extends BaseReportRepository {
       to,
       scope,
       userId,
-    }, currency, tx);
+    }, currency, tx, recognitionDate);
 
     // Get budgets (in the household's currency, matching the actuals)
     const budgetList = await this.getBudgetsForComparison(householdId, currency, { from, to }, actuals.map(row => row.categoryId), tx);
@@ -188,11 +191,18 @@ export class CashflowBudgetComparisonRepository extends BaseReportRepository {
     },
     requestedCurrency?: string,
     tx?: ReadTransaction,
+    admittedRecognitionDate?: string,
   ): Promise<ActualSpendingInput[]> {
+    if (!tx) {
+      return db.transaction(reader => this.getSpendingByCategory(householdId, query, requestedCurrency, reader, admittedRecognitionDate),
+        { isolationLevel: "repeatable read", accessMode: "read only" });
+    }
     const { from, to, scope = "household", userId } = query;
     if (!userId) throw new ForbiddenError("Budget comparison access denied");
-    const currency = requestedCurrency ?? await this.getHouseholdCurrency(householdId, tx);
     const actor = { householdId, userId, role: "member" as const };
+    const recognitionDate = admittedRecognitionDate ?? await readBudgetRecognitionDate(tx, householdId, { kind: "actor", actor });
+    if (!recognitionDate) throw new ForbiddenError("Budget comparison access denied");
+    const currency = requestedCurrency ?? await this.getHouseholdCurrency(householdId, tx);
     const visible = visibleTransactionPredicate(actor);
     const counted = and(visible, eq(transactions.isExcludedFromReports, false), eq(transactions.isPending, false),
       sql`${transactions.status} IS DISTINCT FROM 'pending'`);
@@ -202,14 +212,15 @@ export class CashflowBudgetComparisonRepository extends BaseReportRepository {
     // user linked reduces its original expense (FIN-06); that authorizes no ABS
     // or income netting for unlinked income or malformed legacy rows.
     // Keep this report's category/exclusion scope, not budget-only settings.
-    const result = await (tx ?? db).execute<{ allowed: boolean; invalid: boolean; entries: Array<{ categoryId: string; categoryName: string; amount: string }> }>(sql`
+    const result = await tx.execute<{ allowed: boolean; invalid: boolean; entries: Array<{ categoryId: string; categoryName: string; amount: string }> }>(sql`
       WITH visible_parents AS (
         SELECT ${transactions.id} AS id, ${transactions.categoryId} AS category_id,
           ${transactions.amount} AS amount, ${transactions.currency} AS currency, ${transactions.date} AS date
         FROM ${transactions}
         WHERE ${counted} AND ${transactions.type}='expense' AND ${transactions.date} BETWEEN ${from}::date AND ${to}::date
+          AND ${transactions.date}<=${recognitionDate}::date
           AND ${scope === "mine" ? eq(transactions.ownerUserId, userId) : sql`true`}
-      ), ${linkedRefundCtes({ visible, counted })}, allocations AS (
+      ), ${linkedRefundCtes({ visible, counted, recognitionDate })}, allocations AS (
         SELECT p.id AS parent_id,p.category_id,p.amount-coalesce(r.amount,0) AS amount,p.amount AS parent_amount,p.currency,p.date
         FROM visible_parents p LEFT JOIN refund_credits r ON r.parent_id=p.id
         WHERE NOT EXISTS (SELECT 1 FROM ${transactionSplits} s WHERE s.transaction_id=p.id)

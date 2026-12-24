@@ -1,5 +1,6 @@
 import React from "react";
 import { SettingsCard } from "@/features/settings/components/SettingsCard";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CheckCircle, AlertCircle } from "lucide-react";
 import { useLoginHistory } from "@/hooks/useSecurity";
@@ -14,7 +15,7 @@ const formatDate = (dateStr: string) =>
   });
 
 export function LoginHistoryCard() {
-  const { data: history, isLoading } = useLoginHistory();
+  const { data: history, isLoading, isError, isFetching, refetch } = useLoginHistory();
 
   if (isLoading) {
     return (
@@ -33,7 +34,14 @@ export function LoginHistoryCard() {
       title="Login History"
       description="Recent login attempts to your account"
     >
-      {!history || history.length === 0 ? (
+      {isError ? (
+        <div className="space-y-2">
+          <p role="alert" className="text-sm text-destructive">Login history could not be loaded.</p>
+          <Button variant="outline" size="sm" disabled={isFetching} onClick={() => { void refetch(); }}>
+            Retry loading login history
+          </Button>
+        </div>
+      ) : !history || history.length === 0 ? (
         <p className="text-sm text-muted-foreground py-4">
           No login history found.
         </p>

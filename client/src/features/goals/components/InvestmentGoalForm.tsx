@@ -207,6 +207,7 @@ export function InvestmentGoalForm({
           <Label htmlFor="inv-target-date">Target date</Label>
           <Input
             id="inv-target-date"
+            {...goalFieldErrorProps(errors, "inv-target-date")}
             type="date"
             value={value.targetDate}
             onChange={(event) => update({ targetDate: event.target.value })}

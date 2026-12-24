@@ -128,6 +128,7 @@ export class ReportsExportService {
     scope: ReportScope,
     input: ExportReportInput,
     tx?: TransactionType,
+    budgetRecognitionDate?: string,
   ): Promise<{ content: string; fileName: string; recordCount: number; transactionIds?: string[] }> {
     validateDateRange(input.startDate, input.endDate);
     const exportData = await this.buildExportData(
@@ -136,6 +137,7 @@ export class ReportsExportService {
       scope,
       input,
       tx,
+      budgetRecognitionDate,
     );
 
     if (input.format !== "csv") {
@@ -155,6 +157,7 @@ export class ReportsExportService {
     scope: ReportScope,
     input: ExportReportInput,
     tx?: TransactionType,
+    budgetRecognitionDate?: string,
   ): Promise<ExportDataResult> {
     const from = input.startDate;
     const to = input.endDate;
@@ -326,6 +329,7 @@ export class ReportsExportService {
               scope,
               userId,
             },
+            budgetRecognitionDate,
           );
 
         const rows = comparison.comparison.map((item) => ({

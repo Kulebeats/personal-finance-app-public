@@ -41,7 +41,9 @@ export function useResendInvitation() {
       ),
     onSuccess: (_result, invitation) => {
       queryClient.invalidateQueries({ queryKey: INVITATIONS_QUERY_KEY });
-      toast.success(`Invitation sent again to ${invitation.email}`);
+      toast.success(`Invitation renewed for ${invitation.email}`, {
+        description: "The previous link no longer works. If no email arrives, try Resend again.",
+      });
     },
     onError: (error: Error) => {
       toastActionError("Failed to resend the invitation", error);

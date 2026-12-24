@@ -53,14 +53,13 @@ export const membersController = {
         throw new NotFoundError("No household found");
       }
 
-      // PRIV-001: Check current user's role
-      const currentMember = await householdRepository.findMember(
-        household.id,
-        userId
-      );
-      const canViewEmails = currentMember && ["owner", "admin"].includes(currentMember.role);
-
+      // Use the actor's membership and role from the same snapshot as the roster.
       const members = await householdRepository.findMembers(household.id);
+      const currentMember = members.find((member) => member.userId === userId);
+      if (!currentMember) {
+        throw new NotFoundError("No household found");
+      }
+      const canViewEmails = currentMember.role === "owner" || currentMember.role === "admin";
 
       // AH-05: an explicit allow-list (shared/household-members.ts), even if
       // the repository later joins more user columns. Only owners and admins

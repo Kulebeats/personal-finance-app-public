@@ -75,12 +75,6 @@ export function ImportBalanceHistoryModal({
         throw new Error(`Row ${i + 2}: Invalid date format "${date}". Use YYYY-MM-DD`);
       }
 
-      // Check for future dates
-      const entryDate = new Date(date);
-      if (entryDate > new Date()) {
-        throw new Error(`Row ${i + 2}: Future dates are not supported ("${date}")`);
-      }
-
       // Check for duplicate dates
       if (seenDates.has(date)) {
         throw new Error(`Row ${i + 2}: Duplicate date "${date}". Each date must be unique`);
@@ -143,10 +137,13 @@ export function ImportBalanceHistoryModal({
   const handleImport = async () => {
     if (parsedData.length === 0) return;
 
-    await importBalanceHistory.mutateAsync({
-      id: accountId,
-      data: parsedData,
-    });
+    try {
+      // The server validates dates against the household calendar at submission.
+      await importBalanceHistory.mutateAsync({ id: accountId, data: parsedData });
+    } catch {
+      // The mutation displays the error. Keep the file available for correction or retry.
+      return;
+    }
 
     // Reset and close
     setFile(null);

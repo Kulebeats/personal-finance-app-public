@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from "express";
 import { reportsService } from "./reports.service";
+import { TransactionReportDenominationUnavailable } from "../../repositories/reports/TransactionReportRepository";
 import {
   reportsTransactionsQuerySchema,
   reportsGoalsProgressQuerySchema,
@@ -27,6 +28,7 @@ export const reportsCustomController = {
       );
       return reportSuccess(res, result);
     } catch (error) {
+      if (error instanceof TransactionReportDenominationUnavailable) return res.status(error.statusCode).json(error.toJSON());
       return handleReportError(res, error, "GET /reports/transactions");
     }
   },

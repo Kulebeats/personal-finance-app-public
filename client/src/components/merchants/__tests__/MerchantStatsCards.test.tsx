@@ -126,7 +126,7 @@ describe("MerchantStatsCards", () => {
     expect(mockOnQuickRange).toHaveBeenCalledWith(365);
   });
 
-  it("handles undefined analytics gracefully", () => {
+  it("marks figures unavailable when analytics could not provide them", () => {
     render(
       <MerchantStatsCards
         analytics={undefined}
@@ -137,22 +137,26 @@ describe("MerchantStatsCards", () => {
       />
     );
 
-    expect(screen.getByText("0")).toBeInTheDocument(); // Transaction count defaults to 0
+    expect(screen.getAllByText("Amount unavailable")).toHaveLength(5);
+    expect(screen.getByText("Transactions").parentElement).toHaveTextContent("Unavailable");
+    expect(screen.queryByText("0")).not.toBeInTheDocument();
   });
 
-  it("uses currency from settings context", () => {
+  it("withholds a legacy bare amount and shows a recorded zero in its own unit", () => {
     render(
       <MerchantStatsCards
-        analytics={{ totalSpent: "1000", transactionCount: 10, averageTransaction: "100" }}
+        analytics={{ totalSpent: "1000", transactionCount: 0, averageTransaction: { amount: "0.00", currency: "ZMW" } }}
         last30={{ totalSpent: "300" }}
-        last90={{ totalSpent: "600" }}
-        last365={{ totalSpent: "1000" }}
+        last90={{ totalSpent: { amount: "25.00", currency: "GBP" } }}
+        last365={undefined}
         onQuickRange={mockOnQuickRange}
       />
     );
 
-    // The currency should be used by formatCurrency
-    // This is tested indirectly through the rendered amounts
+    expect(screen.getByText("Total spent").parentElement).toHaveTextContent("Amount unavailable");
+    expect(screen.getByText("Transactions").parentElement).toHaveTextContent("0");
+    expect(screen.getByText("Average").parentElement).toHaveTextContent("K0.00");
+    expect(screen.getByText("£25.00")).toBeInTheDocument();
   });
 
   it("displays last 30 days total", () => {

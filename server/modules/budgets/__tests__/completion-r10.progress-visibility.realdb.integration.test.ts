@@ -3,10 +3,10 @@ import request from "supertest";
 import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, gte, inArray, lte } from "drizzle-orm";
-import { accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, householdFxRateOverrides, householdMembers, householdPreferences, households, notifications, providerFxQuotes, transactions, transactionSplits, userNotificationPreferences, userPushSubscriptions, users } from "@shared/schema";
+import { accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, householdFxRateOverrides, householdMembers, householdPreferences, households, notifications, providerFxQuotes, transactionRefundLinks, transactions, transactionSplits, userNotificationPreferences, userPushSubscriptions, users } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { providerFlowObservation } from "../../../testing/fixtures/provider-flow-observation";
-import { publishBudgetReview } from "../../../services/budget/BudgetAlertPublication";
+import { budgetReviewMessage, canDispatchBudgetReview, publishBudgetReview } from "../../../services/budget/BudgetAlertPublication";
 import { raceTagWriteOrder } from "../../../testing/tag-write-order";
 import { budgetService } from "../../../services/BudgetService";
 import { budgetRepository } from "../../../repositories/BudgetRepository";
@@ -114,6 +114,23 @@ async function channelPreferences(inApp: boolean, email: boolean) {
   await db.insert(userNotificationPreferences).values(Array.from(actors.values()).flatMap(({ id }) => ["budget_warning", "budget_exceeded"].map(notificationType =>
     ({ userId: id, notificationType, inAppEnabled: id === actors.get("member")!.id && inApp,
       emailEnabled: id === actors.get("member")!.id && email, pushEnabled: false }))));
+}
+
+async function seedMidnightReview(refundAmount: string) {
+  // Flex uses 80% before midnight. The refunds bring it to 76% or 64%,
+  // on opposite sides of the explicit 75% warning threshold.
+  await db.update(budgets).set({ amount: "250", warningThreshold: 75 }).where(eq(budgets.householdId, a));
+  const originalId = await source({ amount: "40", date: "2026-02-16" });
+  const [refund] = await db.insert(transactions).values({
+    householdId: a, accountId: ids.sharedAccount, ownerUserId: actors.get("member")!.id,
+    name: "Synthetic midnight refund", amount: refundAmount, type: "income", currency: "ZMW", date: "2026-02-20",
+  }).returning({ id: transactions.id });
+  await db.insert(transactionRefundLinks).values({ householdId: a, refundTransactionId: refund.id, originalTransactionId: originalId });
+}
+
+function queryText(command: unknown): string {
+  if (typeof command === "string") return command;
+  return command && typeof command === "object" && "text" in command ? String(command.text) : "";
 }
 
 describe("R10 signed budget progress uses the reader's visible posted activity and verified denomination", () => {
@@ -658,6 +675,159 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
     const rows = await db.select().from(notifications)
       .where(and(eq(notifications.householdId, a), eq(notifications.userId, member)));
     expect(rows).toHaveLength(admitted ? 1 : 0);
+  });
+
+  it("rechecks a refund that reaches its household day before alert publication", async () => {
+    await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
+    try {
+      await seedMidnightReview("40");
+      await channelPreferences(true, false);
+      const clock = vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2026-02-19T21:59:59Z"));
+      const prior = (await get().expect(200)).body.data as ProgressRow[];
+      expect(prior.find(item => item.id === flexBudget)?.spent.amount).toBe("200.00");
+
+      const query = Client.prototype.query;
+      let crossed = false;
+      const intercept = function (this: Client, ...args: unknown[]) {
+        const command = args[0];
+        const statement = typeof command === "string" ? command :
+          command && typeof command === "object" && "text" in command ? String(command.text) : "";
+        if (!crossed && /from "user_notification_preferences"/i.test(statement) && /for share/i.test(statement)) {
+          crossed = true;
+          clock.mockReturnValue(new Date("2026-02-19T22:00:00Z"));
+        }
+        return Reflect.apply(query, this, args);
+      };
+      const spy = vi.spyOn(Client.prototype, "query").mockImplementation(intercept as typeof Client.prototype.query);
+      try {
+        expect(await publishBudgetReview(actors.get("member")!.id, a, 2026, 2)).toMatchObject({ admitted: false });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(crossed).toBe(true);
+      expect(await db.select().from(notifications).where(eq(notifications.householdId, a))).toEqual([]);
+      const current = (await get().expect(200)).body.data as ProgressRow[];
+      expect(current.find(item => item.id === flexBudget)?.spent.amount).toBe("160.00");
+    } finally {
+      await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
+    }
+  });
+
+  it.each([
+    { refund: "40", nextSpent: "160.00", admitted: false, inserts: 1 },
+    { refund: "10", nextSpent: "190.00", admitted: true, inserts: 2 },
+  ])("re-evaluates a dedupe-blocked warning after midnight with a ZMW $refund refund", async ({ refund, nextSpent, admitted, inserts }) => {
+    await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
+    try {
+      await seedMidnightReview(refund);
+      await channelPreferences(true, false);
+      const userId = actors.get("member")!.id;
+      const { dedupeKey } = budgetReviewMessage(userId, a, 2026, 2);
+      const [control] = await db.insert(notifications).values({
+        userId, householdId: a, dedupeKey: `control-${randomUUID()}`,
+        type: "budget_warning", title: "Synthetic dedupe holder", body: "Existing fixture row",
+      }).returning();
+      const liveWarnings = () => db.select().from(notifications)
+        .where(and(eq(notifications.userId, userId), eq(notifications.dedupeKey, dedupeKey)));
+      const clock = vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2026-02-19T21:59:59Z"));
+      const before = (await get().expect(200)).body.data as ProgressRow[];
+      expect(before.find(item => item.id === flexBudget)?.spent.amount).toBe("200.00");
+      expect(await liveWarnings()).toEqual([]);
+
+      const holder = await pool.connect();
+      const query = Client.prototype.query;
+      let insertAttempts = 0;
+      const intercept = function (this: Client, ...args: unknown[]) {
+        if (/insert into "notifications"/i.test(queryText(args[0]))) insertAttempts++;
+        return Reflect.apply(query, this, args);
+      };
+      const spy = vi.spyOn(Client.prototype, "query").mockImplementation(intercept as typeof Client.prototype.query);
+      let publication: ReturnType<typeof publishBudgetReview> | undefined;
+      try {
+        await holder.query("BEGIN");
+        // Updating the dedupe key of a committed row creates the unique-index
+        // conflict without taking the user's foreign-key lock.
+        await holder.query("UPDATE notifications SET dedupe_key = $1 WHERE id = $2", [dedupeKey, control.id]);
+        publication = publishBudgetReview(userId, a, 2026, 2);
+        let settled = false;
+        void publication.then(() => { settled = true; }, () => { settled = true; });
+        let insertWaiting = false;
+        const deadline = Date.now() + 5_000;
+        while (!insertWaiting && !settled && Date.now() < deadline) {
+          await holder.query("SELECT pg_stat_clear_snapshot()");
+          // pg_stat_activity truncates the large CTE before the INSERT text.
+          // Require its prefix and the waiting backend's notification table write lock.
+          const { rows } = await holder.query<{ waiting: boolean }>(`SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity activity
+              JOIN pg_locks locks ON locks.pid = activity.pid
+              WHERE pg_backend_pid() = ANY(pg_blocking_pids(activity.pid))
+                AND activity.wait_event_type = 'Lock'
+                AND ltrim(activity.query) ILIKE 'with final_input as materialized (%'
+                AND locks.relation = 'public.notifications'::regclass
+                AND locks.mode = 'RowExclusiveLock' AND locks.granted
+          ) AS waiting`);
+          insertWaiting = rows[0].waiting;
+          if (!insertWaiting) await new Promise(resolve => setTimeout(resolve, 25));
+        }
+        expect(insertWaiting, "the app's notification INSERT is blocked on the dedupe key").toBe(true);
+        expect(insertAttempts).toBe(1);
+        clock.mockReturnValue(new Date("2026-02-19T22:00:00Z"));
+      } finally {
+        try { await holder.query("ROLLBACK"); }
+        finally {
+          holder.release();
+          if (publication) await Promise.allSettled([publication]);
+          spy.mockRestore();
+        }
+      }
+
+      const result = await publication;
+      expect(result).toMatchObject({ admitted });
+      expect(insertAttempts).toBe(inserts);
+      if (!admitted) expect(result?.notification).toBeNull();
+      const warnings = await liveWarnings();
+      expect(warnings).toHaveLength(admitted ? 1 : 0);
+      if (admitted) expect(warnings[0]).toMatchObject({ id: result?.notification?.id, type: "budget_warning" });
+      expect(await db.select().from(notifications).where(eq(notifications.id, control.id))).toEqual([control]);
+      const current = (await get().expect(200)).body.data as ProgressRow[];
+      expect(current.find(item => item.id === flexBudget)?.spent.amount).toBe(nextSpent);
+      expect(await publishBudgetReview(userId, a, 2026, 2)).toMatchObject({ admitted: false, notification: null });
+      expect(await liveWarnings()).toEqual(warnings);
+    } finally {
+      await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
+    }
+  }, 15_000);
+
+  it("rechecks the day after the final email delivery eligibility read", async () => {
+    await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
+    try {
+      await seedMidnightReview("40");
+      await channelPreferences(false, true);
+      const userId = actors.get("member")!.id;
+      const [user] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
+      if (!user?.email) throw new Error("The budget alert fixture requires an email address");
+      const destination = { channel: "email" as const, address: user.email };
+      const canDispatch = () => canDispatchBudgetReview(userId, a, 2026, 2, destination);
+      const clock = vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2026-02-19T21:59:59Z"));
+      expect(await canDispatch()).toBe(true);
+
+      const query = Client.prototype.query;
+      let crossed = false;
+      const intercept = function (this: Client, ...args: unknown[]) {
+        if (!crossed && /as admitted from final_input/i.test(queryText(args[0]))) {
+          crossed = true;
+          clock.mockReturnValue(new Date("2026-02-19T22:00:00Z"));
+        }
+        return Reflect.apply(query, this, args);
+      };
+      const spy = vi.spyOn(Client.prototype, "query").mockImplementation(intercept as typeof Client.prototype.query);
+      try { expect(await canDispatch()).toBe(false); }
+      finally { spy.mockRestore(); }
+      expect(crossed).toBe(true);
+      expect(await canDispatch()).toBe(false);
+    } finally {
+      await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
+    }
   });
 
   it("does not dispatch to an old email replaced and verified during final eligibility", async () => {

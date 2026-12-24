@@ -21,7 +21,7 @@
  * audit, no bytes.
  */
 import { randomUUID, createHash } from "node:crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { dataExports, householdMembers, users } from "@shared/schema";
 import { db } from "../../db";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
@@ -166,11 +166,17 @@ export async function requestPersonalExport(input: {
 }): Promise<PersonalExportItem> {
   await assertPersonalExportStorage();
   const exportId = randomUUID();
-  return withTransaction(async (tx) => {
-    // Shares the users row the erasure holds FOR UPDATE: a request either commits before the erasure
-    // (which then deletes its row) or sees the tombstone and is refused.
-    const [subject] = await tx.select({ erasedAt: users.erasedAt }).from(users).where(eq(users.id, input.userId)).for("share");
+  return db.transaction(async (tx) => {
+    // Serialize requests and erasure on the same user row without blocking the worker's audit FK.
+    const [subject] = await tx.select({ erasedAt: users.erasedAt }).from(users)
+      .where(eq(users.id, input.userId)).for("no key update");
     if (!subject || subject.erasedAt) throw new UnauthorizedError("Your account is no longer available");
+    // Read after acquiring the lock so a concurrent request's committed export is visible.
+    const [active] = await tx.select({ id: dataExports.id }).from(dataExports).where(and(
+      eq(dataExports.userId, input.userId), eq(dataExports.exportType, PERSONAL_EXPORT_TYPE),
+      inArray(dataExports.status, ["queued", "running"]),
+    )).limit(1);
+    if (active) throw new ConflictError("A personal data export is already being prepared. Try again when it finishes.");
     await tx.insert(dataExports).values({
       id: exportId, userId: input.userId, householdId: null, exportType: PERSONAL_EXPORT_TYPE, fileFormat: FILE_FORMAT,
       fileUrl: null, recordCount: null, status: "queued",
@@ -184,7 +190,7 @@ export async function requestPersonalExport(input: {
     });
     const [row] = await tx.select(listColumns).from(dataExports).where(eq(dataExports.id, exportId));
     return toItem(row, null);
-  });
+  }, { isolationLevel: "read committed" });
 }
 
 export async function listPersonalExports(userId: string): Promise<PersonalExportItem[]> {
@@ -227,9 +233,9 @@ async function readIntactFile(exportId: string, format: PersonalExportFileFormat
  * while they can still read its household. Writes the egress audit row first;
  * if it fails, nothing is returned.
  *
- * Every source is re-checked with plain reads and the file is read holding no
- * lock. Only then are membership and the ledger sources taken FOR SHARE and
- * re-checked, held just until the audit row commits.
+ * The file is read holding no lock. Before auditing, household exports recheck
+ * membership and ledger sources under share locks. Account-only exports lock
+ * and recheck the live subject and owned artifact through the audit commit.
  */
 export async function releasePersonalExport(
   userId: string,
@@ -237,9 +243,10 @@ export async function releasePersonalExport(
   ipAddress?: string,
 ): Promise<{ bytes: Buffer; fileName: string; contentType: string }> {
   return withTransaction(async (tx) => {
-    const [row] = await tx.select(listColumns).from(dataExports).where(and(
+    const ownedExport = and(
       eq(dataExports.id, exportId), eq(dataExports.userId, userId), eq(dataExports.exportType, PERSONAL_EXPORT_TYPE),
-    ));
+    );
+    const [row] = await tx.select(listColumns).from(dataExports).where(ownedExport);
     if (row && (row.status === "queued" || row.status === "running")) throw new ExportNotReadyError();
     const manifest = row ? readManifest(row.parameters) : null;
     if (!row || !manifest) throw new NotFoundError("Export not found");
@@ -252,7 +259,25 @@ export async function releasePersonalExport(
       throw new NotFoundError("Export not found");
     }
     const bytes = await readIntactFile(exportId, format, manifest.sha256);
-    if (manifest.householdId &&
+    if (manifest.householdId === null) {
+      // Match erasure: lock the subject before taking the export-row lock.
+      const [subject] = await tx.select({ erasedAt: users.erasedAt }).from(users)
+        .where(eq(users.id, userId)).for("share");
+      if (!subject || subject.erasedAt) throw new NotFoundError("Export not found");
+
+      const [current] = await tx.select({
+        ...listColumns,
+        isExpired: sql<boolean>`${exportExpiryBasis} <= clock_timestamp() - make_interval(days => ${PERSONAL_EXPORT_RETENTION_DAYS})`,
+      }).from(dataExports).where(ownedExport).for("share");
+      const currentManifest = current ? readManifest(current.parameters) : null;
+      if (!current || !currentManifest || currentManifest.householdId !== null ||
+          current.fileFormat !== format || currentManifest.sha256 !== manifest.sha256) {
+        throw new NotFoundError("Export not found");
+      }
+      const currentStatus = statusOf(current, currentManifest);
+      if (currentStatus === "expired") throw new ExportExpiredError();
+      if (currentStatus !== "ready") throw new NotFoundError("Export not found");
+    } else if (manifest.householdId &&
         !await areLedgerSourcesStillReadable(tx, userId, manifest, await readableHouseholds(tx, userId, true))) {
       throw new NotFoundError("Export not found");
     }

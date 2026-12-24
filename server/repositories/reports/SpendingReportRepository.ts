@@ -13,16 +13,6 @@
 
 import { db } from "../../db";
 import { sql, eq } from "drizzle-orm";
-import {
-  transactions,
-  transactionSplits,
-  transactionTags,
-  tags,
-  categories,
-  categoryGroups,
-  merchants,
-  accounts,
-} from "@shared/schema";
 import { BaseReportRepository } from "./BaseReportRepository";
 import type {
   ReportsSpendingBreakdownResponse,
@@ -46,6 +36,11 @@ import {
 // Import cashflow for trend comparison
 import { CashflowReportRepository } from "./CashflowReportRepository";
 import { footToTotal } from "./footing";
+import {
+  assertSpendingInputs, bookedSpendingCurrency, spendingBreakdownSelection, withSpendingBreakdownSnapshot,
+} from "./spendingBreakdownInputs";
+
+type SpendingBreakdownReadQuery = QueryWithUser<ReportsSpendingBreakdownQuery> & { requestedCategoryId?: string };
 
 /**
  * Repository for spending analytics.
@@ -72,34 +67,28 @@ export class SpendingReportRepository extends BaseReportRepository {
    */
   async getSpendingBreakdown(
     householdId: string,
-    query: QueryWithUser<ReportsSpendingBreakdownQuery>,
+    query: SpendingBreakdownReadQuery,
     snapshot?: SpendingBreakdownSnapshot,
   ): Promise<ReportsSpendingBreakdownResponse> {
-    const {
-      from,
-      to,
-      groupBy = "categoryGroup",
-      limit = 10,
-      includeOther = false,
-      includePending = false,
-      includeTransfers = false,
-      scope = "household",
-      type = "expense",
-      merchantId,
-      categoryGroupId,
-      userId,
-    } = query;
+    const merchantScoped = query.merchantId !== undefined || query.groupBy === "merchant" || query.groupBy === "merchantCategory";
+    const read = (current: SpendingBreakdownSnapshot) => this.readSpendingBreakdown(householdId, query, current, merchantScoped);
+    if (snapshot && !merchantScoped) return read(snapshot);
+    return withSpendingBreakdownSnapshot(householdId, query.userId, query.scope ?? "household", merchantScoped, read);
+  }
 
-    const merchantFilterId = merchantId ?? null;
-    const categoryGroupFilterId = categoryGroupId ?? null;
-    const groupUsesCategory = groupBy === "categoryGroup" || groupBy === "category";
-    const groupUsesMerchant = groupBy === "merchant" || groupBy === "merchantCategory";
-
-    const currency = snapshot?.currency ?? await this.getHouseholdCurrency(householdId);
-
-    const currencyExpr = sql`COALESCE(et.currency, a.currency, ${currency}::text)`;
+  private async readSpendingBreakdown(
+    householdId: string,
+    query: SpendingBreakdownReadQuery,
+    snapshot: SpendingBreakdownSnapshot,
+    merchantScoped: boolean,
+  ): Promise<ReportsSpendingBreakdownResponse> {
+    const { from, to, limit = 10, includeOther = false, requestedCategoryId } = query;
+    const { currency, tx: executor, activeAccountsOnly } = snapshot;
+    const { groupBy, effectiveTransactions, scopedEntries } = spendingBreakdownSelection(
+      householdId, query, merchantScoped, activeAccountsOnly,
+    );
     const fxRateExpr = this.buildFxRateExpr(
-      currencyExpr,
+      bookedSpendingCurrency,
       currency,
       sql`et.date`, { householdId }
     );
@@ -133,90 +122,39 @@ export class SpendingReportRepository extends BaseReportRepository {
         ? sql`tg.color`
         : sql`NULL`;
 
-    const merchantJoin = groupUsesMerchant || merchantFilterId !== null
-      ? sql`LEFT JOIN ${merchants} m ON m.id = et.merchant_id AND m.household_id = et.household_id`
-      : sql``;
-    const merchantFilter = merchantFilterId === null
-      ? sql``
-      : sql`AND m.id = ${merchantFilterId}::uuid`;
-
-    // Expand only scoped tag links. With no scoped match the outer join
-    // supplies one untagged row for each effective transaction entry.
-    const groupingJoins =
-      groupBy === "tag"
-        ? sql`
-            LEFT JOIN LATERAL (
-              SELECT tag.id, tag.name, tag.color
-              FROM ${transactionTags} tt
-              JOIN ${tags} tag ON tag.id = tt.tag_id AND tag.household_id = et.household_id
-              WHERE tt.transaction_id = et.id
-            ) tg ON TRUE
-          `
-        : groupUsesCategory
-        ? sql`
-            LEFT JOIN ${categories} c ON c.id = et.category_id AND c.household_id = et.household_id
-            LEFT JOIN ${categoryGroups} cg ON cg.id = c.group_id AND cg.household_id = et.household_id
-          `
-        : sql``;
-
-    const categoryGroupFilterClause =
-      groupUsesCategory
-        ? sql`AND (et.category_id IS NULL OR c.id IS NOT NULL) AND (c.group_id IS NULL OR cg.id IS NOT NULL)
-              AND (${categoryGroupFilterId}::uuid IS NULL OR cg.id = ${categoryGroupFilterId}::uuid)`
-        : sql``;
-
-    const effectiveTransactions = sql`
-      WITH effective_transactions AS (
-        SELECT
-          t.id,
-          t.household_id,
-          t.date,
-          t.type,
-          t.is_pending,
-          t.is_excluded_from_reports,
-          t.is_private,
-          t.owner_user_id,
-          t.account_id,
-          t.currency,
-          COALESCE(s.category_id, t.category_id) AS category_id,
-          COALESCE(s.merchant_id, t.merchant_id) AS merchant_id,
-          COALESCE(s.amount, t.amount)::numeric AS amount
-        FROM ${transactions} t
-        LEFT JOIN ${transactionSplits} s ON s.transaction_id = t.id
-        WHERE t.deleted_at IS NULL
-      )
-    `;
-    const scopedEntries = sql`
-      FROM effective_transactions et
-      JOIN ${accounts} a ON a.id = et.account_id AND a.household_id = et.household_id
-      ${merchantJoin}
-      ${groupingJoins}
-      WHERE et.household_id = ${householdId}::uuid
-        AND et.type::text = ${type}::text
-        AND et.is_excluded_from_reports = FALSE
-        AND et.date >= ${from}::date
-        AND et.date <= ${to}::date
-        ${merchantFilter}
-        ${categoryGroupFilterClause}
-        AND (${includePending}::boolean = TRUE OR et.is_pending = FALSE)
-        AND (${includeTransfers}::boolean = TRUE OR et.type::text != 'transfer')
-        AND (${scope}::text = 'household' OR et.owner_user_id = ${userId}::uuid)
-        AND (a.is_private = FALSE OR a.owner_user_id = ${userId}::uuid)
-        AND (et.is_private = FALSE OR et.owner_user_id = ${userId}::uuid)
-        AND (a.hide_transactions = FALSE OR a.hide_transactions IS NULL)
-    `;
+    await assertSpendingInputs(executor, effectiveTransactions, scopedEntries);
 
     await this.assertFxRatesAvailable(householdId, currency, {
       from,
       to,
       rateSources: sql`
         ${effectiveTransactions}
-        SELECT ${currencyExpr} AS currency, et.date AS rate_date
+        SELECT ${bookedSpendingCurrency} AS currency, et.date AS rate_date
         ${scopedEntries}
       `,
-    }, snapshot?.tx);
+    }, executor);
 
-    const result = await (snapshot?.tx ?? db).execute<{
+    // The requested category can accompany the ranked rows without changing
+    // the denominator, the ordinary ranks, or the existing output rounding.
+    const rankedRows = requestedCategoryId === undefined
+      ? sql`
+          SELECT grouped.*, SUM(value) OVER () AS grand_total
+          FROM grouped
+          ORDER BY value DESC, 1
+          LIMIT ${limit}::integer
+        `
+      : sql`
+          SELECT ranked.*
+          FROM (
+            SELECT grouped.*, SUM(value) OVER () AS grand_total,
+              ROW_NUMBER() OVER (ORDER BY value DESC, entity_id) AS row_rank
+            FROM grouped
+          ) ranked
+          WHERE ranked.row_rank <= ${limit}::integer OR ranked.entity_id = ${requestedCategoryId}::text
+          ORDER BY ranked.row_rank
+        `;
+
+    const result = await executor.execute<{
       entity_id: string;
       label: string;
       value: string;
@@ -232,11 +170,7 @@ export class SpendingReportRepository extends BaseReportRepository {
         ${scopedEntries}
         GROUP BY 1, 2, 4
       )
-      -- The displayed rows and the total over every group share one snapshot.
-      SELECT grouped.*, SUM(value) OVER () AS grand_total
-      FROM grouped
-      ORDER BY value DESC, 1
-      LIMIT ${limit}::integer
+      ${rankedRows}
     `);
 
     const rows = result.rows || [];
@@ -460,6 +394,7 @@ export class SpendingReportRepository extends BaseReportRepository {
       categoryId,
       groupId,
     } = query;
+    const normalizedCategoryId = categoryId?.toLowerCase();
 
     const currency = await this.getHouseholdCurrency(householdId);
 
@@ -472,10 +407,11 @@ export class SpendingReportRepository extends BaseReportRepository {
       scope: scope as "household" | "mine",
       userId,
       categoryGroupId: groupId,
+      requestedCategoryId: normalizedCategoryId,
     });
 
     const items = breakdown.items
-      .filter((item) => !categoryId || item.entityId === categoryId)
+      .filter((item) => !normalizedCategoryId || item.entityId === normalizedCategoryId)
       .map((item) => ({
         id: item.entityId,
         label: item.label,

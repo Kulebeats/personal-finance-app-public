@@ -37,11 +37,12 @@ describe("AddMemberDialog", () => {
     expect(screen.getByText("Add Member")).toBeInTheDocument();
   });
 
-  it("explains that the person is invited by email", async () => {
+  it("explains how the invitee accepts using the specified address", async () => {
     await openDialog();
 
-    expect(screen.getByText("Invite a household member")).toBeInTheDocument();
-    expect(screen.getByText(/We'll email them an invitation/)).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Invite a household member" })).toHaveAccessibleDescription(
+      "The invitee can join by accepting the invitation while signed in with this email address.",
+    );
     expect(screen.getByLabelText("Email address")).toBeInTheDocument();
   });
 

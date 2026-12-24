@@ -3,18 +3,20 @@ import { parse } from "csv-parse/sync";
 import { Client } from "pg";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { BudgetRecalculationApplyInput } from "@shared/budget-recalculation-apply";
 import type { BudgetRecalculationPreview } from "@shared/budget-recalculation-preview";
 import {
   accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, dataExports, fxRates,
-  householdMembers, households, netWorthSnapshots, recurringTransactions, transactions, users,
+  householdMembers, households, merchants, netWorthSnapshots, recurringTransactions, transactions, users,
 } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
 import { snapshotWorker } from "../../../jobs/snapshotWorker";
 import { decodeCapturedWorth } from "../../../repositories/CapturedWorthProof";
+import { resolvedDatedFlowFxRate } from "../../../repositories/fx/resolvedFxRate";
+import { TransactionReportDenominationUnavailable } from "../../../repositories/reports/TransactionReportRepository";
 import { calendarClock } from "../../../services/householdCalendarToday";
 import {
   createFXRateRepository, createFXRateService, setGlobalFXService,
@@ -23,6 +25,7 @@ import { CalculationError } from "../../../core/calculations/errors";
 import {
   a, b, actors, ids, resetAccountsAndMembership, roles, stop, type Role,
 } from "../../tags/__tests__/completion-r04.tags.fixture";
+import * as reportExportAuthority from "../reportExportAuthority";
 import type { ExportReportInput } from "../reports.validation";
 import { reportsExportService } from "../reports.export.service";
 
@@ -591,6 +594,197 @@ describe("C3-13 signed non-transaction financial export capability", () => {
     }
   });
 
+  describe("CSV creation and download errors against current custody", () => {
+    const date = "2026-10-19";
+    const rate = { from: "XTS", to: "ZMW", date };
+    const terms: ExportReportInput = {
+      ...input("spending"), reportType: "transactions", scope: "household",
+      startDate: date, endDate: date, accountId: ids.sharedAccount,
+    };
+    const submit = (requested: ExportReportInput = terms) => signed(request(app).post("/api/reports/exports"), "admin").send(requested);
+    const fetchCsv = (artifactId: string) =>
+      signed(request(app).get(`/api/reports/exports/${artifactId}?download=true`), "admin");
+
+    async function submitWithFailedTransitionWitness(adminId: string, requested: ExportReportInput = terms) {
+      const statesInPublication: Array<Pick<typeof dataExports.$inferSelect, "status" | "fileUrl" | "recordCount">[]> = [];
+      const authorize = reportExportAuthority.withReportExportAuthority;
+      const authority = vi.spyOn(reportExportAuthority, "withReportExportAuthority")
+        .mockImplementation(async (actor, session, read, options) => authorize(actor, session, async (tx, role) => {
+          const result = await read(tx, role);
+          if (actor.householdId === a && actor.userId === adminId && options?.aggregatePhase === "publication") {
+            // Read from the same transaction after the real callback, before its locks release.
+            statesInPublication.push(await tx.select({
+              status: dataExports.status, fileUrl: dataExports.fileUrl, recordCount: dataExports.recordCount,
+            }).from(dataExports).where(and(
+              eq(dataExports.householdId, a), eq(dataExports.userId, adminId),
+              eq(dataExports.exportType, requested.reportType), eq(dataExports.dateRangeStart, requested.startDate),
+              eq(dataExports.dateRangeEnd, requested.endDate),
+            )));
+          }
+          return result;
+        }, options));
+      const outsideTransaction = vi.spyOn(db, "update");
+      try {
+        const response = await submit(requested).expect(422).expect("Content-Type", /application\/json/);
+        expect.soft(statesInPublication).toEqual([[{ status: "failed", fileUrl: null, recordCount: null }]]);
+        expect.soft(outsideTransaction.mock.calls.filter(([table]) => table === dataExports)).toHaveLength(0);
+        return response;
+      } finally {
+        outsideTransaction.mockRestore();
+        authority.mockRestore();
+      }
+    }
+
+    async function assertMissingRate() {
+      const { rows } = await db.execute<{ rate: string | null }>(sql`
+        SELECT ${resolvedDatedFlowFxRate(a, sql`${rate.from}::text`, rate.to, sql`${date}::date`)} AS rate
+      `);
+      expect(rows).toEqual([{ rate: null }]);
+    }
+
+    it("commits a merchant spending FX refusal inside publication authority", async () => {
+      const adminId = actors.get("admin")!.id;
+      const merchant = await signed(request(app).post("/api/merchants"), "owner")
+        .send({ name: "Synthetic aggregate FX merchant", category: "Shopping" }).expect(201);
+      const merchantId = merchant.body.data.merchant.id as string;
+      try {
+        const purchase = await signed(request(app).post("/api/transactions"), "owner").send({
+          accountId: ids.sharedAccount, merchantId, name: "Synthetic aggregate FX expense", date, type: "expense",
+          amount: { amount: "42.57", currency: "ZMW" }, isPrivate: false, idempotencyKey: randomUUID(),
+        }).expect(201);
+        const transactionId = purchase.body.data.id as string;
+        await assertMissingRate();
+        const [legacy] = await db.update(transactions).set({ currency: rate.from })
+          .where(and(eq(transactions.id, transactionId), eq(transactions.householdId, a)))
+          .returning({ merchantId: transactions.merchantId, date: transactions.date, currency: transactions.currency });
+        expect(legacy).toEqual({ merchantId, date, currency: rate.from });
+        const before = await exportState(adminId);
+
+        const response = await submitWithFailedTransitionWitness(adminId, {
+          ...terms, reportType: "spending", groupBy: "merchant", merchantId,
+        });
+
+        expect(response.body).toMatchObject({ success: false, error: { code: "MISSING_FX_RATE", details: rate } });
+        expect(response.body.data).toBeUndefined();
+        expect(response.headers["content-disposition"]).toBeUndefined();
+        const after = await exportState(adminId);
+        const jobs = after.jobs.filter(job => !before.jobs.some(old => old.id === job.id));
+        expect(jobs).toEqual([expect.objectContaining({
+          export_type: "spending", status: "failed", file_url: null, record_count: null,
+        })]);
+        expect(after.publicationAudits).toEqual(before.publicationAudits);
+      } finally {
+        await db.delete(merchants).where(and(eq(merchants.id, merchantId), eq(merchants.householdId, a)));
+      }
+    }, 30_000);
+
+    it.each([
+      { action: "create", code: "MISSING_FX_RATE", currency: rate.from },
+      { action: "download", code: "MISSING_FX_RATE", currency: rate.from },
+      { action: "create", code: "FINANCIAL_DATA_UNAVAILABLE", currency: null },
+      { action: "download", code: "FINANCIAL_DATA_UNAVAILABLE", currency: null },
+    ])("checks current custody before $action returns $code", async ({ action, code, currency }) => {
+      const adminId = actors.get("admin")!.id;
+      const ownerId = actors.get("owner")!.id;
+      const purchase = await signed(request(app).post("/api/transactions"), "owner").send({
+        accountId: ids.sharedAccount, name: "Synthetic transaction export expense", date, type: "expense",
+        amount: { amount: "42.57", currency: "ZMW" }, isPrivate: false, idempotencyKey: randomUUID(),
+      }).expect(201);
+      const transactionId = purchase.body.data.id as string;
+
+      let artifactId: string | undefined;
+      if (action === "download") {
+        const created = await submit().expect(200);
+        const id = created.body.data.id as string;
+        expect(created.body.data).toMatchObject({ userId: adminId, status: "completed", recordCount: 1 });
+        artifactId = id;
+        observedExportIds.add(id);
+        const existing = await fetchCsv(id).expect(200).expect("Content-Type", /text\/csv/);
+        expect(parse(existing.text, { columns: true })).toMatchObject([{ transactionId, currency: "ZMW" }]);
+      }
+      const begin = () => artifactId ? fetchCsv(artifactId) : submit();
+
+      // Model an old ledger row whose booked unit is unknown or has no quote.
+      if (currency !== null) await assertMissingRate();
+      // An unknown unit can only exist on a row with no posting receipt (chk_transaction_posting_receipt).
+      const legacy = currency === null ? { postingMode: null, postedAccountIsAsset: null, postedBalanceDelta: null } : {};
+      await db.update(transactions).set({ currency, ...legacy }).where(and(eq(transactions.id, transactionId), eq(transactions.householdId, a)));
+      const before = await exportState(adminId);
+
+      const unchanged = action === "create"
+        ? await submitWithFailedTransitionWitness(adminId)
+        : await begin().expect(422).expect("Content-Type", /application\/json/);
+      expect(unchanged.body).toMatchObject({ success: false, error: { code } });
+      if (code === "MISSING_FX_RATE") expect(unchanged.body.error.details).toEqual(rate);
+      else expect(unchanged.body.error).not.toHaveProperty("details");
+      expect(unchanged.headers["content-disposition"]).toBeUndefined();
+
+      let sourceError: unknown;
+      let release!: () => void;
+      const pause = new Promise<void>(resolve => { release = resolve; });
+      const generate = reportsExportService.generateExportFile.bind(reportsExportService);
+      const spy = vi.spyOn(reportsExportService, "generateExportFile").mockImplementationOnce(async (...args) => {
+        try {
+          return await generate(...args);
+        } catch (error) {
+          sourceError = error;
+          await pause;
+          throw error;
+        }
+      });
+
+      const publication = begin().then(response => response);
+      const drained = Promise.allSettled([publication]);
+      let writer: Promise<request.Response> | undefined;
+      let changed: request.Response;
+      try {
+        await expect.poll(() => sourceError, { timeout: 6000 }).toBeDefined();
+        if (code === "MISSING_FX_RATE") {
+          expect(sourceError).toBeInstanceOf(CalculationError);
+          expect(sourceError).toMatchObject({ code, context: rate });
+        } else {
+          expect(sourceError).toBeInstanceOf(TransactionReportDenominationUnavailable);
+        }
+        let writerFinished = false;
+        writer = signed(request(app).put(`/api/accounts/${ids.sharedAccount}`), "owner")
+          .send({ isPrivate: true }).expect(200).then(response => response);
+        void writer.then(() => { writerFinished = true; }, () => { writerFinished = true; });
+        await expect.poll(() => writerFinished, { timeout: 6000 }).toBe(true);
+        expect((await writer).body.data).toMatchObject({ id: ids.sharedAccount, ownerUserId: ownerId, isPrivate: true });
+        release();
+        changed = await publication;
+      } finally {
+        release();
+        await drained;
+        if (writer) await Promise.allSettled([writer]);
+        spy.mockRestore();
+      }
+
+      expect(changed.status).toBe(409);
+      const { timestamp: _timestamp, ...error } = changed.body.error;
+      expect({ ...changed.body, error }).toEqual({
+        success: false, error: { code: "CONFLICT", message: "Report sources changed. Retry the export." },
+      });
+      expect(changed.headers["content-type"]).toContain("application/json");
+      expect(changed.headers["content-disposition"]).toBeUndefined();
+      expect(changed.text).not.toContain(rate.from);
+      expect(changed.text).not.toContain(rate.date);
+      expect(changed.text).not.toContain(transactionId);
+      await signed(request(app).get(`/api/accounts/${ids.sharedAccount}`), "admin").expect(404);
+
+      const after = await exportState(adminId);
+      expect(after.publicationAudits).toEqual(before.publicationAudits);
+      if (action === "download") {
+        expect(after.jobs).toEqual(before.jobs);
+      } else {
+        const newJobs = after.jobs.filter(job => !before.jobs.some(old => old.id === job.id));
+        expect(newJobs).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
+          export_type: "transactions", status: "failed", file_url: null, record_count: null,
+        })));
+      }
+    }, 30_000);
+  });
+
   describe("publication against the current aggregate audience", () => {
     const category = "Synthetic export groceries";
     const expense = "137.61";
@@ -909,6 +1103,8 @@ describe("C3-13 signed non-transaction financial export capability", () => {
             historicalTotal: { amount: "129.63", currency: "ZMW" }, amount, currentBudget: null });
           const operationId = randomUUID();
           const confirmation: BudgetRecalculationApplyInput = { operationId, months, targetPeriod: shown.targetPeriod, suggestions: [suggestion] };
+          // The preview crosses into October on the first. The later CSV reads the posted October 15 activity.
+          clock.mockReturnValue(new Date("2026-10-15T12:00:00Z"));
           const artifactId = await createArtifact(terms, recordCount);
           const before = await exportState(adminId());
           expect(before.budgets.filter(row => row.categoryId === unplannedId)).toEqual([]);

@@ -198,7 +198,9 @@ describe("BudgetDetailModal", () => {
     // was clicked, while onUpdate only changes the live groups.
     function Harness({
       onCommitBudget,
+      onClose,
     }: {
+      onClose?: () => void;
       onCommitBudget: (
         item: BudgetCategory,
         group: BudgetGroup,
@@ -215,7 +217,7 @@ describe("BudgetDetailModal", () => {
           groups={groups}
           year={2026}
           month={7}
-          onClose={vi.fn()}
+          onClose={onClose ?? vi.fn()}
           onUpdate={(groupId, itemId, field, value) =>
             setGroups((prev) =>
               prev.map((g) =>
@@ -252,6 +254,33 @@ describe("BudgetDetailModal", () => {
         expect.objectContaining({ id: "grp-1" }),
         750,
       );
+    });
+
+    it("offers Done without Delete Category and commits the dirty amount before closing", async () => {
+      const user = userEvent.setup();
+      const calls: string[] = [];
+      const onCommitBudget = vi.fn(async () => {
+        calls.push("commit");
+        return true;
+      });
+      const onClose = vi.fn(() => { calls.push("close"); });
+      render(<Harness onCommitBudget={onCommitBudget} onClose={onClose} />);
+
+      const input = screen.getByRole("textbox", { name: "Monthly budget amount" });
+      await user.clear(input);
+      await user.type(input, "750");
+      expect(input).toHaveValue("750");
+      expect(onCommitBudget).not.toHaveBeenCalled();
+
+      expect(screen.queryByRole("button", { name: /delete category/i })).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Done" }));
+      expect(calls).toEqual(["commit", "close"]);
+      expect(onCommitBudget).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "cat-1", budgetId: "b1" }),
+        expect.objectContaining({ id: "grp-1" }),
+        750,
+      );
+      expect(screen.queryByRole("button", { name: /delete category/i })).not.toBeInTheDocument();
     });
 
     it("does not commit when the amount is unchanged", async () => {

@@ -7,6 +7,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { clearCsrfToken } from "@/lib/api";
+import { toast } from "sonner";
 import {
   useInviteMember,
   useLeaveHousehold,
@@ -60,6 +61,9 @@ describe("household membership hooks", () => {
       url: "/api/household/invite",
       method: "POST",
       body: { email: "a@b.c", role: "professional" },
+    });
+    expect(toast.success).toHaveBeenCalledWith("Invitation created for a@b.c", {
+      description: "If no email arrives, use Resend in Pending invitations.",
     });
   });
 

@@ -1,7 +1,7 @@
 /**
  * @vitest-environment jsdom
  */
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -228,6 +228,45 @@ describe("TagsList", () => {
     // Dialog should be closed (title no longer visible)
     await waitFor(() => {
       expect(screen.queryByText("Delete tag?")).not.toBeInTheDocument();
+    });
+  });
+
+  it("requires a new merge destination after the chosen tag is deselected", async () => {
+    const user = userEvent.setup();
+    const tags = ["Alpha", "Beta", "Gamma"].map((name, index) => ({
+      id: String(index + 1), name, color: "#33FF57", householdId: "h1", usageCount: 1,
+    }));
+    mockedUseTags.mockReturnValue({ data: tags, isLoading: false, error: null } as ReturnType<typeof useTags>);
+    mockMergeTagsMutateAsync.mockResolvedValue(undefined);
+    render(<TagsList />, { wrapper: createWrapper() });
+
+    await user.click(screen.getByRole("button", { name: "Merge tags" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Merge Tags" }));
+    for (const { name } of tags) {
+      await user.click(dialog.getByRole("checkbox", { name: `Select ${name} for merge` }));
+    }
+    const destination = dialog.getByRole("combobox", { name: "Merge into (target tag)" });
+    const submit = dialog.getByRole("button", { name: "Merge Tags" });
+    await user.click(destination);
+    await user.click(await screen.findByRole("option", { name: "Beta" }));
+    expect(submit).toBeEnabled();
+
+    await user.click(dialog.getByRole("checkbox", { name: "Select Beta for merge" }));
+    expect(destination).toHaveTextContent("Select target tag");
+    expect(submit).toBeDisabled();
+    await user.click(submit);
+    expect(mockMergeTagsMutateAsync).not.toHaveBeenCalled();
+
+    await user.click(dialog.getByRole("checkbox", { name: "Select Beta for merge" }));
+    expect(submit).toBeDisabled();
+    await user.click(dialog.getByRole("checkbox", { name: "Select Beta for merge" }));
+
+    await user.click(destination);
+    expect(screen.queryByRole("option", { name: "Beta" })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("option", { name: "Gamma" }));
+    await user.click(submit);
+    expect(mockMergeTagsMutateAsync).toHaveBeenCalledExactlyOnceWith({
+      sourceTagIds: ["1"], targetTagId: "3",
     });
   });
 

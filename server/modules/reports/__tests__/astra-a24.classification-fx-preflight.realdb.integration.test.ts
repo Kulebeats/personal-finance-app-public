@@ -7,13 +7,14 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import request from "supertest";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db, pool } from "../../../db";
-import { accounts, fxRates, transactions, users } from "@shared/schema";
+import { accounts, fxRates, transactions, transactionSplits, users } from "@shared/schema";
 import { getTestApp } from "../../../__tests__/fixtures";
 import { hashPassword } from "../../../auth";
 import { createFXRateRepository, createFXRateService, setGlobalFXService } from "../../../core/calculations";
 import { analyticsCache } from "../../../services/AnalyticsCache";
+import { cashflowReportRepository } from "../../../repositories/reports/CashflowReportRepository";
 
 const householdId = randomUUID(), ownerId = randomUUID();
 const localId = randomUUID(), hiddenForeignId = randomUUID(), visibleForeignId = randomUUID();
@@ -22,7 +23,7 @@ const range = { from: "2026-03-01", to: "2026-03-31", scope: "household" };
 let headers: Record<string, string> = {};
 let app: Awaited<ReturnType<typeof getTestApp>>;
 
-function row(accountId: string, type: "expense" | "income", currency: string, amount: string) {
+function row(accountId: string, type: "expense" | "income", currency: string | null, amount: string) {
   return { id: randomUUID(), householdId, accountId, type, currency, amount, date: "2026-03-10", name: `A24 ${tag}`, ownerUserId: ownerId };
 }
 async function get(path: string, query: Record<string, string>) {
@@ -78,6 +79,73 @@ describe("A-24 classification and breakdown rate checks follow the rows the repo
   it("the expense breakdown is available when only a foreign income lacks a rate", async () => {
     const response = await get("/api/reports/spending/breakdown", { ...range, groupBy: "category", type: "expense" });
     expect(response.status).toBe(200);
+  });
+
+  it("checks booked denomination and split reconciliation before using dated FX", async () => {
+    const legacy = row(visibleForeignId, "expense", null, "15.00");
+    await db.insert(transactions).values(legacy);
+    try {
+      const unknown = await get("/api/reports/expenses/classification", range);
+      expect(unknown.status).toBe(422);
+      expect(unknown.body).toMatchObject({ success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } });
+      expect(unknown.body.error.details).toBeUndefined();
+      expect(unknown.body).not.toHaveProperty("data");
+
+      await request(app).post("/api/investments/fx-rates").set(headers).send({
+        fromCurrency: "USD", toCurrency: "ZMW", rate: "2.00", date: legacy.date, validThrough: legacy.date,
+      }).expect(201);
+      await db.update(transactions).set({ currency: "USD" }).where(eq(transactions.id, legacy.id));
+      await db.insert(transactionSplits).values([
+        { transactionId: legacy.id, amount: "5.00" },
+        { transactionId: legacy.id, amount: "10.00" },
+      ]);
+
+      const priced = await get("/api/reports/expenses/classification", range);
+      expect(priced.status).toBe(200);
+      expect(priced.body.data).toMatchObject({
+        total: { amount: "150.00", currency: "ZMW" },
+        classification: { variable: { amount: { amount: "150.00", currency: "ZMW" } } },
+      });
+
+      await db.delete(transactionSplits).where(and(
+        eq(transactionSplits.transactionId, legacy.id), eq(transactionSplits.amount, "10.00"),
+      ));
+      const partial = await get("/api/reports/expenses/classification", range);
+      expect(partial.status).toBe(422);
+      expect(partial.body).toMatchObject({ success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } });
+      expect(partial.body).not.toHaveProperty("data");
+    } finally {
+      await db.delete(transactions).where(eq(transactions.id, legacy.id));
+    }
+  });
+
+  it("requires booked units and dated rates for pending rows only when included", async () => {
+    const pending = { ...row(visibleForeignId, "expense", "BWP", "15.00"), isPending: true };
+    const path = "/api/reports/expenses/classification";
+    await db.insert(transactions).values(pending);
+    try {
+      const excluded = await get(path, { ...range, includePending: "false" });
+      expect(excluded.status).toBe(200);
+      expect(excluded.body.data.total).toEqual({ amount: "120.00", currency: "ZMW" });
+
+      const direct = await cashflowReportRepository.getExpenseClassification(householdId, { ...range, userId: ownerId });
+      expect(direct.total).toEqual({ amount: "120.00", currency: "ZMW" });
+
+      const included = await get(path, { ...range, includePending: "true" });
+      expect(included.status).toBe(422);
+      expect(included.body.error).toMatchObject({
+        code: "MISSING_FX_RATE", details: { from: "BWP", to: "ZMW", date: pending.date },
+      });
+
+      await db.update(transactions).set({ currency: null }).where(eq(transactions.id, pending.id));
+      const unknown = await get(path, { ...range, includePending: "true" });
+      expect(unknown.status).toBe(422);
+      expect(unknown.body).toMatchObject({ success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } });
+      expect(unknown.body.error.details).toBeUndefined();
+      expect(unknown.body).not.toHaveProperty("data");
+    } finally {
+      await db.delete(transactions).where(eq(transactions.id, pending.id));
+    }
   });
 
   it("a foreign expense the report includes still fails closed with a missing-rate 422", async () => {

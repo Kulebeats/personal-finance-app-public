@@ -15,6 +15,7 @@ import { budgetKeys, fetchBudgetProgress } from "@/hooks/useBudgets";
 import { sumMoneyValues } from "@/lib/money";
 import { parseMoney } from "@/lib/utils";
 import { commonBudgetCurrency } from "../budgetMoneyDisplay";
+import { useBudgetRecognitionDay } from "./useBudgetRecognitionDay";
 
 export interface BudgetCategoryHistoryPoint {
   year: number;
@@ -77,19 +78,20 @@ export function useBudgetCategoryHistory(
   monthsBack = 6,
 ): BudgetCategoryHistoryResult {
   const queryClient = useQueryClient();
+  const { recognitionDay } = useBudgetRecognitionDay();
   const periods = Array.from({ length: monthsBack }, (_, index) =>
     shiftMonth(year, month, -(monthsBack - 1 - index)),
   );
 
   const results = useQueries({
     queries: periods.map((period) => ({
-      queryKey: budgetKeys.progress(period.year, period.month),
-      queryFn: () => fetchBudgetProgress(queryClient, period.year, period.month),
+      queryKey: budgetKeys.progress(period.year, period.month, recognitionDay),
+      queryFn: () => fetchBudgetProgress(queryClient, period.year, period.month, recognitionDay),
       enabled: Boolean(categoryId),
       staleTime: 60_000,
     })),
   });
-  const isLoading = Boolean(categoryId) && results.some((r) => r.isLoading);
+  const isLoading = Boolean(categoryId) && results.some((r) => r.isPending);
   const isError = results.some((r) => r.isError);
   const observedCurrencies = new Set<string>();
 

@@ -14,6 +14,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import express from "express";
 import request from "supertest";
 import session from "express-session";
+import { registerSessionIdentity } from "../../../services/session-identity";
 
 // Hoist mocks before imports
 const mockUserRepository = vi.hoisted(() => ({
@@ -49,7 +50,7 @@ vi.mock("../../../repositories/UserRepository", () => ({
 // These controller tests retain their existing mocked repository boundary.
 vi.mock("../../../services/session-identity", () => ({
   assertCurrentCredential: vi.fn().mockResolvedValue(undefined),
-  registerSessionIdentity: (_user: unknown, data: unknown) => mockUserRepository.upsertSession(data),
+  registerSessionIdentity: vi.fn((_user: unknown, data: unknown) => mockUserRepository.upsertSession(data)),
   revokeLoginSession: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -605,13 +606,12 @@ describe("Auth Module Security Tests", () => {
           password: "password123",
         });
 
-      expect(mockUserRepository.createLoginHistory).toHaveBeenCalledWith(
-        expect.objectContaining({
-          userId: mockUser.id,
-          success: true,
-          deviceName: expect.stringContaining("Chrome"),
-        }),
+      expect(registerSessionIdentity).toHaveBeenCalledExactlyOnceWith(
+        mockUser,
+        expect.objectContaining({ userId: mockUser.id, deviceName: expect.stringContaining("Chrome") }),
+        { recordSuccessfulLogin: true },
       );
+      expect(mockUserRepository.createLoginHistory).not.toHaveBeenCalled();
     });
 
     it("should log failed login attempt", async () => {

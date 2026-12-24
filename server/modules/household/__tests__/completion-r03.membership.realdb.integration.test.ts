@@ -16,6 +16,8 @@ import { db, pool } from "../../../db";
 import { auditLogs, householdInvitations, householdMembers, households, users } from "@shared/schema";
 import { getTestApp } from "../../../__tests__/fixtures";
 import { hashPassword } from "../../../auth";
+import type { HouseholdMemberDto } from "@shared/household-members";
+import { householdRepository } from "../../../repositories/HouseholdRepository";
 import { businessAuditService } from "../../../services/BusinessAuditService";
 import { raceBehindHouseholdLocks } from "./householdLockBarrier";
 
@@ -115,6 +117,36 @@ describe("AH-05 / AH-06 household membership contract", () => {
   });
 
   describe("AH-05 members list", () => {
+    async function listDuringAdminChange(change: () => Promise<void>) {
+      const readMembers = householdRepository.findMembers.bind(householdRepository);
+      const rosterRead = vi.spyOn(householdRepository, "findMembers").mockImplementationOnce(async (id) => {
+        // The reader has passed its session and household checks. Commit the
+        // owner's signed change immediately before the real roster statement.
+        await change();
+        return readMembers(id);
+      });
+      try {
+        const response = await listMembers("admin")
+          .set("X-Capital-Subject", actor("admin").id)
+          .set("X-Capital-Household", householdId);
+        expect(rosterRead).toHaveBeenCalledTimes(1);
+        expect(rosterRead).toHaveBeenCalledWith(householdId);
+        return response;
+      } finally {
+        rosterRead.mockRestore();
+      }
+    }
+
+    function expectRosterWithoutEmails(members: HouseholdMemberDto[]) {
+      expect(members.map(({ userId }) => userId).sort()).toEqual(
+        [actor("owner").id, actor("admin").id, actor("member").id].sort(),
+      );
+      for (const member of members) {
+        expect(member).not.toHaveProperty("email");
+        expect(typeof member.name).toBe("string");
+      }
+    }
+
     it("returns a flat member DTO with a display name and no account secrets", async () => {
       const response = await listMembers("owner").expect(200);
       const members: Array<Record<string, unknown>> = response.body.data.members;
@@ -133,11 +165,63 @@ describe("AH-05 / AH-06 household membership contract", () => {
       });
     });
 
-    it("hides other members' email addresses from a plain member", async () => {
+    it("returns roster emails to a current admin", async () => {
+      const response = await listMembers("admin").expect(200);
+      const members: HouseholdMemberDto[] = response.body.data.members;
+      expect(members).toHaveLength(3);
+      expect(members).toEqual(expect.arrayContaining(
+        (["owner", "admin", "member"] as const).map((name) =>
+          expect.objectContaining({ userId: actor(name).id, email: actor(name).email, role: name }),
+        ),
+      ));
+    });
+
+    it("returns the roster without email addresses to a plain member", async () => {
       const response = await listMembers("member").expect(200);
-      for (const member of response.body.data.members) {
-        expect(member).not.toHaveProperty("email");
-        expect(typeof member.name).toBe("string");
+      expectRosterWithoutEmails(response.body.data.members);
+    });
+
+    it("does not select another household's roster using a context expectation", async () => {
+      const own = await listMembers("otherOwner").expect(200);
+      expect(own.body.data.members).toEqual([
+        expect.objectContaining({ userId: actor("otherOwner").id, email: actor("otherOwner").email }),
+      ]);
+
+      const foreign = await listMembers("otherOwner")
+        .set("X-Capital-Subject", actor("otherOwner").id)
+        .set("X-Capital-Household", householdId)
+        .expect(409);
+      expect(foreign.body).toMatchObject({ success: false, error: { code: "SESSION_CONTEXT_CHANGED" } });
+      expect(foreign.body).not.toHaveProperty("data");
+    });
+
+    it("uses the demoted role from the roster for email visibility", async () => {
+      const response = await listDuringAdminChange(async () => {
+        await request(app).put(`/api/household/members/${actor("admin").id}/role`)
+          .set("Cookie", actor("owner").cookie)
+          .send({ role: "member" })
+          .expect(200);
+      });
+
+      expect(response.status).toBe(200);
+      const members: HouseholdMemberDto[] = response.body.data.members;
+      expectRosterWithoutEmails(members);
+      expect(members.find(({ userId }) => userId === actor("admin").id)?.role).toBe("member");
+    });
+
+    it("withholds the roster when a request's actor is removed before the roster read", async () => {
+      const inFlight = await listDuringAdminChange(async () => {
+        await request(app).delete(`/api/household/members/${actor("admin").id}`)
+          .set("Cookie", actor("owner").cookie)
+          .expect(200);
+      });
+      expect(await membershipsOf(actor("admin").id)).toEqual([]);
+
+      const afterRemoval = await listMembers("admin").expect(404);
+      expect(inFlight.status).toBe(404);
+      for (const response of [inFlight, afterRemoval]) {
+        expect(response.body).toMatchObject({ success: false, error: { code: "NOT_FOUND" } });
+        expect(response.body).not.toHaveProperty("data");
       }
     });
   });
