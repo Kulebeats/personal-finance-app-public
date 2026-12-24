@@ -286,6 +286,9 @@ test("a member's stale Add Transaction pickers show a new shared account and exp
       await signInAs(peer, member);
       const cachedAt = await peer.evaluate(() => Date.now());
       await peer.clock.setFixedTime(cachedAt);
+      // Signing in ends on the dashboard, which reads the same accounts. Leave it first, or the
+      // picker read can match the dashboard's reply, whose body is gone once the page changes.
+      await peer.goto("about:blank");
       const [primedAccounts, primedCategories] = await Promise.all([
         pickerRead(peer, origin, PICKER_ACCOUNTS),
         pickerRead(peer, origin, PICKER_CATEGORIES),
