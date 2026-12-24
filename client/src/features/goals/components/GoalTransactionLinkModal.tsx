@@ -46,6 +46,8 @@ export function GoalTransactionLinkModal({
   const { toast } = useToast();
   const client = useQueryClient();
   const candidateRead = useTransactions(candidateFilters, { enabled: open });
+  const candidateRows = candidateRead.data?.transactions;
+  const candidates = candidateRead.isSuccess && Array.isArray(candidateRows) ? candidateRows : undefined;
   const linkTransaction = useLinkTransaction(goal?.id ?? "");
   // The parent mounts a new chooser for each open action. In-flight writes
   // still settle in the mutation hook if that chooser closes.
@@ -68,16 +70,14 @@ export function GoalTransactionLinkModal({
   }, [open]);
 
   const transactions = useMemo<GoalLinkTransaction[]>(() => {
-    if (!linkedIds || !candidateRead.isSuccess) return [];
-    const list = candidateRead.data.transactions;
-    const filtered = list.filter((transaction) => {
+    if (!linkedIds || !candidates) return [];
+    return candidates.filter((transaction) => {
       if (linkedIds.has(transaction.id)) return false;
       if (transaction.type === "transfer") return false;
       if (search.trim().length === 0) return true;
       return transaction.name.toLowerCase().includes(search.toLowerCase());
     });
-    return filtered;
-  }, [candidateRead.data, candidateRead.isSuccess, linkedIds, search]);
+  }, [candidates, linkedIds, search]);
 
   const selectedUnlinkedIds = useMemo(
     () => new Set(linkedIds ? [...selectedIds].filter((id) => !linkedIds.has(id)) : []),
@@ -111,7 +111,7 @@ export function GoalTransactionLinkModal({
     (goal?.type === "investment" && goal.progressSource === "contributions");
   const allowSpending = goal?.type === "save_up";
   const canWrite = open && isContributionGoal && !!linkedIds && canSubmit && isCurrentSession() &&
-    candidateRead.isSuccess && candidateRead.fetchStatus === "idle" && !bulkLinking && !linkTransaction.isPending;
+    !!candidates && candidateRead.fetchStatus === "idle" && !bulkLinking && !linkTransaction.isPending;
 
   const renderedReads = canWrite && goal ? [
     goalKeys.detail(goal.id),
@@ -226,7 +226,7 @@ export function GoalTransactionLinkModal({
 
   const candidateNotice = candidateRead.isLoading ? (
     <p role="status" className="text-sm text-muted-foreground">Loading transactions...</p>
-  ) : candidateRead.isError ? (
+  ) : candidateRead.isError || (candidateRead.isSuccess && !candidates) ? (
     <div className="space-y-2">
       <p role="alert" className="text-sm text-muted-foreground">Unable to verify transactions available to link.</p>
       <Button type="button" variant="outline" size="sm" onClick={() => { void candidateRead.refetch(); }}>Try again</Button>
