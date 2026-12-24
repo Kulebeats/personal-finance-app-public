@@ -169,6 +169,42 @@ it("keeps the original household week and capture cutoff across midnight and a v
   });
 });
 
+it("fits overlapping saved ranges into seven completed slots without replacing the live preview", async () => {
+  vi.setSystemTime(new Date("2026-11-02T12:00:00Z"));
+  reads.readCalendar.mockResolvedValue({ today: "2026-11-02", firstDay: 0 });
+  reads.readSpending.mockResolvedValue({ total: { amount: "42.00", currency: "ZAR" }, items: [] });
+  reads.projectWorth.mockResolvedValue([initialWorth]);
+
+  const saved = (weekStart: string, weekEnd: string, spending: number): WeeklyRecapHistoryData["history"][number] => ({
+    weekStart, weekEnd, summary: {
+      netWorth: initialWorth, spending, spendingMoney: { amount: spending.toFixed(2), currency: "ZAR" },
+    },
+  });
+  const overlapsPreview = saved("2026-10-26", "2026-11-01", 21);
+  const earlierTie = saved("2026-10-17", "2026-10-23", 22);
+  const laterTie = saved("2026-10-19", "2026-10-25", 23);
+  const exact = saved("2026-10-11", "2026-10-17", 24);
+  const overlapsExact = saved("2026-10-12", "2026-10-18", 25);
+  reads.readCaptured.mockResolvedValue([earlierTie, overlapsExact, laterTie, exact, overlapsPreview]);
+  const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+  const next = vi.fn();
+
+  await weeklyRecapController.getHistory(request, res as unknown as Response, next);
+
+  expect(next).not.toHaveBeenCalled();
+  const history: WeeklyRecapHistoryData["history"] = res.json.mock.calls[0][0].data.history;
+  expect(history).toHaveLength(8);
+  expect(history[0]).toMatchObject({
+    weekStart: "2026-11-01", weekEnd: "2026-11-07", summary: { spending: 42, netWorth: initialWorth },
+  });
+  expect(history.slice(1, 4)).toEqual([overlapsPreview, laterTie, exact]);
+  expect(new Set(history.map(({ weekStart, weekEnd }) => weekStart + "/" + weekEnd)).size).toBe(8);
+  expect(history.slice(4).map(item => item.summary.spending)).toEqual([null, null, null, null]);
+  expect(reads.readSpending).toHaveBeenCalledExactlyOnceWith(
+    householdId, userId, { from: "2026-11-01", to: "2026-11-07", groupBy: "category" }, expect.anything(),
+  );
+});
+
 it("retains the typed missing-rate failure for the live preview", async () => {
   reads.readSpending.mockRejectedValue(new CalculationError("MISSING_FX_RATE"));
   reads.projectWorth.mockResolvedValue([initialWorth]);

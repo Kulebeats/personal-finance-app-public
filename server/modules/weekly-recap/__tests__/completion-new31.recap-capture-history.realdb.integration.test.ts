@@ -78,8 +78,10 @@ describe("NEW-31 signed v1 recap history", () => {
     expect(beforeCalendarChange.find(item => item.weekStart === empty.weekStart)?.summary)
       .toMatchObject({ spending: 0, spendingMoney: { amount: "0.00", currency: "ZMW" } });
 
-    await db.insert(userDisplaySettings).values({ userId: reader.userId, firstDayOfWeek: "Monday" })
-      .onConflictDoUpdate({ target: userDisplaySettings.userId, set: { firstDayOfWeek: "Monday" } });
+    // Keep both saved ranges closest to their completed slots even on a UTC Sunday.
+    const firstDayOfWeek = new Date().getUTCDay() === 0 ? "Saturday" : "Monday";
+    await db.insert(userDisplaySettings).values({ userId: reader.userId, firstDayOfWeek })
+      .onConflictDoUpdate({ target: userDisplaySettings.userId, set: { firstDayOfWeek } });
     const capturedWeek = (data: WeeklyRecapHistoryData["history"]) =>
       data.find(item => item.weekStart === week.weekStart && item.weekEnd === week.weekEnd);
     const retained = {
@@ -87,6 +89,7 @@ describe("NEW-31 signed v1 recap history", () => {
       netWorth: { asOf: week.weekEnd, currentMoney: { amount: "100.00", currency: "ZMW" } },
     };
     const frozen = await history();
+    expect(frozen).toHaveLength(8);
     expect(capturedWeek(frozen)?.summary).toMatchObject(retained);
     for (const id of [posting.id, expenseAccount, worthAccount, snapshot.id]) expect(JSON.stringify(frozen)).not.toContain(id);
     expect(JSON.stringify(frozen)).not.toContain("provenance");
