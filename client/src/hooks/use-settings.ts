@@ -669,11 +669,13 @@ async function removeMember(userId: string): Promise<void> {
 const householdMembersKey = ["householdMembers"] as const;
 
 export function useHouseholdMembers() {
-  return useQuery({
+  const roster = useQuery({
     queryKey: householdMembersKey,
     queryFn: fetchHouseholdMembers,
     retry: false,
   });
+  // TanStack retains prior data on a failed refresh. Only expose current roster results.
+  return roster.isError ? { ...roster, data: undefined } : roster;
 }
 
 async function updateCachedMembers(

@@ -11,6 +11,7 @@
  * product/privacy review.
  */
 import { Loader2, ShieldCheck } from "lucide-react";
+import { HouseholdRosterRetry } from "@/components/HouseholdRosterRetry";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -29,7 +30,7 @@ interface ConsentGateProps {
 
 export function ConsentGate({ consent }: ConsentGateProps) {
   const { data: profile } = useProfile();
-  const { data: members } = useHouseholdMembers();
+  const { data: members, isError, isFetching, refetch } = useHouseholdMembers();
   const updateConsent = useUpdateAIConsent();
 
   const role =
@@ -62,7 +63,9 @@ export function ConsentGate({ consent }: ConsentGateProps) {
           Not financial advice. For personalized advice, consult a qualified
           professional.
         </p>
-        {canManageConsent ? (
+        {isError ? (
+          <HouseholdRosterRetry onRetry={refetch} isRetrying={isFetching} />
+        ) : canManageConsent ? (
           <div>
             <Button
               onClick={() =>

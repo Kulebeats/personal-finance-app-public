@@ -37,6 +37,10 @@ export function ActionCard({
 }: ActionCardProps) {
   const actionType = ACTION_TYPES.find((a) => a.value === action.type);
 
+  const selectedOwner = typeof action.value === "string" ? action.value : "";
+  const isOwnerChoice = (id: string) => id === "shared" || members.some((member) => member.id === id);
+  const selectionUnavailable = selectedOwner !== "" && !isOwnerChoice(selectedOwner);
+
   // Helper to update splits
   const updateSplit = (index: number, updates: Partial<SplitConfig>) => {
     if (!action.splitConfig) return;
@@ -202,11 +206,14 @@ export function ActionCard({
             </Select>
           ) : action.type === "set_owner" ? (
             <Select
-              value={action.value as string}
-              onValueChange={(value) => onUpdate({ value })}
+              key={members.length ? "member-options" : "shared-only"}
+              value={selectionUnavailable ? "" : selectedOwner}
+              onValueChange={(value) => {
+                if (isOwnerChoice(value)) onUpdate({ value });
+              }}
             >
               <SelectTrigger className="h-8 text-xs">
-                <SelectValue placeholder="Select member" />
+                <SelectValue placeholder={selectionUnavailable ? "Selected member unavailable" : "Select member"} />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="shared">Shared (No Owner)</SelectItem>

@@ -1,6 +1,7 @@
 import { toastActionError } from "@/lib/actionErrorToast";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { HouseholdRosterRetry } from "@/components/HouseholdRosterRetry";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { apiCall } from "@/lib/api";
@@ -43,7 +44,7 @@ export function BudgetRolloverSetting() {
     queryKey: householdPreferencesKey,
     queryFn: fetchHouseholdPreferences,
   });
-  const { data: members = [] } = useHouseholdMembers();
+  const { data: members = [], isError: rosterUnavailable, isFetching: rosterFetching, refetch: retryRoster } = useHouseholdMembers();
   const { data: profile } = useProfile();
   const role = members.find((m) => m.userId === profile?.id)?.role;
   const canEdit = role === "owner" || role === "admin";
@@ -67,20 +68,29 @@ export function BudgetRolloverSetting() {
   return (
     <div className="mt-6 flex max-w-md items-start justify-between gap-4 border-t border-border pt-6">
       <div className="space-y-1">
-        <Label htmlFor="auto-rollover-budget">Roll over unspent budget</Label>
+        <Label htmlFor={rosterUnavailable ? undefined : "auto-rollover-budget"}>Roll over unspent budget</Label>
         <p id="auto-rollover-budget-help" className="text-xs text-muted-foreground">
           Budgets with rollover turned on carry their unspent amount into the
           next month.
-          {!canEdit && " Only owners and admins can change this."}
+          {!rosterUnavailable && !canEdit && " Only owners and admins can change this."}
         </p>
+        {rosterUnavailable && <HouseholdRosterRetry onRetry={retryRoster} isRetrying={rosterFetching} />}
       </div>
-      <Switch
-        id="auto-rollover-budget"
-        checked={preferences?.autoRolloverBudget ?? false}
-        disabled={!canEdit || isLoading || mutation.isPending}
-        onCheckedChange={(next) => mutation.mutate(next)}
-        aria-describedby="auto-rollover-budget-help"
-      />
+      {rosterUnavailable ? (
+        <span className="text-sm font-medium">
+          {preferences ? (preferences.autoRolloverBudget ? "On" : "Off") : "Unavailable"}
+        </span>
+      ) : (
+        <Switch
+          id="auto-rollover-budget"
+          checked={preferences?.autoRolloverBudget ?? false}
+          disabled={!canEdit || isLoading || mutation.isPending}
+          onCheckedChange={(next) => {
+            if (canEdit) mutation.mutate(next);
+          }}
+          aria-describedby="auto-rollover-budget-help"
+        />
+      )}
     </div>
   );
 }
