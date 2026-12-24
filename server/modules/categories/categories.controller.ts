@@ -69,6 +69,38 @@ function categorySettings(row: Category) {
   };
 }
 
+async function writeCategoryArchiveState(req: Request, action: "DELETE" | "UPDATE" | "RESTORE") {
+  const { householdId, userId } = req.householdContext!;
+  const { id } = req.params;
+  const isArchived = action !== "RESTORE";
+
+  return withTransaction(async (tx) => {
+    await categoryRepository.lockUpdateContext(householdId, userId, tx);
+    const existing = await categoryRepository.findByIdAndHouseholdForUpdate(id, householdId, tx);
+    if (!existing) throw new NotFoundError("Category not found");
+    if (existing.isArchived === isArchived) {
+      if (action === "UPDATE") throw new ConflictError("Category is already archived");
+      return existing;
+    }
+
+    const category = await categoryRepository.update(existing.id, householdId, { isArchived }, tx);
+    if (!category) throw new NotFoundError("Category not found");
+
+    const audit = {
+      tx, householdId, userId, entityType: "category" as const, entityId: category.id,
+      ipAddress: businessAuditService.getIpAddress(req),
+    };
+    const oldValue = { isArchived: existing.isArchived };
+    const newValue = { isArchived: category.isArchived };
+    if (action === "DELETE") {
+      await businessAuditService.logDelete({ ...audit, oldValue, metadata: { name: category.name, newValue } });
+    } else {
+      await businessAuditService.log({ ...audit, action, details: { name: category.name, oldValue, newValue } });
+    }
+    return category;
+  });
+}
+
 export const categoriesController = {
   /**
    * List all categories and groups for a household
@@ -280,32 +312,7 @@ export const categoriesController = {
    */
   async deleteCategory(req: Request, res: Response, next: NextFunction) {
     try {
-      const { householdId } = req.householdContext!;
-      const { id } = req.params;
-
-      // SEC-CRITICAL-003: Verify household ownership before deleting
-      const existingCategory = await categoryRepository.findByIdAndHousehold(
-        id,
-        householdId
-      );
-      if (!existingCategory) {
-        throw new NotFoundError("Category not found");
-      }
-
-      const category = await categoryRepository.update(id, householdId, {
-        isArchived: true,
-      });
-
-      // Audit logging
-      await businessAuditService.logDelete({
-        householdId,
-        userId: req.user!.id,
-        entityType: "category",
-        entityId: category!.id,
-        metadata: { name: category!.name },
-        ipAddress: businessAuditService.getIpAddress(req),
-      });
-
+      const category = await writeCategoryArchiveState(req, "DELETE");
       return success(res, { category });
     } catch (error) {
       next(error);
@@ -318,37 +325,7 @@ export const categoriesController = {
    */
   async archiveCategory(req: Request, res: Response, next: NextFunction) {
     try {
-      const { householdId } = req.householdContext!;
-      const { id } = req.params;
-
-      // Verify household ownership before archiving
-      const existingCategory = await categoryRepository.findByIdAndHousehold(
-        id,
-        householdId
-      );
-      if (!existingCategory) {
-        throw new NotFoundError("Category not found");
-      }
-
-      if (existingCategory.isArchived) {
-        throw new ConflictError("Category is already archived");
-      }
-
-      const category = await categoryRepository.update(id, householdId, {
-        isArchived: true,
-      });
-
-      // Audit logging
-      await businessAuditService.log({
-        householdId,
-        userId: req.user!.id,
-        action: "UPDATE",
-        entityType: "category",
-        entityId: category!.id,
-        details: { name: category!.name },
-        ipAddress: businessAuditService.getIpAddress(req),
-      });
-
+      const category = await writeCategoryArchiveState(req, "UPDATE");
       return success(res, { category });
     } catch (error) {
       next(error);
@@ -361,33 +338,7 @@ export const categoriesController = {
    */
   async restoreCategory(req: Request, res: Response, next: NextFunction) {
     try {
-      const { householdId } = req.householdContext!;
-      const { id } = req.params;
-
-      // SEC-CRITICAL-003: Verify household ownership before restoring
-      const existingCategory = await categoryRepository.findByIdAndHousehold(
-        id,
-        householdId
-      );
-      if (!existingCategory) {
-        throw new NotFoundError("Category not found");
-      }
-
-      const category = await categoryRepository.update(id, householdId, {
-        isArchived: false,
-      });
-
-      // Audit logging
-      await businessAuditService.log({
-        householdId,
-        userId: req.user!.id,
-        action: "RESTORE",
-        entityType: "category",
-        entityId: category!.id,
-        details: { name: category!.name },
-        ipAddress: businessAuditService.getIpAddress(req),
-      });
-
+      const category = await writeCategoryArchiveState(req, "RESTORE");
       return success(res, { category });
     } catch (error) {
       next(error);
