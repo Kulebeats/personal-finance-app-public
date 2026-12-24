@@ -161,7 +161,7 @@ it.each([
     expect(detail.getByText("$500.00", { exact: true })).toBeVisible();
     await user.click(detail.getByRole("button", { name: /^Edit goal$/ }));
     const edit = within(await screen.findByRole("dialog", { name: /^Edit goal$/ }));
-    const target = edit.getByRole("spinbutton", { name: /^Target amount$/ });
+    const target = await edit.findByRole("spinbutton", { name: /^Target amount$/ });
     await user.clear(target);
     await user.type(target, "725.5");
     const listReadsBeforeSave = count("/api/goals");
@@ -299,8 +299,10 @@ it("discards a contribution draft before navigating to another goal with a warm 
   }));
 
   const view = mount(second.id);
-  const goalDialog = () => within(screen.getByRole("dialog", { name: /^Goal details$/ }));
-  expect(await goalDialog().findByRole("heading", { name: second.name })).toBeVisible();
+  const detailName = { name: /^Goal details$/ };
+  const goalDialog = () => within(screen.getByRole("dialog", detailName));
+  const initialDetail = within(await screen.findByRole("dialog", detailName));
+  expect(await initialDetail.findByRole("heading", { name: second.name })).toBeVisible();
   expect(secondReads).toBe(1);
   act(() => view.navigate("/goals/" + first.id));
   await waitFor(() => expect(goalDialog().getByRole("heading", { name: first.name })).toBeVisible());
