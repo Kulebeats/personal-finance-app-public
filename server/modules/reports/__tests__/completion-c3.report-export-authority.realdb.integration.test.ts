@@ -706,7 +706,9 @@ describe("C3-13 signed non-transaction financial export capability", () => {
 
       // Model an old ledger row whose booked unit is unknown or has no quote.
       if (currency !== null) await assertMissingRate();
-      await db.update(transactions).set({ currency }).where(and(eq(transactions.id, transactionId), eq(transactions.householdId, a)));
+      // An unknown unit can only exist on a row with no posting receipt (chk_transaction_posting_receipt).
+      const legacy = currency === null ? { postingMode: null, postedAccountIsAsset: null, postedBalanceDelta: null } : {};
+      await db.update(transactions).set({ currency, ...legacy }).where(and(eq(transactions.id, transactionId), eq(transactions.householdId, a)));
       const before = await exportState(adminId);
 
       const unchanged = action === "create"
