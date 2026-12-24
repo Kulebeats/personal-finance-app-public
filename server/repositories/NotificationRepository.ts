@@ -2,6 +2,7 @@ import { db } from "../db";
 import type { TransactionType } from "../utils/withTransaction";
 import { and, desc, eq, or, sql, type SQL } from "drizzle-orm";
 import {
+  goals,
   householdMembers,
   notifications,
   recurringTransactions,
@@ -9,6 +10,9 @@ import {
   type Notification,
 } from "@shared/schema";
 import { NOTIFICATION_TYPES } from "@shared/notificationTypes";
+import { isHouseholdRole } from "../core/authz/capabilities";
+import { visibleGoalProgressSources } from "../core/authz/goal-progress-visibility";
+import type { HouseholdContext } from "../middleware/householdGuard";
 import { visibleRulePredicate } from "../services/recurring/RecurringAudienceQuery";
 import { HOUSEHOLD_NOTIFICATION_EXCLUDED_ROLES } from "../services/notification/audience";
 import { isPostgresError } from "../utils/postgresError";
@@ -17,34 +21,55 @@ import { isPostgresError } from "../utils/postgresError";
 // failed or was withdrawn. They are never notifications in the user interface.
 // A-55: a notice about a household stays readable only while its recipient is
 // still a member of that household; leaving or removal withdraws it from every
-// read (list, count, detail, read and archive). Recurring reminders also
-// depend on the recipient's current permission to see the recurring source.
+// read (list, count, detail, read and archive). Source-specific goal and
+// recurring notices also require present visibility of their source.
 async function userVisible(userId: string): Promise<SQL> {
   const memberships = await db.select({ householdId: householdMembers.householdId, role: householdMembers.role })
     .from(householdMembers).where(eq(householdMembers.userId, userId));
-  const recurringId = sql`${notifications.metadata}->>'recurringId'`;
   const uuidPattern = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
-  const ruleId = sql`case when (${recurringId}) ~* ${uuidPattern} then (${recurringId})::uuid end`;
-  const visibleSources = memberships.flatMap(({ householdId, role }) => {
-    if (!householdId || HOUSEHOLD_NOTIFICATION_EXCLUDED_ROLES.has(role)) return [];
-    return and(
+  const uuidOrNull = (value: SQL) => sql`case when (${value}) ~* ${uuidPattern} then (${value})::uuid end`;
+  const ruleId = uuidOrNull(sql`${notifications.metadata}->>'recurringId'`);
+  const goalId = uuidOrNull(sql`${notifications.metadata}->>'goalId'`);
+  const viewers = memberships.flatMap(({ householdId, role }) => {
+    if (!householdId || !isHouseholdRole(role) || HOUSEHOLD_NOTIFICATION_EXCLUDED_ROLES.has(role)) return [];
+    const actor: HouseholdContext = { householdId, role, userId };
+    const currentRecipient = and(
       eq(notifications.householdId, householdId),
       // Recheck the role in the same statement as the row read or update.
       sql`exists (select 1 from ${householdMembers}
         where ${householdMembers.householdId} = ${notifications.householdId}
           and ${householdMembers.userId} = ${notifications.userId} and ${householdMembers.role} = ${role})`,
-      sql`exists (select 1 from ${recurringTransactions}
-        where ${recurringTransactions.id} = (${ruleId}) and ${visibleRulePredicate({ householdId, role, userId })})`,
-    )!;
+    );
+    return [{ actor, currentRecipient }];
   });
-  const hasVisibleSource = or(...visibleSources) ?? sql`false`;
+  const sourceVisible = (predicate: (actor: HouseholdContext) => SQL) =>
+    or(...viewers.map(({ actor, currentRecipient }) => and(currentRecipient, predicate(actor)))) ?? sql`false`;
+
+  const recurringVisible = sourceVisible(actor => sql`exists (select 1 from ${recurringTransactions}
+    where ${recurringTransactions.id} = (${ruleId}) and ${visibleRulePredicate(actor)})`);
+  const goalVisible = sourceVisible(actor => sql`exists (select 1 from ${goals}
+    where ${goals.id} = (${goalId}) and ${visibleGoalProgressSources(actor)})`);
+
+  // Weekly summaries retain aggregate counts without a source roster. Keep
+  // their membership rule separate from individually attributable progress.
+  const weeklyGoalSummary = sql`coalesce((
+    ${notifications.type} = ${NOTIFICATION_TYPES.GOAL_PROGRESS}
+    and ${notifications.householdId} is not null
+    and ${notifications.metadata}->>'reportType' = 'weekly'
+    and (${notifications.metadata}->>'goalId') is null
+    and ${notifications.actionUrl} = '/goals'
+  ), false)`;
 
   return and(
     sql`coalesce(${notifications.metadata}->>'internalBudgetDeliveryClaim','false') <> 'true'`,
     sql`(${notifications.householdId} is null or exists (select 1 from ${householdMembers}
       where ${householdMembers.householdId} = ${notifications.householdId}
         and ${householdMembers.userId} = ${notifications.userId}))`,
-    sql`(${notifications.type} <> ${NOTIFICATION_TYPES.RECURRING_DUE} or ${hasVisibleSource})`,
+    sql`(${notifications.type} <> ${NOTIFICATION_TYPES.RECURRING_DUE} or ${recurringVisible})`,
+    sql`(
+      ${notifications.type} not in (${NOTIFICATION_TYPES.GOAL_PROGRESS}, ${NOTIFICATION_TYPES.GOAL_ACHIEVED})
+      or ${weeklyGoalSummary} or ${goalVisible}
+    )`,
   )!;
 }
 
