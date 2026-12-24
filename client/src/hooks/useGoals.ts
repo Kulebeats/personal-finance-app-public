@@ -407,18 +407,43 @@ export function useGoals(params?: {
 // Keep a refused detail withdrawn until a current GET succeeds, even after
 // an observer remounts or its next request fails for a different reason.
 const goalDetailRecoveryUpdates = new WeakMap<object, number>();
+const ordinaryGoalAuthorityRevisions = new WeakMap<object, number>();
 
-export function useGoal(id: string) {
+type GoalDetailReadOptions =
+  | { observeOnly: true }
+  | {
+    milestoneNoticeId: string;
+    noticeRevision: number;
+    ordinaryRevision: number;
+    enabled: boolean;
+  };
+
+export function useGoal(id: string, options?: GoalDetailReadOptions) {
   const client = useQueryClient();
-  const queryKey = goalKeys.detail(id);
+  const passive = options && "observeOnly" in options;
+  const milestone = options && "milestoneNoticeId" in options ? options : undefined;
+  // A notice and its verified inputs get their own detail read. Keep the detail
+  // prefix so writes invalidate the ordinary detail and this observer together.
+  const queryKey = milestone ? [
+    ...goalKeys.detail(id), "milestone",
+    milestone.milestoneNoticeId, milestone.noticeRevision, milestone.ordinaryRevision,
+  ] as const : goalKeys.detail(id);
   const query = useQuery({
     queryKey,
     queryFn: async ({ signal }) => {
       const entry = client.getQueryCache().find({ queryKey, exact: true });
       const writeRefresh = entry && goalDetailWriteRefresh(entry);
+      const reviseOrdinaryAuthority = () => {
+        if (entry && !milestone && !signal.aborted) {
+          ordinaryGoalAuthorityRevisions.set(entry, (ordinaryGoalAuthorityRevisions.get(entry) ?? 0) + 1);
+        }
+      };
       try {
         const res = await apiCall<ApiResponse<GoalWire<GoalWithProgress>>>(`/goals/${id}`, { signal });
         const goal = normalizeGoal(res.data);
+        if (goal.progressAvailability !== "available" || goal.currentAmount == null || goal.targetAmount == null) {
+          reviseOrdinaryAuthority();
+        }
         if (entry && writeRefresh && !signal.aborted) {
           // Only a read started after this write can release its overview.
           writeRefresh.minimumUpdateCount = entry.state.dataUpdateCount + 1;
@@ -432,11 +457,13 @@ export function useGoal(id: string) {
         const status = (error as ApiError | null)?.status;
         if (entry && !signal.aborted && (status === 401 || status === 403 || status === 404)) {
           goalDetailRecoveryUpdates.set(entry, Infinity);
+          reviseOrdinaryAuthority();
         }
         throw error;
       }
     },
-    enabled: !!id,
+    enabled: !!id && !passive && (milestone?.enabled ?? true),
+    ...(milestone ? { gcTime: 0, refetchOnMount: "always" as const } : {}),
   });
   const entry = client.getQueryCache().find({ queryKey, exact: true });
   const recoveryUpdate = entry ? goalDetailRecoveryUpdates.get(entry) : undefined;
@@ -446,6 +473,8 @@ export function useGoal(id: string) {
     isAccessDenied: !!entry && recoveryUpdate !== undefined && entry.state.dataUpdateCount < recoveryUpdate,
     needsPostWriteRefresh: !!entry && !!writeRefresh &&
       entry.state.dataUpdateCount < writeRefresh.minimumUpdateCount,
+    isInvalidated: entry?.state.isInvalidated ?? false,
+    authorityRevision: entry ? ordinaryGoalAuthorityRevisions.get(entry) ?? 0 : 0,
   };
 }
 
