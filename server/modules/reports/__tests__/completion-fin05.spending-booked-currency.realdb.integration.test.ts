@@ -11,13 +11,14 @@ import { resolvedDatedFlowFxRate } from "../../../repositories/fx/resolvedFxRate
 const date = "2026-10-17";
 const modes = ["category", "categoryGroup", "tag"] as const;
 type Mode = (typeof modes)[number];
+type BreakdownGroup = Mode | "merchant" | "merchantCategory";
 const money = (amount: string, currency = "ZMW") => ({ amount, currency });
 
 function post(actor: SignedHousehold, path: string, body: object) {
   return request(actor.app).post(path).set(actor.headers).send(body);
 }
 
-function breakdown(actor: SignedHousehold, groupBy: Mode, filters: Record<string, string> = {}) {
+function breakdown(actor: SignedHousehold, groupBy: BreakdownGroup, filters: Record<string, string> = {}) {
   return request(actor.app).get("/api/reports/spending/breakdown").set(actor.headers)
     .query({ from: date, to: date, scope: "household", groupBy, limit: 1, ...filters });
 }
@@ -40,7 +41,7 @@ async function createGrouping(actor: SignedHousehold, label: string) {
   return { category: category.body.data.category.id as string, categoryGroup: groupId, tag: tag.body.data.id as string };
 }
 
-function expectDenominationUnavailable(response: request.Response) {
+function expectFinancialDataUnavailable(response: request.Response) {
   expect(response.body).toMatchObject({ success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } });
   expect(response.body.error.details).toBeUndefined();
   expect(response.body.data).toBeUndefined();
@@ -117,13 +118,13 @@ describe("FIN-05 spending reports require the booked currency of visible categor
     for (const currency of [null, "   ", "U1D"]) {
       await db.update(transactions).set({ currency }).where(eq(transactions.id, unproven.id));
       for (const mode of modes) {
-        expectDenominationUnavailable(await breakdown(reader, mode).expect(422));
+        expectFinancialDataUnavailable(await breakdown(reader, mode).expect(422));
       }
     }
     for (const [mode, id] of artifacts) {
-      expectDenominationUnavailable(await createExport(reader, mode).expect(422));
+      expectFinancialDataUnavailable(await createExport(reader, mode).expect(422));
       const refused = await download(reader, id).expect(422).expect("Content-Type", /application\/json/);
-      expectDenominationUnavailable(refused);
+      expectFinancialDataUnavailable(refused);
       expect(refused.headers["content-disposition"]).toBeUndefined();
     }
 
@@ -154,5 +155,93 @@ describe("FIN-05 spending reports require the booked currency of visible categor
       expect(publications.filter(entry => entry.id === id).map(entry => entry.action).sort()).toEqual(["CREATE", "PROCESS"]);
     }
     expect(publications.filter(entry => failed.some(job => job.id === entry.id))).toEqual([]);
+  }, 60_000);
+
+  it("reconciles every child of each selected parent before pricing or ranking", async () => {
+    const current = "2026-10-26";
+    const prior = "2026-10-19";
+    const selected = await createGrouping(reader, "Selected split");
+    const other = await createGrouping(reader, "Other split");
+    const merchant = await post(reader, "/api/merchants", { name: "Selected split merchant" }).expect(201);
+    const otherMerchant = await post(reader, "/api/merchants", { name: "Other split merchant" }).expect(201);
+    const selectedMerchantId = merchant.body.data.merchant.id as string;
+    const otherMerchantId = otherMerchant.body.data.merchant.id as string;
+    const accountId = await insertAccount(reader);
+    const hidden = await insertAccount(reader, { hideTransactions: true });
+    const expense = { householdId: reader.householdId, ownerUserId: reader.userId, accountId,
+      date: current, currency: "ZMW", type: "expense" as const, name: "Legacy split posting" };
+    const selectedSplit = { categoryId: selected.category, merchantId: selectedMerchantId };
+    const otherSplit = { categoryId: other.category, merchantId: otherMerchantId };
+    const [partial, earlier, negative, hiddenParent, privateParent] = await db.insert(transactions).values([
+      { ...expense, amount: "100.00" },
+      { ...expense, date: prior, amount: "75.00" },
+      { ...expense, date: prior, amount: "-5.00" },
+      { ...expense, accountId: hidden, amount: "9.00" },
+      { ...expense, ownerUserId: peer.userId, isPrivate: true, amount: "9.00" },
+    ]).returning({ id: transactions.id });
+    await db.insert(transactionSplits).values([
+      { ...selectedSplit, transactionId: partial.id, amount: "40.00" },
+      { ...selectedSplit, transactionId: earlier.id, amount: "60.00" },
+      { ...selectedSplit, transactionId: negative.id, amount: "-2.00" },
+      { ...selectedSplit, transactionId: hiddenParent.id, amount: "1.00" },
+      { ...selectedSplit, transactionId: privateParent.id, amount: "1.00" },
+    ]);
+
+    const booked = await post(reader, "/api/transactions", {
+      accountId, date: current, type: "expense", name: "Valid split posting", amount: money("25.00"),
+      idempotencyKey: randomUUID(), splits: [
+        { ...selectedSplit, amount: money("10.00") },
+        { ...otherSplit, amount: money("15.00") },
+      ],
+    }).expect(201);
+    const bookedId = booked.body.data.id as string;
+    const at = (day: string, groupBy: BreakdownGroup, filters: Record<string, string> = {}) =>
+      breakdown(reader, groupBy, { from: day, to: day, ...filters });
+
+    for (const mode of [...modes, "merchant", "merchantCategory"] as const) {
+      expectFinancialDataUnavailable(await at(current, mode).expect(422));
+    }
+    expectFinancialDataUnavailable(await at(prior, "category").expect(422));
+
+    const opposite = and(eq(transactionSplits.transactionId, bookedId), eq(transactionSplits.categoryId, other.category));
+    // Over-allocation on one parent cancels the shortfall on another in a report-wide sum.
+    await db.update(transactionSplits).set({ amount: "75.00" }).where(opposite);
+    expectFinancialDataUnavailable(await at(current, "category").expect(422));
+    expectFinancialDataUnavailable(await at(current, "category", { categoryGroupId: selected.categoryGroup }).expect(422));
+    expectFinancialDataUnavailable(await at(current, "category", { merchantId: selectedMerchantId }).expect(422));
+
+    await db.update(transactionSplits).set({ amount: "15.00" }).where(opposite);
+    await db.insert(transactionSplits).values([
+      { ...otherSplit, transactionId: partial.id, amount: "60.00" },
+      { ...otherSplit, transactionId: earlier.id, amount: "15.00" },
+      { ...otherSplit, transactionId: negative.id, amount: "-3.00" },
+    ]);
+    const priced = await at(current, "category", { limit: "10" }).expect(200);
+    expect(priced.body.data).toMatchObject({
+      total: money("125.00"),
+      items: [{ entityId: other.category, value: money("75.00") }, { entityId: selected.category, value: money("50.00") }],
+    });
+    const signed = await at(prior, "category", { limit: "10" }).expect(200);
+    expect(signed.body.data).toMatchObject({
+      total: money("70.00"),
+      items: [{ entityId: selected.category, value: money("58.00") }, { entityId: other.category, value: money("12.00") }],
+    });
+
+    const [unselected] = await db.insert(transactions).values({ ...expense, amount: "9.00" })
+      .returning({ id: transactions.id });
+    await db.insert(transactionSplits).values({ ...otherSplit, transactionId: unselected.id, amount: "1.00" });
+    expectFinancialDataUnavailable(await at(current, "category").expect(422));
+    const selectors: Array<Record<string, string>> = [
+      { categoryGroupId: selected.categoryGroup }, { merchantId: selectedMerchantId },
+    ];
+    for (const selector of selectors) {
+      const filtered = await at(current, "category", selector).expect(200);
+      expect(filtered.body.data).toMatchObject({ total: money("50.00"), items: [{ entityId: selected.category }] });
+    }
+
+    // Postgres numeric NaN compares equal to itself, so equality alone cannot prove these inputs.
+    await db.update(transactions).set({ amount: "NaN" }).where(eq(transactions.id, unselected.id));
+    await db.update(transactionSplits).set({ amount: "NaN" }).where(eq(transactionSplits.transactionId, unselected.id));
+    expectFinancialDataUnavailable(await at(current, "category", { categoryGroupId: other.categoryGroup }).expect(422));
   }, 60_000);
 });
