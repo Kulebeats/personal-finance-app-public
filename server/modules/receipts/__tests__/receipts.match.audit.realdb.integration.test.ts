@@ -259,6 +259,28 @@ describe("FIN-16 and NEW-32 receipt match audit (real HTTP/DB)", () => {
     }]);
   });
 
+  it("audits the first insufficient-OCR retry without incrementing or rescheduling an attempt", async () => {
+    const id = await seedRetryReceipt({ merchantName: "Synthetic merchant without amount or date" }, {
+      matchAttempts: 2,
+    });
+    const before = await storedReceipt(id);
+
+    expect((await retry(id).expect(200)).body).toEqual(unmatchedResponse);
+    expect(await storedReceipt(id)).toEqual({
+      ...before, matchStatus: "no_match",
+      ocrErrorMessage: "Insufficient data for matching (need amount or date)",
+      updatedAt: expect.any(Date),
+    });
+    const audits = await auditRows("receipt", id);
+    expect(audits).toMatchObject([{ action: "UPDATE", household_id: a, user_id: actors.get("member")!.id }]);
+    expect(audits[0].details).toEqual({
+      operation: "retryMatch",
+      oldValue: { matchStatus: "pending", matchAttempts: 2 },
+      newValue: { matchStatus: "no_match", matchAttempts: 2 },
+      changes: { matchStatus: { from: "pending", to: "no_match" } },
+    });
+  });
+
   it("keeps an already identical insufficient-OCR retry unchanged, including updatedAt", async () => {
     const id = await seedRetryReceipt({ merchantName: "Synthetic merchant without amount or date" }, {
       matchStatus: "no_match",
