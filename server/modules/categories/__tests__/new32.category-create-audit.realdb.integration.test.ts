@@ -169,9 +169,12 @@ describe("NEW-32 manual category and group creation audits", () => {
   it.each(writers)("$entityType rechecks the membership after a queued writer loses access", async writer => {
     const before = await state();
     const [response] = await releaseQueuedRequests(() => [post(writer)], async holder => {
+      const membership = [a, actors.get("member")!.id];
+      // A writer holding membership ahead of the household must fail this probe immediately.
+      await holder.query("SELECT user_id FROM household_members WHERE household_id = $1 AND user_id = $2 FOR UPDATE NOWAIT", membership);
       const result = await holder.query(
         "UPDATE household_members SET role = 'view_only' WHERE household_id = $1 AND user_id = $2 AND role = 'member'",
-        [a, actors.get("member")!.id],
+        membership,
       );
       expect(result.rowCount).toBe(1);
     });
