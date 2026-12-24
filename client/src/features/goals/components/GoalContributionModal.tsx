@@ -63,7 +63,7 @@ export function GoalContributionModal({
 
   return (
     <Dialog open={open} onOpenChange={(val) => !val && onClose()}>
-      <DialogContent>
+      <DialogContent aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle>Add Contribution to {goal.name}</DialogTitle>
         </DialogHeader>

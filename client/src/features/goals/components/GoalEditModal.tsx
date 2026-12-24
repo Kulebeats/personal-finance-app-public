@@ -214,7 +214,7 @@ export function GoalEditModal({
 
   return (
     <Dialog open={open} onOpenChange={(value) => (!value ? onClose() : null)}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent aria-describedby={undefined} className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>Edit goal</DialogTitle>
         </DialogHeader>

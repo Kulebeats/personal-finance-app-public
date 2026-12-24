@@ -196,7 +196,7 @@ export function GoalTransactionLinkModal({
 
   return (
     <Dialog open={open} onOpenChange={(value) => (!value ? onClose() : null)}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent aria-describedby={undefined} className="max-w-3xl">
         <DialogHeader>
           <DialogTitle>Link a transaction</DialogTitle>
         </DialogHeader>

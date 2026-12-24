@@ -108,11 +108,6 @@ function mount(goalId = ids.goal) {
   };
 }
 
-/** The goal dialogs have titles but no description; Radix warns once per opened dialog. */
-function expectMissingDescriptions(count: number) {
-  globalThis.expectConsoleMessage?.("warn", /Missing `Description` or `aria-describedby/, count);
-}
-
 afterEach(() => {
   cleanup();
   retireOperationLifetime();
@@ -127,7 +122,6 @@ it.each([
 ])("withdraws the old goal after post-save $status (prior transient: $priorTransient)", async ({
   status, code, priorTransient,
 }) => {
-  expectMissingDescriptions(2);
   const user = userEvent.setup();
   const refresh = deferredResponse();
   const superseded = deferredResponse();
@@ -247,8 +241,6 @@ it.each([
   { status: 403, code: "FORBIDDEN", denied: true, emptyBody: true },
   { status: 404, code: "NOT_FOUND", denied: true, emptyBody: true },
 ])("keeps the draft on a temporary failure and discards it on access loss ($code, empty body $emptyBody)", async ({ status, code, denied, emptyBody }) => {
-  // A denied read closes the edit dialog, and the test opens it once more.
-  expectMissingDescriptions(denied ? 3 : 2);
   const user = userEvent.setup();
   const refresh = deferredResponse();
   const sessionRecheck = deferredResponse();
@@ -350,8 +342,6 @@ it.each([
 });
 
 it("discards a contribution draft before navigating to another goal with a warm detail", async () => {
-  // Three goal views and two contribution drafts.
-  expectMissingDescriptions(5);
   const user = userEvent.setup();
   const first: GoalWire<GoalWithProgress> = {
     ...original, name: "Emergency fund", type: "save_up", goalType: "emergency_fund", linkedAccountId: null, progressSource: null,
