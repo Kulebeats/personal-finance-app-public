@@ -1,0 +1,164 @@
+import { randomUUID } from "node:crypto";
+import { eq, inArray } from "drizzle-orm";
+import request from "supertest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  accounts, auditLogs, householdMembers, households, notificationDeliveries, securityAuditLogs,
+  transactions, userNotificationPreferences, users, weeklyRecapPeriodCaptures,
+} from "@shared/schema";
+import { getTestApp } from "../../../__tests__/fixtures";
+import { hashPassword } from "../../../auth";
+import { db, pool } from "../../../db";
+import { patchWeeklyRecapSettings } from "../../../repositories/UserDisplayPreferences";
+import { sendEmail } from "../../../services/emailService";
+import * as visibility from "../../reports/reportExportVisibility";
+import * as schedule from "../recap-schedule";
+import { processWeeklyRecapEmails, sendWeeklyRecapEmail } from "../weekly-recap.email.service";
+
+vi.mock("../../../services/emailService", () => ({ sendEmail: vi.fn() }));
+
+const householdId = randomUUID(), ownerId = randomUUID(), memberId = randomUUID(), accountId = randomUUID();
+const password = "SyntheticRecapWriter123!";
+const email = `new31-writer-${memberId}@example.invalid`;
+const period = { periodStart: "2024-02-26", periodEnd: "2024-03-03" };
+const monday = new Date("2024-03-04T12:00:00Z");
+const tuesday = new Date("2024-03-05T12:00:00Z");
+let app: Awaited<ReturnType<typeof getTestApp>>;
+let cookie: string;
+
+const captures = () => db.select().from(weeklyRecapPeriodCaptures)
+  .where(eq(weeklyRecapPeriodCaptures.recipientUserId, memberId));
+const generate = (weekOf = period.periodStart) => request(app).post("/api/weekly-recap/generate")
+  .set("Cookie", cookie).send({ weekOf });
+const recap = (path = "") => request(app).get(`/api/weekly-recap${path}`).set("Cookie", cookie);
+
+function expense(currency: string | null = "ZMW", date = period.periodStart) {
+  return db.insert(transactions).values({
+    id: randomUUID(), householdId, ownerUserId: ownerId, accountId, name: "Synthetic expense",
+    date, amount: "12.50", type: "expense", currency,
+  }).returning({ id: transactions.id });
+}
+
+describe("NEW-31 recap capture writers", () => {
+  beforeAll(async () => {
+    await db.insert(households).values({ id: householdId, name: "Synthetic capture writers", currency: "ZMW",
+      timeZone: "Africa/Lusaka", aiConsentGiven: true });
+    const passwordHash = await hashPassword(password);
+    await db.insert(users).values([ownerId, memberId].map(id => ({
+      id, email: id === memberId ? email : `new31-owner-${id}@example.invalid`,
+      username: `new31-${id}`, passwordHash, emailVerified: true,
+    })));
+    await db.insert(householdMembers).values([
+      { householdId, userId: ownerId, role: "owner" },
+      { householdId, userId: memberId, role: "member" },
+    ]);
+    await db.insert(accounts).values({
+      id: accountId, householdId, ownerUserId: ownerId, type: "checking", name: "Synthetic source", currency: "ZMW",
+    });
+    await db.insert(userNotificationPreferences).values({ userId: memberId, notificationType: "weekly_recap", emailEnabled: true });
+    app = await getTestApp();
+    const login = await request(app).post("/api/auth/login").send({ email, password }).expect(200);
+    cookie = (login.headers["set-cookie"] as unknown as string[]).join("; ");
+  }, 30_000);
+
+  beforeEach(async () => {
+    await db.delete(weeklyRecapPeriodCaptures).where(eq(weeklyRecapPeriodCaptures.recipientUserId, memberId));
+    await db.delete(notificationDeliveries).where(eq(notificationDeliveries.userId, memberId));
+    await db.delete(transactions).where(eq(transactions.householdId, householdId));
+    await db.update(accounts).set({ isPrivate: false }).where(eq(accounts.id, accountId));
+    await patchWeeklyRecapSettings(memberId, { dayOfWeek: 1, includeGoals: false, includeRecurring: false });
+    vi.mocked(sendEmail).mockClear();
+    vi.mocked(sendEmail).mockResolvedValue(true);
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  afterAll(async () => {
+    const ids = [ownerId, memberId];
+    await pool.query(`DELETE FROM "session" WHERE sess->>'userId' = ANY($1)`, [ids]);
+    await db.delete(notificationDeliveries).where(eq(notificationDeliveries.userId, memberId));
+    await db.delete(securityAuditLogs).where(inArray(securityAuditLogs.userId, ids));
+    await db.delete(auditLogs).where(inArray(auditLogs.userId, ids));
+    await db.delete(auditLogs).where(eq(auditLogs.householdId, householdId));
+    await db.delete(transactions).where(eq(transactions.householdId, householdId));
+    await db.delete(accounts).where(eq(accounts.id, accountId));
+    await db.delete(households).where(eq(households.id, householdId));
+    await db.delete(users).where(inArray(users.id, ids));
+  }, 30_000);
+
+  it("keeps GET, history, ongoing generation and the direct sender free of capture writes", async () => {
+    const live = await recap().expect(200);
+    await recap("/history").expect(200);
+    await generate(live.body.data.weekStart).expect(200);
+    expect(await sendWeeklyRecapEmail(memberId, householdId, email, period.periodStart, period.periodEnd)).toBe("sent");
+    expect(await captures()).toEqual([]);
+  });
+
+  it("keeps one immutable capture for concurrent completed generation and later retries", async () => {
+    const [posting] = await expense();
+    const generated = await Promise.all([generate(), generate()]);
+    expect(generated.map(response => response.status)).toEqual([200, 200]);
+    const first = await captures();
+    expect(first).toMatchObject([{
+      ...period, householdId, recipientUserId: memberId, version: 1, reportingCurrency: "ZMW",
+      sections: {
+        netWorth: { status: "unavailable", reason: "FINANCIAL_DATA_UNAVAILABLE" },
+        spending: { status: "available", facts: { totalMoney: { amount: "12.50", currency: "ZMW" } },
+          provenance: { sources: [{ transactionId: posting.id, accountId }] } },
+      },
+    }]);
+    expect(generated.every(response => !JSON.stringify(response.body).includes(posting.id))).toBe(true);
+    await db.update(transactions).set({ amount: "99.00" }).where(eq(transactions.id, posting.id));
+    await patchWeeklyRecapSettings(memberId, { dayOfWeek: 2, includeGoals: true });
+    await generate().expect(200);
+    expect(await captures()).toEqual(first);
+  });
+
+  it("captures missing dated FX as unavailable and never assumes a legacy currency", async () => {
+    await expense("QZX");
+    await generate().expect(422);
+    expect(await captures()).toMatchObject([{
+      ...period, sections: { spending: { status: "unavailable", reason: "MISSING_FX_RATE" } },
+    }]);
+    await db.delete(weeklyRecapPeriodCaptures).where(eq(weeklyRecapPeriodCaptures.recipientUserId, memberId));
+    await expense(null);
+    await generate().expect(422);
+    expect(await captures()).toMatchObject([{
+      ...period, sections: { spending: { status: "unavailable", reason: "FINANCIAL_DATA_UNAVAILABLE" } },
+    }]);
+  });
+
+  it("reprojects when the account becomes private before the capture commits", async () => {
+    const [posting] = await expense();
+    const actual = visibility.assertReportExportVisibility;
+    const fence = vi.spyOn(visibility, "assertReportExportVisibility").mockImplementationOnce(async (...args) => {
+      await db.update(accounts).set({ isPrivate: true }).where(eq(accounts.id, accountId));
+      await actual(...args);
+    });
+
+    await generate().expect(200);
+    expect(fence).toHaveBeenCalledTimes(2);
+    const stored = await captures();
+    expect(stored).toMatchObject([{
+      ...period, sections: { spending: { status: "available", facts: { totalMoney: { amount: "0.00", currency: "ZMW" } },
+        provenance: { sources: [] } } },
+    }]);
+    expect(JSON.stringify(stored)).not.toContain(posting.id);
+  });
+
+  it("captures through the scheduled attempt and does not reopen a settled delivery after a day shift", async () => {
+    await expense();
+    const deliver = schedule.deliverWeeklyRecapOnce;
+    vi.spyOn(schedule, "deliverWeeklyRecapOnce").mockImplementation((id, ...args) =>
+      id === memberId ? deliver(id, ...args) : Promise.resolve("done"));
+    await processWeeklyRecapEmails(monday);
+    expect(vi.mocked(sendEmail)).toHaveBeenCalledTimes(1);
+    const first = await captures();
+    expect(first).toMatchObject([{ ...period, version: 1, sections: { spending: { status: "available" } } }]);
+
+    await patchWeeklyRecapSettings(memberId, { dayOfWeek: 2 });
+    await processWeeklyRecapEmails(tuesday);
+    expect(vi.mocked(sendEmail)).toHaveBeenCalledTimes(1);
+    expect(await captures()).toEqual(first);
+  });
+});
