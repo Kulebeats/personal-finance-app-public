@@ -23,6 +23,7 @@ describe("AnalyticsCache", () => {
   it.each([
     "spendingBreakdown", "cashflow", "transactions", "sankey",
     "customChart", "spendingTrend", "subcategoryBreakdown", "expenseClassification",
+    "income", "savingsRate", "forecast",
   ] as const)("computes identical %s requests without using an old ordinary cache entry", async endpoint => {
     const { AnalyticsCache } = await import("../AnalyticsCache");
     const cache = new AnalyticsCache();
@@ -57,6 +58,7 @@ describe("AnalyticsCache", () => {
 
   it.each([
     "transactions", "sankey", "customChart", "spendingTrend", "subcategoryBreakdown", "expenseClassification",
+    "income", "savingsRate", "forecast",
   ] as const)("%s refuses an invalidated required backend generation before returning the live result", async endpoint => {
     const { AnalyticsCache } = await import("../AnalyticsCache");
     const failure = new Error("Analytics binding was replaced");
