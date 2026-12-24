@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   Dialog,
   DialogContent,
@@ -17,12 +17,14 @@ interface GoalContributionModalProps {
   goal: Goal;
   open: boolean;
   onClose: () => void;
+  refreshNotice?: ReactNode;
 }
 
 export function GoalContributionModal({
   goal,
   open,
   onClose,
+  refreshNotice,
 }: GoalContributionModalProps) {
   const [amount, setAmount] = useState("");
   const [date, setDate] = useState("");
@@ -63,6 +65,8 @@ export function GoalContributionModal({
         <DialogHeader>
           <DialogTitle>Add Contribution to {goal.name}</DialogTitle>
         </DialogHeader>
+
+        {refreshNotice}
         <div className="grid gap-4 py-4">
           <div className="grid gap-2">
             <Label htmlFor="amount">Amount</Label>
