@@ -57,6 +57,10 @@ vi.mock("@/hooks/useBudgets", async (original) => ({
   useUpdateBudgetForecast: () => ({ mutate: mocks.forecast, isPending: false }),
 }));
 
+const periodDay = (month: number) => month === 3 ? "UTC:2026-03-31" : "Africa/Lusaka:2026-04-01";
+const periodProgressKey = (year: number, month: number) => [...budgetKeys.progress(year, month), periodDay(month)] as const;
+const periodUnavailableKey = (year: number, month: number) => [...unavailableBudgetsKey(year, month), periodDay(month)] as const;
+
 let client: QueryClient;
 let operation: OperationLifetime;
 
@@ -96,8 +100,8 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
 
   const groceries = progress("groceries", "Groceries", "900.00");
-  client.setQueryData(budgetKeys.progress(2026, 3), [progress("dining", "Dining", "500.00"), groceries]);
-  client.setQueryData(budgetKeys.progress(2026, 4), [progress("dining", "Dining", "800.00"), groceries]);
+  client.setQueryData(periodProgressKey(2026, 3), [progress("dining", "Dining", "500.00"), groceries]);
+  client.setQueryData(periodProgressKey(2026, 4), [progress("dining", "Dining", "800.00"), groceries]);
 });
 
 afterEach(async () => {
@@ -241,7 +245,7 @@ it("keeps an explicitly dated March confirmation bound to March after the rollov
 const aprilProgressPath = "/api/budgets/progress?year=2026&month=4";
 
 function deferUncachedApril() {
-  client.removeQueries({ queryKey: budgetKeys.progress(2026, 4), exact: true });
+  client.removeQueries({ queryKey: periodProgressKey(2026, 4), exact: true });
   let resolve!: (response: Response) => void;
   const response = new Promise<Response>((ready) => { resolve = ready; });
   vi.mocked(protectedFetch).mockImplementation(async (input, init) => {
@@ -252,7 +256,7 @@ function deferUncachedApril() {
   });
   return async (data: BudgetWithProgress[]) => {
     await act(async () => { resolve(Response.json({ success: true, data })); });
-    await waitFor(() => expect(client.getQueryData(budgetKeys.progress(2026, 4))).toEqual(data));
+    await waitFor(() => expect(client.getQueryData(periodProgressKey(2026, 4))).toEqual(data));
   };
 }
 
@@ -275,7 +279,7 @@ function editAmountForMarch(chooser: Pick<typeof screen, "getByRole" | "getByLab
 async function startLoadingApril() {
   await act(async () => { setHouseholdCalendarTimeZone("Africa/Lusaka"); });
   await waitFor(() => expect(vi.mocked(protectedFetch).mock.calls.some(([input]) => input === aprilProgressPath)).toBe(true));
-  expect(client.getQueryState(budgetKeys.progress(2026, 4))).toMatchObject({ status: "pending", fetchStatus: "fetching" });
+  expect(client.getQueryState(periodProgressKey(2026, 4))).toMatchObject({ status: "pending", fetchStatus: "fetching" });
   expect(screen.getByText("Loading budgets...")).toBeInTheDocument();
   expect(screen.queryByLabelText("Budget amount for Dining")).not.toBeInTheDocument();
 }
@@ -359,8 +363,8 @@ it("keeps the March Forecast amount, denomination, and chosen scope through unca
 });
 
 it("saves a March-only budget without taking its currency from unavailable April progress", async () => {
-  client.setQueryData(budgetKeys.progress(2026, 4), [progress("groceries", "Groceries", "900.00")]);
-  client.setQueryData(unavailableBudgetsKey(2026, 4), [{
+  client.setQueryData(periodProgressKey(2026, 4), [progress("groceries", "Groceries", "900.00")]);
+  client.setQueryData(periodUnavailableKey(2026, 4), [{
     id: "dining-budget", name: "Dining", categoryId: "dining", categoryGroupId: null, currency: "USD",
     reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "April's limit is denominated in USD." },
   }]);
@@ -368,7 +372,7 @@ it("saves a March-only budget without taking its currency from unavailable April
   const chooser = openBudgetChooser();
 
   await act(async () => {
-    client.setQueryData(unavailableBudgetsKey(2026, 3), [{
+    client.setQueryData(periodUnavailableKey(2026, 3), [{
       id: "other-dining-budget", name: "Dining", categoryId: "dining", categoryGroupId: null, currency: "USD",
       reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "A different March budget is denominated in USD." },
     }]);
@@ -384,12 +388,12 @@ it.each(["available", "withheld", "pending"] as const)(
   "refuses a March create when April's same-category progress is %s",
   async (state) => {
     const groceries = progress("groceries", "Groceries", "900.00");
-    client.setQueryData(budgetKeys.progress(2026, 3), [groceries]);
-    client.setQueryData(budgetKeys.progress(2026, 4), state === "available"
+    client.setQueryData(periodProgressKey(2026, 3), [groceries]);
+    client.setQueryData(periodProgressKey(2026, 4), state === "available"
       ? [progress("dining", "Dining", "800.00"), groceries]
       : [groceries]);
     if (state === "withheld") {
-      client.setQueryData(unavailableBudgetsKey(2026, 4), [{
+      client.setQueryData(periodUnavailableKey(2026, 4), [{
         id: "withheld-april-dining", name: "Dining", categoryId: "dining", categoryGroupId: null, currency: "USD",
         reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "April's limit is denominated in USD." },
       }]);
@@ -434,13 +438,13 @@ it("retires a pending follow-up when the authority that opened March's confirmat
 
 it("blocks a March create if the March cache becomes withheld after opening the chooser", async () => {
   const groceries = progress("groceries", "Groceries", "900.00");
-  client.setQueryData(budgetKeys.progress(2026, 3), [groceries]);
+  client.setQueryData(periodProgressKey(2026, 3), [groceries]);
   render(budgetTree());
   fireEvent.click(await screen.findByRole("button", { name: "Show 1 unbudgeted" }));
   const chooser = openBudgetChooser();
 
   await act(async () => {
-    client.setQueryData(unavailableBudgetsKey(2026, 3), [{
+    client.setQueryData(periodUnavailableKey(2026, 3), [{
       id: "withheld-march-dining", name: "Dining", categoryId: "dining", categoryGroupId: null, currency: "USD",
       reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "March's limit is denominated in USD." },
     }]);
@@ -462,11 +466,11 @@ it.each(["this_month", "all_future"] as const)(
     openBudgetChooser();
 
     await act(async () => {
-      client.setQueryData(unavailableBudgetsKey(2026, 3), [{
+      client.setQueryData(periodUnavailableKey(2026, 3), [{
         id: "dining-budget", name: "Dining", categoryId: "dining", categoryGroupId: null, currency: "USD",
         reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "The March Dining budget is unavailable in ZMW." },
       }]);
-      client.setQueryData(budgetKeys.progress(2026, 3), [progress("groceries", "Groceries", "900.00")]);
+      client.setQueryData(periodProgressKey(2026, 3), [progress("groceries", "Groceries", "900.00")]);
       setHouseholdCalendarTimeZone("Africa/Lusaka");
     });
     expect(screen.getByText("April 2026", { selector: "h1" })).toBeInTheDocument();
@@ -488,7 +492,7 @@ it.each(["this_month", "all_future"] as const)(
 it.each(["USD", undefined])(
   "refuses a ZMW create when live household currency becomes %s and accepts a fresh USD confirmation",
   async (liveCurrency) => {
-    client.setQueryData(budgetKeys.progress(2026, 3), [progress("groceries", "Groceries", "900.00")]);
+    client.setQueryData(periodProgressKey(2026, 3), [progress("groceries", "Groceries", "900.00")]);
     const view = render(budgetTree());
     fireEvent.click(await screen.findByRole("button", { name: "Show 1 unbudgeted" }));
     openBudgetChooser();
@@ -524,7 +528,7 @@ it.each(["USD", undefined])(
 
 it("stops the delayed all-future follow-up when March withholds the newly created budget ID", async () => {
   mocks.settings.defaultApplyScope = "all_future";
-  client.setQueryData(budgetKeys.progress(2026, 3), [progress("groceries", "Groceries", "900.00")]);
+  client.setQueryData(periodProgressKey(2026, 3), [progress("groceries", "Groceries", "900.00")]);
   render(budgetTree());
   fireEvent.click(await screen.findByRole("button", { name: "Show 1 unbudgeted" }));
   const chooser = openBudgetChooser();
@@ -542,7 +546,7 @@ it("stops the delayed all-future follow-up when March withholds the newly create
   const afterCreate = mocks.create.mock.calls[0][1].onSuccess;
 
   await act(async () => {
-    client.setQueryData(unavailableBudgetsKey(2026, 3), [{
+    client.setQueryData(periodUnavailableKey(2026, 3), [{
       id: "created-dining-budget", name: "Dining", categoryId: "dining", categoryGroupId: null, currency: "USD",
       reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "The new March Dining budget is unavailable in ZMW." },
     }]);
