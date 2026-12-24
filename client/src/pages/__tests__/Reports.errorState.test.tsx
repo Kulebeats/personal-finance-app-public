@@ -17,6 +17,7 @@ import Reports from "@/pages/Reports";
 import { useWidgetOnboarding } from "@/hooks/use-report-widget-preferences";
 
 const refetchIncome = vi.fn();
+const privateCashflowError = "Private account and amount in the cashflow error";
 
 vi.mock("@/hooks/use-drilldown", () => ({
   useDrillDown: () => ({ drillDown: vi.fn() }),
@@ -35,7 +36,7 @@ vi.mock("@/hooks/use-reports", () => ({
   useReportsCashflow: vi.fn(() => ({
     data: null,
     isLoading: false,
-    error: new Error("Failed to load cash flow data"),
+    error: new Error(privateCashflowError),
     refetch: refetchIncome,
   })),
   useReportsNetWorth: vi.fn(() => ({ data: null, isLoading: false, error: null, refetch: vi.fn() })),
@@ -120,7 +121,9 @@ describe("Reports top-level query error state", () => {
 
     // WCAG 2.1 AA: the failure is announced (role=alert), not silently blank.
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Failed to load cash flow data");
+    expect(alert).toHaveTextContent("Failed to load report");
+    expect(alert).toHaveTextContent("Something went wrong loading this report.");
+    expect(screen.queryByText(privateCashflowError)).not.toBeInTheDocument();
 
     // No blank/empty chart masquerading as "no data".
     expect(screen.queryByRole("application")).not.toBeInTheDocument();

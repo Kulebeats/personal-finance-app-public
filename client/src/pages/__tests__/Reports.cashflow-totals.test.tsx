@@ -216,12 +216,16 @@ it("uses Income's one existing chart retry for a warm refusal on the shared cash
     .mockResolvedValueOnce(successful(warm))
     .mockResolvedValueOnce(refusal(422, "FINANCIAL_DATA_UNAVAILABLE"))
     .mockResolvedValueOnce(successful(recovered));
-  const { queryClient, user } = mount(readCashflow);
+  const { container, queryClient, user } = mount(readCashflow);
   await user.click(screen.getByRole("button", { name: "Income report tab" }));
   expect(await screen.findByText(warmAmounts[0])).toBeInTheDocument();
 
   await act(async () => { await queryClient.refetchQueries({ queryKey: cashflowKey, exact: true }); });
-  expect(await screen.findByRole("alert")).toHaveTextContent("Failed to load report");
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Failed to load report");
+  expect(alert).toHaveTextContent("Some figures this needs can't be loaded right now.");
+  expect(container).not.toHaveTextContent(privateMessage);
+  expect(container).not.toHaveTextContent(privateDetail);
   expectNoAmounts();
   expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(1);
   await user.click(screen.getByRole("button", { name: "Try again" }));
