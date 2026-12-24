@@ -167,13 +167,20 @@ describe("NEW-31 recap capture writers", () => {
     expect(html).toContain("+78.6% vs last week");
     expect(html).not.toContain('<ul class="category-list">');
     expect(html).not.toContain("No spending this week");
-    expect(await captures()).toMatchObject([{
+    const scheduledCapture = await captures();
+    expect(scheduledCapture).toMatchObject([{
       ...period, sections: { spending: {
         status: "available",
         facts: { totalMoney: { amount: "125.00", currency: "ZMW" }, previousMoney: { amount: "70.00", currency: "ZMW" } },
         provenance: { sources },
       } },
     }]);
+
+    const refused = await generate().expect(422);
+    expect(refused.body).toMatchObject({ success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } });
+    expect(refused.body).not.toHaveProperty("data");
+    expect(await captures()).toEqual(scheduledCapture);
+    expect(vi.mocked(sendEmail)).toHaveBeenCalledOnce();
   });
 
   it("renders reconciled signed categories despite hidden and comparison-week malformed splits", async () => {
@@ -245,7 +252,8 @@ describe("NEW-31 recap capture writers", () => {
     });
 
     await generate().expect(200);
-    expect(fence).toHaveBeenCalledTimes(2);
+    // The two capture attempts are followed by the signed response publication check.
+    expect(fence).toHaveBeenCalledTimes(3);
     const stored = await captures();
     expect(stored).toMatchObject([{
       ...period, sections: {
