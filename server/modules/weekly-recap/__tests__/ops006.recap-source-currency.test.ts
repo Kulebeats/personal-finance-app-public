@@ -70,6 +70,7 @@ function readExecutor(tables: Map<unknown, readonly object[]>, spending: readonl
   const breakdowns: unknown[][] = [];
   const execute = vi.fn(async (statement: SQL) => {
     const { params, sql } = dialect.sqlToQuery(statement);
+    if (/\bSELECT EXISTS\s*\(/i.test(sql)) return { rows: [{ missing: false }] };
     // Report rows have been priced successfully in these synthetic periods.
     if (/\bFROM\s+distinct_needs\b/i.test(sql)) return { rows: [] };
     if (!/\bAS\s+grand_total\b/i.test(sql)) {
@@ -219,13 +220,18 @@ it("reads both ZAR periods and their saved denomination in one reporting snapsho
 });
 
 it("preserves ordinary spending reports' fallback with no saved household currency", async () => {
-  seedHousehold(null);
+  const { transactions } = seedHousehold(null);
 
   const report = await analyticsService.getSpendingBreakdown(householdId, userId, {
     from: weekStart, to: weekEnd, groupBy: "category",
   });
 
-  expect(storage.execute).toHaveBeenCalledTimes(2);
+  expect(storage.execute).not.toHaveBeenCalled();
+  expect(transactions).toHaveLength(1);
+  const [{ options, executor }] = transactions;
+  expect(options).toMatchObject({ isolationLevel: "repeatable read", accessMode: "read only" });
+  expect(executor.from.mock.calls.map(([table]) => table)).toEqual([householdMembers, households]);
+  expect(executor.execute).toHaveBeenCalledTimes(3);
   expect(report).toMatchObject({
     range: { from: weekStart, to: weekEnd, baseCurrency: "USD" },
     total: { amount: "0.00", currency: "USD" },

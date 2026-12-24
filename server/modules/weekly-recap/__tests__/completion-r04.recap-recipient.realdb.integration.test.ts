@@ -80,7 +80,7 @@ describe("R04 weekly recap recurring projection follows the signed viewer and di
     ]);
     await db.insert(transactions).values([
       { id: extra.memberSource, householdId: a, accountId: ids.sharedAccount, ownerUserId: actors.get("member")!.id,
-        date: day(-5), name: "MEMBER_PRIVATE_SOURCE", amount: "66.66", type: "expense", isPrivate: true },
+        date: day(-5), name: "MEMBER_PRIVATE_SOURCE", amount: "66.66", currency: "ZMW", type: "expense", isPrivate: true },
       { id: extra.deletedSharedPayment, householdId: a, accountId: ids.sharedAccount, ownerUserId: actors.get("owner")!.id,
         date: day(-5), name: "DELETED_SHARED_PAYMENT", amount: "902.34", type: "expense", deletedAt: new Date() },
     ]);

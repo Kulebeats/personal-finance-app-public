@@ -45,7 +45,7 @@ import {
 import { CashflowReportRepository } from "./CashflowReportRepository";
 import { footToTotal } from "./footing";
 import {
-  assertBookedSpendingCurrency, bookedSpendingCurrency, effectiveSpendingEntries, withMerchantSpendingSnapshot,
+  assertBookedSpendingCurrency, bookedSpendingCurrency, effectiveSpendingEntries, withSpendingBreakdownSnapshot,
 } from "./spendingBreakdownInputs";
 
 /**
@@ -76,17 +76,17 @@ export class SpendingReportRepository extends BaseReportRepository {
     query: QueryWithUser<ReportsSpendingBreakdownQuery>,
     snapshot?: SpendingBreakdownSnapshot,
   ): Promise<ReportsSpendingBreakdownResponse> {
-    if (query.merchantId !== undefined || query.groupBy === "merchant" || query.groupBy === "merchantCategory") {
-      return withMerchantSpendingSnapshot(householdId, query.userId, query.scope ?? "household",
-        (merchantSnapshot) => this.readSpendingBreakdown(householdId, query, merchantSnapshot));
-    }
-    return this.readSpendingBreakdown(householdId, query, snapshot);
+    const merchantScoped = query.merchantId !== undefined || query.groupBy === "merchant" || query.groupBy === "merchantCategory";
+    const read = (current: SpendingBreakdownSnapshot) => this.readSpendingBreakdown(householdId, query, current, merchantScoped);
+    if (snapshot && !merchantScoped) return read(snapshot);
+    return withSpendingBreakdownSnapshot(householdId, query.userId, query.scope ?? "household", merchantScoped, read);
   }
 
   private async readSpendingBreakdown(
     householdId: string,
     query: QueryWithUser<ReportsSpendingBreakdownQuery>,
-    snapshot?: SpendingBreakdownSnapshot,
+    snapshot: SpendingBreakdownSnapshot,
+    merchantScoped: boolean,
   ): Promise<ReportsSpendingBreakdownResponse> {
     const {
       from,
@@ -106,15 +106,10 @@ export class SpendingReportRepository extends BaseReportRepository {
     const merchantFilterId = merchantId ?? null;
     const categoryGroupFilterId = categoryGroupId ?? null;
     const groupUsesCategory = groupBy === "categoryGroup" || groupBy === "category";
-    const groupUsesMerchant = groupBy === "merchant" || groupBy === "merchantCategory";
 
-    const currency = snapshot?.currency ?? await this.getHouseholdCurrency(householdId);
-
-    const merchantScoped = groupUsesMerchant || merchantFilterId !== null;
-    const currencyExpr = merchantScoped ? bookedSpendingCurrency : sql`COALESCE(et.currency, a.currency, ${currency}::text)`;
-    const executor = snapshot?.tx ?? db;
+    const { currency, tx: executor, activeAccountsOnly } = snapshot;
     const fxRateExpr = this.buildFxRateExpr(
-      currencyExpr,
+      bookedSpendingCurrency,
       currency,
       sql`et.date`, { householdId }
     );
@@ -188,7 +183,7 @@ export class SpendingReportRepository extends BaseReportRepository {
       ${groupingJoins}
       WHERE et.household_id = ${householdId}::uuid
         AND et.type::text = ${type}::text
-        AND et.is_excluded_from_reports = FALSE ${snapshot?.activeAccountsOnly ? sql`AND a.deleted_at IS NULL` : sql``}
+        AND et.is_excluded_from_reports = FALSE ${activeAccountsOnly ? sql`AND a.deleted_at IS NULL` : sql``}
         AND et.date >= ${from}::date
         AND et.date <= ${to}::date
         ${merchantFilter}
@@ -202,17 +197,17 @@ export class SpendingReportRepository extends BaseReportRepository {
         ${merchantScoped ? sql`AND a.deleted_at IS NULL` : sql``}
     `;
 
-    if (merchantScoped) await assertBookedSpendingCurrency(executor, effectiveTransactions, scopedEntries);
+    await assertBookedSpendingCurrency(executor, effectiveTransactions, scopedEntries);
 
     await this.assertFxRatesAvailable(householdId, currency, {
       from,
       to,
       rateSources: sql`
         ${effectiveTransactions}
-        SELECT ${currencyExpr} AS currency, et.date AS rate_date
+        SELECT ${bookedSpendingCurrency} AS currency, et.date AS rate_date
         ${scopedEntries}
       `,
-    }, snapshot?.tx);
+    }, executor);
 
     const result = await executor.execute<{
       entity_id: string;
