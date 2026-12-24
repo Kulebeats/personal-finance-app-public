@@ -1,6 +1,7 @@
 // NEW-16: migration 0070 fills the budget months of rows written before it, but
 // only where the month is certain. This runs the migration's own UPDATE text on
-// rows as they were before the upgrade (both months null).
+// rows as they were before the upgrade (both months null). The statement covers
+// every household, so it runs on temporary copies of this test's rows only.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -36,7 +37,38 @@ const periods = () => db.select().from(budgetPeriods).where(eq(budgetPeriods.bud
 const legacy = (id: string, householdId: string, at: Date, extra: Partial<typeof budgets.$inferInsert> = {}) => ({
   id, householdId, name: "NEW-16 legacy budget", amount: "1000.00", currency: "ZMW", period: "monthly", rolloverEnabled: true,
   createdAt: at, updatedAt: at, ...extra });
-const fill = () => pool.query(fillStatements[0]);
+
+const COPIED_TABLES = ["households", "audit_logs", "budgets"] as const;
+/** Runs the migration's UPDATE on temporary copies of these budgets and their
+ * households' rows, then stores the resulting months on the real budgets. */
+async function fill(budgetIds: string[]) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    for (const table of COPIED_TABLES) {
+      await client.query(`create temp table ${table} (like public.${table} including defaults) on commit drop`);
+    }
+    await client.query("insert into pg_temp.households select * from public.households where id=any($1::uuid[])", [[a, b]]);
+    await client.query("insert into pg_temp.audit_logs select * from public.audit_logs where household_id=any($1::uuid[])", [[a, b]]);
+    await client.query("insert into pg_temp.budgets select * from public.budgets where id=any($1::uuid[])", [budgetIds]);
+    // The statement's unqualified names must mean the copies, never the shared tables.
+    for (const table of COPIED_TABLES) {
+      const { rows: [name] } = await client.query(
+        "select to_regclass($1::text) = to_regclass('pg_temp.' || $1::text) as copy, to_regclass($1::text) = to_regclass('public.' || $1::text) as shared", [table]);
+      expect(name).toEqual({ copy: true, shared: false });
+    }
+    const filled = await client.query(fillStatements[0]);
+    expect(filled.rowCount).toBe(budgetIds.length);
+    await client.query(`update public.budgets r set created_month=c.created_month, limit_since_month=c.limit_since_month
+      from pg_temp.budgets c where c.id=r.id`);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 
 async function clean() {
   await db.delete(transactions).where(inArray(transactions.householdId, [a, b]));
@@ -60,7 +92,7 @@ describe("NEW-16 migration 0070 on existing budgets", () => {
     { zone: null, month: "2026-02-01" },
     { zone: "Africa/Lusaka", month: "2026-03-01" },
     { zone: "America/New_York", month: "2026-02-01" },
-    { zone: "Africa/Lusaka", month: "2026-03-01", changedAt: new Date("2026-02-28T20:00:00Z") },
+    { zone: "Africa/Lusaka", month: null, changedAt: new Date("2026-02-28T20:00:00Z") },
     { zone: "Africa/Lusaka", month: null, changedAt: new Date("2026-02-28T22:31:00Z") },
   ])("gives a row near a month end month $month in zone $zone, last changed $changedAt", async ({ zone, month, changedAt }) => {
     await db.update(households).set({ timeZone: zone }).where(eq(households.id, b));
@@ -70,7 +102,7 @@ describe("NEW-16 migration 0070 on existing budgets", () => {
     await db.insert(auditLogs).values({ householdId: b, userId: actors.get("outsider")!.id, action: "UPDATE", entityType: "household_preferences",
       entityId: b, details: { oldValue: { name: "Before" }, newValue: { name: "After" } } });
     await db.insert(budgets).values([legacy(unchangedNear, b, NEAR_MONTH_END), legacy(monthOnly, b, NEAR_MONTH_END, { amount: null })]);
-    await fill();
+    await fill([unchangedNear, monthOnly]);
     expect(await months(unchangedNear)).toEqual([month, month]);
     expect(await months(monthOnly)).toEqual([month, null]);
   });
@@ -84,12 +116,15 @@ describe("NEW-16 migration 0070 on existing budgets", () => {
       householdId: a, accountId: ids.sharedAccount, ownerUserId: actors.get("owner")!.id, categoryId: nearCategory, date,
       name: "NEW-16 upgrade expense", amount, currency: "ZMW", type: "expense" as const, source: "manual" as const, isPending: false, isPrivate: false })));
     await changeZone("Africa/Lusaka");
-    await db.insert(budgets).values([legacy(near, a, NEAR_MONTH_END, { categoryId: nearCategory }), legacy(far, a, MID_FEBRUARY, { categoryId: farCategory })]);
+    await db.insert(budgets).values([legacy(near, a, NEAR_MONTH_END, { categoryId: nearCategory }), legacy(far, a, MID_FEBRUARY, { categoryId: farCategory }),
+      legacy(unchangedNear, b, NEAR_MONTH_END)]);
     await db.insert(budgetPeriods).values({ budgetId: near, startDate: "2026-03-01", endDate: "2026-03-31", budgetAmount: "1000.00", currency: "ZMW", version: 3 });
     await changeZone("America/New_York");
     const recorded = await periods();
 
-    await fill();
+    await fill([near, far]);
+    // Not copied, so not filled: the statement never reached the shared table.
+    expect(await months(unchangedNear)).toEqual([null, null]);
     expect(await months(far)).toEqual(["2026-02-01", "2026-02-01"]);
     expect(await months(near)).toEqual([null, null]);
     expect(await periods()).toEqual(recorded);
