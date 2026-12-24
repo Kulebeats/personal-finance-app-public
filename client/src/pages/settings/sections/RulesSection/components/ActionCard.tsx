@@ -18,6 +18,8 @@ import { ACTION_TYPES, removedActionLabel, toTagIds } from "../constants";
 
 interface ActionCardProps {
   action: RuleAction;
+  /** 1-based place in the list; tells the pickers of repeated actions apart. */
+  position?: number;
   onUpdate: (updates: Partial<RuleAction>) => void;
   onRemove: () => void;
   categories: Array<{ id: string; name: string }>;
@@ -28,6 +30,7 @@ interface ActionCardProps {
 
 export function ActionCard({
   action,
+  position,
   onUpdate,
   onRemove,
   categories,
@@ -36,6 +39,7 @@ export function ActionCard({
   members,
 }: ActionCardProps) {
   const actionType = ACTION_TYPES.find((a) => a.value === action.type);
+  const pickerName = (field: string) => (position ? `${field} for action ${position}` : field);
 
   const selectedOwner = typeof action.value === "string" ? action.value || "shared" : "";
   const isOwnerChoice = (id: string) => id === "shared" || members.some((member) => member.id === id);
@@ -104,7 +108,7 @@ export function ActionCard({
                       value={split.categoryId}
                       onValueChange={(v) => updateSplit(i, { categoryId: v })}
                     >
-                      <SelectTrigger aria-label={`Split ${i + 1} category`} className="flex-1 h-8 text-xs">
+                      <SelectTrigger aria-label={pickerName(`Split ${i + 1} category`)} className="flex-1 h-8 text-xs">
                         <SelectValue placeholder="Category" />
                       </SelectTrigger>
                       <SelectContent>
@@ -177,7 +181,7 @@ export function ActionCard({
               value={action.value as string}
               onValueChange={(value) => onUpdate({ value })}
             >
-              <SelectTrigger aria-label="Category" className="h-8 text-xs">
+              <SelectTrigger aria-label={pickerName("Category")} className="h-8 text-xs">
                 <SelectValue placeholder="Select category" />
               </SelectTrigger>
               <SelectContent>
@@ -193,7 +197,7 @@ export function ActionCard({
               value={action.value as string}
               onValueChange={(value) => onUpdate({ value })}
             >
-              <SelectTrigger aria-label="Goal" className="h-8 text-xs">
+              <SelectTrigger aria-label={pickerName("Goal")} className="h-8 text-xs">
                 <SelectValue placeholder="Select goal" />
               </SelectTrigger>
               <SelectContent>
@@ -212,7 +216,7 @@ export function ActionCard({
                 if (isOwnerChoice(value)) onUpdate({ value });
               }}
             >
-              <SelectTrigger aria-label="Member" className="h-8 text-xs">
+              <SelectTrigger aria-label={pickerName("Member")} className="h-8 text-xs">
                 <SelectValue placeholder={selectionUnavailable ? "Selected member unavailable" : "Select member"} />
               </SelectTrigger>
               <SelectContent>

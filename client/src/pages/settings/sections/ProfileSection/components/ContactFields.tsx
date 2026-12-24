@@ -95,6 +95,7 @@ export function ContactFields({ form }: ContactFieldsProps) {
                 <div className="flex gap-2">
                   <CountrySelector
                     value={mobileCountry}
+                    label="Dialing country for mobile number"
                     onChange={setMobileCountry}
                     className="w-40 shrink-0"
                   />
@@ -161,6 +162,7 @@ export function ContactFields({ form }: ContactFieldsProps) {
                 <div className="flex gap-2">
                   <CountrySelector
                     value={altMobileCountry}
+                    label="Dialing country for alternative number"
                     onChange={setAltMobileCountry}
                     className="w-40 shrink-0"
                   />
@@ -225,6 +227,7 @@ export function ContactFields({ form }: ContactFieldsProps) {
                   <div className="flex gap-2">
                     <CountrySelector
                       value={homeCountry}
+                      label="Dialing country for home number"
                       onChange={setHomeCountry}
                       className="w-40 shrink-0"
                     />

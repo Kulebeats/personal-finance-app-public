@@ -80,7 +80,7 @@ export function GoalTransactionLinkRow({
               })
             }
           >
-            <SelectTrigger aria-label="Link type">
+            <SelectTrigger aria-label={`Link type for ${transaction.name}, ${formatDate(transaction.date)}`}>
               <SelectValue placeholder="Select link type" />
             </SelectTrigger>
             <SelectContent>

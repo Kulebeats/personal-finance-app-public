@@ -131,7 +131,7 @@ export function QuickRuleConditionBuilder({
               onChange({ ...condition, value })
             }
           >
-            <SelectTrigger aria-label="Category" className="flex-1 min-w-[180px]">
+            <SelectTrigger aria-label="Category to match" className="flex-1 min-w-[180px]">
               <SelectValue placeholder="Select category" />
             </SelectTrigger>
             <SelectContent>

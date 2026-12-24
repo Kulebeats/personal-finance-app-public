@@ -268,6 +268,7 @@ export function AddressFields() {
                   Country <span className="text-red-500">*</span>
                 </Label>
                 <CountrySelector
+                  label="Country"
                   value={field.value || "ZM"}
                   onChange={field.onChange}
                   className="w-full"

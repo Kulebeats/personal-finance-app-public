@@ -66,7 +66,7 @@ export function DuplicateSuggestionsPanel({
                     }))
                   }
                 >
-                  <SelectTrigger aria-label="Primary merchant" className="sm:w-[260px]">
+                  <SelectTrigger aria-label={`Primary merchant for ${group.merchants.map((merchant) => merchant.name).join(", ")}`} className="sm:w-[260px]">
                     <SelectValue placeholder="Select primary merchant" />
                   </SelectTrigger>
                   <SelectContent>

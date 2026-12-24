@@ -74,7 +74,7 @@ export function QuickRuleActionBuilder({
               onChange({ ...action, value })
             }
           >
-            <SelectTrigger aria-label="Category" className="flex-1">
+            <SelectTrigger aria-label="Category to set" className="flex-1">
               <SelectValue placeholder="Select category" />
             </SelectTrigger>
             <SelectContent>

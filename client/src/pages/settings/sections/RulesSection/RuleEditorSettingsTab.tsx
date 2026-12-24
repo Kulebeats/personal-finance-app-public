@@ -176,6 +176,7 @@ export function RuleEditorSettingsTab({
                 <ActionCard
                   key={index}
                   action={action}
+                  position={index + 1}
                   onUpdate={(updates) => updateAction(index, updates)}
                   onRemove={() => removeAction(index)}
                   categories={categories}

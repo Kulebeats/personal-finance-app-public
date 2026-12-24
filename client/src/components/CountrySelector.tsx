@@ -83,12 +83,15 @@ interface CountrySelectorProps {
   value?: string;
   onChange: (countryCode: string) => void;
   className?: string;
+  /** What the country is for; one form can show several of these. */
+  label: string;
 }
 
 export function CountrySelector({
   value = "ZM",
   onChange,
   className,
+  label,
 }: CountrySelectorProps) {
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -106,7 +109,7 @@ export function CountrySelector({
 
   return (
     <Select value={value} onValueChange={onChange}>
-      <SelectTrigger aria-label="Country" className={className}>
+      <SelectTrigger aria-label={label} className={className}>
         <div className="flex w-full flex-nowrap items-center gap-3 overflow-hidden">
           <img
             src={getFlagUrl(selectedCountry.code, "w40")}
