@@ -6,6 +6,8 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { transactionsApi } from "@/lib/api";
+import { refreshLinkedGoalReads } from "@/lib/linked-goal-refresh";
+import { captureOperationLifetime } from "@/lib/operation-lifetime";
 import { invalidateReportsForChange } from "@/hooks/use-reports";
 import { toast } from "sonner";
 
@@ -30,6 +32,7 @@ export function useTransactionBulkMutations(
 
   const bulkDeleteMutation = useMutation({
     mutationFn: (selection: ReadonlySet<string>) => transactionsApi.bulkDelete(Array.from(selection)),
+    onMutate: captureOperationLifetime,
     retry: false,
     meta: { suppressErrorToast: true },
     onSuccess: (data, submitted) => {
@@ -58,10 +61,11 @@ export function useTransactionBulkMutations(
       }
     },
     onError: () => toast.error(BULK_DELETE_UNCONFIRMED),
-    onSettled: (_data, _error, submitted) => {
+    onSettled: (_data, _error, submitted, operation) => {
       queryClient.invalidateQueries({ queryKey: ["transactions"] });
       invalidateReportsForChange(queryClient, "transaction");
       clearSelectionIfCurrent(submitted);
+      void refreshLinkedGoalReads(queryClient, operation);
     },
   });
 
