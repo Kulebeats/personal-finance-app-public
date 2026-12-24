@@ -52,13 +52,22 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("SharedViewsCard", () => {
-  it("lets a member apply a view to the Transactions list but not manage it", async () => {
+  it("explains restricted views and lets a member apply an available view", async () => {
     mount(false);
-    fireEvent.click(await screen.findByRole("button", { name: "Apply Groceries this month" }));
+    const available = await screen.findByRole("button", { name: "Apply Groceries this month" });
+    const restricted = screen.getByRole("button", { name: "Apply Hidden account view" });
+
+    expect(screen.getByText(/You can't apply a view that uses an account you can't see\./)).toBeInTheDocument();
+    expect(restricted).toBeDisabled();
+    fireEvent.click(restricted);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+
+    expect(available).toBeEnabled();
+    fireEvent.click(available);
+    expect(mocks.navigate).toHaveBeenCalledTimes(1);
     expect(mocks.navigate).toHaveBeenCalledWith(
       `/transactions?categoryId=${CATEGORY}&from=2026-11-01&to=2026-11-30&type=expense`,
     );
-    expect(screen.getByRole("button", { name: "Apply Hidden account view" })).toBeDisabled();
     expect(screen.getByText(/can't be applied/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /new view/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Edit / })).not.toBeInTheDocument();
