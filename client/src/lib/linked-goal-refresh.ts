@@ -1,4 +1,5 @@
 import type { QueryClient, QueryFilters } from "@tanstack/react-query";
+import { invalidateGoalsAfterWrite } from "./goal-detail-freshness";
 import { captureOperationLifetime, type OperationLifetime } from "./operation-lifetime";
 
 const goalReads = { queryKey: ["goals"] };
@@ -38,5 +39,8 @@ async function refreshReads(
   await Promise.all(filters.map((reads) => queryClient.cancelQueries(reads)));
   if (!isCurrent()) return;
 
-  for (const reads of filters) void queryClient.invalidateQueries(reads);
+  for (const reads of filters) {
+    if (reads === goalReads) void invalidateGoalsAfterWrite(queryClient);
+    else void queryClient.invalidateQueries(reads);
+  }
 }

@@ -4,6 +4,7 @@ import { SipOccurrenceContractError, normalizeSipOccurrenceConfirmation } from "
 import { householdCalendarDate } from "@shared/household-calendar";
 import { useSession } from "@/contexts/SessionContext";
 import { generateIdempotencyKey, type ApiError } from "@/lib/api";
+import { invalidateGoalsAfterWrite } from "@/lib/goal-detail-freshness";
 import { useToast } from "@/hooks/use-toast";
 import {
   assertOperationLifetime, captureOperationLifetime, StaleOperationError, subscribeOperationLifetimeRetirement,
@@ -221,7 +222,7 @@ export function useSipOccurrenceCommands() {
         client.invalidateQueries({ queryKey: investmentKeys.transactionsRoot() }),
         client.invalidateQueries({ queryKey: investmentKeys.portfolioSummaryRoot() }),
         client.invalidateQueries({ queryKey: ["accounts"] }),
-        client.invalidateQueries({ queryKey: ["goals"] }),
+        invalidateGoalsAfterWrite(client),
       ]);
     }
   };

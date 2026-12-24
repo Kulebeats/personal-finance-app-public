@@ -5,6 +5,7 @@
  */
 
 import { userErrorMessage } from "@/lib/errorCopy";
+import { goalDetailWriteRefresh, invalidateGoalsAfterWrite } from "@/lib/goal-detail-freshness";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import type { MoneyDto } from "@shared/money";
@@ -414,9 +415,14 @@ export function useGoal(id: string) {
     queryKey,
     queryFn: async ({ signal }) => {
       const entry = client.getQueryCache().find({ queryKey, exact: true });
+      const writeRefresh = entry && goalDetailWriteRefresh(entry);
       try {
         const res = await apiCall<ApiResponse<GoalWire<GoalWithProgress>>>(`/goals/${id}`, { signal });
         const goal = normalizeGoal(res.data);
+        if (entry && writeRefresh && !signal.aborted) {
+          // Only a read started after this write can release its overview.
+          writeRefresh.minimumUpdateCount = entry.state.dataUpdateCount + 1;
+        }
         if (entry && !signal.aborted && entry.state.dataUpdateCount < (goalDetailRecoveryUpdates.get(entry) ?? 0)) {
           // Wait until the query accepts the response before showing its data.
           goalDetailRecoveryUpdates.set(entry, entry.state.dataUpdateCount + 1);
@@ -434,10 +440,12 @@ export function useGoal(id: string) {
   });
   const entry = client.getQueryCache().find({ queryKey, exact: true });
   const recoveryUpdate = entry ? goalDetailRecoveryUpdates.get(entry) : undefined;
+  const writeRefresh = entry && goalDetailWriteRefresh(entry);
   return {
     ...query,
     isAccessDenied: !!entry && recoveryUpdate !== undefined && entry.state.dataUpdateCount < recoveryUpdate,
-    isInvalidated: entry?.state.isInvalidated ?? false,
+    needsPostWriteRefresh: !!entry && !!writeRefresh &&
+      entry.state.dataUpdateCount < writeRefresh.minimumUpdateCount,
   };
 }
 
@@ -649,7 +657,7 @@ export function useCreateGoal() {
       return normalizeGoal(res.data);
     },
     onSuccess: (goal) => {
-      queryClient.invalidateQueries({ queryKey: goalKeys.all });
+      void invalidateGoalsAfterWrite(queryClient);
       toast({
         title: "Goal created",
         description: `${goal.name} has been added.`,
@@ -678,7 +686,7 @@ export function useUpdateGoal() {
       return normalizeGoal(res.data);
     },
     onSuccess: (goal) => {
-      queryClient.invalidateQueries({ queryKey: goalKeys.detail(goal.id) });
+      void invalidateGoalsAfterWrite(queryClient, goalKeys.detail(goal.id));
       queryClient.invalidateQueries({ queryKey: goalKeys.listRoot() });
       queryClient.invalidateQueries({ queryKey: goalKeys.summary() });
       toast({
@@ -714,7 +722,7 @@ export function useBulkUpdateGoalPriority() {
       );
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: goalKeys.all });
+      void invalidateGoalsAfterWrite(queryClient);
       toast({
         title: "Priorities updated",
         description: "Goal order has been saved.",
@@ -751,7 +759,7 @@ export function useAddContribution() {
       return normalizeGoalResult(res.data);
     },
     onSuccess: (result, { id }) => {
-      queryClient.invalidateQueries({ queryKey: goalKeys.detail(id) });
+      void invalidateGoalsAfterWrite(queryClient, goalKeys.detail(id));
       queryClient.invalidateQueries({ queryKey: goalKeys.contributions(id) });
       queryClient.invalidateQueries({ queryKey: goalKeys.activityRoot(id) });
       queryClient.invalidateQueries({ queryKey: goalKeys.summary() });
@@ -788,7 +796,7 @@ export function useAssignAccount(goalId: string) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: goalKeys.assignments(goalId) });
       queryClient.invalidateQueries({ queryKey: goalKeys.assignmentsAll() });
-      queryClient.invalidateQueries({ queryKey: goalKeys.detail(goalId) });
+      void invalidateGoalsAfterWrite(queryClient, goalKeys.detail(goalId));
       queryClient.invalidateQueries({ queryKey: goalKeys.availableFunds() });
       queryClient.invalidateQueries({
         queryKey: goalKeys.activityRoot(goalId),
@@ -824,7 +832,7 @@ export function useUpdateAssignment(goalId: string, accountId: string) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: goalKeys.assignments(goalId) });
       queryClient.invalidateQueries({ queryKey: goalKeys.assignmentsAll() });
-      queryClient.invalidateQueries({ queryKey: goalKeys.detail(goalId) });
+      void invalidateGoalsAfterWrite(queryClient, goalKeys.detail(goalId));
       queryClient.invalidateQueries({ queryKey: goalKeys.availableFunds() });
       queryClient.invalidateQueries({
         queryKey: goalKeys.activityRoot(goalId),
@@ -858,7 +866,7 @@ export function useRemoveAssignment(goalId: string, accountId: string) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: goalKeys.assignments(goalId) });
       queryClient.invalidateQueries({ queryKey: goalKeys.assignmentsAll() });
-      queryClient.invalidateQueries({ queryKey: goalKeys.detail(goalId) });
+      void invalidateGoalsAfterWrite(queryClient, goalKeys.detail(goalId));
       queryClient.invalidateQueries({ queryKey: goalKeys.availableFunds() });
       queryClient.invalidateQueries({
         queryKey: goalKeys.activityRoot(goalId),
@@ -902,9 +910,7 @@ export function useAssignAccountForGoal() {
         queryKey: goalKeys.assignments(variables.goalId),
       });
       queryClient.invalidateQueries({ queryKey: goalKeys.assignmentsAll() });
-      queryClient.invalidateQueries({
-        queryKey: goalKeys.detail(variables.goalId),
-      });
+      void invalidateGoalsAfterWrite(queryClient, goalKeys.detail(variables.goalId));
       queryClient.invalidateQueries({ queryKey: goalKeys.availableFunds() });
       queryClient.invalidateQueries({
         queryKey: goalKeys.activityRoot(variables.goalId),
@@ -950,9 +956,7 @@ export function useUpdateAssignmentForGoal() {
         queryKey: goalKeys.assignments(variables.goalId),
       });
       queryClient.invalidateQueries({ queryKey: goalKeys.assignmentsAll() });
-      queryClient.invalidateQueries({
-        queryKey: goalKeys.detail(variables.goalId),
-      });
+      void invalidateGoalsAfterWrite(queryClient, goalKeys.detail(variables.goalId));
       queryClient.invalidateQueries({ queryKey: goalKeys.availableFunds() });
       queryClient.invalidateQueries({
         queryKey: goalKeys.activityRoot(variables.goalId),
@@ -994,9 +998,7 @@ export function useRemoveAssignmentForGoal() {
         queryKey: goalKeys.assignments(variables.goalId),
       });
       queryClient.invalidateQueries({ queryKey: goalKeys.assignmentsAll() });
-      queryClient.invalidateQueries({
-        queryKey: goalKeys.detail(variables.goalId),
-      });
+      void invalidateGoalsAfterWrite(queryClient, goalKeys.detail(variables.goalId));
       queryClient.invalidateQueries({ queryKey: goalKeys.availableFunds() });
       queryClient.invalidateQueries({
         queryKey: goalKeys.activityRoot(variables.goalId),
@@ -1038,12 +1040,8 @@ export function useTransferBetweenGoals() {
       queryClient.invalidateQueries({
         queryKey: goalKeys.transfersForGoal(variables.toGoalId),
       });
-      queryClient.invalidateQueries({
-        queryKey: goalKeys.detail(variables.fromGoalId),
-      });
-      queryClient.invalidateQueries({
-        queryKey: goalKeys.detail(variables.toGoalId),
-      });
+      void invalidateGoalsAfterWrite(queryClient, goalKeys.detail(variables.fromGoalId));
+      void invalidateGoalsAfterWrite(queryClient, goalKeys.detail(variables.toGoalId));
       queryClient.invalidateQueries({
         queryKey: goalKeys.activityRoot(variables.fromGoalId),
       });
@@ -1082,7 +1080,7 @@ export function useLinkTransaction(goalId: string) {
       queryClient.invalidateQueries({
         queryKey: goalKeys.transactions(goalId),
       });
-      queryClient.invalidateQueries({ queryKey: goalKeys.detail(goalId) });
+      void invalidateGoalsAfterWrite(queryClient, goalKeys.detail(goalId));
       queryClient.invalidateQueries({
         queryKey: goalKeys.transactionLinks(variables.transactionId),
       });
@@ -1124,7 +1122,7 @@ export function useUnlinkTransaction(goalId: string) {
       queryClient.invalidateQueries({
         queryKey: goalKeys.transactions(goalId),
       });
-      queryClient.invalidateQueries({ queryKey: goalKeys.detail(goalId) });
+      void invalidateGoalsAfterWrite(queryClient, goalKeys.detail(goalId));
       queryClient.invalidateQueries({
         queryKey: goalKeys.transactionLinks(transactionId),
       });
@@ -1170,9 +1168,7 @@ export function useUnlinkTransactionFromGoal() {
       queryClient.invalidateQueries({
         queryKey: goalKeys.transactions(variables.goalId),
       });
-      queryClient.invalidateQueries({
-        queryKey: goalKeys.detail(variables.goalId),
-      });
+      void invalidateGoalsAfterWrite(queryClient, goalKeys.detail(variables.goalId));
       queryClient.invalidateQueries({
         queryKey: goalKeys.transactionLinks(variables.transactionId),
       });
@@ -1208,8 +1204,7 @@ export function useCompleteGoal() {
       return normalizeGoal(res.data);
     },
     onSuccess: (goal) => {
-      queryClient.invalidateQueries({ queryKey: goalKeys.all });
-      queryClient.invalidateQueries({ queryKey: goalKeys.detail(goal.id) });
+      void invalidateGoalsAfterWrite(queryClient);
       queryClient.invalidateQueries({
         queryKey: goalKeys.activityRoot(goal.id),
       });
@@ -1238,8 +1233,7 @@ export function useArchiveGoal() {
       return normalizeGoal(res.data);
     },
     onSuccess: (goal, { archive }) => {
-      queryClient.invalidateQueries({ queryKey: goalKeys.all });
-      queryClient.invalidateQueries({ queryKey: goalKeys.detail(goal.id) });
+      void invalidateGoalsAfterWrite(queryClient);
       queryClient.invalidateQueries({
         queryKey: goalKeys.activityRoot(goal.id),
       });
@@ -1266,7 +1260,7 @@ export function useDeleteGoal() {
       });
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: goalKeys.all });
+      void invalidateGoalsAfterWrite(queryClient);
       toast({ title: "Goal deleted" });
     },
     onError: (error: Error) => {

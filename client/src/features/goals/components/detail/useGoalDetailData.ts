@@ -32,12 +32,12 @@ export interface UseGoalDetailDataProps {
 export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
   // Core goal data
   const {
-    data: cachedGoal, isError, isFetching, isAccessDenied, isInvalidated, refetch: refetchGoal,
+    data: cachedGoal, isError, isFetching, isAccessDenied, needsPostWriteRefresh, refetch: refetchGoal,
   } = useGoal(open ? goalId : "");
   // Invalidation after a write supersedes the old overview. An already-open
   // draft can stay mounted until access is refused or its goal changes.
   const draftGoal = isAccessDenied ? undefined : cachedGoal;
-  const goal = isInvalidated ? undefined : draftGoal;
+  const goal = needsPostWriteRefresh ? undefined : draftGoal;
   const { data: assignments = [] } = useGoalAssignments(open ? goalId : "");
   const { data: transfers = [] } = useGoalTransfersForGoal(open ? goalId : "");
   const { data: activity = [] } = useGoalActivity(open ? goalId : "", {

@@ -5,7 +5,7 @@
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiCall, type ApiError } from "@/lib/api";
-import { goalKeys } from "@/hooks/useGoals";
+import { invalidateGoalsAfterWrite } from "@/lib/goal-detail-freshness";
 import { normalizeGoalResult, type GoalWire } from "../goalMoney";
 import { transactionKeys } from "@/hooks/useTransactions";
 import { accountKeys } from "@/hooks/useAccounts";
@@ -47,7 +47,7 @@ export function useContributeFromAccount(goalId: string) {
       return normalizeGoalResult(res.data);
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: goalKeys.all });
+      void invalidateGoalsAfterWrite(queryClient);
       queryClient.invalidateQueries({ queryKey: transactionKeys.all });
       queryClient.invalidateQueries({ queryKey: accountKeys.all });
       queryClient.invalidateQueries({ queryKey: ["budgets"] });
