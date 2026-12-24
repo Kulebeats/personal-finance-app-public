@@ -4,7 +4,7 @@
  * Displays a single budget category row with progress indicator.
  */
 
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { cn, parseMoney } from "@/lib/utils";
 import { useBudgetMoneyDisplay } from "../budgetMoneyDisplay";
 import type { BudgetCategory, SelectedItem } from "../types";
@@ -44,6 +44,10 @@ export function BudgetRow({
   // an empty input restores the value it had when editing began.
   const budgetBeforeEdit = useRef<number | null>(item.budget);
   const isLimitDirty = useRef(false);
+  // A new month or a cancelled edit drops the draft while the input can keep focus.
+  useLayoutEffect(() => {
+    if (item.budgetDraft === undefined) isLimitDirty.current = false;
+  }, [item.budgetDraft]);
   const commitLimit = (raw: string) => {
     if (!isLimitDirty.current || !onCommitBudget || raw.trim() === "") return;
     isLimitDirty.current = false;
@@ -123,10 +127,8 @@ export function BudgetRow({
               type="text"
               value={item.budget ?? ""}
               placeholder="Unbudgeted"
-              onFocus={() => {
-                budgetBeforeEdit.current = item.budget;
-              }}
               onChange={(e) => {
+                if (!isLimitDirty.current) budgetBeforeEdit.current = item.budget;
                 isLimitDirty.current = true;
                 const val = e.target.value.trim() === "" ? null : parseMoney(e.target.value);
                 onUpdate(item.id, "budget", val);

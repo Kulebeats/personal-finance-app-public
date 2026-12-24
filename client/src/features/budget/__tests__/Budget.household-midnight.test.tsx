@@ -1,5 +1,4 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -343,9 +342,9 @@ it("keeps Move Money input while same-month progress is loading and uses refresh
   mountBudget();
   await showPeriod("November 2026");
   fireEvent.click(screen.getByRole("button", { name: /^Move money for Dining/ }));
-  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-  await user.click(screen.getByLabelText("To", { selector: "button" }));
-  await user.click(screen.getByRole("option", { name: "housing-budget" }));
+  // user-event waits on a real timer, which never fires while the clock is faked.
+  fireEvent.keyDown(screen.getByLabelText("To", { selector: "button" }), { key: "Enter" });
+  fireEvent.keyDown(screen.getByRole("option", { name: "housing-budget" }), { key: "Enter" });
   fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "27.50" } });
   const move = () => screen.getByRole("button", { name: "Move" });
   expect(move()).toBeEnabled();
