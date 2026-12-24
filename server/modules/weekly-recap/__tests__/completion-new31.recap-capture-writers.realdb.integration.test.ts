@@ -4,7 +4,7 @@ import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   accounts, auditLogs, householdMembers, households, netWorthSnapshots, notificationDeliveries, securityAuditLogs,
-  transactions, userDisplaySettings, userNotificationPreferences, users, weeklyRecapPeriodCaptures,
+  transactions, transactionSplits, userDisplaySettings, userNotificationPreferences, users, weeklyRecapPeriodCaptures,
 } from "@shared/schema";
 import { getTestApp } from "../../../__tests__/fixtures";
 import { hashPassword } from "../../../auth";
@@ -32,10 +32,10 @@ const generate = (weekOf = period.periodStart) => request(app).post("/api/weekly
   .set("Cookie", cookie).send({ weekOf });
 const recap = (path = "") => request(app).get(`/api/weekly-recap${path}`).set("Cookie", cookie);
 
-function expense(currency: string | null = "ZMW", date = period.periodStart) {
+function expense(currency: string | null = "ZMW", date = period.periodStart, amount = "12.50") {
   return db.insert(transactions).values({
     id: randomUUID(), householdId, ownerUserId: ownerId, accountId, name: "Synthetic expense",
-    date, amount: "12.50", type: "expense", currency,
+    date, amount, type: "expense", currency,
   }).returning({ id: transactions.id });
 }
 
@@ -132,6 +132,35 @@ describe("NEW-31 recap capture writers", () => {
     await patchWeeklyRecapSettings(memberId, { dayOfWeek: 2, includeGoals: true });
     await generate().expect(200);
     expect(await captures()).toEqual(first);
+  });
+
+  it("counts each booked parent once across both weeks despite legacy splits", async () => {
+    const [currentIncomplete] = await expense("ZMW", period.periodStart, "100.00");
+    const [currentReconciled] = await expense("ZMW", period.periodEnd, "25.00");
+    const [priorIncomplete] = await expense("ZMW", "2024-02-19", "75.00");
+    const [priorNegative] = await expense("ZMW", "2024-02-25", "-5.00");
+    await expense("ZMW", "2024-02-18", "200.00");
+    await expense("ZMW", "2024-03-04", "300.00");
+
+    await db.insert(transactionSplits).values([
+      { transactionId: currentIncomplete.id, amount: "40.00" },
+      { transactionId: currentReconciled.id, amount: "10.00" },
+      { transactionId: currentReconciled.id, amount: "15.00" },
+      { transactionId: priorIncomplete.id, amount: "60.00" },
+      { transactionId: priorNegative.id, amount: "-2.00" },
+    ]);
+    const sources = [currentIncomplete, currentReconciled, priorIncomplete, priorNegative]
+      .map(({ id: transactionId }) => ({ transactionId, accountId }))
+      .sort((left, right) => left.transactionId.localeCompare(right.transactionId));
+
+    await generate().expect(200);
+    expect(await captures()).toMatchObject([{
+      ...period, sections: { spending: {
+        status: "available",
+        facts: { totalMoney: { amount: "125.00", currency: "ZMW" }, previousMoney: { amount: "70.00", currency: "ZMW" } },
+        provenance: { sources },
+      } },
+    }]);
   });
 
   it("captures missing dated FX as unavailable and never assumes a legacy currency", async () => {
