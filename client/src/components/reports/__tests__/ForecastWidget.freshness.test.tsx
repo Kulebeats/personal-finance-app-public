@@ -11,7 +11,10 @@ import { protectedFetch } from "@/lib/protected-fetch";
 import { ForecastWidget } from "../ForecastWidget";
 
 vi.mock("@/lib/protected-fetch", () => ({ protectedFetch: vi.fn() }));
-vi.mock("@/lib/mockReportsData", () => ({ USE_MOCK_DATA: false }));
+vi.mock("@/lib/mockReportsData", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/mockReportsData")>()),
+  USE_MOCK_DATA: false,
+}));
 vi.mock("@/contexts/SettingsContext", () => ({
   useSettings: () => ({ timezone: "Africa/Lusaka" }),
   useFormatters: () => ({ formatCurrency: (amount: number) => String(amount) }),
@@ -183,7 +186,7 @@ describe("Annual forecast report freshness", () => {
     act(() => { void client.invalidateQueries({ queryKey: refusedKey, exact: true }); });
     await screen.findByRole("status", { name: "Loading forecast" });
     expect(screen.queryByTestId("forecast-points")).toBeNull();
-    releaseRefusal(refuse(status, code));
+    await act(async () => releaseRefusal(refuse(status, code)));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Unable to load forecast");
     expect(screen.queryByTestId("forecast-points")).toBeNull();
@@ -201,7 +204,7 @@ describe("Annual forecast report freshness", () => {
     await waitFor(() => expect(client.getQueryState(activeHistoryKey)?.fetchStatus).toBe("idle"));
     expect(await screen.findByRole("status", { name: "Loading forecast" })).toBeVisible();
     expect(screen.queryByTestId("forecast-points")).toBeNull();
-    releaseForecast(ok(forecast(metric, values.forecast)));
+    await act(async () => releaseForecast(ok(forecast(metric, values.forecast))));
 
     await screen.findByTestId("forecast-points");
     expect(points()).toEqual(expect.arrayContaining([
