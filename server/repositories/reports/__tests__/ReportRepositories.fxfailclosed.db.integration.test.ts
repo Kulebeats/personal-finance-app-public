@@ -226,8 +226,8 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
       { hideTransactions: true },
     );
 
-    // Drill-down, Sankey and spending require household scope to read the ownerless fixture rows.
-    await db.insert(householdMembers).values([noRate, withRate].map(({ householdId }) => ({
+    // Household report scope reads the ownerless fixture rows.
+    await db.insert(householdMembers).values([noRate, withRate, hiddenNoRate].map(({ householdId }) => ({
       householdId, userId: REPORT_ADMIN_ID, role: "admin" as const,
     })));
 
@@ -395,7 +395,7 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
         cashflowRepo.getExpenseClassification(noRate.householdId, {
           from: FROM,
           to: TO,
-          userId: USER_ID,
+          userId: REPORT_ADMIN_ID,
         }),
       ).rejects.toThrow(MISSING_RATE_ERROR);
     });
@@ -404,7 +404,7 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
       const result = await cashflowRepo.getExpenseClassification(hiddenNoRate.householdId, {
         from: FROM,
         to: TO,
-        userId: USER_ID,
+        userId: REPORT_ADMIN_ID,
       });
       expect(result.total.currency).toBe("USD");
       expect(result.total.amount).toMatch(/^0(\.0+)?$/);
