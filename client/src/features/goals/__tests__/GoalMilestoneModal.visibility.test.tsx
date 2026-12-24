@@ -60,10 +60,21 @@ function deferred() {
   return { promise, resolve };
 }
 
-function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, notice = savedNotice } = {}) {
+type FixtureNotice = Omit<typeof savedNotice, "type" | "metadata"> & {
+  type: typeof NOTIFICATION_TYPES.GOAL_ACHIEVED | typeof NOTIFICATION_TYPES.GOAL_PROGRESS;
+  metadata: typeof savedNotice.metadata & { milestone?: number };
+};
+
+function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, notice = savedNotice }: {
+  goal?: GoalWire<GoalWithProgress>;
+  holdFirstGoal?: boolean;
+  primeDetail?: boolean;
+  notice?: FixtureNotice;
+} = {}) {
   const location = memoryLocation({ path: "/goals" });
   const sessionCheck = deferred();
   const queued: ReturnType<typeof deferred>[] = [];
+  const queuedNotices: ReturnType<typeof deferred>[] = [];
   const pending: ReturnType<typeof deferred>[] = [];
   const writes: Array<{ path: string; method: string; headers: Headers }> = [];
   const reads = { goal: 0, session: 0, notices: 0 };
@@ -94,10 +105,10 @@ function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, no
     }
     if (path === "/api/notifications" && searchParams.get("unreadOnly") === "true" && searchParams.get("limit") === "20") {
       reads.notices += 1;
-      return ok(readNotice ? [] : [notice]);
+      return queuedNotices.shift()?.promise ?? ok(readNotice ? [] : [notice]);
     }
     if (path === "/api/csrf-token") return Response.json({ csrfToken: "synthetic-milestone-read" });
-    if (path === "/api/settings/profile") return ok({ user: { id: ids.subject, fullName: "Synthetic" } });
+    if (path === "/api/settings/profile") return ok({ profile: { id: ids.subject, fullName: "Synthetic" } });
     if (path === "/api/settings/display") return ok({ settings: {
       userId: ids.subject, currency: "USD", theme: "light", timezone: "Africa/Lusaka",
       numberFormat: "US", dateFormat: "MM/DD/YYYY", firstDayOfWeek: "Sunday", viewMode: "comfortable",
@@ -117,7 +128,7 @@ function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, no
       if (!primeDetail) return;
       queryClient.setQueryData(goalKeys.detail(ids.goal), normalizeGoal(complete));
       setReady(true);
-    }, [queryClient]);
+    }, [primeDetail, queryClient]);
     if (!ready) return null;
     return <Layout><h1>Goals page</h1></Layout>;
   }
@@ -134,6 +145,16 @@ function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, no
 
   return {
     firstGoal, reads, writes, holdGoal,
+    holdNotices() {
+      const response = deferred();
+      queuedNotices.push(response);
+      pending.push(response);
+      return response;
+    },
+    refreshNotices() {
+      if (!client) throw new Error("Session query client is not mounted");
+      void client.refetchQueries({ queryKey: ["notifications", { limit: 20, unreadOnly: true }], exact: true });
+    },
     refreshGoal() {
       if (!client) throw new Error("Session query client is not mounted");
       void client.refetchQueries({ queryKey: goalKeys.detail(ids.goal) });
@@ -161,7 +182,7 @@ it("withdraws a warm completion through a delayed 403 and failed retry, then ack
   const view = mount();
   try {
     const initial = within(await screen.findByRole("dialog", completedDialog));
-    expect(initial.getByText("$321.25", { exact: true })).toBeVisible();
+    expect(await initial.findByText("$321.25", { exact: true })).toBeVisible();
     expect(initial.getByText("100%", { exact: true })).toBeVisible();
 
     const refusal = view.holdGoal();
@@ -268,6 +289,39 @@ it("preserves genuine zero progress after a confirmed current read", async () =>
     const visible = within(await screen.findByRole("dialog", { name: "Great Start!" }));
     expect(visible.getByText("$0.00", { exact: true })).toBeVisible();
     expect(visible.getByText("0%", { exact: true })).toBeVisible();
+    expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
+
+it("rechecks goal visibility after a refused notification read recovers", async () => {
+  const user = userEvent.setup();
+  const view = mount();
+  try {
+    expect(await screen.findByRole("dialog", completedDialog)).toBeVisible();
+    const refusal = view.holdNotices();
+    act(() => view.refreshNotices());
+    await waitFor(() => {
+      expect(view.reads.notices).toBe(2);
+      expect(screen.queryByRole("dialog", completedDialog)).not.toBeInTheDocument();
+    });
+    await act(async () => { refusal.resolve(failed(403)); });
+    await waitFor(() => expect(view.reads.session).toBe(2));
+    const blocked = within(await screen.findByRole("dialog", unavailableDialog));
+    expect(blocked.queryByText(/Emergency fund|321\.25|100%/)).not.toBeInTheDocument();
+
+    const notices = view.holdNotices();
+    const goal = view.holdGoal();
+    await user.click(blocked.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(view.reads.notices).toBe(3));
+    expect(view.reads.goal).toBe(1);
+    await act(async () => { notices.resolve(ok([savedNotice])); });
+    await waitFor(() => expect(view.reads.goal).toBe(2));
+    expect(screen.queryByRole("dialog", completedDialog)).not.toBeInTheDocument();
+    await act(async () => { goal.resolve(ok(unavailable)); });
+    const masked = within(await screen.findByRole("dialog", unavailableDialog));
+    expect(await masked.findByText("Target: $500.00")).toBeVisible();
     expect(view.writes).toEqual([]);
   } finally {
     view.dispose();
