@@ -5,21 +5,27 @@
 // hidden account) still moved the viewer's labels even though the amounts
 // came from the filtered breakdown. Real HTTP + PG.
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
-import { inArray } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { db, pool } from "../../../db";
-import { accounts, categories, categoryGroups, fxRates, users } from "@shared/schema";
+import { accounts, categories, categoryGroups, fxRates, households, transactions, users } from "@shared/schema";
 import { getTestApp } from "../../../__tests__/fixtures";
 import { hashPassword } from "../../../auth";
 import { createFXRateRepository, createFXRateService, setGlobalFXService } from "../../../core/calculations";
 import { analyticsCache } from "../../../services/AnalyticsCache";
+import { SpendingReportRepository } from "../../../repositories/reports/SpendingReportRepository";
 
 const householdId = randomUUID(), aliceId = randomUUID(), bobId = randomUUID(), groupId = randomUUID();
 const aliceShared = randomUUID(), aliceHidden = randomUUID(), bobShared = randomUUID(), bobPrivate = randomUUID();
 const privateTxnCategory = randomUUID(), privateAccountCategory = randomUUID(), hiddenAccountCategory = randomUUID();
 const tag = randomUUID().replaceAll("-", "").slice(0, 12), password = "SyntheticClassify123!";
-const range = { from: "2026-01-01", to: "2026-02-28", scope: "household" };
+const range = { from: "2026-01-01", to: "2026-02-28", scope: "household", includePending: "false" };
+const fixedLabels = {
+  [privateTxnCategory]: ["fixed", "200.00"],
+  [privateAccountCategory]: ["fixed", "200.00"],
+  [hiddenAccountCategory]: ["fixed", "200.00"],
+};
 const zmw = (amount: string) => ({ amount, currency: "ZMW" });
 const headers: Record<"alice" | "bob", Record<string, string>> = { alice: {}, bob: {} };
 let app: Awaited<ReturnType<typeof getTestApp>>;
@@ -103,10 +109,46 @@ describe("expense classification ignores rows the viewer cannot see", () => {
   });
 
   it("labels each category from Alice's visible months only: a private expense, a private account and a hidden account change nothing", async () => {
-    expect(await aliceLabels()).toEqual({
-      [privateTxnCategory]: ["fixed", "200.00"],
-      [privateAccountCategory]: ["fixed", "200.00"],
-      [hiddenAccountCategory]: ["fixed", "200.00"],
-    });
+    expect(await aliceLabels()).toEqual(fixedLabels);
+  });
+
+  it("keeps pending rows and cross-household account references out of both inputs", async () => {
+    const foreignHousehold = randomUUID(), foreignAccount = randomUUID();
+    const pending = randomUUID(), mismatched = randomUUID();
+    const extra = { householdId, ownerUserId: aliceId, type: "expense" as const, date: "2026-02-20",
+      name: "Synthetic classification outlier", currency: "ZMW", amount: "900.00" };
+    try {
+      await db.insert(households).values({ id: foreignHousehold, name: "Synthetic foreign classification", currency: "ZMW" });
+      await db.insert(accounts).values({
+        id: foreignAccount, householdId: foreignHousehold, name: "Synthetic foreign account", type: "checking", currency: "ZMW",
+      });
+      await db.insert(transactions).values([
+        { ...extra, id: pending, accountId: aliceShared, categoryId: privateTxnCategory, isPending: true },
+        { ...extra, id: mismatched, accountId: foreignAccount, categoryId: privateAccountCategory },
+      ]);
+      expect(await aliceLabels()).toEqual(fixedLabels);
+    } finally {
+      await db.delete(transactions).where(inArray(transactions.id, [pending, mismatched]));
+      await db.delete(accounts).where(eq(accounts.id, foreignAccount));
+      await db.delete(households).where(eq(households.id, foreignHousehold));
+    }
+  });
+
+  it("uses the same visibility snapshot for the grouped amounts and their monthly labels", async () => {
+    const original = SpendingReportRepository.prototype.getSpendingBreakdown;
+    const read = vi.spyOn(SpendingReportRepository.prototype, "getSpendingBreakdown")
+      .mockImplementationOnce(async function (this: SpendingReportRepository, ...args) {
+        const breakdown = await original.apply(this, args);
+        await db.update(accounts).set({ hideTransactions: true }).where(eq(accounts.id, aliceShared));
+        return breakdown;
+      });
+    try {
+      expect(await aliceLabels()).toEqual(fixedLabels);
+      expect(read).toHaveBeenCalledOnce();
+      expect(await aliceLabels()).toEqual({});
+    } finally {
+      read.mockRestore();
+      await db.update(accounts).set({ hideTransactions: false }).where(eq(accounts.id, aliceShared));
+    }
   });
 });
