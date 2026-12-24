@@ -58,6 +58,12 @@ class RecapReportingCurrencyUnavailable extends HttpError {
   }
 }
 
+function requireRecapReportingCurrency(value: string | null | undefined): string {
+  const currency = value?.trim();
+  if (!currency || !/^[A-Za-z]{3}$/.test(currency)) throw new RecapReportingCurrencyUnavailable();
+  return currency.toUpperCase();
+}
+
 /**
  * Convert MoneyDto/string/number to Money for safe arithmetic. An absent value
  * is zero; a value that is not a decimal throws (OPS-006: never a silent zero).
@@ -233,12 +239,10 @@ class WeeklyRecapService {
           const revision = await readReportExportVisibilityRevision(tx, householdId);
           const [household] = await tx.select({ currency: households.currency })
             .from(households).where(eq(households.id, householdId)).limit(1);
+          const currency = requireRecapReportingCurrency(household?.currency);
           const captured = await readCapturedRecapHistory(tx, actor, weeks.at(-1)!.from, today);
           const assignments = assignCapturedWeeks(completed, captured);
-          const currency = household?.currency?.trim().toUpperCase();
-          const spending = currency && /^[A-Z]{3}$/.test(currency)
-            ? await this.readHistorySpending(householdId, userId, preview, { tx, currency, activeAccountsOnly: true })
-            : unavailableHistorySpending;
+          const spending = await this.readHistorySpending(householdId, userId, preview, { tx, currency, activeAccountsOnly: true });
           const [netWorth] = await projectRecipientWorth(tx, householdId, userId, [preview]);
           const history = [
             { weekStart: preview.from, weekEnd: preview.to, summary: { netWorth, ...spending } },
@@ -295,11 +299,7 @@ class WeeklyRecapService {
     return db.transaction(async (tx) => {
       const [household] = await tx.select({ currency: households.currency }).from(households)
         .where(eq(households.id, householdId)).limit(1);
-      const savedCurrency = household?.currency?.trim();
-      if (!savedCurrency || !/^[A-Za-z]{3}$/.test(savedCurrency)) {
-        throw new RecapReportingCurrencyUnavailable();
-      }
-      return read({ tx, currency: savedCurrency.toUpperCase() });
+      return read({ tx, currency: requireRecapReportingCurrency(household?.currency) });
     }, { isolationLevel: "repeatable read", accessMode: "read only" });
   }
 
