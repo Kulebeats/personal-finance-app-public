@@ -389,19 +389,56 @@ describe("TransactionRefundSection", () => {
     expect(screen.queryByRole("button", { name: /Unlink/ })).not.toBeInTheDocument();
   });
 
-  it("shows a late success again once a newer read was accepted", async () => {
+  it("keeps the refusal when a canceled recovery read answers across a second reopen", async () => {
+    const first = show(transaction({}));
+    const succeedLate = await holdLink();
+    first.unmount();
+
+    const reopened = show(transaction({}));
+    write = () => { readLinks = async () => { throw outage(); }; throw failure("NOT_FOUND", 404); };
+    await pickExpense();
+    await screen.findByText(/Refund details aren't available/);
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+
+    const recovery = Promise.withResolvers<Links>();
+    readLinks = () => recovery.promise;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(client.isFetching()).toBe(1));
+    const signal = api.call.mock.calls.at(-1)?.[1]?.signal as AbortSignal | undefined;
+    reopened.unmount();
+    expect(signal?.aborted).toBe(true);
+    // The transport can still yield a result after cancellation.
+    await act(async () => { recovery.resolve({ original, refunds: [] }); });
+
+    readLinks = async () => { throw outage(); };
+    show(transaction({}));
+    await screen.findByText(/Refund details aren't available/);
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await succeedLate();
+    expect(screen.getByRole("alert")).toHaveTextContent("Refund details aren't available");
+    expect(screen.queryByText("Kitchen shop")).not.toBeInTheDocument();
+    expect(screen.queryByText(/100\.00/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Unlink/ })).not.toBeInTheDocument();
+
+    readLinks = async () => ({ original: { ...original, name: "Verified expense" }, refunds: [] });
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Unlink refund from Verified expense" })).toBeInTheDocument();
+  });
+
+  it("keeps the verified link when an older success follows a successful recovery read", async () => {
     show(transaction({}));
     const succeedLate = await holdLink();
     readLinks = async () => { throw failure("NOT_FOUND", 404); };
     await refetch();
     await screen.findByText(/Refund details aren't available/);
-    readLinks = async () => links;
+    readLinks = async () => ({ original: { ...original, id: "expense-2", name: "Current expense" }, refunds: [] });
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(screen.queryByText(/Refund details aren't available/)).not.toBeInTheDocument());
+    expect(await screen.findByRole("button", { name: "Unlink refund from Current expense" })).toBeInTheDocument();
 
     readLinks = async () => { throw outage(); };
     await succeedLate();
-    expect(screen.getByRole("button", { name: "Unlink refund from Kitchen shop" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unlink refund from Current expense" })).toBeInTheDocument();
+    expect(screen.queryByText("Kitchen shop")).not.toBeInTheDocument();
   });
 
   it("leaves the reads alone when the refusal belongs to an earlier session", async () => {
