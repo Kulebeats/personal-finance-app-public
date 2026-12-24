@@ -68,10 +68,12 @@ function mergeBudgetDrafts(fresh: BudgetGroup[], previous: { base: BudgetGroup[]
       const draftItem = draft.items.find(row => row.id === item.id);
       if (!baseItem || !draftItem || item.budgetId !== baseItem.budgetId || item.currency !== baseItem.currency ||
           item.coverage !== baseItem.coverage) return item;
-      const budget = item.budget === baseItem.budget ? draftItem.budget : item.budget;
+      const keepsDraft = item.budget === baseItem.budget;
+      const budget = keepsDraft ? draftItem.budget : item.budget;
       const name = item.name === baseItem.name ? draftItem.name : item.name;
       return {
         ...item, name, budget,
+        budgetDraft: keepsDraft ? draftItem.budgetDraft : undefined,
         remaining: budget === item.budget ? item.remaining : remainingBudget(budget, item.actual),
       };
     });
@@ -208,6 +210,7 @@ export function useBudgetGroups({
           const updatedItems = g.items.map((item) => {
             if (item.id === itemId) {
               const updatedItem = { ...item, [field]: value };
+              if (field === "budget") updatedItem.budgetDraft = Symbol();
               if (field === "budget" || field === "actual") {
                 updatedItem.remaining = remainingBudget(updatedItem.budget, updatedItem.actual);
               }
@@ -220,6 +223,25 @@ export function useBudgetGroups({
         return g;
       }),
     );
+  };
+
+  const restoreItemBudget = (item: BudgetCategory, value: number) => {
+    if (!item.budgetDraft || operation !== captureOperationLifetime() || operation?.active === false) return;
+    setGroupState(current => {
+      if (current.periodKey !== periodKey) return current;
+      const baseGroup = current.base.find(group => group.items.some(row => row.id === item.id));
+      const baseItem = baseGroup?.items.find(row => row.id === item.id);
+      if (!baseGroup || !baseItem || baseItem.budgetId !== item.budgetId || baseItem.currency !== item.currency ||
+          baseItem.coverage !== item.coverage) return current;
+      const groups = current.groups.map(group => group.id === baseGroup.id ? {
+        ...group,
+        items: group.items.map(row => row.id === item.id && row.budgetDraft === item.budgetDraft && row.budget === value ? {
+          ...row, budget: baseItem.budget, budgetDraft: undefined,
+          remaining: remainingBudget(baseItem.budget, row.actual),
+        } : row),
+      } : group);
+      return { ...current, groups };
+    });
   };
 
   const updateGroupBudget = (groupId: string, val: number) => {
@@ -264,7 +286,8 @@ export function useBudgetGroups({
 
     try {
       const target = flexBudget ?? await ensureFlexBudget();
-      if (!isCurrentSave() || !canCommitProgress()) return;
+      if (!isCurrentSave()) return;
+      if (!canCommitProgress()) return refuseFlexDraft("Budget progress could not be confirmed. Try again after it loads.");
       // Ensure can return an existing bucket in a different currency.
       if (!target.id || !target.isFlexBucket || target.householdId !== flexScope.householdId) {
         return refuseFlexDraft("The flexible budget could not be verified. Reload the page before changing it.");
@@ -295,7 +318,15 @@ export function useBudgetGroups({
   };
 
   const commitGroupBudget = (groupId: string, val: number) => {
-    if (!Number.isFinite(val) || !canCommitProgress()) return;
+    if (!Number.isFinite(val)) return;
+    if (!canCommitProgress()) {
+      toast({
+        title: "Budget not saved",
+        description: "Budget progress could not be confirmed. Try again after it loads.",
+        variant: "destructive",
+      });
+      return;
+    }
 
     if (groupId === flexBudgetGroupId) {
       if (!isCurrentFlexScope() || admittedFlexSave.current) return;
@@ -405,6 +436,7 @@ export function useBudgetGroups({
     toggleGroup,
     addItemToGroup,
     updateItem,
+    restoreItemBudget,
     updateGroupBudget,
     commitGroupBudget,
   };

@@ -6,6 +6,7 @@
  */
 
 import { useQueryClient } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import Layout from "@/components/Layout";
 import { useLocation } from "wouter";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -54,6 +55,7 @@ export default function Budget() {
     unavailableBudgets: budgetData.unavailableBudgets,
     canCommitProgress: budgetData.canCommitProgress,
     recognitionDay: budgetData.recognitionDay,
+    restoreItemBudget: budgetData.restoreItemBudget,
     readUnavailableBudgets: (year, month) =>
       queryClient.getQueryData<UnavailableBudget[]>(unavailableBudgetsKey(year, month, budgetData.recognitionDay)),
     createBudget: budgetData.createBudget,
@@ -62,52 +64,20 @@ export default function Budget() {
     moveBudgetAmount: budgetData.moveBudgetAmount,
   });
 
-  // Keep the dated confirmations mounted while the displayed period loads.
-  const datedEditors = (
-    <BudgetDatedEditors
-      key="dated-budget-editors"
-      modals={modals}
-      mutations={budgetData}
-    />
-  );
-
-  // Loading state
+  let content: ReactNode;
   if (budgetData.isLoading) {
-    return (
-      <Layout>
-        <BudgetLoadingState />
-        {datedEditors}
-      </Layout>
+    content = <BudgetLoadingState />;
+  } else if (budgetData.error) {
+    content = (
+      <BudgetErrorState
+        error={budgetData.error as Error}
+        onRetry={() => { void budgetData.refetchProgress(); }}
+      />
     );
-  }
-
-  // Error state
-  if (budgetData.error) {
-    return (
-      <Layout>
-        <BudgetErrorState
-          error={budgetData.error as Error}
-          onRetry={() => { void budgetData.refetchProgress(); }}
-        />
-        {datedEditors}
-      </Layout>
-    );
-  }
-
-  // Empty state
-  if (!budgetData.categoriesLoading && budgetData.categoryGroups.length === 0) {
-    return (
-      <Layout>
-        <BudgetEmptyState
-          onNavigateToCategories={() => setLocation("/settings/categories")}
-        />
-        {datedEditors}
-      </Layout>
-    );
-  }
-
-  return (
-    <Layout>
+  } else if (!budgetData.categoriesLoading && budgetData.categoryGroups.length === 0) {
+    content = <BudgetEmptyState onNavigateToCategories={() => setLocation("/settings/categories")} />;
+  } else {
+    content = (<>
       <BudgetPageHeader
         headerLabel={budgetData.headerLabel}
         viewMode={budgetData.viewMode}
@@ -247,7 +217,6 @@ export default function Budget() {
         </div>
       </div>
 
-      {/* Modals */}
       <BudgetDetailModal
         key={budgetData.periodKey}
         selected={budgetData.selectedItem}
@@ -258,6 +227,12 @@ export default function Budget() {
         onUpdate={budgetData.updateItem}
         onCommitBudget={modals.handleCommitItemBudget}
       />
+    </>);
+  }
+
+  return (
+    <Layout>
+      {content}
       <BudgetSettingsModal
         preview={budgetPreview}
         isOpen={budgetData.isSettingsOpen}
@@ -276,14 +251,14 @@ export default function Budget() {
         isClearing={budgetData.clearBudgets.isPending}
         onStartWalkthrough={() => budgetData.setIsWalkthroughActive(true)}
       />
-      {datedEditors}
+      <BudgetDatedEditors modals={modals} mutations={budgetData} />
       <MoveMoneyModal
         isOpen={Boolean(modals.moveMoneyState)}
         onClose={modals.closeMoveMoneyModal}
         options={budgetData.moveMoneyOptions}
         initialFromId={modals.moveMoneyState?.fromBudgetId}
         initialAmount={modals.moveMoneyState?.amount}
-        defaultApplyScope={budgetData.defaultApplyScope}
+        defaultApplyScope={modals.moveMoneyState?.defaultApplyScope ?? budgetData.defaultApplyScope}
         disabledReason={budgetData.moveMoneyDisabledReason}
         fromLocked={budgetData.moveMoneyFromLocked}
         isSaving={budgetData.moveBudgetAmount.isPending}

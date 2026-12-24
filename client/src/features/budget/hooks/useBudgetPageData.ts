@@ -168,6 +168,7 @@ export function useBudgetPageData() {
     toggleGroup,
     addItemToGroup,
     updateItem,
+    restoreItemBudget,
     updateGroupBudget,
     commitGroupBudget,
   } = useBudgetGroups({
@@ -204,8 +205,9 @@ export function useBudgetPageData() {
           year: "numeric",
         });
 
-  const budgetOptions = apiBudgets
-    ? apiBudgets.map((budget) => ({
+  const editorBudgets = editorProgress?.apiBudgets;
+  const budgetOptions = editorBudgets
+    ? editorBudgets.map((budget) => ({
         id: budget.id,
         name: budget.name,
         isFlexBucket: budget.isFlexBucket,
@@ -218,11 +220,13 @@ export function useBudgetPageData() {
       : budgetOptions.filter((budget) => !budget.isFlexBucket);
 
   const moveMoneyDisabledReason =
-    moveMoneyOptions.length === 0
-      ? "No budgets available to move."
-      : budgetSystem === "flex" && !flexBudgetOption
-        ? "Flexible budget is not set up yet."
-        : undefined;
+    !progress
+      ? "Budget progress could not be confirmed. Try again after it loads."
+      : moveMoneyOptions.length === 0
+        ? "No budgets available to move."
+        : budgetSystem === "flex" && !flexBudgetOption
+          ? "Flexible budget is not set up yet."
+          : undefined;
   const moveMoneyFromLocked =
     budgetSystem === "flex" && Boolean(flexBudgetOption);
 
@@ -302,6 +306,7 @@ export function useBudgetPageData() {
     toggleGroup,
     addItemToGroup,
     updateItem,
+    restoreItemBudget,
     updateGroupBudget,
     commitGroupBudget,
     toggleUnbudgetedSection,
