@@ -11,8 +11,8 @@ export class SpendingDenominationUnavailable extends HttpError {
   readonly statusCode = 422;
   readonly code = "FINANCIAL_DATA_UNAVAILABLE";
 
-  constructor() {
-    super("Required currency information is unavailable for this spending breakdown.");
+  constructor(message = "Required currency information is unavailable for this spending breakdown.") {
+    super(message);
   }
 }
 
@@ -60,6 +60,7 @@ export function effectiveSpendingEntries(merchantScoped: boolean): SQL {
         ${transactions.ownerUserId},
         ${transactions.accountId},
         ${transactions.currency},
+        ${transactions.amount} AS parent_amount,
         COALESCE(s.category_id, ${transactions.categoryId}) AS category_id,
         ${visibleMerchant} AS merchant_id,
         COALESCE(s.amount, ${transactions.amount})::numeric AS amount
@@ -74,18 +75,34 @@ export const bookedSpendingCurrency = sql<string | null>`
   CASE WHEN et.currency COLLATE "C" ~ '^[A-Za-z]{3}$' THEN upper(et.currency COLLATE "C") END
 `;
 
-export async function assertBookedSpendingCurrency(
+export async function assertSpendingInputs(
   executor: TransactionType,
   effectiveEntries: SQL,
   scopedEntries: SQL,
 ): Promise<void> {
-  const { rows } = await executor.execute<{ missing: boolean }>(sql`
-    ${effectiveEntries}
-    SELECT EXISTS (
-      SELECT 1
+  // Select the parents contributing to this view, then reconcile all their
+  // children, including allocations outside the selected categories or merchants.
+  const { rows: [validation] } = await executor.execute<{ missing: boolean; invalid_amount: boolean }>(sql`
+    ${effectiveEntries}, selected_parents AS (
+      SELECT DISTINCT et.id, et.currency, et.parent_amount
       ${scopedEntries}
-      AND ${bookedSpendingCurrency} IS NULL
-    ) AS missing
+    )
+    SELECT EXISTS (
+      SELECT 1 FROM selected_parents et WHERE ${bookedSpendingCurrency} IS NULL
+    ) AS missing, EXISTS (
+      SELECT 1 FROM selected_parents p
+      WHERE p.parent_amount::text IN ('NaN', 'Infinity', '-Infinity')
+        OR EXISTS (
+          SELECT 1 FROM ${transactionSplits} s
+          WHERE s.transaction_id = p.id
+          GROUP BY s.transaction_id
+          HAVING SUM(s.amount) IS DISTINCT FROM p.parent_amount
+            OR BOOL_OR(s.amount::text IN ('NaN', 'Infinity', '-Infinity'))
+        )
+    ) AS invalid_amount
   `);
-  if (rows[0]?.missing) throw new SpendingDenominationUnavailable();
+  if (validation?.missing) throw new SpendingDenominationUnavailable();
+  if (validation?.invalid_amount) {
+    throw new SpendingDenominationUnavailable("Required allocation information is unavailable for this spending breakdown.");
+  }
 }

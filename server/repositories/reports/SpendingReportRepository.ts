@@ -45,7 +45,7 @@ import {
 import { CashflowReportRepository } from "./CashflowReportRepository";
 import { footToTotal } from "./footing";
 import {
-  assertBookedSpendingCurrency, bookedSpendingCurrency, effectiveSpendingEntries, withSpendingBreakdownSnapshot,
+  assertSpendingInputs, bookedSpendingCurrency, effectiveSpendingEntries, withSpendingBreakdownSnapshot,
 } from "./spendingBreakdownInputs";
 
 /**
@@ -197,7 +197,7 @@ export class SpendingReportRepository extends BaseReportRepository {
         ${merchantScoped ? sql`AND a.deleted_at IS NULL` : sql``}
     `;
 
-    await assertBookedSpendingCurrency(executor, effectiveTransactions, scopedEntries);
+    await assertSpendingInputs(executor, effectiveTransactions, scopedEntries);
 
     await this.assertFxRatesAvailable(householdId, currency, {
       from,
