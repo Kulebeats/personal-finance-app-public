@@ -2,8 +2,17 @@ import { eq, and, asc, inArray, sql } from "drizzle-orm";
 import { db } from "../db";
 import { categories, householdMembers, households, type Category, type InsertCategory } from "@shared/schema";
 import { can } from "../core/authz/capabilities";
-import { ForbiddenError, NotFoundError } from "../core/errors";
+import { ForbiddenError, HttpError, NotFoundError, ValidationError } from "../core/errors";
 import { withTransaction, type TransactionType } from "../utils/withTransaction";
+
+class CategoryOrderTieError extends HttpError {
+  readonly statusCode = 409;
+  readonly code = "CATEGORY_ORDER_TIE";
+
+  constructor() {
+    super("Two categories share the same position. Try another move that leaves that position in place.");
+  }
+}
 
 /**
  * CategoryRepository
@@ -159,36 +168,63 @@ export class CategoryRepository {
       );
   }
 
-  /**
-   * Reorder categories atomically
-   * Updates display order for multiple categories in a single transaction
-   */
-  async reorder(householdId: string, orderedIds: string[]): Promise<void> {
-    // Use transaction wrapper utility for automatic rollback
-    await withTransaction(async (tx) => {
-      // Rule authoring takes category SHARE locks in UUID order. Acquire all
-      // reorder write locks in that same order before applying display values
-      // in the user's requested order, so the two writers cannot invert locks.
-      const idsToLock = Array.from(new Set(orderedIds.map((id) => id.toLowerCase()))).sort();
-      if (idsToLock.length > 0) {
-        await tx.select({ id: categories.id }).from(categories)
-          .where(and(eq(categories.householdId, householdId), inArray(categories.id, idsToLock)))
-          .orderBy(asc(categories.id))
-          .for("no key update");
+  /** The ID-only endpoint keeps its zero-based offsets, including skipped IDs. */
+  async reorder(householdId: string, orderedIds: string[], externalTx?: TransactionType) {
+    const operation = async (tx: TransactionType) => {
+      const finalOrder = new Map(orderedIds.map((id, index) => [id.toLowerCase(), index]));
+      if (finalOrder.size === 0) return [];
+
+      // Rule authoring takes SHARE locks in UUID order.
+      const previous = await tx.select({ id: categories.id, displayOrder: categories.displayOrder })
+        .from(categories)
+        .where(and(eq(categories.householdId, householdId), inArray(categories.id, [...finalOrder.keys()])))
+        .orderBy(asc(categories.id))
+        .for("no key update");
+
+      for (const [displayOrder, id] of orderedIds.entries()) {
+        await tx.update(categories).set({ displayOrder, updatedAt: new Date() })
+          .where(and(eq(categories.id, id), eq(categories.householdId, householdId)));
       }
-      // Update each category's display order
-      for (let i = 0; i < orderedIds.length; i++) {
-        await tx
-          .update(categories)
-          .set({ displayOrder: i, updatedAt: new Date() })
-          .where(
-            and(
-              eq(categories.id, orderedIds[i]),
-              eq(categories.householdId, householdId),
-            ),
-          );
-      }
+
+      return previous.flatMap(({ id, displayOrder: before }) => {
+        const after = finalOrder.get(id)!;
+        return before === after ? [] : [{ id, before, after }];
+      });
+    };
+    return externalTx ? operation(externalTx) : withTransaction(operation);
+  }
+
+  /** Permute only the submitted rows' existing slots within an authorized group. */
+  async reorderVisibleSlots(householdId: string, groupId: string, orderedIds: string[], tx: TransactionType) {
+    const ids = orderedIds.map(id => id.toLowerCase());
+    const selected = new Set(ids);
+    if (selected.size !== ids.length) throw new ValidationError("Category IDs must be unique");
+
+    const rows = await tx.select({ id: categories.id, displayOrder: categories.displayOrder })
+      .from(categories)
+      .where(and(eq(categories.householdId, householdId), eq(categories.groupId, groupId)))
+      .orderBy(asc(categories.id))
+      .for("no key update");
+    const currentOrder = rows.filter(row => selected.has(row.id)).sort((a, b) => a.displayOrder - b.displayOrder);
+    if (currentOrder.length !== ids.length) throw new NotFoundError("Category not found in this group");
+
+    const byId = new Map(currentOrder.map(row => [row.id, row.displayOrder]));
+    const slotCounts = new Map<number, number>();
+    for (const { displayOrder } of rows) {
+      slotCounts.set(displayOrder, (slotCounts.get(displayOrder) ?? 0) + 1);
+    }
+
+    const positions = ids.flatMap((id, index) => {
+      const slot = currentOrder[index];
+      if (slot.id === id) return [];
+      if (slotCounts.get(slot.displayOrder)! > 1) throw new CategoryOrderTieError();
+      return [{ id, before: byId.get(id)!, after: slot.displayOrder }];
     });
+    for (const { id, after } of positions) {
+      await tx.update(categories).set({ displayOrder: after, updatedAt: new Date() })
+        .where(and(eq(categories.id, id), eq(categories.householdId, householdId), eq(categories.groupId, groupId)));
+    }
+    return positions;
   }
 
   /**

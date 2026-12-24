@@ -23,6 +23,7 @@ import { withTransaction } from "../../utils/withTransaction";
 
 // Reorder schemas
 const reorderCategoriesSchema = z.object({
+  groupId: z.string().uuid().optional(),
   categoryIds: z.array(z.string().uuid()).min(1),
 });
 
@@ -101,20 +102,27 @@ export const categoriesOperationsController = {
         );
       }
 
-      const { categoryIds } = parseResult.data;
+      const { categoryIds, groupId } = parseResult.data;
+      await withTransaction(async tx => {
+        await categoryRepository.lockUpdateContext(householdId, userId, tx);
+        if (groupId && !(await categoryGroupRepository.findByIdAndHousehold(groupId, householdId, tx))) {
+          throw new NotFoundError("Category group not found");
+        }
+        const positions = groupId
+          ? await categoryRepository.reorderVisibleSlots(householdId, groupId, categoryIds, tx)
+          : await categoryRepository.reorder(householdId, categoryIds, tx);
+        if (positions.length === 0) return;
 
-      // Use the repository's reorder method
-      await categoryRepository.reorder(householdId, categoryIds);
-
-      // Audit logging
-      await businessAuditService.log({
-        householdId,
-        userId,
-        action: "UPDATE",
-        entityType: "category",
-        entityId: "reorder",
-        details: { action: "reorder_categories", categoryIds },
-        ipAddress: businessAuditService.getIpAddress(req),
+        await businessAuditService.log({
+          tx,
+          householdId,
+          userId,
+          action: "UPDATE",
+          entityType: "category_order",
+          entityId: householdId,
+          details: { action: "reorder_categories", ...(groupId && { groupId }), positions },
+          ipAddress: businessAuditService.getIpAddress(req),
+        });
       });
 
       return noContent(res);
@@ -142,21 +150,21 @@ export const categoriesOperationsController = {
 
       const { groupIds } = parseResult.data;
 
-      // SCP-335: atomic, household-scoped reorder. The repository wraps every
-      // ownership re-check and displayOrder write in one transaction so a
-      // mid-loop failure cannot leave a partially reordered set, and a caller
-      // cannot reorder another household's groups.
-      await categoryGroupRepository.reorder(householdId, groupIds);
+      await withTransaction(async tx => {
+        await categoryRepository.lockUpdateContext(householdId, userId, tx);
+        const positions = await categoryGroupRepository.reorder(householdId, groupIds, tx);
+        if (positions.length === 0) return;
 
-      // Audit logging
-      await businessAuditService.log({
-        householdId,
-        userId,
-        action: "UPDATE",
-        entityType: "category_group",
-        entityId: "reorder",
-        details: { action: "reorder_groups", groupIds },
-        ipAddress: businessAuditService.getIpAddress(req),
+        await businessAuditService.log({
+          tx,
+          householdId,
+          userId,
+          action: "UPDATE",
+          entityType: "category_group_order",
+          entityId: householdId,
+          details: { action: "reorder_groups", positions },
+          ipAddress: businessAuditService.getIpAddress(req),
+        });
       });
 
       return noContent(res);

@@ -1,7 +1,8 @@
 /**
  * @vitest-environment jsdom
  */
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import CategoriesSection from "../index";
@@ -11,6 +12,28 @@ const mockSeedCategories = vi.fn();
 const mockCreateCategory = vi.fn();
 const mockUpdateCategory = vi.fn();
 const mockDeleteCategory = vi.fn();
+const mockReorderCategories = vi.fn();
+
+vi.mock("@dnd-kit/core", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@dnd-kit/core")>();
+  return {
+    ...actual,
+    DndContext: ({ children, onDragEnd, ...props }: ComponentProps<typeof actual.DndContext>) => (
+      <div data-testid="category-sort">
+        <actual.DndContext {...props}>{children}</actual.DndContext>
+        <button
+          type="button"
+          onClick={() => onDragEnd?.({
+            active: { id: "cat-2" },
+            over: { id: "cat-1" },
+          } as unknown as Parameters<NonNullable<typeof onDragEnd>>[0])}
+        >
+          Drop Dining Out on Groceries
+        </button>
+      </div>
+    ),
+  };
+});
 
 vi.mock("@/hooks/use-settings", () => ({
   useCategories: vi.fn(() => ({
@@ -88,7 +111,7 @@ vi.mock("@/hooks/use-settings", () => ({
     isPending: false,
   })),
   useReorderCategories: vi.fn(() => ({
-    mutateAsync: vi.fn(),
+    mutate: mockReorderCategories,
     isPending: false,
   })),
 }));
@@ -158,6 +181,37 @@ describe("CategoriesSection", () => {
       isLoading: false,
       error: null,
     } as unknown as ReturnType<typeof useCategories>);
+  });
+
+  it("submits the rendered order for the dragged group, including archived rows only when shown", () => {
+    const [groceries, dining] = defaultCategoriesData.categories;
+    mockedUseCategories.mockReturnValue({
+      data: {
+        groups: defaultCategoriesData.groups,
+        categories: [
+          { ...dining, displayOrder: 18 },
+          { ...groceries, id: "cat-archived", name: "Old Food", isArchived: true, displayOrder: 10 },
+          { ...groceries, displayOrder: 5 },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    } as unknown as ReturnType<typeof useCategories>);
+    render(<CategoriesSection />, { wrapper: createWrapper() });
+
+    const food = screen.getAllByTestId("category-sort").find(node => within(node).queryByText("Groceries"))!;
+    const names = () => within(food).getAllByText(/^(Groceries|Old Food|Dining Out)$/).map(node => node.textContent);
+    expect(names()).toEqual(["Groceries", "Dining Out"]);
+    fireEvent.click(within(food).getByRole("button", { name: "Drop Dining Out on Groceries" }));
+    expect(mockReorderCategories).toHaveBeenLastCalledWith({ groupId: "group-1", categoryIds: ["cat-2", "cat-1"] });
+
+    fireEvent.click(screen.getByRole("switch", { name: "Show archived categories" }));
+    expect(names()).toEqual(["Groceries", "Old Food", "Dining Out"]);
+    fireEvent.click(within(food).getByRole("button", { name: "Drop Dining Out on Groceries" }));
+    expect(mockReorderCategories).toHaveBeenLastCalledWith({
+      groupId: "group-1", categoryIds: ["cat-2", "cat-1", "cat-archived"],
+    });
+    expect(mockReorderCategories).toHaveBeenCalledTimes(2);
   });
 
   it("renders with data loaded", async () => {

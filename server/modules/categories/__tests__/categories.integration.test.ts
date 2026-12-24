@@ -359,7 +359,8 @@ describe("Categories Integration Tests", () => {
     it("should reorder groups successfully", async () => {
       // SCP-335: the controller now delegates to a single atomic, household-
       // scoped reorder() call instead of looping findByIdAndHousehold + update.
-      mockCategoryGroupRepository.reorder.mockResolvedValue(undefined);
+      const changes = [{ id: "550e8400-e29b-41d4-a716-446655440003", before: 2, after: 0 }];
+      mockCategoryGroupRepository.reorder.mockResolvedValue(changes);
 
       const groupIds = [
         "550e8400-e29b-41d4-a716-446655440003",
@@ -374,10 +375,12 @@ describe("Categories Integration Tests", () => {
 
       // Should delegate to the atomic reorder, scoped by household.
       expect(mockCategoryGroupRepository.reorder).toHaveBeenCalledTimes(1);
-      expect(mockCategoryGroupRepository.reorder).toHaveBeenCalledWith(
-        "house-123",
-        groupIds
-      );
+      expect(mockCategoryRepository.lockUpdateContext).toHaveBeenCalledWith("house-123", "user-123", mockCategoryTx);
+      expect(mockCategoryGroupRepository.reorder).toHaveBeenCalledWith("house-123", groupIds, mockCategoryTx);
+      expect(mockBusinessAuditService.log).toHaveBeenCalledWith(expect.objectContaining({
+        tx: mockCategoryTx, action: "UPDATE", entityType: "category_group_order", entityId: "house-123",
+        details: { action: "reorder_groups", positions: changes },
+      }));
     });
 
     it("should reject reorder with empty array", async () => {
@@ -684,7 +687,8 @@ describe("Categories Integration Tests", () => {
 
   describe("PUT /api/categories/reorder - Reorder Categories", () => {
     it("should reorder categories successfully", async () => {
-      mockCategoryRepository.reorder.mockResolvedValue(undefined);
+      const changes = [{ id: "550e8400-e29b-41d4-a716-446655440003", before: 2, after: 0 }];
+      mockCategoryRepository.reorder.mockResolvedValue(changes);
 
       const categoryIds = [
         "550e8400-e29b-41d4-a716-446655440003",
@@ -697,10 +701,12 @@ describe("Categories Integration Tests", () => {
         .send({ categoryIds })
         .expect(204);
 
-      expect(mockCategoryRepository.reorder).toHaveBeenCalledWith(
-        "house-123",
-        categoryIds
-      );
+      expect(mockCategoryRepository.lockUpdateContext).toHaveBeenCalledWith("house-123", "user-123", mockCategoryTx);
+      expect(mockCategoryRepository.reorder).toHaveBeenCalledWith("house-123", categoryIds, mockCategoryTx);
+      expect(mockBusinessAuditService.log).toHaveBeenCalledWith(expect.objectContaining({
+        tx: mockCategoryTx, action: "UPDATE", entityType: "category_order", entityId: "house-123",
+        details: { action: "reorder_categories", positions: changes },
+      }));
     });
 
     it("should reject reorder with empty array", async () => {

@@ -31,6 +31,8 @@ export type AuditEntityType =
   | "budget"
   | "category"
   | "category_seed"
+  | "category_order"
+  | "category_group_order"
   | "category_group"
   | "recurring_rule"
   | "recurring_batch"
