@@ -45,6 +45,10 @@ export const transactionKeys = {
 
 // Cancel before invalidating so a first GET begun before the write cannot be reused.
 const transactionReads = { queryKey: transactionKeys.all };
+const linkedGoalReads = [
+  { queryKey: ["goals"] },
+  { queryKey: ["reports", "goals-progress"] },
+];
 
 function isCurrentTransactionEdit(operation: OperationLifetime | null | undefined): boolean {
   return captureOperationLifetime() === operation && operation?.active !== false;
@@ -282,9 +286,14 @@ export function useUpdateTransaction() {
     mutationFn: ({ id, data }: { id: string; data: UpdateTransactionInput }) =>
       transactionsApi.update(id, data),
     onMutate: captureOperationLifetime,
-    onSuccess: async (updatedTransaction, _variables, operation) => {
+    onSuccess: async (updatedTransaction, { data }, operation) => {
       if (!isCurrentTransactionEdit(operation)) return;
-      await queryClient.cancelQueries(transactionReads);
+      // A new posting date can reprice any linked goal even when its source amount stays the same.
+      const goalReads = data.date === undefined ? [] : linkedGoalReads;
+      await Promise.all([
+        queryClient.cancelQueries(transactionReads),
+        ...goalReads.map((reads) => queryClient.cancelQueries(reads)),
+      ]);
       if (!isCurrentTransactionEdit(operation)) return;
       queryClient.setQueryData(
         transactionKeys.detail(updatedTransaction.id),
@@ -294,6 +303,7 @@ export function useUpdateTransaction() {
       queryClient.invalidateQueries({ queryKey: ["budgets"] });
       queryClient.invalidateQueries({ queryKey: ["categories"] });
       invalidateReportsForChange(queryClient, "transaction");
+      for (const reads of goalReads) void queryClient.invalidateQueries(reads);
       // Only the infinite feed should delay the rest of the edit form.
       void queryClient.invalidateQueries({
         ...transactionReads,

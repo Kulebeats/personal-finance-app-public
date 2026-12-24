@@ -177,6 +177,44 @@ describe("NEW-13 goal links convert at the trusted dated-flow rate", () => {
       .toEqual(goalIds.slice().sort().map(goalId => [goalId, "30.00", SOURCE_DATE, "30.00"]));
   });
 
+  it("reprices a booked contribution after a signed date-only edit without moving USD cash", async () => {
+    const nextDay = "2025-08-20";
+    await observe("2.50");
+    await observe("3.00", nextDay);
+    const [goalId] = goalIds;
+    await link(goalId).expect(201);
+    const before = await persistedState();
+    const beforeDetail = await request(app).get(`/api/goals/${goalId}`).set("Cookie", member()).expect(200);
+    expect(beforeDetail.body.data.currentAmount).toEqual({ amount: "30.00", currency: "ZMW" });
+    expect(before.links).toMatchObject([{
+      goalId, transactionId: dollarTx, amount: "25.00", sourceAmount: "10.00", sourceCurrency: "USD",
+      fxRate: "2.500000000000", appliedDelta: "25.00",
+    }]);
+    expect(before.contributions).toMatchObject([{
+      goalId, transactionId: dollarTx, amount: "25.00", date: SOURCE_DATE, appliedDelta: "25.00",
+    }]);
+    expect(before.accounts[0].balance).toBe("1010.00");
+
+    const updated = await edit({ date: nextDay }).expect(200);
+    expect(updated.body.data).toMatchObject({ id: dollarTx, date: nextDay, amount: { amount: "10.00", currency: "USD" } });
+
+    const after = await persistedState();
+    const afterDetail = await request(app).get(`/api/goals/${goalId}`).set("Cookie", member()).expect(200);
+    expect(afterDetail.body.data.currentAmount).toEqual({ amount: "35.00", currency: "ZMW" });
+    expect(after.goals.find((goal) => goal.id === goalId)?.currentAmount).toBe("35.00");
+    expect(after.links).toMatchObject([{
+      id: before.links[0].id, goalId, transactionId: dollarTx, amount: "30.00", sourceAmount: "10.00",
+      sourceCurrency: "USD", fxRate: "3.000000000000", appliedDelta: "30.00",
+    }]);
+    expect(after.contributions).toMatchObject([{
+      id: before.contributions[0].id, goalId, transactionId: dollarTx, amount: "30.00", date: nextDay, appliedDelta: "30.00",
+    }]);
+    expect(after.accounts[0].balance).toBe(before.accounts[0].balance);
+    expect(after.transactions[0]).toMatchObject({
+      date: nextDay, currency: "USD", amount: "10.00", postedBalanceDelta: before.transactions[0].postedBalanceDelta,
+    });
+  });
+
   it("converts at the exact 12-place provider rate, rounds only the booked amount, and stores that rate", async () => {
     const NEXT_DAY = "2025-08-20";
     await observe("2.124999999999");
