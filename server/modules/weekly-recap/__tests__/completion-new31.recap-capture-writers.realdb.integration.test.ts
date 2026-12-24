@@ -3,8 +3,8 @@ import { eq, inArray } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  accounts, auditLogs, householdMembers, households, notificationDeliveries, securityAuditLogs,
-  transactions, userNotificationPreferences, users, weeklyRecapPeriodCaptures,
+  accounts, auditLogs, householdMembers, households, netWorthSnapshots, notificationDeliveries, securityAuditLogs,
+  transactions, userDisplaySettings, userNotificationPreferences, users, weeklyRecapPeriodCaptures,
 } from "@shared/schema";
 import { getTestApp } from "../../../__tests__/fixtures";
 import { hashPassword } from "../../../auth";
@@ -39,6 +39,21 @@ function expense(currency: string | null = "ZMW", date = period.periodStart) {
   }).returning({ id: transactions.id });
 }
 
+async function worthSnapshot() {
+  const id = randomUUID(), captureId = randomUUID(), date = period.periodEnd, currency = "ZMW";
+  await db.insert(netWorthSnapshots).values({
+    id, householdId, date, currency, totalAssets: "100.00", totalLiabilities: "0.00", netWorth: "100.00",
+    accountBalances: [{ accountId, balance: "100.00" }],
+    provenance: {
+      version: 1, captureId, householdId, date, currency, coverage: "complete", investmentsAbsent: true,
+      investmentInventory: { holdings: 0, tbills: 0, pensions: 0, bonds: 0 }, omittedEligibleAccounts: 0,
+      contributions: [{ accountId, kind: "asset", accountType: "checking", baseAmount: "100.00",
+        sourceCurrency: currency, baseCurrency: currency, fx: "same_currency" }],
+    },
+  });
+  return { id, captureId, date };
+}
+
 describe("NEW-31 recap capture writers", () => {
   beforeAll(async () => {
     await db.insert(households).values({ id: householdId, name: "Synthetic capture writers", currency: "ZMW",
@@ -56,6 +71,7 @@ describe("NEW-31 recap capture writers", () => {
       id: accountId, householdId, ownerUserId: ownerId, type: "checking", name: "Synthetic source", currency: "ZMW",
     });
     await db.insert(userNotificationPreferences).values({ userId: memberId, notificationType: "weekly_recap", emailEnabled: true });
+    await db.insert(userDisplaySettings).values({ userId: memberId, firstDayOfWeek: "Monday" });
     app = await getTestApp();
     const login = await request(app).post("/api/auth/login").send({ email, password }).expect(200);
     cookie = (login.headers["set-cookie"] as unknown as string[]).join("; ");
@@ -64,6 +80,7 @@ describe("NEW-31 recap capture writers", () => {
   beforeEach(async () => {
     await db.delete(weeklyRecapPeriodCaptures).where(eq(weeklyRecapPeriodCaptures.recipientUserId, memberId));
     await db.delete(notificationDeliveries).where(eq(notificationDeliveries.userId, memberId));
+    await db.delete(netWorthSnapshots).where(eq(netWorthSnapshots.householdId, householdId));
     await db.delete(transactions).where(eq(transactions.householdId, householdId));
     await db.update(accounts).set({ isPrivate: false }).where(eq(accounts.id, accountId));
     await patchWeeklyRecapSettings(memberId, { dayOfWeek: 1, includeGoals: false, includeRecurring: false });
@@ -71,7 +88,7 @@ describe("NEW-31 recap capture writers", () => {
     vi.mocked(sendEmail).mockResolvedValue(true);
   });
 
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => { vi.restoreAllMocks(); });
 
   afterAll(async () => {
     const ids = [ownerId, memberId];
@@ -80,6 +97,7 @@ describe("NEW-31 recap capture writers", () => {
     await db.delete(securityAuditLogs).where(inArray(securityAuditLogs.userId, ids));
     await db.delete(auditLogs).where(inArray(auditLogs.userId, ids));
     await db.delete(auditLogs).where(eq(auditLogs.householdId, householdId));
+    await db.delete(netWorthSnapshots).where(eq(netWorthSnapshots.householdId, householdId));
     await db.delete(transactions).where(eq(transactions.householdId, householdId));
     await db.delete(accounts).where(eq(accounts.id, accountId));
     await db.delete(households).where(eq(households.id, householdId));
@@ -96,13 +114,15 @@ describe("NEW-31 recap capture writers", () => {
 
   it("keeps one immutable capture for concurrent completed generation and later retries", async () => {
     const [posting] = await expense();
+    const snapshot = await worthSnapshot();
     const generated = await Promise.all([generate(), generate()]);
     expect(generated.map(response => response.status)).toEqual([200, 200]);
     const first = await captures();
     expect(first).toMatchObject([{
       ...period, householdId, recipientUserId: memberId, version: 1, reportingCurrency: "ZMW",
       sections: {
-        netWorth: { status: "unavailable", reason: "FINANCIAL_DATA_UNAVAILABLE" },
+        netWorth: { status: "available", facts: { currentMoney: { amount: "100.00", currency: "ZMW" }, asOf: snapshot.date },
+          provenance: { sources: [{ snapshotId: snapshot.id, captureId: snapshot.captureId, accountIds: [accountId] }] } },
         spending: { status: "available", facts: { totalMoney: { amount: "12.50", currency: "ZMW" } },
           provenance: { sources: [{ transactionId: posting.id, accountId }] } },
       },
@@ -130,6 +150,7 @@ describe("NEW-31 recap capture writers", () => {
 
   it("reprojects when the account becomes private before the capture commits", async () => {
     const [posting] = await expense();
+    const snapshot = await worthSnapshot();
     const actual = visibility.assertReportExportVisibility;
     const fence = vi.spyOn(visibility, "assertReportExportVisibility").mockImplementationOnce(async (...args) => {
       await db.update(accounts).set({ isPrivate: true }).where(eq(accounts.id, accountId));
@@ -140,10 +161,14 @@ describe("NEW-31 recap capture writers", () => {
     expect(fence).toHaveBeenCalledTimes(2);
     const stored = await captures();
     expect(stored).toMatchObject([{
-      ...period, sections: { spending: { status: "available", facts: { totalMoney: { amount: "0.00", currency: "ZMW" } },
-        provenance: { sources: [] } } },
+      ...period, sections: {
+        spending: { status: "available", facts: { totalMoney: { amount: "0.00", currency: "ZMW" } },
+          provenance: { sources: [] } },
+        netWorth: { status: "unavailable", reason: "FINANCIAL_DATA_UNAVAILABLE" },
+      },
     }]);
     expect(JSON.stringify(stored)).not.toContain(posting.id);
+    expect(JSON.stringify(stored)).not.toContain(snapshot.captureId);
   });
 
   it("captures through the scheduled attempt and does not reopen a settled delivery after a day shift", async () => {
