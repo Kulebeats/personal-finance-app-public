@@ -17,10 +17,11 @@ export class SpendingDenominationUnavailable extends HttpError {
 }
 
 /** Read current authority and the saved reporting currency with the report rows. */
-export function withMerchantSpendingSnapshot<T>(
+export function withSpendingBreakdownSnapshot<T>(
   householdId: string,
   userId: string | undefined,
   scope: "household" | "mine",
+  requireSavedCurrency: boolean,
   read: (snapshot: SpendingBreakdownSnapshot) => Promise<T>,
 ): Promise<T> {
   if (!userId) throw new ForbiddenError("Report access unavailable");
@@ -31,10 +32,12 @@ export function withMerchantSpendingSnapshot<T>(
     }
     const [row] = await tx.select({ currency: households.currency }).from(households)
       .where(eq(households.id, householdId)).limit(1);
-    if (!row?.currency || !/^[A-Za-z]{3}$/.test(row.currency)) {
+    const savedCurrency = row?.currency;
+    if (requireSavedCurrency && (!savedCurrency || !/^[A-Za-z]{3}$/.test(savedCurrency))) {
       throw new SpendingDenominationUnavailable();
     }
-    return read({ tx, currency: row.currency.toUpperCase() });
+    // Ordinary spending reports retain their display default for legacy households.
+    return read({ tx, currency: savedCurrency?.trim().toUpperCase() || "USD" });
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
@@ -72,7 +75,7 @@ export const bookedSpendingCurrency = sql<string | null>`
 `;
 
 export async function assertBookedSpendingCurrency(
-  executor: TransactionType | typeof db,
+  executor: TransactionType,
   effectiveEntries: SQL,
   scopedEntries: SQL,
 ): Promise<void> {

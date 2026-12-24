@@ -12,6 +12,7 @@ import { analyticsService } from "../../services/AnalyticsService";
 import { recurringService } from "../../services/RecurringService";
 import { householdRepository } from "../../repositories/HouseholdRepository";
 import type { SpendingBreakdownSnapshot } from "../../repositories/reports/types";
+import { SpendingDenominationUnavailable } from "../../repositories/reports/spendingBreakdownInputs";
 import { can } from "../../core/authz/capabilities";
 import { ConflictError, ForbiddenError, HttpError } from "../../core/errors";
 import { CalculationError } from "../../core/calculations/errors";
@@ -227,10 +228,14 @@ class WeeklyRecapService {
         const { total } = await this.getSpendingInternal(householdId, userId, from, to, snapshot);
         totals.push({ spending: total.toNumber(), spendingMoney: toMoneyDto(total) });
       } catch (error) {
-        // The FX guard raises this after a successful query. Database errors
-        // still abort the response, including failures inside the FX query.
-        if (!(error instanceof CalculationError) || error.code !== "MISSING_FX_RATE") throw error;
-        totals.push({ spending: null, spendingMoney: null, spendingUnavailableReason: "MISSING_FX_RATE" });
+        // The spending guards raise these after successful queries. Database
+        // failures still abort the response.
+        const missingDenomination = error instanceof SpendingDenominationUnavailable;
+        if (!missingDenomination && (!(error instanceof CalculationError) || error.code !== "MISSING_FX_RATE")) throw error;
+        totals.push({
+          spending: null, spendingMoney: null,
+          spendingUnavailableReason: missingDenomination ? "FINANCIAL_DATA_UNAVAILABLE" : "MISSING_FX_RATE",
+        });
       }
     }
     return totals;

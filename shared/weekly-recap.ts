@@ -186,10 +186,10 @@ export interface WeeklyRecapResponse {
   data: WeeklyRecapData;
 }
 
-/** A missing exchange rate withholds both representations of the total. */
+/** An unpriceable week withholds both representations of the spending total. */
 export type RecapHistorySpending =
   | { spending: number; spendingMoney?: MoneyDto }
-  | { spending: null; spendingMoney: null; spendingUnavailableReason: "MISSING_FX_RATE" };
+  | { spending: null; spendingMoney: null; spendingUnavailableReason: "MISSING_FX_RATE" | "FINANCIAL_DATA_UNAVAILABLE" };
 
 export interface WeeklyRecapHistoryData {
   history: Array<{
