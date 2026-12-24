@@ -11,7 +11,7 @@ import MembersSection from "../index";
 
 const membersKey = ["householdMembers"];
 const owner = { id: "owner", email: "owner@example.test", displayName: "Signed owner" };
-const session: SessionStatus = { state: "ready", subject: owner, household: { id: "household", role: "owner" } };
+const session = { state: "ready", subject: owner, household: { id: "household", role: "owner" } } satisfies SessionStatus;
 const previousPeer = {
   userId: "previous-peer", name: "Previous household member", email: "previous-peer@example.test",
   role: "member", joinedAt: null,
