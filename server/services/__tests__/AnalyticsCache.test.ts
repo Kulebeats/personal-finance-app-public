@@ -20,7 +20,10 @@ describe("AnalyticsCache", () => {
     redisMock.setex.mockResolvedValue("OK");
   });
 
-  it.each(["spendingBreakdown", "cashflow", "transactions", "sankey", "customChart", "spendingTrend"] as const)("computes identical %s requests without using an old ordinary cache entry", async endpoint => {
+  it.each([
+    "spendingBreakdown", "cashflow", "transactions", "sankey",
+    "customChart", "spendingTrend", "subcategoryBreakdown", "expenseClassification",
+  ] as const)("computes identical %s requests without using an old ordinary cache entry", async endpoint => {
     const { AnalyticsCache } = await import("../AnalyticsCache");
     const cache = new AnalyticsCache();
     const priorEntry = { data: { total: "987.65" }, generatedAt: "2026-01-30T12:00:00.000Z" };
@@ -52,7 +55,9 @@ describe("AnalyticsCache", () => {
     }
   });
 
-  it.each(["transactions", "sankey", "customChart", "spendingTrend"] as const)("%s refuses an invalidated required backend generation before returning the live result", async endpoint => {
+  it.each([
+    "transactions", "sankey", "customChart", "spendingTrend", "subcategoryBreakdown", "expenseClassification",
+  ] as const)("%s refuses an invalidated required backend generation before returning the live result", async endpoint => {
     const { AnalyticsCache } = await import("../AnalyticsCache");
     const failure = new Error("Analytics binding was replaced");
     const getJson = vi.fn(async () => null);
