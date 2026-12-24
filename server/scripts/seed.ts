@@ -17,7 +17,7 @@ import {
 } from "@shared/schema";
 import { and, eq, isNull } from "drizzle-orm";
 import { SEED_CATEGORIES } from "./seed-data/categories";
-import { buildSeedTransactions } from "./seed-data/transactions";
+import { buildSeedTransactions, seedTransactionAccount } from "./seed-data/transactions";
 
 async function seed() {
   console.log("🌱 Starting database seed...\n");
@@ -33,7 +33,8 @@ async function seed() {
   }
 
   const householdId = existingAccounts[0].householdId;
-  const mainAccountId = existingAccounts[0].id;
+  const mainPostingAccount = seedTransactionAccount(existingAccounts[0]);
+  const mainAccountId = mainPostingAccount.accountId;
   console.log(`📍 Using household: ${householdId}`);
   console.log(
     `💳 Main account: ${existingAccounts[0].name} (${mainAccountId})\n`
@@ -227,7 +228,10 @@ async function seed() {
   console.log("💸 Creating transactions...");
 
   const today = new Date();
-  const transactionData = buildSeedTransactions(mainAccountId, creditCard.id);
+  const transactionData = buildSeedTransactions(
+    mainPostingAccount,
+    seedTransactionAccount(creditCard),
+  );
 
   for (const txn of transactionData) {
     const date = new Date(today);
@@ -237,6 +241,7 @@ async function seed() {
     await db.insert(transactions).values({
       householdId,
       accountId: txn.accountId,
+      currency: txn.currency,
       date: dateStr,
       name: txn.name,
       amount: txn.amount,
