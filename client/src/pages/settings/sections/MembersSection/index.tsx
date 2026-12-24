@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState, type ReactNode } from "react";
 import { ErrorBoundary } from "@/features/settings/components/ErrorBoundary";
 import { LoadingSection } from "@/features/settings/components/LoadingSection";
 import { SettingsCard } from "@/features/settings/components/SettingsCard";
@@ -12,7 +12,7 @@ import { MemberList } from "./components/MemberList";
 import { PendingInvitations } from "./components/PendingInvitations";
 import { RolePermissions } from "./components/RolePermissions";
 
-function InviteMemberAction({ canInviteAdmin }: { canInviteAdmin: boolean }) {
+function InviteMemberAction({ canInviteAdmin, rosterNotice }: { canInviteAdmin: boolean; rosterNotice: ReactNode }) {
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -37,7 +37,7 @@ function InviteMemberAction({ canInviteAdmin }: { canInviteAdmin: boolean }) {
 
   return (
     <div className="flex items-center gap-2">
-      <AddMemberDialog canInviteAdmin={canInviteAdmin} open={open} onOpenChange={setOpen} />
+      <AddMemberDialog canInviteAdmin={canInviteAdmin} open={open} onOpenChange={setOpen} rosterNotice={rosterNotice} />
       <span className="text-xs text-muted-foreground">
         Press <kbd className="px-1.5 py-0.5 text-xs font-mono bg-muted rounded border">N</kbd> to add
       </span>
@@ -46,13 +46,23 @@ function InviteMemberAction({ canInviteAdmin }: { canInviteAdmin: boolean }) {
 }
 
 export default function MembersSection() {
-  const membersQuery = useHouseholdMembers();
-  const { data: members = [], isLoading, isError: hasLoadFailed } = membersQuery;
+  const membersQuery = useHouseholdMembers({ keepOnTransientFailure: true });
+  const { data: members, isLoading, isError: hasLoadFailed } = membersQuery;
   const { data: profile } = useProfile();
 
-  // A failed read can leave both the previous identities and role in the cache.
-  const currentUserRole = hasLoadFailed ? undefined : members.find((m) => m.userId === profile?.id)?.role;
+  const currentUserRole = members?.find((m) => m.userId === profile?.id)?.role;
   const canManageRoles = currentUserRole === "owner" || currentUserRole === "admin";
+  const rosterNotice = hasLoadFailed && (
+    <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
+      <span>
+        Could not load members. {userErrorMessage(membersQuery.error, "Please try again.")}
+      </span>
+      <Button type="button" variant="outline" size="sm" disabled={membersQuery.isFetching}
+        onClick={() => { void membersQuery.refetch({ cancelRefetch: false }); }}>
+        Retry
+      </Button>
+    </div>
+  );
 
   return (
     <ErrorBoundary sectionName="Members">
@@ -63,22 +73,13 @@ export default function MembersSection() {
           isLoading={isLoading}
           action={
             canManageRoles && (
-              <InviteMemberAction key={currentUserRole} canInviteAdmin={currentUserRole === "owner"} />
+              <InviteMemberAction key={currentUserRole} canInviteAdmin={currentUserRole === "owner"} rosterNotice={rosterNotice} />
             )
           }
         >
-          {hasLoadFailed ? (
-            <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
-              <span>
-                Could not load members. {userErrorMessage(membersQuery.error, "Please try again.")}
-              </span>
-              <Button variant="outline" size="sm" disabled={membersQuery.isFetching}
-                onClick={() => { void membersQuery.refetch(); }}>
-                Retry
-              </Button>
-            </div>
-          ) : (
-            <MemberList members={members} currentUserId={profile?.id} />
+          {rosterNotice}
+          {(!hasLoadFailed || members !== undefined) && (
+            <MemberList members={members ?? []} currentUserId={profile?.id} />
           )}
 
           <PendingInvitations canManage={canManageRoles} />

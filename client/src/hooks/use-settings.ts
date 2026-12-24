@@ -11,7 +11,7 @@ import type { HouseholdMemberDto as HouseholdMember, HouseholdRole } from "@shar
 // stale token), so all mutations below MUST go through it — raw fetch 403s in
 // any real browser session (server/app.ts CSRF middleware).
 import { apiCall, securityApi } from "@/lib/api";
-import { throwIfResNotOk } from "@/lib/queryClient";
+import { throwIfResNotOk, type HttpError } from "@/lib/queryClient";
 import { invalidateSession } from "@/lib/session";
 import { assertOperationLifetime, captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import Decimal from "decimal.js";
@@ -639,15 +639,45 @@ export function useUpdateHousehold() {
 export type { HouseholdMemberDto as HouseholdMember } from "@shared/household-members";
 
 // API functions for members
-async function fetchHouseholdMembers(): Promise<HouseholdMember[]> {
-  const response = await protectedFetch("/api/household/members", {
-    credentials: "include",
-  });
+type RosterReadError = HttpError & { authorityWithheld?: true };
 
-  await throwIfResNotOk(response);
+function rosterAuthorityWithheld(error: RosterReadError | null | undefined) {
+  return error?.authorityWithheld === true ||
+    error?.status === 401 || error?.status === 403 || error?.status === 404;
+}
 
-  const data = await response.json();
-  return data.data.members;
+function isTransientRosterError(error: RosterReadError | null) {
+  return error?.status === undefined ? error instanceof TypeError : error.status >= 500 && error.status <= 599;
+}
+
+async function fetchHouseholdMembers(signal: AbortSignal, previousError: RosterReadError | null | undefined): Promise<HouseholdMember[]> {
+  try {
+    const response = await protectedFetch("/api/household/members", {
+      credentials: "include",
+      signal,
+    });
+    try {
+      await throwIfResNotOk(response);
+    } catch (cause) {
+      if (cause instanceof Error && (cause as HttpError).status === response.status) throw cause;
+      // The status still determines authority when the response body cannot be read.
+      throw Object.assign(new Error("Could not read roster error", { cause }), { status: response.status });
+    }
+    const body = await response.json() as Envelope<{ members: HouseholdMember[] }> | null;
+    if (body?.success !== true || !Array.isArray(body.data?.members)) throw new Error("Invalid household roster response");
+    return body.data.members;
+  } catch (cause) {
+    if (!rosterAuthorityWithheld(previousError)) throw cause;
+
+    // The query error carries the denial across retries and remounts. A fresh
+    // response clears it. Optimistic member writes already skip error state.
+    const failure = cause instanceof Error ? cause as HttpError : null;
+    throw Object.assign(new Error("Household roster is unavailable", { cause }), {
+      status: failure?.status,
+      code: failure?.code,
+      authorityWithheld: true,
+    } satisfies Partial<RosterReadError>);
+  }
 }
 
 async function updateMemberRole(data: {
@@ -668,14 +698,16 @@ async function removeMember(userId: string): Promise<void> {
 
 const householdMembersKey = ["householdMembers"] as const;
 
-export function useHouseholdMembers() {
+export function useHouseholdMembers({ keepOnTransientFailure = false } = {}) {
   const roster = useQuery({
     queryKey: householdMembersKey,
-    queryFn: fetchHouseholdMembers,
+    queryFn: ({ client, signal }) => fetchHouseholdMembers(signal, client.getQueryState(householdMembersKey)?.error),
     retry: false,
   });
-  // TanStack retains prior data on a failed refresh. Only expose current roster results.
-  return roster.isError ? { ...roster, data: undefined } : roster;
+  // Members opts in to retaining its current view and draft on a transient failure.
+  const withhold = roster.isError &&
+    (!keepOnTransientFailure || rosterAuthorityWithheld(roster.error) || !isTransientRosterError(roster.error));
+  return withhold ? { ...roster, data: undefined } : roster;
 }
 
 async function updateCachedMembers(
