@@ -40,6 +40,8 @@ import {
   assertSpendingInputs, bookedSpendingCurrency, spendingBreakdownSelection, withSpendingBreakdownSnapshot,
 } from "./spendingBreakdownInputs";
 
+type SpendingBreakdownReadQuery = QueryWithUser<ReportsSpendingBreakdownQuery> & { requestedCategoryId?: string };
+
 /**
  * Repository for spending analytics.
  */
@@ -65,7 +67,7 @@ export class SpendingReportRepository extends BaseReportRepository {
    */
   async getSpendingBreakdown(
     householdId: string,
-    query: QueryWithUser<ReportsSpendingBreakdownQuery>,
+    query: SpendingBreakdownReadQuery,
     snapshot?: SpendingBreakdownSnapshot,
   ): Promise<ReportsSpendingBreakdownResponse> {
     const merchantScoped = query.merchantId !== undefined || query.groupBy === "merchant" || query.groupBy === "merchantCategory";
@@ -76,11 +78,11 @@ export class SpendingReportRepository extends BaseReportRepository {
 
   private async readSpendingBreakdown(
     householdId: string,
-    query: QueryWithUser<ReportsSpendingBreakdownQuery>,
+    query: SpendingBreakdownReadQuery,
     snapshot: SpendingBreakdownSnapshot,
     merchantScoped: boolean,
   ): Promise<ReportsSpendingBreakdownResponse> {
-    const { from, to, limit = 10, includeOther = false } = query;
+    const { from, to, limit = 10, includeOther = false, requestedCategoryId } = query;
     const { currency, tx: executor, activeAccountsOnly } = snapshot;
     const { groupBy, effectiveTransactions, scopedEntries } = spendingBreakdownSelection(
       householdId, query, merchantScoped, activeAccountsOnly,
@@ -132,6 +134,26 @@ export class SpendingReportRepository extends BaseReportRepository {
       `,
     }, executor);
 
+    // The requested category can accompany the ranked rows without changing
+    // the denominator, the ordinary ranks, or the existing output rounding.
+    const rankedRows = requestedCategoryId === undefined
+      ? sql`
+          SELECT grouped.*, SUM(value) OVER () AS grand_total
+          FROM grouped
+          ORDER BY value DESC, 1
+          LIMIT ${limit}::integer
+        `
+      : sql`
+          SELECT ranked.*
+          FROM (
+            SELECT grouped.*, SUM(value) OVER () AS grand_total,
+              ROW_NUMBER() OVER (ORDER BY value DESC, entity_id) AS row_rank
+            FROM grouped
+          ) ranked
+          WHERE ranked.row_rank <= ${limit}::integer OR ranked.entity_id = ${requestedCategoryId}::text
+          ORDER BY ranked.row_rank
+        `;
+
     const result = await executor.execute<{
       entity_id: string;
       label: string;
@@ -148,11 +170,7 @@ export class SpendingReportRepository extends BaseReportRepository {
         ${scopedEntries}
         GROUP BY 1, 2, 4
       )
-      -- The displayed rows and the total over every group share one snapshot.
-      SELECT grouped.*, SUM(value) OVER () AS grand_total
-      FROM grouped
-      ORDER BY value DESC, 1
-      LIMIT ${limit}::integer
+      ${rankedRows}
     `);
 
     const rows = result.rows || [];
@@ -388,6 +406,7 @@ export class SpendingReportRepository extends BaseReportRepository {
       scope: scope as "household" | "mine",
       userId,
       categoryGroupId: groupId,
+      requestedCategoryId: categoryId,
     });
 
     const items = breakdown.items
