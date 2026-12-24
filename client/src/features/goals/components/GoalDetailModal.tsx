@@ -13,6 +13,7 @@ import { GoalContributionModal } from "./GoalContributionModal";
 import { GoalTransactionLinkModal } from "./GoalTransactionLinkModal";
 import { GoalTransferModal } from "./GoalTransferModal";
 import { GoalDetailTabs } from "./GoalDetailTabs";
+import { GoalDependentRead } from "./detail/GoalDependentRead";
 import { useGoalDetailData, useGoalDetailState } from "./detail";
 
 interface GoalDetailModalProps {
@@ -105,6 +106,16 @@ function GoalDetailDialog({
     </div>
   );
 
+  const assignmentActionNotice = (
+    <>
+      {refreshNotice}
+      <GoalDependentRead label="assignments" read={data.dependentReads.assignments} />
+      {data.hasAutoSyncAssignments && (
+        <p className="text-sm text-muted-foreground">This goal uses auto-synced accounts.</p>
+      )}
+    </>
+  );
+
   function closeChild() {
     if (action) closeAction(action);
   }
@@ -113,6 +124,9 @@ function GoalDetailDialog({
     const isOpen = action?.name === name;
     const next = typeof value === "function" ? value(isOpen) : value;
     if (next === isOpen) return;
+    const blocked = (name === "contribution" && !data.canContribute) ||
+      (name === "link" && !data.canLinkTransactions);
+    if (next && blocked) return;
     if (next) openAction(name);
     else closeChild();
   }
@@ -191,7 +205,7 @@ function GoalDetailDialog({
             unlinkTransaction={data.unlinkTransaction}
             linkDisabledReason={data.linkDisabledReason}
             contributions={data.contributions}
-            paymentsLoading={data.paymentsLoading}
+            dependentReads={data.dependentReads}
             debtAccountId={data.debtAccountId}
             paymentTransactions={data.paymentTransactions}
           />
@@ -210,12 +224,28 @@ function GoalDetailDialog({
 
       {childGoal && action?.name === "link" && (
         <GoalTransactionLinkModal
-          open onClose={closeChild} goal={childGoal} linkedIds={data.linkedTransactionIds} refreshNotice={refreshNotice}
+          open
+          onClose={closeChild}
+          goal={childGoal}
+          linkedIds={data.linkedTransactionIds}
+          refreshNotice={(
+            <>
+              {assignmentActionNotice}
+              <GoalDependentRead label="linked transactions" read={data.dependentReads.linkedTransactions} />
+            </>
+          )}
+          canSubmit={data.canLinkTransactions}
         />
       )}
 
       {childGoal && action?.name === "contribution" && (
-        <GoalContributionModal open onClose={closeChild} goal={childGoal} refreshNotice={refreshNotice} />
+        <GoalContributionModal
+          open
+          onClose={closeChild}
+          goal={childGoal}
+          refreshNotice={assignmentActionNotice}
+          canSubmit={data.canContribute}
+        />
       )}
     </Dialog>
   );

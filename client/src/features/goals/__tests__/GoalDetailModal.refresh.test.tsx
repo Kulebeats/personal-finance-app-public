@@ -388,6 +388,7 @@ it("discards a contribution draft before navigating to another goal with a warm 
   expect(secondReads).toBe(1);
   act(() => view.navigate("/goals/" + first.id));
   await waitFor(() => expect(goalDialog().getByRole("heading", { name: first.name })).toBeVisible());
+  await waitFor(() => expect(goalDialog().getByRole("button", { name: /^Add Contribution$/ })).toBeEnabled());
   await user.click(goalDialog().getByRole("button", { name: /^Add Contribution$/ }));
   const draft = within(await screen.findByRole("dialog", { name: "Add Contribution to Emergency fund" }));
   const amount = draft.getByRole("spinbutton", { name: /^Amount$/ });
@@ -406,6 +407,7 @@ it("discards a contribution draft before navigating to another goal with a warm 
   expect(secondReads).toBe(1);
   expect(goalDialog().getByRole("status")).toHaveTextContent(/unsaved changes were discarded/i);
 
+  await waitFor(() => expect(goalDialog().getByRole("button", { name: /^Add Contribution$/ })).toBeEnabled());
   await user.click(goalDialog().getByRole("button", { name: /^Add Contribution$/ }));
   const newDraft = within(await screen.findByRole("dialog", { name: "Add Contribution to Home deposit" }));
   expect(newDraft.getByRole("spinbutton", { name: /^Amount$/ })).toHaveDisplayValue("");

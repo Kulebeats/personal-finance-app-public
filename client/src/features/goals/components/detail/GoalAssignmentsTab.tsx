@@ -20,6 +20,7 @@ export interface GoalAssignmentsTabProps {
   goalId: string;
   formatCurrency: (value: number) => string;
   usesHoldings: boolean;
+  assignmentsVerified: boolean;
   assignments: GoalDetailData["assignments"];
   filteredAccounts: GoalDetailData["filteredAccounts"];
   assignmentAccountId: string;
@@ -39,6 +40,7 @@ export function GoalAssignmentsTab({
   goalId,
   formatCurrency,
   usesHoldings,
+  assignmentsVerified,
   assignments,
   filteredAccounts,
   assignmentAccountId,
@@ -75,7 +77,7 @@ export function GoalAssignmentsTab({
             assignment={assignment}
             goalId={goalId}
             formatCurrency={formatCurrency}
-            canRemove={!usesHoldings}
+            canRemove={!usesHoldings && assignmentsVerified}
           />
         ))}
       </div>

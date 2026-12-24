@@ -37,6 +37,7 @@ export function useGoalDetailState(
   );
 
   const canAssign =
+    data.dependentReads.assignments.status === "ready" &&
     !!assignmentAccountId &&
     (assignmentType === "full_balance" ||
       (assignmentType === "partial_balance" &&

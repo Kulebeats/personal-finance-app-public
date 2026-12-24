@@ -8,6 +8,7 @@ import {
   TransactionsList,
 } from "../GoalHistoryList";
 import type { GoalDetailData } from "./useGoalDetailData";
+import { GoalDependentRead, type GoalDependentReadState } from "./GoalDependentRead";
 
 export interface GoalTransactionsTabProps {
   goal: { type: string };
@@ -21,7 +22,9 @@ export interface GoalTransactionsTabProps {
   unlinkTransaction: { mutate: (id: string) => void; isPending: boolean };
   contributions: GoalDetailData["contributions"];
   usesContributionSource: boolean;
-  paymentsLoading: boolean;
+  contributionsRead: GoalDependentReadState;
+  linkedTransactionsRead: GoalDependentReadState;
+  paymentsRead: GoalDependentReadState;
   debtAccountId: string;
   paymentTransactions: Array<{
     id: string;
@@ -43,10 +46,23 @@ export function GoalTransactionsTab({
   unlinkTransaction,
   contributions,
   usesContributionSource,
-  paymentsLoading,
+  contributionsRead,
+  linkedTransactionsRead,
+  paymentsRead,
   debtAccountId,
   paymentTransactions,
 }: GoalTransactionsTabProps) {
+  const linkedTransactions = (
+    <GoalDependentRead label="linked transactions" read={linkedTransactionsRead}>
+      <TransactionsList
+        items={goalTransactions}
+        formatCurrency={formatCurrency}
+        onUnlink={linkedTransactionsRead.status === "ready" ? (transactionId) => unlinkTransaction.mutate(transactionId) : undefined}
+        unlinking={unlinkTransaction.isPending}
+      />
+    </GoalDependentRead>
+  );
+
   if (goal.type === "save_up") {
     return (
       <>
@@ -74,12 +90,7 @@ export function GoalTransactionsTab({
             {linkDisabledReason}
           </p>
         ) : null}
-        <TransactionsList
-          items={goalTransactions}
-          formatCurrency={formatCurrency}
-          onUnlink={(transactionId) => unlinkTransaction.mutate(transactionId)}
-          unlinking={unlinkTransaction.isPending}
-        />
+        {linkedTransactions}
       </>
     );
   }
@@ -90,10 +101,9 @@ export function GoalTransactionsTab({
         <div className="flex items-center justify-between mb-4">
           <h3 className="text-sm font-medium">Contribution history</h3>
         </div>
-        <ContributionHistoryList
-          items={contributions}
-          formatCurrency={formatCurrency}
-        />
+        <GoalDependentRead label="contribution history" read={contributionsRead}>
+          <ContributionHistoryList items={contributions} formatCurrency={formatCurrency} />
+        </GoalDependentRead>
 
         {usesContributionSource ? (
           <>
@@ -121,14 +131,7 @@ export function GoalTransactionsTab({
                 {linkDisabledReason}
               </p>
             ) : null}
-            <TransactionsList
-              items={goalTransactions}
-              formatCurrency={formatCurrency}
-              onUnlink={(transactionId) =>
-                unlinkTransaction.mutate(transactionId)
-              }
-              unlinking={unlinkTransaction.isPending}
-            />
+            {linkedTransactions}
           </>
         ) : (
           <p className="text-sm text-muted-foreground mt-4">
@@ -146,13 +149,10 @@ export function GoalTransactionsTab({
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-sm font-medium">Payment history</h3>
       </div>
-      {paymentsLoading ? (
-        <p className="text-sm text-muted-foreground">Loading payments...</p>
-      ) : debtAccountId ? (
-        <PaymentHistoryList
-          items={paymentTransactions}
-          formatCurrency={formatCurrency}
-        />
+      {debtAccountId ? (
+        <GoalDependentRead label="payments" read={paymentsRead}>
+          <PaymentHistoryList items={paymentTransactions} formatCurrency={formatCurrency} />
+        </GoalDependentRead>
       ) : (
         <p className="text-sm text-muted-foreground">
           No debt account assigned.

@@ -37,12 +37,14 @@ export function GoalTransactionLinkModal({
   goal,
   linkedIds,
   refreshNotice,
+  canSubmit,
 }: {
   open: boolean;
   onClose: () => void;
   goal: Goal | null;
   linkedIds: Set<string>;
   refreshNotice?: ReactNode;
+  canSubmit: boolean;
 }) {
   const { formatCurrency, currency: defaultCurrency } = useFormatters();
   const { toast } = useToast();
@@ -76,6 +78,11 @@ export function GoalTransactionLinkModal({
     });
     return filtered;
   }, [data, linkedIds, search]);
+
+  const selectedUnlinkedIds = useMemo(
+    () => new Set([...selectedIds].filter((id) => !linkedIds.has(id))),
+    [selectedIds, linkedIds],
+  );
 
   const updateDraft = (id: string, patch: Partial<LinkDraft>) => {
     setDrafts((prev) => {
@@ -117,12 +124,10 @@ export function GoalTransactionLinkModal({
   };
 
   const handleBulkLink = async () => {
-    if (selectedIds.size === 0) return;
+    if (!canSubmit || selectedUnlinkedIds.size === 0) return;
+    const selected = transactions.filter((transaction) => selectedUnlinkedIds.has(transaction.id));
+    if (selected.length === 0) return;
     setBulkLinking(true);
-
-    const selected = transactions.filter((transaction) =>
-      selectedIds.has(transaction.id)
-    );
 
     const results = await Promise.allSettled(
       selected.map(async (transaction) => {
@@ -179,6 +184,7 @@ export function GoalTransactionLinkModal({
     linkType: LinkType,
     amountValue: string
   ) => {
+    if (!canSubmit || linkedIds.has(transaction.id)) return;
     const currency =
       transaction.currency || goal?.currency || defaultCurrency || "ZMW";
     linkTransaction.mutate({
@@ -202,7 +208,7 @@ export function GoalTransactionLinkModal({
             Transaction linking is only available for Save Up goals and
             contribution-tracked investment goals.
           </p>
-        ) : (
+        ) : canSubmit && (
           <div className="space-y-4">
             <div className="grid gap-2">
               <Label htmlFor="transaction-search">Search transactions</Label>
@@ -225,7 +231,7 @@ export function GoalTransactionLinkModal({
             ) : (
               <GoalTransactionLinkList
                 transactions={transactions}
-                selectedIds={selectedIds}
+                selectedIds={selectedUnlinkedIds}
                 onToggleSelected={toggleSelected}
                 drafts={drafts}
                 updateDraft={updateDraft}

@@ -18,6 +18,7 @@ interface GoalContributionModalProps {
   open: boolean;
   onClose: () => void;
   refreshNotice?: ReactNode;
+  canSubmit: boolean;
 }
 
 export function GoalContributionModal({
@@ -25,6 +26,7 @@ export function GoalContributionModal({
   open,
   onClose,
   refreshNotice,
+  canSubmit,
 }: GoalContributionModalProps) {
   const [amount, setAmount] = useState("");
   const [date, setDate] = useState("");
@@ -35,7 +37,7 @@ export function GoalContributionModal({
   const addContribution = useAddContribution();
 
   const handleSubmit = () => {
-    if (!amount) return;
+    if (!canSubmit || !amount) return;
 
     addContribution.mutate(
       {
@@ -106,7 +108,7 @@ export function GoalContributionModal({
           </Button>
           <Button
             onClick={handleSubmit}
-            disabled={!amount || (overfunds && !confirmOverfund) || addContribution.isPending}
+            disabled={!canSubmit || !amount || (overfunds && !confirmOverfund) || addContribution.isPending}
           >
             {addContribution.isPending ? "Adding..." : "Add Contribution"}
           </Button>
