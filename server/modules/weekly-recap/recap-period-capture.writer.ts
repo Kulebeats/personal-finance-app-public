@@ -1,7 +1,7 @@
 import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { householdCalendarDate } from "@shared/household-calendar";
 import {
-  accounts, householdMembers, households, netWorthSnapshots, transactions, transactionSplits,
+  accounts, householdMembers, households, netWorthSnapshots, transactions,
   userNotificationPreferences, users, weeklyRecapPeriodCaptures,
 } from "@shared/schema";
 import type { RecapPeriodCaptureSections } from "@shared/weekly-recap";
@@ -70,16 +70,16 @@ async function projectSpending(tx: TransactionType, actor: HouseholdContext, wee
   const rate = buildDatedFlowFxRateExpr(sql`unit`, currency, sql`on_date`, {
     householdId: actor.householdId, nullOnMissing: true,
   });
+  // The capture stores unsliced totals in the parent posting's booked unit.
   const { rows: [totals] } = await tx.execute<SpendingCaptureTotals>(sql`
     WITH scoped AS (
       SELECT ${transactions.id} AS transaction_id, ${transactions.accountId} AS account_id,
-        ${transactions.date} AS on_date, COALESCE(${transactionSplits.amount}, ${transactions.amount}) AS amount,
+        ${transactions.date} AS on_date, ${transactions.amount} AS amount,
         CASE WHEN ${transactions.currency} COLLATE "C" ~ '^[A-Za-z]{3}$'
           THEN upper(${transactions.currency} COLLATE "C") END AS unit
       FROM ${transactions}
       INNER JOIN ${accounts} ON ${accounts.id} = ${transactions.accountId}
         AND ${accounts.householdId} = ${transactions.householdId}
-      LEFT JOIN ${transactionSplits} ON ${transactionSplits.transactionId} = ${transactions.id}
       WHERE ${visibleTransactionPredicate(actor)}
         AND ${transactions.date} BETWEEN ${week.from}::date - 7 AND ${week.to}::date
         AND ${transactions.type} = 'expense' AND ${transactions.isPending} = false
@@ -92,7 +92,7 @@ async function projectSpending(tx: TransactionType, actor: HouseholdContext, wee
       COALESCE(bool_or(on_date >= ${week.from}::date), false) AS has_data,
       COALESCE(bool_or(unit IS NULL OR amount::text IN ('NaN', 'Infinity', '-Infinity')), false) AS unproven_amount,
       COALESCE(bool_or(rate IS NULL), false) AS missing_fx,
-      COALESCE(jsonb_agg(DISTINCT jsonb_build_object('transactionId', transaction_id, 'accountId', account_id)), '[]'::jsonb) AS sources
+      COALESCE(jsonb_agg(jsonb_build_object('transactionId', transaction_id, 'accountId', account_id)), '[]'::jsonb) AS sources
     FROM valued
   `);
   if (!totals) throw new Error("Weekly recap spending projection did not return totals");
