@@ -1,7 +1,7 @@
 /** FIN-06: the refund links of one transaction, as far as this member can see them. */
-import { useMutation, useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import type { MoneyDto } from "@shared/money";
-import { apiCall, transactionsApi, type ApiResponse } from "@/lib/api";
+import { apiCall, transactionsApi, type ApiResponse, type Transaction } from "@/lib/api";
 import { captureOperationLifetime } from "@/lib/operation-lifetime";
 import type { HttpError } from "@/lib/queryClient";
 import { invalidateReportsForChange } from "@/hooks/use-reports";
@@ -25,8 +25,15 @@ const REFUSAL_STATUSES: readonly number[] = [401, 403, 404];
 
 /** Both reads sit under the transaction keys, so any transaction write refreshes them. */
 const refundReadsKey = [...transactionKeys.all, "refunds"];
-const linksKey = (transactionId: string) => [...refundReadsKey, "links", transactionId];
-const candidatesKey = (search: string) => [...refundReadsKey, "candidates", search];
+const allLinksKey = [...refundReadsKey, "links"];
+const allCandidatesKey = [...refundReadsKey, "candidates"];
+const linksKey = (transactionId: string) => [...allLinksKey, transactionId];
+const candidatesKey = (search: string) => [...allCandidatesKey, search];
+
+function isRefusal(error: unknown): boolean {
+  const status = (error as HttpError | null)?.status;
+  return status !== undefined && REFUSAL_STATUSES.includes(status);
+}
 
 export interface RefundRead<T> {
   /** The last rows read, kept through an outage and withdrawn by a refusal. */
@@ -51,9 +58,8 @@ function useRefundRead<T extends object>(queryKey: QueryKey, read: (signal: Abor
       try {
         return await read(signal);
       } catch (error) {
-        const status = (error as HttpError | null)?.status;
         // A newer read aborts this one, whose late refusal then says nothing about now.
-        if (!signal.aborted && status !== undefined && REFUSAL_STATUSES.includes(status)) {
+        if (!signal.aborted && isRefusal(error)) {
           queryClient.setQueryData(queryKey, null);
           queryClient.removeQueries({ queryKey: refundReadsKey, type: "inactive" });
         }
@@ -85,6 +91,24 @@ export interface RefundLinkChange {
   originalId: string;
 }
 
+/**
+ * A refused change does not say which of its two rows the member lost, so both
+ * are withdrawn: their own panels, and every other panel or search that names
+ * either. Reads that name neither keep their rows.
+ */
+function withdrawPair(queryClient: QueryClient, { refundId, originalId }: RefundLinkChange): void {
+  const isOfPair = ({ id }: { id: string }) => id === refundId || id === originalId;
+  const panels = queryClient.getQueriesData<RefundLinks | null>({ queryKey: allLinksKey })
+    .filter(([, links]) => links && (links.refunds.some(isOfPair) || (links.original && isOfPair(links.original))));
+  const searches = queryClient.getQueriesData<Transaction[] | null>({ queryKey: allCandidatesKey })
+    .filter(([, expenses]) => expenses?.some(isOfPair));
+  for (const queryKey of [linksKey(refundId), linksKey(originalId), ...[...panels, ...searches].map(([key]) => key)]) {
+    queryClient.removeQueries({ queryKey, exact: true, type: "inactive" });
+    // What is still on screen gets the null a refused read would leave.
+    queryClient.setQueryData<object | null>(queryKey, shown => shown && null);
+  }
+}
+
 /** The caller shows any failure beside the control that caused it. */
 export function useChangeRefundLink() {
   const queryClient = useQueryClient();
@@ -110,7 +134,15 @@ export function useChangeRefundLink() {
       invalidateReportsForChange(queryClient, "transaction");
       void queryClient.invalidateQueries({ queryKey: refundReadsKey });
     },
-    // A refused change means the rows shown were out of date, or may no longer be this member's to see.
-    onError: () => { void queryClient.invalidateQueries({ queryKey: refundReadsKey }); },
+    onError: async (error, change, operation) => {
+      if (isRefusal(error)) {
+        // As above: a read that began before the refusal must not bring the rows back.
+        await queryClient.cancelQueries({ queryKey: refundReadsKey });
+        if (captureOperationLifetime() !== operation) return;
+        withdrawPair(queryClient, change);
+      }
+      // Any other failure keeps the rows, which may be out of date, so they are read again.
+      void queryClient.invalidateQueries({ queryKey: refundReadsKey });
+    },
   });
 }
