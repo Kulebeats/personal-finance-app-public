@@ -69,8 +69,8 @@ export function SharedViewsCard({ canManage }: SharedViewsCardProps) {
       </CardHeader>
       <CardContent className="space-y-3">
         <p className="text-sm text-muted-foreground">
-          Named filters for the Transactions list that every member can apply. A view never shows anyone
-          a private account or transaction they cannot already see.
+          Named filters for the Transactions list. You can't apply a view that uses an account you can't see.
+          A view never shows anyone a private account or transaction they cannot already see.
         </p>
         {views.isLoading && <p className="text-sm text-muted-foreground">Loading shared views…</p>}
         {views.error && (
