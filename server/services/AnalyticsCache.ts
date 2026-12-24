@@ -87,7 +87,8 @@ export class AnalyticsCache {
     const liveRead = endpoint === "netWorth" || endpoint === "netWorthChanges" || endpoint === "financialRatios"
       || endpoint === "debtAnalysis" || endpoint === "budgetComparison" || endpoint === "goalsProgress"
       || endpoint === "spendingBreakdown" || endpoint === "cashflow" || endpoint === "transactions"
-      || endpoint === "sankey" || endpoint === "annual";
+      || endpoint === "sankey" || endpoint === "annual"
+      || endpoint === "customChart" || endpoint === "spendingTrend";
     if (!backend || liveRead) {
       const result = await compute();
       backend?.assertCurrent();
