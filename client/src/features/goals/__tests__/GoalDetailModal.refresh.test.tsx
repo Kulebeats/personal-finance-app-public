@@ -1,13 +1,14 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Route, Router } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
 import { SessionBoundary } from "@/components/session/SessionBoundary";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SessionProvider } from "@/contexts/SessionContext";
 import type { GoalWire } from "@/features/goals/goalMoney";
-import type { GoalWithProgress, GoalsSummaryResponse } from "@/hooks/useGoals";
+import { goalKeys, type GoalWithProgress, type GoalsSummaryResponse } from "@/hooks/useGoals";
 import { clearCsrfToken, type Account } from "@/lib/api";
 import { retireOperationLifetime } from "@/lib/operation-lifetime";
 import Goals from "@/pages/Goals";
@@ -15,7 +16,6 @@ import Goals from "@/pages/Goals";
 vi.mock("@/components/Layout", () => ({ default: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }));
 vi.mock("@/features/goals/components/GoalAccountsModal", () => ({ GoalAccountsModal: () => null }));
 vi.mock("@/features/goals/components/GoalCreationWizard", () => ({ GoalCreationWizard: () => null }));
-vi.mock("@/features/goals/components/GoalContributionModal", () => ({ GoalContributionModal: () => null }));
 vi.mock("@/features/goals/components/GoalTransactionLinkModal", () => ({ GoalTransactionLinkModal: () => null }));
 vi.mock("@/features/goals/components/GoalTransferModal", () => ({ GoalTransferModal: () => null }));
 
@@ -59,25 +59,52 @@ const failure = (status: number, code: string) => Response.json({
   success: false, error: { code, message: "Synthetic goal detail read failure." },
 }, { status });
 
+function sharedRead(path: string) {
+  if (path === "/api/settings/display") return ok({ settings: {
+    userId: ids.subject, currency: "ZMW", theme: "light", timezone: "Africa/Lusaka", numberFormat: "US",
+    dateFormat: "MM/DD/YYYY", firstDayOfWeek: "Sunday", viewMode: "comfortable",
+  } });
+  if (path === "/api/household/general") return ok({ household: {
+    id: ids.household, name: "Synthetic household", currency: "ZMW", timeZone: "Africa/Lusaka",
+  } });
+  if (path === "/api/accounts") return ok([account]);
+  if (path === "/api/goals/summary") return ok(summary);
+  if (path === "/api/goals/available-funds" ||
+      /^\/api\/goals\/[^/]+\/(assignments|transfers|activity|contributions|transactions)$/.test(path)) return ok([]);
+}
+
 function deferredResponse() {
   let resolve!: (response: Response) => void;
   const promise = new Promise<Response>(settle => { resolve = settle; });
   return { promise, resolve };
 }
 
-function mount() {
-  const location = memoryLocation({ path: "/goals/" + ids.goal });
-  return render(
+function mount(goalId = ids.goal) {
+  const location = memoryLocation({ path: "/goals/" + goalId });
+  let client: QueryClient | undefined;
+  function CaptureClient() {
+    client = useQueryClient();
+    return null;
+  }
+  const view = render(
     <Router hook={location.hook} searchHook={location.searchHook}>
       <TooltipProvider>
         <SessionProvider>
           <SessionBoundary>
+            <CaptureClient />
             <Route path="/goals/:id" component={Goals} />
           </SessionBoundary>
         </SessionProvider>
       </TooltipProvider>
     </Router>,
   );
+  return {
+    ...view, navigate: location.navigate,
+    getClient() {
+      if (!client) throw new Error("The session query client is not ready");
+      return client;
+    },
+  };
 }
 
 afterEach(() => {
@@ -107,19 +134,11 @@ it.each([
     requests.push({ path, method });
     if (path === sessionPath) return count(sessionPath) === 1 ? ok(session) : sessionRecheck.promise;
     if (path === "/api/csrf-token") return Response.json({ csrfToken: "synthetic-goal-edit" });
-    if (path === "/api/settings/display") return ok({ settings: {
-      userId: ids.subject, currency: "ZMW", theme: "light", timezone: "Africa/Lusaka", numberFormat: "US",
-      dateFormat: "MM/DD/YYYY", firstDayOfWeek: "Sunday", viewMode: "comfortable",
-    } });
-    if (path === "/api/household/general") return ok({ household: {
-      id: ids.household, name: "Synthetic household", currency: "ZMW", timeZone: "Africa/Lusaka",
-    } });
-    if (path === "/api/accounts") return ok([account]);
     if (path === "/api/goals") {
       return ok(url.searchParams.get("type") === "pay_down" ? [] : [saved ? updated : original]);
     }
-    if (path === "/api/goals/summary") return ok(summary);
-    if (path === "/api/goals/available-funds" || path.startsWith(detailPath + "/")) return ok([]);
+    const support = sharedRead(path);
+    if (support) return support;
     if (path === detailPath && method === "PUT") {
       const headers = new Headers(init?.headers);
       expect(headers.get("x-capital-subject")).toBe(ids.subject);
@@ -182,4 +201,132 @@ it.each([
     sessionRecheck.resolve(ok(session));
     recovery.resolve(ok(updated));
   }
+});
+
+it.each([
+  { status: 500, code: "INTERNAL_ERROR" },
+  { status: 403, code: "FORBIDDEN" },
+])("discards an open unsaved edit when a background read returns $status", async ({ status, code }) => {
+  const user = userEvent.setup();
+  const refresh = deferredResponse();
+  const sessionRecheck = deferredResponse();
+  const writes: string[] = [];
+  let detailReads = 0;
+  let sessionReads = 0;
+
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { pathname: path } = new URL(String(input), "http://localhost");
+    if (init?.method && init.method !== "GET") {
+      writes.push(path);
+      throw new Error("Unexpected write while discarding a goal edit: " + path);
+    }
+    if (path === sessionPath) return ++sessionReads === 1 ? ok(session) : sessionRecheck.promise;
+    if (path === detailPath) {
+      detailReads += 1;
+      if (detailReads === 1) return ok(original);
+      if (detailReads === 2) return refresh.promise;
+      return ok(updated);
+    }
+    if (path === "/api/goals") return ok([]);
+    const support = sharedRead(path);
+    if (support) return support;
+    throw new Error("Unexpected goal workflow read: " + path);
+  }));
+
+  const view = mount();
+  try {
+    const detail = within(await screen.findByRole("dialog", { name: /^Goal details$/ }));
+    await user.click(await detail.findByRole("button", { name: /^Edit goal$/ }));
+    const draft = within(await screen.findByRole("dialog", { name: /^Edit goal$/ }));
+    const target = await draft.findByRole("spinbutton", { name: /^Target amount$/ });
+    await user.clear(target);
+    await user.type(target, "999.25");
+    expect(target).toHaveValue(999.25);
+
+    act(() => { void view.getClient().refetchQueries({ queryKey: goalKeys.detail(ids.goal), exact: true }); });
+    await waitFor(() => expect(detailReads).toBe(2));
+    await act(async () => { refresh.resolve(failure(status, code)); });
+    if (status === 403) await waitFor(() => expect(sessionReads).toBe(2));
+    expect(await detail.findByRole("alert")).toHaveTextContent("Unable to load goal details");
+    expect(detail.getByRole("status")).toHaveTextContent(/unsaved changes were discarded/i);
+    expect(screen.queryByRole("dialog", { name: /^Edit goal$/ })).not.toBeInTheDocument();
+
+    if (status === 403) await act(async () => { sessionRecheck.resolve(ok(session)); });
+    await user.click(detail.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(detailReads).toBe(3));
+    expect(await detail.findByText("$725.50", { exact: true })).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: /^Edit goal$/ })).not.toBeInTheDocument();
+    expect(detail.getByRole("status")).toHaveTextContent(/unsaved changes were discarded/i);
+
+    await user.click(detail.getByRole("button", { name: /^Edit goal$/ }));
+    const reopened = within(await screen.findByRole("dialog", { name: /^Edit goal$/ }));
+    expect(await reopened.findByRole("spinbutton", { name: /^Target amount$/ })).toHaveValue(725.5);
+    expect(writes).toEqual([]);
+  } finally {
+    view.unmount();
+    refresh.resolve(failure(status, code));
+    sessionRecheck.resolve(ok(session));
+  }
+});
+
+it("discards a contribution draft before navigating to another goal with a warm detail", async () => {
+  const user = userEvent.setup();
+  const first: GoalWire<GoalWithProgress> = {
+    ...original, name: "Emergency fund", type: "save_up", goalType: "emergency_fund", linkedAccountId: null, progressSource: null,
+  };
+  const second: GoalWire<GoalWithProgress> = {
+    ...first, id: "55555555-5555-4555-8555-555555555555", name: "Home deposit", currency: "ZMW",
+    currentAmount: { amount: "200.00", currency: "ZMW" }, targetAmount: { amount: "750.00", currency: "ZMW" },
+  };
+  const secondPath = "/api/goals/" + second.id;
+  const writes: string[] = [];
+  let secondReads = 0;
+
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://localhost");
+    const { pathname: path } = url;
+    if (init?.method && init.method !== "GET") {
+      writes.push(path);
+      throw new Error("Unexpected write while switching goals: " + path);
+    }
+    if (path === sessionPath) return ok(session);
+    if (path === detailPath) return ok(first);
+    if (path === secondPath) { secondReads += 1; return ok(second); }
+    if (path === "/api/goals") return ok(url.searchParams.get("type") === "pay_down" ? [] : [first, second]);
+    const support = sharedRead(path);
+    if (support) return support;
+    throw new Error("Unexpected goal workflow read: " + path);
+  }));
+
+  const view = mount(second.id);
+  const goalDialog = () => within(screen.getByRole("dialog", { name: /^Goal details$/ }));
+  expect(await goalDialog().findByRole("heading", { name: second.name })).toBeVisible();
+  expect(secondReads).toBe(1);
+  act(() => view.navigate("/goals/" + first.id));
+  await waitFor(() => expect(goalDialog().getByRole("heading", { name: first.name })).toBeVisible());
+  await user.click(goalDialog().getByRole("button", { name: /^Add Contribution$/ }));
+  const draft = within(await screen.findByRole("dialog", { name: "Add Contribution to Emergency fund" }));
+  const amount = draft.getByRole("spinbutton", { name: /^Amount$/ });
+  await user.type(amount, "45.25");
+  fireEvent.change(draft.getByLabelText("Date"), { target: { value: "2026-10-15" } });
+  await user.type(draft.getByRole("textbox", { name: /^Notes$/ }), "Emergency draft");
+  expect(amount).toHaveValue(45.25);
+  expect(draft.getByLabelText("Date")).toHaveValue("2026-10-15");
+  expect(draft.getByRole("textbox", { name: /^Notes$/ })).toHaveValue("Emergency draft");
+
+  act(() => view.navigate("/goals/" + second.id));
+  await waitFor(() => {
+    expect(screen.queryByRole("dialog", { name: /^Add Contribution to/ })).not.toBeInTheDocument();
+    expect(goalDialog().getByRole("heading", { name: second.name })).toBeVisible();
+  });
+  expect(secondReads).toBe(1);
+  expect(goalDialog().getByRole("status")).toHaveTextContent(/unsaved changes were discarded/i);
+
+  await user.click(goalDialog().getByRole("button", { name: /^Add Contribution$/ }));
+  const newDraft = within(await screen.findByRole("dialog", { name: "Add Contribution to Home deposit" }));
+  expect(newDraft.getByRole("spinbutton", { name: /^Amount$/ })).toHaveDisplayValue("");
+  expect(newDraft.getByLabelText("Date")).toHaveValue("");
+  expect(newDraft.getByRole("textbox", { name: /^Notes$/ })).toHaveValue("");
+  expect(newDraft.getByRole("button", { name: /^Add Contribution$/ })).toBeDisabled();
+  expect(writes).toEqual([]);
 });
