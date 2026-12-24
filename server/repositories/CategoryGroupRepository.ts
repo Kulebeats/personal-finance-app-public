@@ -5,7 +5,7 @@ import {
   type CategoryGroup,
   type InsertCategoryGroup,
 } from "@shared/schema";
-import { withTransaction } from "../utils/withTransaction";
+import { withTransaction, type TransactionType } from "../utils/withTransaction";
 import { NotFoundError } from "../core/errors";
 
 export class CategoryGroupRepository {
@@ -19,9 +19,10 @@ export class CategoryGroupRepository {
 
   async findByIdAndHousehold(
     id: string,
-    householdId: string
+    householdId: string,
+    tx?: TransactionType,
   ): Promise<CategoryGroup | undefined> {
-    const result = await db
+    const query = (tx ?? db)
       .select()
       .from(categoryGroups)
       .where(
@@ -31,7 +32,8 @@ export class CategoryGroupRepository {
         )
       )
       .limit(1);
-    return result[0];
+    const [group] = await (tx ? query.for("share") : query);
+    return group;
   }
 
   async create(data: InsertCategoryGroup): Promise<CategoryGroup> {

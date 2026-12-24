@@ -7,6 +7,8 @@
  * @module modules/categories/controller
  */
 
+import type { Category } from "@shared/schema";
+import Decimal from "decimal.js";
 import { Request, Response, NextFunction } from "express";
 import { categoryGroupRepository } from "../../repositories/CategoryGroupRepository";
 import { categoryRepository } from "../../repositories/CategoryRepository";
@@ -18,6 +20,7 @@ import {
   ConflictError,
 } from "../../core/errors";
 import { businessAuditService } from "../../services/BusinessAuditService";
+import { withTransaction, type TransactionType } from "../../utils/withTransaction";
 import {
   createCategorySchema,
   updateCategorySchema,
@@ -36,9 +39,10 @@ export { categoryGroupsController } from "./categories.groups.controller";
 async function checkDuplicateCategoryName(
   householdId: string,
   name: string,
-  excludeId?: string
+  excludeId?: string,
+  tx?: TransactionType,
 ): Promise<void> {
-  const existing = await categoryRepository.findByHousehold(householdId);
+  const existing = await categoryRepository.findByHousehold(householdId, tx);
   const duplicate = existing.find(
     (c) =>
       c.name.toLowerCase() === name.toLowerCase() &&
@@ -50,6 +54,19 @@ async function checkDuplicateCategoryName(
       `Category "${name}" already exists in this household`
     );
   }
+}
+
+function categorySettings(row: Category) {
+  return {
+    name: row.name,
+    groupId: row.groupId,
+    icon: row.icon,
+    color: row.color,
+    includeInBudget: row.includeInBudget,
+    rolloverEnabled: row.rolloverEnabled,
+    rolloverStartBalance: row.rolloverStartBalance,
+    isArchived: row.isArchived,
+  };
 }
 
 export const categoriesController = {
@@ -190,7 +207,7 @@ export const categoriesController = {
    */
   async updateCategory(req: Request, res: Response, next: NextFunction) {
     try {
-      const { householdId } = req.householdContext!;
+      const { householdId, userId } = req.householdContext!;
       const { id } = req.params;
       const parseResult = updateCategorySchema.safeParse(req.body);
       if (!parseResult.success) {
@@ -200,68 +217,55 @@ export const categoriesController = {
         );
       }
 
-      // SEC-CRITICAL-003: Verify household ownership before updating
-      const existingCategory = await categoryRepository.findByIdAndHousehold(
-        id,
-        householdId
-      );
-      if (!existingCategory) {
-        throw new NotFoundError("Category not found");
-      }
+      const input = parseResult.data;
+      const category = await withTransaction(async (tx) => {
+        await categoryRepository.lockUpdateContext(householdId, userId, tx);
+        // Validate and retain the destination before locking the category that references it.
+        const group = input.groupId === undefined
+          ? undefined
+          : await categoryGroupRepository.findByIdAndHousehold(input.groupId, householdId, tx);
+        const existing = await categoryRepository.findByIdAndHouseholdForUpdate(id, householdId, tx);
+        if (!existing) throw new NotFoundError("Category not found");
 
-      // Check for duplicate name if name is being changed
-      if (
-        parseResult.data.name &&
-        parseResult.data.name.toLowerCase() !== existingCategory.name.toLowerCase()
-      ) {
-        await checkDuplicateCategoryName(householdId, parseResult.data.name, id);
-      }
-
-      // FIX DATA-CATS-001: Validate groupId belongs to household if being changed
-      if (parseResult.data.groupId !== undefined && parseResult.data.groupId !== null) {
-        const group = await categoryGroupRepository.findByIdAndHousehold(
-          parseResult.data.groupId,
-          householdId
-        );
-        if (!group) {
-          throw new NotFoundError("Category group not found");
+        if (input.name && input.name.toLowerCase() !== existing.name.toLowerCase()) {
+          await checkDuplicateCategoryName(householdId, input.name, existing.id, tx);
         }
-      }
+        if (input.groupId !== undefined && !group) throw new NotFoundError("Category group not found");
 
-      // SCP-335: map only real category columns (the validation schema also
-      // carries sortOrder, which is not a column) and include the budget-config
-      // fields so they are reachable via the API. Each field is only set when
-      // the client actually supplied it.
-      const { name, groupId, icon, color } = parseResult.data;
-      const updates: Partial<typeof existingCategory> = {};
-      if (name !== undefined) updates.name = name;
-      if (groupId !== undefined) updates.groupId = groupId;
-      if (icon !== undefined) updates.icon = icon;
-      if (color !== undefined) updates.color = color;
-      if (parseResult.data.includeInBudget !== undefined) {
-        updates.includeInBudget = parseResult.data.includeInBudget;
-      }
-      if (parseResult.data.rolloverEnabled !== undefined) {
-        updates.rolloverEnabled = parseResult.data.rolloverEnabled;
-      }
-      if (parseResult.data.rolloverStartBalance !== undefined) {
-        updates.rolloverStartBalance = parseResult.data.rolloverStartBalance;
-      }
-      if (parseResult.data.isArchived !== undefined) {
-        updates.isArchived = parseResult.data.isArchived;
-      }
+        const oldValue = categorySettings(existing);
+        const requestedBalance = input.rolloverStartBalance;
+        const existingBalance = oldValue.rolloverStartBalance;
+        // Numeric formatting alone does not change the stored rollover balance.
+        const sameBalance = typeof requestedBalance === "string" && typeof existingBalance === "string" &&
+          new Decimal(requestedBalance).eq(existingBalance);
+        const updates = {
+          name: input.name,
+          groupId: group?.id,
+          icon: input.icon,
+          color: input.color,
+          includeInBudget: input.includeInBudget,
+          rolloverEnabled: input.rolloverEnabled,
+          rolloverStartBalance: sameBalance ? existingBalance : requestedBalance,
+          isArchived: input.isArchived,
+        };
+        const unchanged = Object.entries(updates).every(
+          ([field, value]) => value === undefined || value === oldValue[field as keyof typeof oldValue],
+        );
+        if (unchanged) return existing;
 
-      const category = await categoryRepository.update(id, householdId, updates);
-
-      // Audit logging
-      await businessAuditService.logUpdate({
-        householdId,
-        userId: req.user!.id,
-        entityType: "category",
-        entityId: category!.id,
-        oldValue: { name: existingCategory.name, groupId: existingCategory.groupId },
-        newValue: parseResult.data,
-        ipAddress: businessAuditService.getIpAddress(req),
+        const updated = await categoryRepository.update(id, householdId, updates, tx);
+        if (!updated) throw new NotFoundError("Category not found");
+        await businessAuditService.logUpdate({
+          tx,
+          householdId,
+          userId,
+          entityType: "category",
+          entityId: updated.id,
+          oldValue,
+          newValue: categorySettings(updated),
+          ipAddress: businessAuditService.getIpAddress(req),
+        });
+        return updated;
       });
 
       return success(res, { category });
