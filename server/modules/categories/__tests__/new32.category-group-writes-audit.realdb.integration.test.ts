@@ -173,26 +173,40 @@ describe("NEW-32 category group budget writes", () => {
 
   it("serializes two in-flight Archives and writes exactly one DELETE audit", async () => {
     const holder = await pool.connect();
-    const pending: Promise<unknown>[] = [];
+    let pending: Promise<PromiseSettledResult<request.Response>[]> | undefined;
     try {
       await holder.query("BEGIN");
       const { rows: [{ pid }] } = await holder.query<{ pid: number }>("select pg_backend_pid() as pid");
       await holder.query("select id from households where id=$1 for update", [a]);
-      pending.push(write("DELETE").then(result => result), write("DELETE").then(result => result));
+      pending = Promise.allSettled([write("DELETE"), write("DELETE")]);
 
-      let waitingOnHousehold = false;
-      for (let attempt = 0; attempt < 100 && !waitingOnHousehold; attempt++) {
-        const waiting = await pool.query("select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))", [pid]);
-        waitingOnHousehold = waiting.rows.length > 0;
-        if (!waitingOnHousehold) await setTimeout(50);
+      // PostgreSQL can queue the second writer behind the first writer's tuple lock.
+      let waitingPids: number[] = [];
+      for (let attempt = 0; attempt < 100 && waitingPids.length < 2; attempt++) {
+        const { rows } = await pool.query<{ pid: number }>(`
+          WITH RECURSIVE blocked(pid) AS (
+            SELECT $1::int
+            UNION
+            SELECT activity.pid
+            FROM pg_stat_activity activity
+            JOIN blocked ON blocked.pid = ANY(pg_blocking_pids(activity.pid))
+            WHERE activity.datname = current_database()
+              AND activity.usename = session_user
+              AND activity.wait_event_type = 'Lock'
+              AND activity.query ILIKE '%from "households"%for no key update%'
+          )
+          SELECT pid FROM blocked WHERE pid <> $1::int ORDER BY pid
+        `, [pid]);
+        waitingPids = rows.map(row => row.pid);
+        if (waitingPids.length < 2) await setTimeout(50);
       }
-      expect(waitingOnHousehold).toBe(true);
+      expect(waitingPids, "Both Archive backends must wait behind the fixture household lock").toHaveLength(2);
       // Neither request may acquire a group write lock ahead of the household.
       await holder.query("select id from category_groups where id=$1 for update nowait", [group]);
     } finally {
       await holder.query("ROLLBACK").catch(() => undefined);
       holder.release();
-      const results = await Promise.allSettled(pending);
+      const results = await pending ?? [];
       for (const result of results) expect(result).toMatchObject({ status: "fulfilled", value: { status: 200 } });
     }
 
