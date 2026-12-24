@@ -390,6 +390,19 @@ it("withdraws a cached milestone on ordinary detail refusal even when notificati
   }
 });
 
+it("leaves an authorized milestone unread when the viewer dismisses it without Continue", async () => {
+  const user = userEvent.setup();
+  const view = mount();
+  try {
+    expect(await screen.findByRole("dialog", completedDialog)).toBeVisible();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
+
 it("formats both milestone amounts in the goal's native currency", async () => {
   const notice = { ...savedNotice, type: NOTIFICATION_TYPES.GOAL_PROGRESS, metadata: {
     ...savedNotice.metadata, milestone: 25,
