@@ -321,7 +321,7 @@ it("keeps unsaved Budget Settings through same-month progress loading and recove
   const nextDay = holdResponse();
   mountBudget();
   await showPeriod("November 2026");
-  fireEvent.click(screen.getByRole("button", { name: "Settings", exact: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   const scope = () => within(screen.getByRole("dialog", { name: "Budget Settings" }))
     .getByRole("radio", { name: /All future months/ });
   fireEvent.click(scope());
@@ -347,7 +347,7 @@ it("keeps Move Money input while same-month progress is loading and uses refresh
   await user.click(screen.getByLabelText("To", { selector: "button" }));
   await user.click(screen.getByRole("option", { name: "housing-budget" }));
   fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "27.50" } });
-  const move = () => screen.getByRole("button", { name: "Move", exact: true });
+  const move = () => screen.getByRole("button", { name: "Move" });
   expect(move()).toBeEnabled();
 
   readProgress = () => nextDay.promise;

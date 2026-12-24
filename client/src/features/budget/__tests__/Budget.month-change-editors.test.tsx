@@ -220,7 +220,7 @@ it("Enter opens only Edit Budget, and Cancel restores only that draft without co
   fireEvent.click(chooser.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(dining).toHaveValue("500"));
   expect(groceries).toHaveValue("950");
-  await userEvent.click(screen.getByRole("button", { name: "Settings", exact: true }));
+  await userEvent.click(screen.getByRole("button", { name: "Settings" }));
   expect(screen.getByRole("dialog", { name: "Budget Settings" })).toBeVisible();
   expect(screen.queryByLabelText("Budget Amount", { exact: true })).not.toBeInTheDocument();
   expect(mocks.forecast).not.toHaveBeenCalled();
