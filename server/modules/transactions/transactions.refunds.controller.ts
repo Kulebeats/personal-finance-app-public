@@ -6,8 +6,8 @@ import { businessAuditService } from "../../services/BusinessAuditService";
 import { getRefundLinks, linkRefund, unlinkRefund, type RefundLinks, type VisiblePeer } from "./transactions.refunds.service";
 import { linkRefundSchema, transactionIdSchema } from "./transactions.refunds.validation";
 
-function readId(req: Request): string {
-  const parsed = transactionIdSchema.safeParse(req.params.id);
+function readId(req: Request, param: "id" | "originalId" = "id"): string {
+  const parsed = transactionIdSchema.safeParse(req.params[param]);
   if (!parsed.success) throw new ValidationError("Invalid transaction ID", parsed.error.errors);
   return parsed.data;
 }
@@ -29,7 +29,8 @@ export async function link(req: Request, res: Response): Promise<void> {
     req.householdContext!, id, parsed.data.originalTransactionId, businessAuditService.getIpAddress(req))));
 }
 
-/** DELETE /api/transactions/:id/refund-of */
+/** DELETE /api/transactions/:id/refund-of/:originalId, naming the original the member was shown. */
 export async function unlink(req: Request, res: Response): Promise<void> {
-  success(res, mapLinks(await unlinkRefund(req.householdContext!, readId(req), businessAuditService.getIpAddress(req))));
+  success(res, mapLinks(await unlinkRefund(
+    req.householdContext!, readId(req), readId(req, "originalId"), businessAuditService.getIpAddress(req))));
 }

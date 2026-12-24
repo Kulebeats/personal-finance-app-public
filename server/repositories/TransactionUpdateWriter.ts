@@ -257,7 +257,7 @@ export async function writeTransactionUpdate(
     const latestDate = await latestTransactionWriteDate(tx, householdId);
     assertTransactionWriteDate(data.date, latestDate);
   }
-  await guardLinkedRefundEdit(tx, { before, data, sourceAccount, targetAccount, actorUserId: options?.actor?.userId ?? null });
+  await guardLinkedRefundEdit(tx, { before, data, sourceAccount, targetAccount, actor });
   const oldEffect = economicChanged && sourceAccount ? await resolvePostingEffect(tx, sourceAccount, before) : undefined;
   const receipt = oldEffect && targetAccount ? buildPostingReceipt(targetAccount, {
     ...before, source: before.source,

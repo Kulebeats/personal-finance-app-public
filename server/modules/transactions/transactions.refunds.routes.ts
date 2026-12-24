@@ -8,6 +8,6 @@ const router = Router();
 
 router.get("/:id/refunds", asyncHandler(list));
 router.put("/:id/refund-of", requireRole("member"), asyncHandler(link));
-router.delete("/:id/refund-of", requireRole("member"), asyncHandler(unlink));
+router.delete("/:id/refund-of/:originalId", requireRole("member"), asyncHandler(unlink));
 
 export default router;

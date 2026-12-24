@@ -8,7 +8,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { accounts, grzTBills, transactionRefundLinks, transactions } from "@shared/schema";
 import { visibleTransactionPredicate } from "../core/authz/transaction-visibility";
 import { Money } from "../core/money";
-import { db } from "../db";
+import type { db } from "../db";
 import type { HouseholdContext } from "../middleware/householdGuard";
 import { businessAuditService } from "../services/BusinessAuditService";
 import { couponCashDescriptionFields, identifiedCouponCash } from "../services/grz/couponCashDescription";
@@ -44,6 +44,8 @@ export interface LinkedPeer {
   currency: string | null;
   isLive: boolean;
   audience: string | null;
+  /** The viewer can open this row, so a refusal that points at it tells them nothing new. */
+  isVisible: boolean;
 }
 
 function linkEnds(side: RefundLinkSide) {
@@ -52,8 +54,13 @@ function linkEnds(side: RefundLinkSide) {
     : { own: transactionRefundLinks.originalTransactionId, peer: transactionRefundLinks.refundTransactionId };
 }
 
-/** Every link of a locked row, hidden and dead ones included: never return these to a caller. */
-export async function readLinkedPeers(tx: TransactionType, side: RefundLinkSide, id: string): Promise<LinkedPeer[]> {
+/**
+ * Every link of a locked row, hidden and dead ones included: never return these to a caller.
+ * Without a viewer (a background writer) no peer counts as visible.
+ */
+export async function readLinkedPeers(
+  tx: TransactionType, side: RefundLinkSide, id: string, viewer: HouseholdContext | undefined,
+): Promise<LinkedPeer[]> {
   const { own, peer } = linkEnds(side);
   const rows = await tx.select({
     refundId: transactionRefundLinks.refundTransactionId,
@@ -61,20 +68,21 @@ export async function readLinkedPeers(tx: TransactionType, side: RefundLinkSide,
     row: { amount: transactions.amount, currency: transactions.currency, deletedAt: transactions.deletedAt,
       isPrivate: transactions.isPrivate, ownerUserId: transactions.ownerUserId },
     account: { isPrivate: accounts.isPrivate, ownerUserId: accounts.ownerUserId, deletedAt: accounts.deletedAt },
+    isVisible: viewer ? sql<boolean>`${visibleTransactionPredicate(viewer)}` : sql<boolean>`false`,
   }).from(transactionRefundLinks)
     .innerJoin(transactions, eq(transactions.id, peer))
     .innerJoin(accounts, eq(accounts.id, transactions.accountId))
     .where(eq(own, id)).orderBy(transactionRefundLinks.refundTransactionId);
-  return rows.map(({ refundId, originalId, row, account }) => ({
-    refundId, originalId, amount: row.amount, currency: row.currency,
+  return rows.map(({ refundId, originalId, row, account, isVisible }) => ({
+    refundId, originalId, isVisible, amount: row.amount, currency: row.currency,
     isLive: row.deletedAt === null, audience: refundAudience(row, account),
   }));
 }
 
 /** The rows at the other end of a transaction's links, only those this viewer can see. */
-export function readVisiblePeers(actor: HouseholdContext, side: RefundLinkSide, id: string) {
+export function readVisiblePeers(reader: Pick<typeof db, "select">, actor: HouseholdContext, side: RefundLinkSide, id: string) {
   const { own, peer } = linkEnds(side);
-  return db.select({ id: transactions.id, name: couponCashDescriptionFields().name, date: transactions.date,
+  return reader.select({ id: transactions.id, name: couponCashDescriptionFields().name, date: transactions.date,
     amount: transactions.amount, currency: transactions.currency })
     .from(transactionRefundLinks).innerJoin(transactions, eq(transactions.id, peer))
     .where(and(eq(own, id), visibleTransactionPredicate(actor)))
@@ -120,9 +128,9 @@ export async function deleteRefundLink(
 }
 
 /**
- * Drops a link whose other side the household no longer sees alike. Refusing
- * the caller's change instead would tell them that a hidden row exists, so the
- * only trace is an audit row outside the household's audience.
+ * Drops a link whose other side the caller cannot see. Refusing their change
+ * instead would tell them that a hidden row exists, so the only trace is an
+ * audit row outside the household's audience.
  */
 export function releaseRefundLink(
   tx: TransactionType, refund: LinkedRefund, originalId: string, actor: Pick<RefundLinkAudit, "userId" | "ipAddress">,

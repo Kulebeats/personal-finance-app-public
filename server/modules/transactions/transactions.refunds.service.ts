@@ -6,10 +6,10 @@
  * the member cannot see is answered exactly like one that does not exist.
  */
 import { and, eq, inArray, isNull } from "drizzle-orm";
-import { accounts, transactionRefundLinks, transactions, type Transaction } from "@shared/schema";
+import { accounts, transactions, type Transaction } from "@shared/schema";
 import { visibleTransactionPredicate } from "../../core/authz/transaction-visibility";
 import {
-  ConflictError, NotFoundError, RefundExceedsOriginalError, RefundLinkedError, RefundPrivacyMismatchError, ValidationError,
+  NotFoundError, RefundExceedsOriginalError, RefundLinkedError, RefundPrivacyMismatchError, ValidationError,
 } from "../../core/errors";
 import { Money } from "../../core/money";
 import { db } from "../../db";
@@ -17,7 +17,7 @@ import type { HouseholdContext } from "../../middleware/householdGuard";
 import { lockTransactionCreateGrant } from "../../repositories/TransactionCreateBoundary";
 import {
   deleteRefundLink, HOUSEHOLD_AUDIENCE, insertRefundLink, isSecurityIncome, readLinkedPeers, readVisiblePeers,
-  refundAudience, refundsExceed, releaseRefundLink, sharesAudience, type LinkedPeer,
+  refundAudience, refundsExceed, releaseRefundLink, sharesAudience,
 } from "../../repositories/TransactionRefundLinkRepository";
 import { invalidateOnChangeAfterCommit } from "../../services/CacheInvalidation";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
@@ -76,14 +76,15 @@ async function assertLinkable(tx: TransactionType, refund: LockedRow, original: 
 const auditHousehold = (actor: HouseholdContext, ...rows: LockedRow[]) =>
   rows.every(row => row.audience === HOUSEHOLD_AUDIENCE) ? actor.householdId : null;
 
+/** Both ends are read at one moment: a privacy change between two reads could show a pair nobody may see together. */
 export async function getRefundLinks(actor: HouseholdContext, id: string): Promise<RefundLinks> {
-  const [row] = await db.select({ id: transactions.id }).from(transactions)
-    .where(and(eq(transactions.id, id), visibleTransactionPredicate(actor))).limit(1);
-  if (!row) throw notFound();
-  const [[original], refunds] = await Promise.all([
-    readVisiblePeers(actor, "refund", id), readVisiblePeers(actor, "original", id),
-  ]);
-  return { original: original ?? null, refunds };
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select({ id: transactions.id }).from(transactions)
+      .where(and(eq(transactions.id, id), visibleTransactionPredicate(actor))).limit(1);
+    if (!row) throw notFound();
+    const [original] = await readVisiblePeers(tx, actor, "refund", id);
+    return { original: original ?? null, refunds: await readVisiblePeers(tx, actor, "original", id) };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }
 
 export async function linkRefund(actor: HouseholdContext, refundId: string, originalId: string, ipAddress?: string): Promise<RefundLinks> {
@@ -92,19 +93,18 @@ export async function linkRefund(actor: HouseholdContext, refundId: string, orig
     const rows = await lockVisibleRows(tx, actor, [refundId, originalId]);
     const refund = rows.get(refundId), original = rows.get(originalId);
     if (!refund || !original) throw notFound();
-    const [existing] = await readLinkedPeers(tx, "refund", refundId);
+    const [existing] = await readLinkedPeers(tx, "refund", refundId, actor);
     if (existing?.originalId === originalId) return;
 
     await assertLinkable(tx, refund, original);
-    if (existing?.isLive && sharesAudience(existing.audience, refund.audience)) throw new RefundLinkedError();
-    const linked = (await readLinkedPeers(tx, "original", originalId)).filter(peer => peer.isLive);
-    const isSeen = (peer: LinkedPeer) => sharesAudience(peer.audience, original.audience);
-    if (refundsExceed([...linked.filter(isSeen), refund], original)) throw new RefundExceedsOriginalError();
+    if (existing?.isVisible) throw new RefundLinkedError();
+    const linked = (await readLinkedPeers(tx, "original", originalId, actor)).filter(peer => peer.isLive);
+    if (refundsExceed([...linked.filter(peer => peer.isVisible), refund], original)) throw new RefundExceedsOriginalError();
 
     const origin = { userId: actor.userId, ipAddress };
     // Refunds this member cannot see must not explain a refusal, so they give way.
     if (refundsExceed([...linked, refund], original)) {
-      for (const peer of linked.filter(candidate => !isSeen(candidate))) {
+      for (const peer of linked.filter(candidate => !candidate.isVisible)) {
         await releaseRefundLink(tx, { id: peer.refundId, amount: peer.amount, currency: peer.currency }, originalId, origin);
       }
     }
@@ -116,20 +116,20 @@ export async function linkRefund(actor: HouseholdContext, refundId: string, orig
   return getRefundLinks(actor, refundId);
 }
 
-export async function unlinkRefund(actor: HouseholdContext, refundId: string, ipAddress?: string): Promise<RefundLinks> {
+/**
+ * Removes the link to the original the caller was shown, and no other: a newer
+ * link stays. Every other case answers alike, with the links the caller can see
+ * now, so an original they cannot see reads like one that does not exist.
+ */
+export async function unlinkRefund(
+  actor: HouseholdContext, refundId: string, originalId: string, ipAddress?: string,
+): Promise<RefundLinks> {
   await withTransaction(async (tx) => {
-    // Both rows are locked in id order, so the original must be known before either lock.
-    const [found] = await tx.select({ originalId: transactionRefundLinks.originalTransactionId }).from(transactionRefundLinks)
-      .where(eq(transactionRefundLinks.refundTransactionId, refundId)).limit(1);
-    const rows = await lockVisibleRows(tx, actor, found ? [refundId, found.originalId] : [refundId]);
-    const refund = rows.get(refundId);
+    const rows = await lockVisibleRows(tx, actor, [refundId, originalId]);
+    const refund = rows.get(refundId), original = rows.get(originalId);
     if (!refund) throw notFound();
-    const [link] = await readLinkedPeers(tx, "refund", refundId);
-    if (!link) return;
-    if (link.originalId !== found?.originalId) throw new ConflictError("Transaction is being edited. Retry this operation.");
-    // An original this member cannot see leaves the refund looking unlinked, which it already is to them.
-    const original = rows.get(link.originalId);
-    if (!original) return;
+    const [link] = await readLinkedPeers(tx, "refund", refundId, actor);
+    if (!original || link?.originalId !== originalId) return;
     await deleteRefundLink(tx, refund, original.id,
       { userId: actor.userId, ipAddress, householdId: auditHousehold(actor, refund, original) });
   });

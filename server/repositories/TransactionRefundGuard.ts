@@ -1,6 +1,7 @@
 import type { Account, Transaction } from "@shared/schema";
 import { RefundLinkedError } from "../core/errors";
 import { Money } from "../core/money";
+import type { HouseholdContext } from "../middleware/householdGuard";
 import type { TransactionType } from "../utils/withTransaction";
 import {
   readLinkedPeers, refundAudience, refundsExceed, releaseRefundLink, sharesAudience, type LinkedPeer,
@@ -13,20 +14,22 @@ export interface LinkedRefundEdit {
   /** The locked accounts the row leaves and joins; absent when the edit needed no account lock. */
   sourceAccount: Account | undefined;
   targetAccount: Account | undefined;
-  actorUserId: string | null;
+  /** The locked grant of whoever edits; absent for a background writer. */
+  actor: HouseholdContext | undefined;
 }
 
 /**
  * FIN-06: keeps a refund link true while one of its rows is edited.
  *
- * Runs with the edited row locked, which freezes its links. A link to a row
- * with the same audience is visible to whoever makes this edit, so breaking it
- * is refused. A link to a row with another audience (its account was made
- * private later) is dropped instead: a refusal would reveal the hidden row.
+ * Runs with the edited row locked, which freezes its links. An edit that
+ * breaks a link to a row its editor can see is refused. A link to a row they
+ * cannot see (its account was made private later) is dropped instead: a
+ * refusal would reveal the hidden row. A background writer has no viewer, so
+ * there a row with the same audience stands in for a visible one.
  * Category, date, split and note edits never break a link.
  */
 export async function guardLinkedRefundEdit(tx: TransactionType, edit: LinkedRefundEdit): Promise<void> {
-  const { before, data, sourceAccount, targetAccount, actorUserId } = edit;
+  const { before, data, sourceAccount, targetAccount, actor } = edit;
   const side = before.type === "income" ? "refund" : before.type === "expense" ? "original" : undefined;
   if (!side) return;
 
@@ -41,15 +44,18 @@ export async function guardLinkedRefundEdit(tx: TransactionType, edit: LinkedRef
   }, targetAccount);
   if (!amountChanged && !typeChanged && !audienceChanged) return;
 
-  const linked = (await readLinkedPeers(tx, side, before.id)).filter(peer => peer.isLive);
-  const seen = linked.filter(peer => sharesAudience(peer.audience, audience));
-  const breaks = (peers: LinkedPeer[]) => peers.length > 0 && (typeChanged ||
-    (amountChanged && (side === "refund" || refundsExceed(peers, { amount, currency: before.currency }))));
-  if (breaks(seen) || (audienceChanged && seen.length > 0)) throw new RefundLinkedError();
-  if (!breaks(linked)) return;
+  const peers = await readLinkedPeers(tx, side, before.id, actor);
+  const linked = peers.filter(peer => peer.isLive);
+  const alike = linked.filter(peer => sharesAudience(peer.audience, audience));
+  const seen = linked.filter(peer => peer.isVisible || alike.includes(peer));
+  const breaks = (links: LinkedPeer[]) => links.length > 0 && (typeChanged ||
+    (amountChanged && (side === "refund" || refundsExceed(links, { amount, currency: before.currency }))));
+  if (breaks(seen) || (audienceChanged && alike.length > 0)) throw new RefundLinkedError();
 
-  for (const peer of linked.filter(candidate => !seen.includes(candidate))) {
+  // A new type ends every link, one to a deleted row included, so no reader meets a link its type contradicts.
+  const dropped = typeChanged ? peers : breaks(linked) ? linked.filter(peer => !seen.includes(peer)) : [];
+  for (const peer of dropped) {
     const refund = side === "refund" ? before : { id: peer.refundId, amount: peer.amount, currency: peer.currency };
-    await releaseRefundLink(tx, refund, peer.originalId, { userId: actorUserId });
+    await releaseRefundLink(tx, refund, peer.originalId, { userId: actor?.userId ?? null });
   }
 }
