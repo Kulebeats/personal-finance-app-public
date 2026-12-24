@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -7,6 +7,12 @@ import { setCalendarTimeZone, setHouseholdCalendarTimeZone } from "@/lib/calenda
 import { activateOperationLifetime, createOperationLifetime, retireOperationLifetime } from "@/lib/operation-lifetime";
 import { protectedFetch } from "@/lib/protected-fetch";
 import Budget from "@/pages/Budget";
+
+const mutations = vi.hoisted(() => ({ forecast: vi.fn() }));
+vi.mock("@/hooks/useBudgets", async original => ({
+  ...await original<typeof import("@/hooks/useBudgets")>(),
+  useUpdateBudgetForecast: () => ({ mutate: mutations.forecast, isPending: false }),
+}));
 
 const fixtures = vi.hoisted(() => ({
   mode: "category",
@@ -94,6 +100,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(instant);
   fixtures.mode = "category";
+  mutations.forecast.mockReset();
   setCalendarTimeZone("UTC");
   setHouseholdCalendarTimeZone("Africa/Lusaka");
   operation = createOperationLifetime({ household: "household", subject: "member" });
@@ -201,4 +208,30 @@ it.each([
   await showPeriod("November 2026");
   for (const label of inputs) expect(screen.getByLabelText(label)).toHaveValue("525");
   expect(vi.mocked(protectedFetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+});
+
+it("keeps a dated confirmation open and refuses its pre-midnight target while progress is unverified", async () => {
+  const current = holdResponse();
+  mountBudget();
+  await showPeriod("November 2026");
+  const amount = screen.getByLabelText("Budget amount for Dining");
+  fireEvent.change(amount, { target: { value: "550" } });
+  fireEvent.keyDown(amount, { key: "Enter" });
+  const dialog = () => screen.getByRole("dialog", { name: "Edit Budget" });
+  const save = () => fireEvent.click(within(dialog()).getByRole("button", { name: "Save" }));
+  expect(dialog()).toHaveTextContent("November 2026");
+
+  readProgress = () => current.promise;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(screen.getByText("Loading budgets...")).toBeInTheDocument();
+  save();
+  expect(mutations.forecast).not.toHaveBeenCalled();
+
+  const replacement = progress("replacement-dining", { categoryId: "dining" }, "150.00", "350.00");
+  await act(async () => { current.release(Response.json({ success: true, data: [replacement] })); });
+  await rendered(() => expect(reads(progressPath + "?year=2026&month=11")).toBe(2));
+  expect(screen.queryByText("Loading budgets...")).not.toBeInTheDocument();
+  save();
+  expect(mutations.forecast).not.toHaveBeenCalled();
+  expect(dialog()).toHaveTextContent("November 2026");
 });
