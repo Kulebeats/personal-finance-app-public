@@ -54,11 +54,14 @@ export function ForecastTab({ filters }: ForecastTabProps) {
   const {
     cashflowData,
     isLoading,
+    cashflowIsFetching,
     error,
     refetch,
     barChartData,
     forecastConfig,
   } = useCashFlowData(forecastFilters, "bar");
+  const forecastIsLoading = isLoading || cashflowIsFetching;
+  const forecastAvailable = !forecastIsLoading && !error && cashflowData != null;
 
   // Series definitions (id + color) for the area chart
   const series = useMemo(
@@ -110,7 +113,7 @@ export function ForecastTab({ filters }: ForecastTabProps) {
   }, [barChartData]);
 
   // Extract metadata
-  const dataSources = (forecastConfig?.dataSourcesUsed ?? []) as Array<"recurring" | "budgets" | "averages">;
+  const dataSources = forecastConfig?.dataSourcesUsed ?? [];
   const confidenceLevel = deriveConfidenceLevel(dataSources);
   const currency = cashflowData?.metadata?.baseCurrency ?? "USD";
 
@@ -140,9 +143,9 @@ export function ForecastTab({ filters }: ForecastTabProps) {
               Projected income and expenses for the next {forecastFilters.forecastMonths} months
             </p>
           </div>
-          <ForecastConfidenceIndicator level={confidenceLevel} />
+          {forecastAvailable && <ForecastConfidenceIndicator level={confidenceLevel} />}
         </div>
-        {dataSources.length > 0 && (
+        {forecastAvailable && dataSources.length > 0 && (
           <div className="mt-4 pt-4 border-t border-border">
             <p className="text-xs text-muted-foreground mb-2">Based on:</p>
             <ForecastDataSources sources={dataSources} />
@@ -171,7 +174,7 @@ export function ForecastTab({ filters }: ForecastTabProps) {
         </div>
 
         <div className="flex-1 min-h-0">
-          {isLoading ? (
+          {forecastIsLoading ? (
             <div className="flex items-center justify-center h-full">
               <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
             </div>
@@ -263,7 +266,7 @@ export function ForecastTab({ filters }: ForecastTabProps) {
         </div>
       </Card>
 
-      {forecastSummary && (
+      {forecastAvailable && forecastSummary && (
         <ForecastSummaryCards
           forecastSummary={forecastSummary}
           currency={currency}
