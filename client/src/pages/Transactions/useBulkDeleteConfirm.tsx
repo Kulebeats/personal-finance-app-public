@@ -6,28 +6,28 @@ const transactionsLabel = (count: number) => `${count} ${count === 1 ? "transact
 /**
  * Bulk delete on the Transactions page (toolbar button and keyboard shortcut)
  * confirms in the app's dialog (NEW-37). The selection is frozen when the
- * dialog opens, so confirm deletes exactly the transactions it named.
+ * dialog opens. The original selection identifies those requests and lets
+ * settlement clear that selection only while it is still current.
  */
 export function useBulkDeleteConfirm(
   selectedIds: ReadonlySet<string>,
-  onDelete: (ids: string[]) => void,
+  onDelete: (selection: ReadonlySet<string>) => void,
 ): { request: () => void; dialog: ReactNode } {
-  const [pendingIds, setPendingIds] = useState<string[] | null>(null);
+  const [pendingSelection, setPendingSelection] = useState<ReadonlySet<string> | null>(null);
 
   const request = () => {
-    const ids = Array.from(selectedIds);
-    if (ids.length > 0) setPendingIds((current) => current ?? ids);
+    if (selectedIds.size > 0) setPendingSelection((current) => current ?? selectedIds);
   };
 
-  const label = transactionsLabel(pendingIds?.length ?? 0);
+  const label = transactionsLabel(pendingSelection?.size ?? 0);
   const dialog = (
     <ConfirmActionDialog
-      open={pendingIds !== null}
-      onOpenChange={(open) => { if (!open) setPendingIds(null); }}
+      open={pendingSelection !== null}
+      onOpenChange={(open) => { if (!open) setPendingSelection(null); }}
       title={`Delete ${label}?`}
-      description={`The selected ${label} will be permanently deleted. This cannot be undone.`}
+      description="Deletion is permanent and cannot be undone."
       confirmLabel={`Delete ${label}`}
-      onConfirm={() => { if (pendingIds) onDelete(pendingIds); }}
+      onConfirm={() => { if (pendingSelection) onDelete(pendingSelection); }}
     />
   );
   return { request, dialog };

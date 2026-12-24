@@ -9,9 +9,12 @@ import { transactionsApi } from "@/lib/api";
 import { invalidateReportsForChange } from "@/hooks/use-reports";
 import { toast } from "sonner";
 
-const BULK_DELETE_UNCONFIRMED = "Could not confirm which transactions were deleted";
+const BULK_DELETE_UNCONFIRMED = "Could not verify the result of the deletion requests";
 
-export function useTransactionBulkMutations(clearSelection: () => void) {
+export function useTransactionBulkMutations(
+  clearSelection: () => void,
+  clearSelectionIfCurrent: (submitted: ReadonlySet<string>) => void,
+) {
   const queryClient = useQueryClient();
 
   const bulkReviewMutation = useMutation({
@@ -26,14 +29,14 @@ export function useTransactionBulkMutations(clearSelection: () => void) {
   });
 
   const bulkDeleteMutation = useMutation({
-    mutationFn: (ids: string[]) => transactionsApi.bulkDelete(ids),
+    mutationFn: (selection: ReadonlySet<string>) => transactionsApi.bulkDelete(Array.from(selection)),
     retry: false,
     meta: { suppressErrorToast: true },
-    onSuccess: (data, ids) => {
+    onSuccess: (data, submitted) => {
       if (
         !data ||
-        ids.length === 0 ||
-        data.totalCount !== ids.length ||
+        submitted.size === 0 ||
+        data.totalCount !== submitted.size ||
         !Number.isInteger(data.successCount) ||
         data.successCount < 0 ||
         data.successCount > data.totalCount
@@ -42,20 +45,23 @@ export function useTransactionBulkMutations(clearSelection: () => void) {
         return;
       }
 
+      // A transfer can remove both legs, and a request can fail after a delete commits.
       const { successCount, totalCount } = data;
+      const requestLabel = totalCount === 1 ? "deletion request" : "deletion requests";
+      const message = `${successCount} of ${totalCount} ${requestLabel} confirmed`;
       if (successCount === 0) {
-        toast.error("No transactions were deleted");
+        toast.error(message);
       } else if (successCount < totalCount) {
-        toast.warning(`Deleted ${successCount} of ${totalCount} transactions`);
+        toast.warning(message);
       } else {
-        toast.success(`${successCount} ${successCount === 1 ? "transaction" : "transactions"} deleted`);
+        toast.success(message);
       }
     },
     onError: () => toast.error(BULK_DELETE_UNCONFIRMED),
-    onSettled: () => {
+    onSettled: (_data, _error, submitted) => {
       queryClient.invalidateQueries({ queryKey: ["transactions"] });
       invalidateReportsForChange(queryClient, "transaction");
-      clearSelection();
+      clearSelectionIfCurrent(submitted);
     },
   });
 

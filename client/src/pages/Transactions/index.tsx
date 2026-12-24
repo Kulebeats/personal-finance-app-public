@@ -116,7 +116,7 @@ export default function Transactions() {
   }, [infiniteData, ownerReady]) as TransactionWithDetails[];
 
   const selection = useTransactionSelection(transactions);
-  const bulkMutations = useTransactionBulkMutations(selection.clearSelection);
+  const bulkMutations = useTransactionBulkMutations(selection.clearSelection, selection.clearSelectionIfCurrent);
   const updateMutation = useUpdateTransaction();
 
   // Modal states
@@ -151,7 +151,7 @@ export default function Transactions() {
     if (ids.length > 0) bulkMutations.bulkReviewMutation.mutate(ids);
   }, [selection.selectedIds, bulkMutations]);
 
-  const bulkDelete = useBulkDeleteConfirm(selection.selectedIds, (ids) => bulkMutations.bulkDeleteMutation.mutate(ids));
+  const bulkDelete = useBulkDeleteConfirm(selection.selectedIds, (submitted) => bulkMutations.bulkDeleteMutation.mutate(submitted));
   const handleBulkDelete = bulkDelete.request;
 
   const handleExportCSV = useCallback(() => {
