@@ -404,13 +404,21 @@ async function openHistory(user: ReturnType<typeof userEvent.setup>) {
   return { detail, panel: within(detail.getByRole("tabpanel", { name: "Transactions" })) };
 }
 
-it.each(historySections)("distinguishes a cold %s failure from verified empty history", async section => {
+it.each([
+  { section: "Contribution history", workflow: "investment" },
+  { section: "Linked transactions", workflow: "investment" },
+  { section: "Linked transactions", workflow: "save_up" },
+] as const)("distinguishes a cold $section failure from verified empty history for $workflow", async ({ section, workflow }) => {
   const user = userEvent.setup();
   const first = deferredResponse();
-  const view = mount("investment", undefined, { section, response: first });
+  const view = mount(workflow, undefined, { section, response: first });
   try {
     const { panel } = await openHistory(user);
-    expect(await panel.findByRole("status")).toHaveTextContent("Checking " + section.toLowerCase());
+    const status = await panel.findByText(new RegExp("^Checking " + section.toLowerCase()));
+    expect(status).toHaveAttribute("role", "status");
+    if (section === "Linked transactions") {
+      expect(panel.getByRole("button", { name: "Link transaction" })).toBeDisabled();
+    }
     const { recovered } = dependent[section];
     expect(panel.queryByText(recovered)).not.toBeInTheDocument();
 
