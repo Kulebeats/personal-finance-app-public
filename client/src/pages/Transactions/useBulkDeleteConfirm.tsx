@@ -16,7 +16,7 @@ export function useBulkDeleteConfirm(
 
   const request = () => {
     const ids = Array.from(selectedIds);
-    if (ids.length > 0) setPendingIds(ids);
+    if (ids.length > 0) setPendingIds((current) => current ?? ids);
   };
 
   const label = transactionsLabel(pendingIds?.length ?? 0);

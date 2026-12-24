@@ -9,6 +9,8 @@ import { transactionsApi } from "@/lib/api";
 import { invalidateReportsForChange } from "@/hooks/use-reports";
 import { toast } from "sonner";
 
+const BULK_DELETE_UNCONFIRMED = "Could not confirm which transactions were deleted";
+
 export function useTransactionBulkMutations(clearSelection: () => void) {
   const queryClient = useQueryClient();
 
@@ -25,13 +27,36 @@ export function useTransactionBulkMutations(clearSelection: () => void) {
 
   const bulkDeleteMutation = useMutation({
     mutationFn: (ids: string[]) => transactionsApi.bulkDelete(ids),
-    onSuccess: (data) => {
-      toast.success(`${data.successCount} transactions deleted`);
+    retry: false,
+    meta: { suppressErrorToast: true },
+    onSuccess: (data, ids) => {
+      if (
+        !data ||
+        ids.length === 0 ||
+        data.totalCount !== ids.length ||
+        !Number.isInteger(data.successCount) ||
+        data.successCount < 0 ||
+        data.successCount > data.totalCount
+      ) {
+        toast.error(BULK_DELETE_UNCONFIRMED);
+        return;
+      }
+
+      const { successCount, totalCount } = data;
+      if (successCount === 0) {
+        toast.error("No transactions were deleted");
+      } else if (successCount < totalCount) {
+        toast.warning(`Deleted ${successCount} of ${totalCount} transactions`);
+      } else {
+        toast.success(`${successCount} ${successCount === 1 ? "transaction" : "transactions"} deleted`);
+      }
+    },
+    onError: () => toast.error(BULK_DELETE_UNCONFIRMED),
+    onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["transactions"] });
       invalidateReportsForChange(queryClient, "transaction");
       clearSelection();
     },
-    onError: () => toast.error("Failed to delete transactions"),
   });
 
   const bulkCategorizeMutation = useMutation({
