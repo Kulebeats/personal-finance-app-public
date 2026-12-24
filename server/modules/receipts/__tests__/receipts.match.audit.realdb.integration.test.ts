@@ -1,19 +1,24 @@
 /**
  * FIN-16: a receipt match audits the link and any transaction change it makes,
- * in the same database transaction (Rule 9). REAL HTTP, REAL DB.
+ * in the same database transaction (Rule 9). NEW-32 covers explicit retry misses.
+ * REAL HTTP, REAL DB.
  */
 import { randomUUID } from "node:crypto";
 import request from "supertest";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { merchants, outboxEvents, pendingReceipts, transactions } from "@shared/schema";
+import { merchants, outboxEvents, pendingReceipts, transactions, type OcrExtractedData } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { receiptService } from "../../../services/ReceiptService";
+import { MAX_MATCH_ATTEMPTS } from "../../../services/receipt/matching";
 import { a, actors, app, ids, reset, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
 
 const MERCHANT_NAME = "Receipt Audit Merchant";
-const signed = (call: request.Test) => call.set("Cookie", actors.get("owner")!.cookie)
-  .set("X-Capital-Subject", actors.get("owner")!.id).set("X-Capital-Household", a);
+const signed = (call: request.Test, role: "owner" | "member" | "view_only" = "owner") => {
+  const actor = actors.get(role)!;
+  return call.set("Cookie", actor.cookie)
+    .set("X-Capital-Subject", actor.id).set("X-Capital-Household", a);
+};
 
 let merchantId: string;
 let receiptId: string;
@@ -47,12 +52,63 @@ async function seed(ocrMerchant: string | undefined) {
 const auditRows = async (entityType: string, entityId: string) =>
   (await pool.query("select * from audit_logs where entity_type=$1 and entity_id=$2 order by created_at, id", [entityType, entityId])).rows;
 
-describe("FIN-16 receipt match audit (real HTTP/DB)", () => {
+const seededAt = new Date("2026-01-02T00:00:00.000Z");
+// Keep these rows out of queue scans in other tests.
+const scheduledLater = new Date("2100-01-01T00:00:00.000Z");
+const unmatchedOcr = {
+  amount: "9876.54", date: "2026-11-03", merchantName: "Synthetic unmatched merchant",
+  rawText: "Synthetic raw receipt text",
+};
+const unmatchedResponse = { success: true, data: { matched: false, transactionId: null } };
+const retry = (id: string, role: "owner" | "member" | "view_only" = "member") =>
+  signed(request(app).post("/api/receipts/" + id + "/retry-match"), role);
+
+async function seedRetryReceipt(ocrData: OcrExtractedData | null, fields?: Partial<Pick<
+  typeof pendingReceipts.$inferInsert, "matchStatus" | "matchedTransactionId" | "matchAttempts" | "ocrErrorMessage"
+>>) {
+  const id = randomUUID();
+  await db.insert(pendingReceipts).values({
+    id, householdId: a, uploadedBy: actors.get("owner")!.id,
+    filename: "synthetic-retry.png", originalFilename: "synthetic-retry-original.png",
+    mimeType: "image/png", size: 10, storagePath: "receipts/" + id + ".png",
+    ocrStatus: ocrData === null ? "pending" : "completed", ocrData,
+    lastMatchAttempt: seededAt, nextMatchAt: scheduledLater, updatedAt: seededAt, ...fields,
+  });
+  return id;
+}
+
+async function storedReceipt(id: string) {
+  const [row] = await db.select().from(pendingReceipts)
+    .where(and(eq(pendingReceipts.householdId, a), eq(pendingReceipts.id, id)));
+  if (!row) throw new Error("Missing synthetic receipt");
+  return row;
+}
+
+async function refuseAuditInsert(
+  rows: Array<{ entityType: "receipt" | "transaction"; id: string; action: "LINK" | "UPDATE" }>,
+  run: () => Promise<void>,
+) {
+  const trigger = "block_receipt_audit_" + randomUUID().replaceAll("-", "");
+  // The trigger targets only generated fixture IDs and these fixed audit kinds.
+  const matches = rows.map(({ entityType, id, action }) =>
+    "(new.entity_type = '" + entityType + "' and new.entity_id = '" + id + "'::uuid and new.action = '" + action + "')",
+  ).join(" or ");
+  try {
+    await pool.query("create function " + trigger + "() returns trigger language plpgsql as $$ " +
+      "begin raise exception 'synthetic receipt audit refusal'; end; $$");
+    await pool.query("create trigger " + trigger + " before insert on audit_logs for each row " +
+      "when (new.household_id = '" + a + "'::uuid and (" + matches + ")) execute function " + trigger + "()");
+    await run();
+  } finally {
+    await pool.query("drop trigger if exists " + trigger + " on audit_logs");
+    await pool.query("drop function if exists " + trigger + "()");
+  }
+}
+
+describe("FIN-16 and NEW-32 receipt match audit (real HTTP/DB)", () => {
   beforeAll(start, 30_000);
   beforeEach(async () => { await clean(); await reset(); });
   afterAll(async () => {
-    await pool.query("drop trigger if exists block_match_audit on audit_logs");
-    await pool.query("drop function if exists block_match_audit()");
     await clean();
     await stop();
   });
@@ -132,14 +188,11 @@ describe("FIN-16 receipt match audit (real HTTP/DB)", () => {
 
   it("rolls the match back when the audit insert fails", async () => {
     await seed(MERCHANT_NAME);
-    await pool.query(`create or replace function block_match_audit() returns trigger language plpgsql as $$
-      begin
-        if new.entity_type in ('receipt', 'transaction') then raise exception 'audit blocked for test'; end if;
-        return new;
-      end $$`);
-    await pool.query("create trigger block_match_audit before insert on audit_logs for each row execute function block_match_audit()");
-    try {
-      const res = await signed(request(app).post(`/api/receipts/${receiptId}/match`)).send({ transactionId });
+    await refuseAuditInsert([
+      { entityType: "receipt", id: receiptId, action: "LINK" },
+      { entityType: "transaction", id: transactionId, action: "UPDATE" },
+    ], async () => {
+      const res = await signed(request(app).post("/api/receipts/" + receiptId + "/match")).send({ transactionId });
       expect(res.status).toBeGreaterThanOrEqual(500);
       const [receipt] = await db.select().from(pendingReceipts).where(eq(pendingReceipts.id, receiptId));
       expect(receipt.matchStatus).not.toBe("matched");
@@ -147,8 +200,135 @@ describe("FIN-16 receipt match audit (real HTTP/DB)", () => {
       const [transaction] = await db.select().from(transactions).where(eq(transactions.id, transactionId));
       expect(transaction.merchantId).toBeNull();
       expect(transaction.name).toBe("raw bank text 0042");
-    } finally {
-      await pool.query("drop trigger if exists block_match_audit on audit_logs");
+    });
+  });
+
+  it("rolls back an explicit signed retry miss if its audit is refused, then commits one minimal UPDATE", async () => {
+    // This amount and date exclude the shared and private postings seeded by reset().
+    const id = await seedRetryReceipt(unmatchedOcr);
+    const before = await storedReceipt(id);
+    await refuseAuditInsert([{ entityType: "receipt", id, action: "UPDATE" }], async () => {
+      const refused = await retry(id).expect(500);
+      expect(refused.body).toMatchObject({ success: false, error: { code: "INTERNAL_ERROR" } });
+      expect(await storedReceipt(id)).toEqual(before);
+      expect(await auditRows("receipt", id)).toEqual([]);
+    });
+
+    expect((await retry(id).expect(200)).body).toEqual(unmatchedResponse);
+    const after = await storedReceipt(id);
+    expect(after).toEqual({
+      ...before, matchAttempts: 1, lastMatchAttempt: expect.any(Date), nextMatchAt: expect.any(Date),
+      updatedAt: expect.any(Date),
+    });
+    expect(after.updatedAt.getTime()).toBeGreaterThan(before.updatedAt.getTime());
+    expect(after.lastMatchAttempt!.getTime()).toBeGreaterThan(seededAt.getTime());
+    expect(after.nextMatchAt!.getTime()).toBeGreaterThan(after.lastMatchAttempt!.getTime());
+
+    const audits = await auditRows("receipt", id);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({
+      action: "UPDATE", household_id: a, user_id: actors.get("member")!.id, entity_id: id,
+    });
+    expect(audits[0].details).toEqual({
+      operation: "retryMatch",
+      oldValue: { matchStatus: "pending", matchAttempts: 0 },
+      newValue: { matchStatus: "pending", matchAttempts: 1 },
+      changes: { matchAttempts: { from: 0, to: 1 } },
+    });
+    const { rows: [network] } = await pool.query<{ ip: string }>(
+      "select host(ip_address) as ip from audit_logs where entity_type='receipt' and entity_id=$1", [id],
+    );
+    expect(["127.0.0.1", "::1", "::ffff:127.0.0.1"]).toContain(network?.ip);
+  });
+
+  it("audits the final explicit unmatched attempt as a single status and count transition", async () => {
+    const id = await seedRetryReceipt(unmatchedOcr, { matchAttempts: MAX_MATCH_ATTEMPTS - 1 });
+    const before = await storedReceipt(id);
+
+    expect((await retry(id).expect(200)).body).toEqual(unmatchedResponse);
+    expect(await storedReceipt(id)).toEqual({
+      ...before, matchStatus: "no_match", matchAttempts: MAX_MATCH_ATTEMPTS,
+      lastMatchAttempt: expect.any(Date), updatedAt: expect.any(Date),
+    });
+    expect(await auditRows("receipt", id)).toMatchObject([{
+      action: "UPDATE", household_id: a, user_id: actors.get("member")!.id,
+      details: {
+        operation: "retryMatch", oldValue: { matchStatus: "pending", matchAttempts: MAX_MATCH_ATTEMPTS - 1 },
+        newValue: { matchStatus: "no_match", matchAttempts: MAX_MATCH_ATTEMPTS },
+      },
+    }]);
+  });
+
+  it("keeps an already identical insufficient-OCR retry unchanged, including updatedAt", async () => {
+    const id = await seedRetryReceipt({ merchantName: "Synthetic merchant without amount or date" }, {
+      matchStatus: "no_match",
+      matchAttempts: 2,
+      ocrErrorMessage: "Insufficient data for matching (need amount or date)",
+    });
+    const before = await storedReceipt(id);
+    const version = async () => (await pool.query<{ version: string }>(
+      "select xmin::text as version from pending_receipts where id=$1 and household_id=$2", [id, a],
+    )).rows;
+    const beforeVersion = await version();
+    expect(beforeVersion).toHaveLength(1);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await retry(id).expect(200)).body).toEqual(unmatchedResponse);
+      expect(await storedReceipt(id)).toEqual(before);
+      expect(await version()).toEqual(beforeVersion);
+      expect(await auditRows("receipt", id)).toEqual([]);
     }
+  });
+
+  it("keeps denied, hidden, already matched and no-OCR retries free of receipt writes", async () => {
+    const hidden = await seedRetryReceipt(unmatchedOcr, {
+      matchedTransactionId: ids.privateTx, matchStatus: "matched",
+    });
+    const noOcr = await seedRetryReceipt(null);
+    const untouched = await Promise.all([storedReceipt(hidden), storedReceipt(noOcr)]);
+
+    const denied = await retry(noOcr, "view_only").expect(403);
+    expect(denied.body.error.code).toBe("FORBIDDEN");
+    const missing = {
+      success: false, error: { code: "NOT_FOUND", message: "Receipt not found", timestamp: expect.any(String) },
+    };
+    expect((await retry(hidden).expect(404)).body).toEqual(missing);
+    expect((await retry(randomUUID()).expect(404)).body).toEqual(missing);
+    expect((await retry(hidden, "owner").expect(200)).body).toEqual(unmatchedResponse);
+    expect((await retry(noOcr).expect(200)).body).toEqual(unmatchedResponse);
+    expect(await Promise.all([storedReceipt(hidden), storedReceipt(noOcr)])).toEqual(untouched);
+    expect(await Promise.all([auditRows("receipt", hidden), auditRows("receipt", noOcr)])).toEqual([[], []]);
+  });
+
+  it("keeps a successful explicit Retry on the existing LINK audit path", async () => {
+    await seed(undefined);
+    await db.update(pendingReceipts).set({ ocrData: { amount: "25.00", date: "2026-11-10" } })
+      .where(eq(pendingReceipts.id, receiptId));
+
+    expect((await retry(receiptId).expect(200)).body).toEqual({
+      success: true, data: { matched: true, transactionId },
+    });
+    expect(await storedReceipt(receiptId)).toMatchObject({ matchStatus: "matched", matchedTransactionId: transactionId });
+    expect(await auditRows("receipt", receiptId)).toMatchObject([{
+      action: "LINK", household_id: a, user_id: actors.get("member")!.id, details: { transactionId },
+    }]);
+  });
+
+  it("keeps unmatched after-OCR and queue attempts on their existing paths", async () => {
+    const signedOcr = await seedRetryReceipt(null);
+    const queue = await seedRetryReceipt(unmatchedOcr);
+
+    const ocr = await signed(request(app).post("/api/receipts/" + signedOcr + "/ocr-results"), "member")
+      .send({ ...unmatchedOcr, confidence: 0.9 }).expect(200);
+    expect(ocr.body.data).toMatchObject({ ocrStored: true, autoMatched: false });
+    expect(await storedReceipt(signedOcr)).toMatchObject({ matchAttempts: 1, matchStatus: "pending" });
+    expect(await auditRows("receipt", signedOcr)).toMatchObject([{
+      action: "UPDATE", user_id: actors.get("member")!.id, details: { newValue: { ocrStatus: "completed" } },
+    }]);
+
+    // Use the queue's actual per-receipt callback without scanning other fixtures' due rows.
+    await expect(receiptService.attemptMatch(queue, a, undefined, "queue")).resolves.toEqual({ matched: false });
+    expect(await storedReceipt(queue)).toMatchObject({ matchAttempts: 1, matchStatus: "pending" });
+    expect(await auditRows("receipt", queue)).toEqual([]);
   });
 });
