@@ -9,7 +9,7 @@
  *   amount and currency read back from GET /api/goals and the list row
  *   (QA-01: mutation-checked by scripts/e2e-mutation-check.mjs)
  * - Opening the goal detail dialog and confirming its real tabs
- * - Opening the "Goal accounts" and "Create goal transfer" dialogs
+ * - Opening the "Goal accounts" dialog and saving a transfer between two goals
  *
  * The previous version of this file asserted on fictional selectors
  * (`input[name="goalType"]`, `[data-testid="goal-card"]`, "K5,000" text,
@@ -25,9 +25,9 @@ import { createCompletionFixture, type CompletionFixture } from "../server/testi
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { login } from "./utils/login";
 import { selectRadixOption } from "./utils/locators";
-import { readBack, submitForData, type SubmitStep } from "./utils/submit";
+import { readBack, submitForData, submitStep, type SubmitStep } from "./utils/submit";
 import { testWithMutants } from "./utils/mutants";
-import { responseValue, shownText } from "./utils/observe";
+import { exactKwacha, responseValue, shownText } from "./utils/observe";
 import { moneyValue, renderedMoney } from "./utils/money-value";
 import { ledgerRequest } from "./utils/write-ledger";
 
@@ -180,14 +180,6 @@ test.describe("Goals", () => {
       page.getByRole("dialog", { name: /edit goal accounts/i }),
     ).toBeVisible();
   });
-
-  test("opens the create goal transfer dialog", async ({ page }) => {
-    await page.getByRole("button", { name: "Create goal transfer" }).click();
-
-    await expect(
-      page.getByRole("dialog", { name: /transfer.*contribute/i }),
-    ).toBeVisible();
-  });
 });
 
 const nativeTarget = { amount: "864.50", currency: "USD" };
@@ -238,14 +230,81 @@ const goalRead = (page: Page, path: string) => page.waitForResponse(response => 
   return response.request().method() === "GET" && pathname + search === path;
 });
 
-async function signedGoalData<T>(response: Response, userId: string, householdId: string): Promise<T> {
-  expect(response.status()).toBe(200);
+async function signedGoalData<T>(response: Response, userId: string, householdId: string, status = 200): Promise<T> {
+  expect(response.status()).toBe(status);
   expect(response.request().headers()["x-capital-subject"]).toBe(userId);
   expect(response.request().headers()["x-capital-household"]).toBe(householdId);
   const body = await response.json() as { success: boolean; data: T };
   expect(body.success).toBe(true);
   return body.data;
 }
+
+test("saves a transfer between goals and reloads both balances and the transfer", async ({ page }) => {
+  const owner = await createCompletionFixture();
+  const from = { id: randomUUID(), name: "Synthetic source savings", before: "100.00", after: "75.00" };
+  const to = { id: randomUUID(), name: "Synthetic destination savings", before: "10.00", after: "35.00" };
+  const currency = "ZMW";
+  const amount = { amount: "25.00", currency };
+  await withFixtureClient(client => client.query(
+    `INSERT INTO goals (id, name, household_id, created_by, type, goal_type, target_amount, current_amount, currency)
+     VALUES ($1, $2, $7, $8, 'save_up', 'vacation', 500, $3, $9),
+            ($4, $5, $7, $8, 'save_up', 'vacation', 500, $6, $9)`,
+    [from.id, from.name, from.before, to.id, to.name, to.before, owner.householdId, owner.userId, currency],
+  ));
+
+  await signInGoalViewer(page, owner.email, owner.password);
+  await page.goto("/goals");
+  for (const goal of [from, to]) {
+    await expect(goalRow(page, goal.name).getByText(exactKwacha(goal.before))).toBeVisible();
+  }
+
+  await page.getByRole("button", { name: "Create goal transfer", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Transfer / Contribute", exact: true });
+  await expect(dialog.getByRole("tab", { name: "Between Goals", exact: true })).toHaveAttribute("aria-selected", "true");
+  await selectRadixOption(page, dialog.getByRole("combobox").filter({ hasText: "Select source goal" }), from.name);
+  await selectRadixOption(page, dialog.getByRole("combobox").filter({ hasText: "Select destination goal" }), to.name);
+  await dialog.getByLabel("Amount", { exact: true }).fill(amount.amount);
+
+  const pair = { fromGoalId: from.id, toGoalId: to.id };
+  const step: SubmitStep = { name: "goal-transfer", method: "POST", path: "/api/goals/transfers", bindField: "fromGoalId" };
+  const posted = await submitStep(page, step,
+    () => dialog.getByRole("button", { name: "Transfer", exact: true }).click(), { bound: from.id });
+  expect(posted.request().postDataJSON()).toMatchObject({ ...pair, amount });
+  const { transfer } = await signedGoalData<{ transfer: { id: string } }>(posted, owner.userId, owner.householdId, 201);
+  expect(transfer).toMatchObject({ ...pair, amount });
+  await expect(dialog).toBeHidden();
+
+  const [refresh] = await Promise.all([
+    page.waitForRequest(request => {
+      const { pathname, search } = new URL(request.url());
+      return request.method() === "GET" && pathname + search === "/api/goals?includeCompleted=true";
+    }),
+    page.reload(),
+  ]);
+  const list = await refresh.response();
+  if (!list) throw new Error("The goal list reload did not return a response");
+  const goals = await signedGoalData<Array<{ id: string }>>(list, owner.userId, owner.householdId);
+  for (const goal of [from, to]) {
+    expect(goals.find(row => row.id === goal.id)).toMatchObject({
+      currentAmount: { amount: goal.after, currency },
+    });
+    await expect(goalRow(page, goal.name).getByText(exactKwacha(goal.after))).toBeVisible();
+  }
+
+  const [history] = await Promise.all([
+    goalRead(page, `/api/goals/${from.id}/transfers`),
+    goalRow(page, from.name).click(),
+  ]);
+  expect(await signedGoalData(history, owner.userId, owner.householdId))
+    .toMatchObject([{ id: transfer.id, ...pair, amount }]);
+
+  const { rows } = await withFixtureClient(client => client.query(
+    `SELECT id, from_goal_id AS "fromGoalId", to_goal_id AS "toGoalId", amount::text, created_by AS "createdBy"
+     FROM goal_transfers WHERE household_id = $1 AND from_goal_id = $2 AND to_goal_id = $3`,
+    [owner.householdId, from.id, to.id],
+  ));
+  expect(rows).toEqual([{ id: transfer.id, ...pair, amount: amount.amount, createdBy: owner.userId }]);
+});
 
 async function expectGoalProgress(surface: Locator, progress: { amount: string; percent: number } | null) {
   const unavailable = surface.getByText("Progress unavailable", { exact: true });

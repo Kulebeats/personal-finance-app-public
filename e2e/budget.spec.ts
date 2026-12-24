@@ -10,7 +10,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { test, expect, type Page } from "./protected-test";
-import type { Locator } from "@playwright/test";
+import type { Locator, Response } from "@playwright/test";
 import { createCompletionFixture, type CompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { signInAs } from "./utils/fixture-session";
@@ -25,10 +25,10 @@ const SAVE_LIMIT: SubmitStep = { name: "budget-limit", method: "PUT", path: /^\/
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August",
   "September", "October", "November", "December"];
 
-async function budgetedHousehold(): Promise<CompletionFixture> {
+async function budgetedHousehold(): Promise<CompletionFixture & { budgetDate: string }> {
   const fixture = await createCompletionFixture();
   const accountId = randomUUID();
-  await withFixtureClient(async (client) => {
+  const budgetDate = await withFixtureClient(async (client) => {
     await client.query("BEGIN");
     try {
       await client.query("INSERT INTO accounts (id, household_id, name, type, balance, currency, is_private) VALUES ($1, $2, 'Synthetic budget account', 'checking', 1000, 'ZMW', false)",
@@ -44,13 +44,17 @@ async function budgetedHousehold(): Promise<CompletionFixture> {
       await client.query(`INSERT INTO budget_periods (budget_id, start_date, end_date, budget_amount, currency)
         VALUES ($1, date_trunc('month', current_date)::date, (date_trunc('month', current_date) + interval '1 month - 1 day')::date, 500, 'ZMW')`,
       [budgetId]);
-      await client.query(`INSERT INTO transactions (household_id, account_id, category_id, owner_user_id, name, amount, currency, type, date)
-        VALUES ($1, $2, $3, $4, 'Synthetic groceries', 120.00, 'ZMW', 'expense', current_date)`,
-      [fixture.householdId, accountId, fixture.expenseCategoryId, fixture.userId]);
+      const { rows: [expense] } = await client.query<{ date: string }>(
+        `INSERT INTO transactions (household_id, account_id, category_id, owner_user_id, name, amount, currency, type, date)
+         VALUES ($1, $2, $3, $4, 'Synthetic groceries', 120.00, 'ZMW', 'expense', current_date)
+         RETURNING date::text`,
+        [fixture.householdId, accountId, fixture.expenseCategoryId, fixture.userId],
+      );
       await client.query("COMMIT");
+      return expense.date;
     } catch (error) { await client.query("ROLLBACK"); throw error; }
   });
-  return fixture;
+  return { ...fixture, budgetDate };
 }
 
 async function openBudget(page: Page, fixture: CompletionFixture) {
@@ -214,6 +218,77 @@ test.describe("Budget", () => {
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await expect(page.getByRole("button", { name: "Settings", exact: true })).toBeFocused();
+  });
+
+  test("saves the default apply scope and uses it in Edit Budget after reload", async ({ page }) => {
+    const fixture = await budgetedHousehold();
+    await withFixtureClient(client => client.query(
+      `UPDATE household_preferences SET default_budget_scope = 'current_month', default_month_only_changes = true
+       WHERE household_id = $1`, [fixture.householdId],
+    ));
+    // Use the month seeded by Postgres even if the live clock crosses midnight during the test.
+    await page.clock.setFixedTime(new Date(fixture.budgetDate + "T12:00:00Z"));
+    await openBudget(page, fixture);
+
+    const editor = page.getByRole("dialog", { name: "Edit Budget", exact: true });
+    const limit = page.getByRole("textbox", { name: `Budget amount for ${CATEGORY}` });
+    const openEditor = async () => {
+      await limit.fill("600");
+      await limit.press("Enter");
+      await expect(editor).toBeVisible();
+    };
+    await openEditor();
+    await expect(editor.getByRole("radio", { name: "This month only", exact: true })).toBeChecked();
+    await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(editor).toBeHidden();
+
+    const settingsButton = page.getByRole("button", { name: "Settings", exact: true });
+    const settings = page.getByRole("dialog", { name: "Budget Settings", exact: true });
+    const scope = settings.getByRole("radiogroup", { name: "By default, apply budget changes to", exact: true });
+    await settingsButton.click();
+    await expect(scope.getByRole("radio", { name: /^This month only\b/ })).toBeChecked();
+    const future = scope.getByRole("radio", { name: /^All future months\b/ });
+    await future.click();
+    await expect(future).toBeChecked();
+
+    const step: SubmitStep = { name: "budget-default-scope", method: "PUT", path: "/api/budgets/settings" };
+    const expected = { budgetSystem: "category", defaultApplyScope: "all_future" };
+    const expectSettings = async (response: Response) => {
+      expect(response.status()).toBe(200);
+      expect(response.request().headers()["x-capital-subject"]).toBe(fixture.userId);
+      expect(response.request().headers()["x-capital-household"]).toBe(fixture.householdId);
+      expect(await response.json()).toMatchObject({ success: true, data: expected });
+    };
+    const saved = await submitStep(page, step, () => settings.getByRole("button", { name: "Save", exact: true }).click());
+    expect(saved.request().postDataJSON()).toEqual(expected);
+    await expectSettings(saved);
+    await expect(settings).toBeHidden();
+
+    const [refresh] = await Promise.all([
+      page.waitForRequest(request => request.method() === "GET" &&
+        new URL(request.url()).pathname === "/api/budgets/settings"),
+      page.reload(),
+    ]);
+    const fresh = await refresh.response();
+    if (!fresh) throw new Error("The budget settings reload did not return a response");
+    await expectSettings(fresh);
+    await settingsButton.click();
+    await expect(settings.getByRole("radio", { name: /^Category Budget\b/ })).toBeChecked();
+    await expect(future).toBeChecked();
+    await settings.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(settings).toBeHidden();
+
+    await openEditor();
+    await expect(editor.getByRole("radio", { name: "This and all future months", exact: true })).toBeChecked();
+    await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(editor).toBeHidden();
+
+    const { rows } = await withFixtureClient(client => client.query(
+      `SELECT budget_system AS "budgetSystem", default_budget_scope AS "defaultBudgetScope",
+              default_month_only_changes AS "defaultMonthOnlyChanges"
+       FROM household_preferences WHERE household_id = $1`, [fixture.householdId],
+    ));
+    expect(rows).toEqual([{ budgetSystem: "category", defaultBudgetScope: "all_future", defaultMonthOnlyChanges: false }]);
   });
 
   test("Edit Budget keeps Save reachable on a short screen with large text", async ({ page }) => {
