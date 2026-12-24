@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import request from "supertest";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PERSONAL_EXPORT_JSON_ENTRY } from "@shared/personal-data-export";
@@ -210,6 +210,57 @@ describe("AH-08 signed account-only export release", () => {
     expect(refused.status).toBe(410);
     expect(refused.headers["content-disposition"]).toBeUndefined();
     expect(JSON.parse(refused.body.toString("utf8"))).toMatchObject({ error: { code: "EXPORT_EXPIRED" } });
+    expect(await releaseAudits(own.id)).toEqual([]);
+  }, 45_000);
+
+  it("refuses a ready archive whose manifest ages past retention after the file read", async () => {
+    const actor = await fixture();
+    await leave(actor.inHousehold);
+    const own = await buildExport(actor.accountOnly);
+    expect(own.manifest.householdId).toBeNull();
+
+    const refused = await changeAfterRead(actor.accountOnly, own.id, async () => {
+      const changed = await db.update(dataExports).set({
+        parameters: sql`jsonb_set(${dataExports.parameters}, '{publishedAt}', to_jsonb(clock_timestamp() - interval '8 days'), false)`,
+      }).where(and(eq(dataExports.id, own.id), eq(dataExports.userId, actor.id), eq(dataExports.status, "ready")))
+        .returning({
+          id: dataExports.id,
+          status: dataExports.status,
+          sha256: sql<string>`${dataExports.parameters}->>'sha256'`,
+          pastRetention: sql<boolean>`(${dataExports.parameters}->>'publishedAt')::timestamptz <= clock_timestamp() - interval '7 days'`,
+        });
+      expect(changed).toEqual([{ id: own.id, status: "ready", sha256: own.manifest.sha256, pastRetention: true }]);
+    });
+
+    expect(refused.status).toBe(410);
+    expect(refused.headers["content-type"]).toMatch(/^application\/json\b/);
+    expect(refused.headers["content-disposition"]).toBeUndefined();
+    expect(JSON.parse(refused.body.toString("utf8"))).toMatchObject({ error: { code: "EXPORT_EXPIRED" } });
+    expect(await releaseAudits(own.id)).toEqual([]);
+  }, 45_000);
+
+  it("refuses buffered bytes after the ready manifest checksum is replaced", async () => {
+    const actor = await fixture();
+    await leave(actor.inHousehold);
+    const own = await buildExport(actor.accountOnly);
+    expect(own.manifest.householdId).toBeNull();
+    const replacementSha = createHash("sha256").update("Synthetic replacement manifest digest").digest("hex");
+    expect(replacementSha).not.toBe(own.manifest.sha256);
+
+    const refused = await changeAfterRead(actor.accountOnly, own.id, async () => {
+      const changed = await db.update(dataExports).set({
+        parameters: sql`jsonb_set(${dataExports.parameters}, '{sha256}', to_jsonb(${replacementSha}::text), false)`,
+      }).where(and(eq(dataExports.id, own.id), eq(dataExports.userId, actor.id), eq(dataExports.status, "ready")))
+        .returning({ id: dataExports.id, status: dataExports.status, sha256: sql<string>`${dataExports.parameters}->>'sha256'` });
+      expect(changed).toEqual([{ id: own.id, status: "ready", sha256: replacementSha }]);
+      const file = await fs.readFile(path.join(actor.exportDir, `${own.id}.zip`));
+      expect(createHash("sha256").update(file).digest("hex")).toBe(own.manifest.sha256);
+    });
+
+    expect(refused.status).toBe(404);
+    expect(refused.headers["content-type"]).toMatch(/^application\/json\b/);
+    expect(refused.headers["content-disposition"]).toBeUndefined();
+    expect(JSON.parse(refused.body.toString("utf8"))).toMatchObject({ error: { code: "NOT_FOUND" } });
     expect(await releaseAudits(own.id)).toEqual([]);
   }, 45_000);
 });
