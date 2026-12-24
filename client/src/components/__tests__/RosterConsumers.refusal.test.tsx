@@ -136,6 +136,54 @@ afterEach(() => {
 });
 
 it.each([
+  { name: "503", response: () => Response.json({ success: false }, { status: 503 }) },
+  { name: "408", response: () => Response.json({ success: false }, { status: 408 }) },
+  { name: "429", response: () => Response.json({ success: false }, { status: 429 }) },
+  { name: "unreadable success", response: () => new Response("<html>unexpected roster body</html>") },
+])("keeps the warm roster across a $name failure and retries without a write", async ({ response }) => {
+  const user = userEvent.setup();
+  const fixture = mountConsumers();
+  const client = await fixture.client;
+
+  function expectLastRoster() {
+    for (const name of choices) expect(select(name)).toHaveTextContent(previousPeer.name);
+    expect(rollover()).toBeEnabled();
+    expect(rollover()).toBeChecked();
+    expect(enableAi()).toBeEnabled();
+    expectSelectionsPreserved();
+  }
+
+  await waitFor(expectLastRoster);
+  act(() => { void client.refetchQueries({ queryKey: membersKey, exact: true }); });
+  await waitFor(() => expect(fixture.rosterRequests).toHaveLength(2));
+  expectLastRoster();
+  await act(async () => fixture.warmRead.resolve(response()));
+
+  const retry = await region("Assignment").findByRole("button", { name: retryName });
+  expectLastRoster();
+  for (const regionName of ["Account filter", "Rollover", "AI consent"]) {
+    expect(region(regionName).getByRole("button", { name: retryName })).toBeEnabled();
+  }
+  await user.click(retry);
+  await waitFor(() => expect(fixture.rosterRequests).toHaveLength(3));
+  expect(retry).toBeDisabled();
+  expectLastRoster();
+
+  await act(async () => fixture.retryRead.resolve(success({
+    members: [{ ...ownerRow, role: "member" }, currentPeer],
+  })));
+  await waitFor(() => {
+    for (const name of choices) expect(select(name)).toHaveTextContent(currentPeer.name);
+    expect(rollover()).toBeDisabled();
+    expect(enableAi()).not.toBeInTheDocument();
+  });
+  expect(screen.queryAllByRole("button", { name: retryName })).toHaveLength(0);
+  expectSelectionsPreserved();
+  expect(fixture.sessionRequests()).toBe(1);
+  expect(fixture.writes).toEqual([]);
+});
+
+it.each([
   { status: 403, code: "FORBIDDEN", recoveredRole: "member", openMenu: "Assignment" },
   { status: 404, code: "NOT_FOUND", recoveredRole: "admin", openMenu: "Rule action" },
 ] as const)("withholds warm roster controls after $status and restores only the proven role on Retry", async ({

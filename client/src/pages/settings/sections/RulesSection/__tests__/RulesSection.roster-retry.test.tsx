@@ -117,7 +117,7 @@ it("retries a refused roster inside the standalone full Rules editor without res
   const user = userEvent.setup();
   globalThis.expectConsoleMessage?.("warn", /Missing `Description`/);
   const { client, retry, rosterRequests, writes } = mountRules();
-  await user.click(await screen.findByRole("button", { name: "Edit rule", exact: true }));
+  await user.click(await screen.findByRole("button", { name: "Edit rule" }));
   const dialog = within(await screen.findByRole("dialog", { name: "Edit Rule" }));
   expect(await dialog.findByText(peer.name)).toBeInTheDocument();
   expect(dialog.queryByRole("button", { name: retryName })).not.toBeInTheDocument();
@@ -165,7 +165,7 @@ it("keeps an existing legacy blank owner action Shared and sends its original va
   globalThis.expectConsoleMessage?.("warn", /Missing `Description`/, 2);
   const { writes } = mountRules({ initialRule: legacyRule, allowWrites: true });
 
-  await user.click(await screen.findByRole("button", { name: "Edit rule", exact: true }));
+  await user.click(await screen.findByRole("button", { name: "Edit rule" }));
   const firstDialog = within(await screen.findByRole("dialog", { name: "Edit Rule" }));
   expect(await firstDialog.findByText("Shared (No Owner)")).toBeInTheDocument();
   await user.click(firstDialog.getByRole("button", { name: "Cancel" }));
@@ -173,7 +173,7 @@ it("keeps an existing legacy blank owner action Shared and sends its original va
   expect(screen.queryByRole("alertdialog", { name: "Unsaved Changes" })).not.toBeInTheDocument();
   expect(writes).toHaveLength(0);
 
-  await user.click(screen.getByRole("button", { name: "Edit rule", exact: true }));
+  await user.click(screen.getByRole("button", { name: "Edit rule" }));
   const dialog = within(await screen.findByRole("dialog", { name: "Edit Rule" }));
   fireEvent.change(dialog.getByRole("textbox", { name: "Rule Name" }), { target: { value: "Renamed Shared rule" } });
   await user.click(dialog.getByRole("button", { name: "Save Changes" }));
@@ -190,7 +190,7 @@ it("requires a choice for a new Full owner action after roster refusal even whil
   const user = userEvent.setup();
   globalThis.expectConsoleMessage?.("warn", /Missing `Description`/);
   const { client, writes } = mountRules({ allowWrites: true });
-  await user.click(await screen.findByRole("button", { name: "Edit rule", exact: true }));
+  await user.click(await screen.findByRole("button", { name: "Edit rule" }));
   const dialog = within(await screen.findByRole("dialog", { name: "Edit Rule" }));
   expect(await dialog.findByText(peer.name)).toBeInTheDocument();
 
@@ -238,7 +238,7 @@ it("requires a choice for a new Full owner action after roster refusal even whil
 it("starts Quick Set owner without a category ID and submits only an explicit owner choice", async () => {
   const user = userEvent.setup();
   const { writes } = mountRules({ allowWrites: true });
-  await user.click(await screen.findByRole("button", { name: "Quick Rule", exact: true }));
+  await user.click(await screen.findByRole("button", { name: "Quick Rule" }));
   await user.type(screen.getByRole("textbox", { name: "Rule Name" }), "Share a match");
   await user.type(screen.getByPlaceholderText("Value..."), "Groceries");
 
@@ -249,14 +249,14 @@ it("starts Quick Set owner without a category ID and submits only an explicit ow
   await user.click(await screen.findByRole("option", { name: /Set owner/ }));
   expect(screen.getByText("Select owner")).toBeInTheDocument();
 
-  await user.click(screen.getByRole("button", { name: "Create Rule", exact: true }));
+  await user.click(screen.getByRole("button", { name: "Create Rule" }));
   expect(await screen.findByText(ownerChoiceError)).toBeInTheDocument();
   expect(writes).toHaveLength(0);
 
   await user.click(triggerFor(screen.getByText("Select owner")));
   await user.click(await screen.findByRole("option", { name: "Shared (Household)" }));
   expect(screen.queryByText(ownerChoiceError)).not.toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Create Rule", exact: true }));
+  await user.click(screen.getByRole("button", { name: "Create Rule" }));
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(writes[0]).toMatchObject({
     method: "POST",

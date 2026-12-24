@@ -209,7 +209,7 @@ it("latches a malformed 404 through a late rollback and a transient Retry until 
   expect(fixture.writes).toEqual([{ method: "PUT", url: "/api/household/members/previous-peer/role" }]);
 });
 
-it.each(["network", "503"] as const)("keeps the open invite and roster after a warm %s failure", async (transient) => {
+it.each(["network", "503", "408", "429", "unreadable"] as const)("keeps the open invite and roster after a warm %s failure", async (transient) => {
   const user = userEvent.setup();
   const fixture = mountMembers();
   await screen.findByText(previousPeer.email);
@@ -224,7 +224,8 @@ it.each(["network", "503"] as const)("keeps the open invite and roster after a w
   await waitFor(() => expect(fixture.rosterRequests).toHaveLength(2));
   await act(async () => {
     if (transient === "network") fixture.warmRead.reject(new TypeError("Failed to fetch"));
-    else fixture.warmRead.resolve(failure(503, "UNAVAILABLE"));
+    else if (transient === "unreadable") fixture.warmRead.resolve(new Response("<html>unexpected roster body</html>"));
+    else fixture.warmRead.resolve(failure(Number(transient), "UNAVAILABLE"));
   });
   const retry = await within(modal).findByRole("button", { name: "Retry" });
   expect(screen.getByRole("dialog", { name: "Invite a household member" })).toBe(modal);
