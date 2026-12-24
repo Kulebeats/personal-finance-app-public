@@ -95,6 +95,7 @@ interface MutationCase {
   method: "POST" | "PUT" | "PATCH" | "DELETE";
   /** FormData uploads must NOT get a JSON content-type. */
   formData?: boolean;
+  jsonBody?: unknown;
 }
 
 const CASES: MutationCase[] = [
@@ -210,7 +211,8 @@ const CASES: MutationCase[] = [
   {
     name: "useReorderCategories",
     useHook: useReorderCategories as () => MutationLike,
-    args: [{ id: "c1", displayOrder: 1 }],
+    args: { groupId: "g1", categoryIds: ["c2", "c1"] },
+    jsonBody: { groupId: "g1", categoryIds: ["c2", "c1"] },
     url: "/api/categories/reorder",
     method: "PUT",
   },
@@ -406,7 +408,7 @@ describe("use-settings mutations attach x-csrf-token", () => {
     vi.clearAllMocks();
   });
 
-  it.each(CASES)("$name → $method $url", async ({ name, useHook, args, url, method, formData }) => {
+  it.each(CASES)("$name → $method $url", async ({ name, useHook, args, url, method, formData, jsonBody }) => {
     const display = name === "useUpdateDisplaySettings" ? { settings: {
       userId: "test-user", theme: "dark", currency: "ZMW", locale: "en-ZM",
       timezone: "Africa/Lusaka", numberFormat: "US", dateFormat: "yyyy-MM-dd",
@@ -450,6 +452,9 @@ describe("use-settings mutations attach x-csrf-token", () => {
       expect(headers["Content-Type"]).toBeUndefined();
     } else if (init.body !== undefined) {
       expect(headers["Content-Type"]).toBe("application/json");
+    }
+    if (jsonBody !== undefined) {
+      expect(JSON.parse(String(init.body))).toEqual(jsonBody);
     }
   });
 });
