@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { accounts, investmentSipOccurrenceFences, investmentSipOccurrences,
   recurringInvestments, securities } from "@shared/schema";
+import { assertJobRunCurrent } from "../../core/scheduling/jobRunFence";
 import type { TransactionType } from "../../utils/withTransaction";
 import { businessAuditService, SIP_PENDING_OCCURRENCE_AUDIT_EVENT } from "../BusinessAuditService";
 import { sipExecutionPlan, type SipExecutionAuthority } from "./sipExecutionAuthorization";
@@ -26,6 +27,7 @@ export async function materializeSipOccurrence(tx: TransactionType, authority: S
     eq(investmentSipOccurrenceFences.originalDueDate, scheduledDate),
   ));
   if (existing) return false;
+  await assertJobRunCurrent(tx);
   await tx.insert(investmentSipOccurrenceFences).values({
     planId: plan.id, originalDueDate: scheduledDate, terminal: false,
   });

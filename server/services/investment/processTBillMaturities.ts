@@ -6,6 +6,7 @@ import { businessAuditService } from "../BusinessAuditService";
 import { withTransaction } from "../../utils/withTransaction";
 import { calendarClock, householdToday } from "../householdCalendarToday";
 import { HttpError } from "../../core/errors";
+import { assertJobRunCurrent, isRunFenced } from "../../core/scheduling/jobRunFence";
 import { tbillMaturityTerms } from "../grz/tbillSettlementTerms";
 
 export interface TBillMaturityResults {
@@ -63,6 +64,7 @@ export async function processTBillMaturities(): Promise<TBillMaturityResults> {
         // Not yet due on this household's calendar: a later run matures it.
         if (locked.maturityDate > today) return { status: "not_due" };
 
+        await assertJobRunCurrent(tx);
         const { withholding, netProceeds } = tbillMaturityTerms(locked);
         await tx.update(grzTBills).set({
           status: "awaiting_receipt",
@@ -95,6 +97,7 @@ export async function processTBillMaturities(): Promise<TBillMaturityResults> {
       else if (outcome.status === "skipped") results.skipped++;
       else results.notDue++;
     } catch (error) {
+      if (isRunFenced(error)) throw error;
       // NEW-23: the caller gets the bill id and a stable code; the detail stays in the server log.
       const code = error instanceof HttpError ? error.code : TBILL_MATURITY_FAILED;
       logger.error(
