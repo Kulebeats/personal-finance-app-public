@@ -116,7 +116,7 @@ export default function GoalsWidget() {
               )}
               {(payDown?.total ?? 0) > 0 && (
                 <Link
-                  href="/goals"
+                  href="/goals?tab=pay_down"
                   aria-label="View Pay Down goals"
                   className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >

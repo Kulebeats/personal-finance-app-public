@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useParams } from "wouter";
+import { useParams, useSearch } from "wouter";
 import Layout from "@/components/Layout";
 import { useGoalsData } from "@/features/goals/hooks/useGoalsData";
 import { GoalList } from "@/features/goals/components/GoalList";
@@ -54,6 +54,8 @@ export default function Goals() {
   // Sync the URL param into detail-modal state so the deep link actually
   // opens the goal.
   const params = useParams<{ id?: string }>();
+  const search = useSearch();
+  const initialTab = !params.id && new URLSearchParams(search).get("tab") === "pay_down" ? "pay_down" : "save_up";
   useEffect(() => {
     setDetailGoalId(params.id ?? null);
   }, [params.id]);
@@ -101,6 +103,7 @@ export default function Goals() {
           <GoalsLoadingState />
         ) : (
           <GoalList
+            initialTab={initialTab}
             onGoalClick={(id) => setDetailGoalId(id)}
             onNewGoal={() => setIsCreateOpen(true)}
             onOpenTransfer={() => setIsTransferOpen(true)}

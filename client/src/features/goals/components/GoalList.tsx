@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { isGoalProgressHidden } from "./GoalProgressHidden";
 
 interface GoalListProps {
+  initialTab?: "save_up" | "pay_down";
   onGoalClick: (id: string) => void;
   onNewGoal: () => void;
   onOpenTransfer: () => void;
@@ -56,6 +57,7 @@ function GoalMonthlyTotals({ goals, field }: {
 }
 
 export function GoalList({
+  initialTab = "save_up",
   onGoalClick,
   onNewGoal,
   onOpenTransfer,
@@ -67,7 +69,7 @@ export function GoalList({
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
       <div>
-        <Tabs defaultValue="save_up" className="w-full">
+        <Tabs key={initialTab} defaultValue={initialTab} className="w-full">
           <TabsList data-primary-controls className="grid w-full grid-cols-2 bg-muted/50 border border-border/50">
             <TabsTrigger value="save_up">Save Up</TabsTrigger>
             <TabsTrigger value="pay_down">Pay Down</TabsTrigger>
