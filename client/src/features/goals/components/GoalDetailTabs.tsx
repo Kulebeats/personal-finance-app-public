@@ -13,6 +13,7 @@ import {
   GoalTransactionsTab,
 } from "./detail";
 import type { GoalDetailData } from "./detail/useGoalDetailData";
+import { GoalDependentRead } from "./detail/GoalDependentRead";
 
 type GoalDetailTabsProps = {
   goal: NonNullable<GoalDetailData["goal"]>;
@@ -71,7 +72,7 @@ type GoalDetailTabsProps = {
   unlinkTransaction: { mutate: (id: string) => void; isPending: boolean };
   linkDisabledReason: string | null;
   contributions: GoalDetailData["contributions"];
-  paymentsLoading: boolean;
+  dependentReads: GoalDetailData["dependentReads"];
   debtAccountId: string;
   paymentTransactions: Array<{
     id: string;
@@ -138,10 +139,34 @@ export function GoalDetailTabs({
   unlinkTransaction,
   linkDisabledReason,
   contributions,
-  paymentsLoading,
+  dependentReads,
   debtAccountId,
   paymentTransactions,
 }: GoalDetailTabsProps) {
+  const contributionReadNotice = contributionEnabled && (
+    <GoalDependentRead label="assignments" read={dependentReads.assignments} />
+  );
+  const assignmentsTab = (
+    <GoalAssignmentsTab
+      goal={goal}
+      goalId={goalId}
+      formatCurrency={formatCurrency}
+      usesHoldings={!!usesHoldings}
+      assignments={assignments}
+      filteredAccounts={filteredAccounts}
+      assignmentAccountId={assignmentAccountId}
+      setAssignmentAccountId={setAssignmentAccountId}
+      assignmentType={assignmentType}
+      setAssignmentType={setAssignmentType}
+      partialAmount={partialAmount}
+      setPartialAmount={setPartialAmount}
+      disableFullBalanceAssignment={disableFullBalanceAssignment}
+      handleAssign={handleAssign}
+      canAssign={canAssign}
+      isAssigning={isAssigning}
+    />
+  );
+
   return (
     <Tabs defaultValue="overview">
       <TabsList className="grid w-full grid-cols-5">
@@ -155,6 +180,7 @@ export function GoalDetailTabs({
       </TabsList>
 
       <TabsContent value="overview" className="mt-6">
+        {contributionReadNotice}
         <GoalOverviewTab
           goal={goal}
           formatCurrency={formatCurrency}
@@ -191,24 +217,11 @@ export function GoalDetailTabs({
       </TabsContent>
 
       <TabsContent value="assignments" className="mt-6">
-        <GoalAssignmentsTab
-          goal={goal}
-          goalId={goalId}
-          formatCurrency={formatCurrency}
-          usesHoldings={!!usesHoldings}
-          assignments={assignments}
-          filteredAccounts={filteredAccounts}
-          assignmentAccountId={assignmentAccountId}
-          setAssignmentAccountId={setAssignmentAccountId}
-          assignmentType={assignmentType}
-          setAssignmentType={setAssignmentType}
-          partialAmount={partialAmount}
-          setPartialAmount={setPartialAmount}
-          disableFullBalanceAssignment={disableFullBalanceAssignment}
-          handleAssign={handleAssign}
-          canAssign={canAssign}
-          isAssigning={isAssigning}
-        />
+        {goal.type === "pay_down" ? assignmentsTab : (
+          <GoalDependentRead label="assignments" read={dependentReads.assignments}>
+            {assignmentsTab}
+          </GoalDependentRead>
+        )}
       </TabsContent>
 
       <TabsContent value="transfers" className="mt-6">
@@ -216,6 +229,7 @@ export function GoalDetailTabs({
           goalId={goalId}
           formatCurrency={formatCurrency}
           transfers={transfers}
+          read={dependentReads.transfers}
           setTransferOpen={setTransferOpen}
           transferDisabled={transferDisabled}
           transferDisabledReason={transferDisabledReason}
@@ -223,10 +237,13 @@ export function GoalDetailTabs({
       </TabsContent>
 
       <TabsContent value="activity" className="mt-6">
-        <GoalActivityTab activity={activity} />
+        <GoalDependentRead label="activity" read={dependentReads.activity}>
+          <GoalActivityTab activity={activity} />
+        </GoalDependentRead>
       </TabsContent>
 
       <TabsContent value="transactions" className="mt-6">
+        {contributionReadNotice}
         <GoalTransactionsTab
           goal={goal}
           formatCurrency={formatCurrency}
@@ -239,7 +256,7 @@ export function GoalDetailTabs({
           unlinkTransaction={unlinkTransaction}
           contributions={contributions}
           usesContributionSource={usesContributionSource}
-          paymentsLoading={paymentsLoading}
+          paymentsRead={dependentReads.payments}
           debtAccountId={debtAccountId}
           paymentTransactions={paymentTransactions}
         />

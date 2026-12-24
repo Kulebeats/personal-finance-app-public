@@ -3,11 +3,13 @@ import type { Dispatch, SetStateAction } from "react";
 import { Button } from "@/components/ui/button";
 import { TransfersList } from "../GoalHistoryList";
 import type { GoalDetailData } from "./useGoalDetailData";
+import { GoalDependentRead, type GoalDependentReadState } from "./GoalDependentRead";
 
 export interface GoalTransfersTabProps {
   goalId: string;
   formatCurrency: (value: number) => string;
   transfers: GoalDetailData["transfers"];
+  read: GoalDependentReadState;
   setTransferOpen: Dispatch<SetStateAction<boolean>>;
   transferDisabled: boolean;
   transferDisabledReason: string | null;
@@ -17,6 +19,7 @@ export function GoalTransfersTab({
   goalId,
   formatCurrency,
   transfers,
+  read,
   setTransferOpen,
   transferDisabled,
   transferDisabledReason,
@@ -38,11 +41,9 @@ export function GoalTransfersTab({
           {transferDisabledReason}
         </p>
       ) : null}
-      <TransfersList
-        transfers={transfers}
-        goalId={goalId}
-        formatCurrency={formatCurrency}
-      />
+      <GoalDependentRead label="transfers" read={read}>
+        <TransfersList transfers={transfers} goalId={goalId} formatCurrency={formatCurrency} />
+      </GoalDependentRead>
     </>
   );
 }

@@ -37,12 +37,14 @@ export function GoalTransactionLinkModal({
   goal,
   linkedIds,
   refreshNotice,
+  canSubmit,
 }: {
   open: boolean;
   onClose: () => void;
   goal: Goal | null;
   linkedIds: Set<string>;
   refreshNotice?: ReactNode;
+  canSubmit: boolean;
 }) {
   const { formatCurrency, currency: defaultCurrency } = useFormatters();
   const { toast } = useToast();
@@ -117,7 +119,7 @@ export function GoalTransactionLinkModal({
   };
 
   const handleBulkLink = async () => {
-    if (selectedIds.size === 0) return;
+    if (!canSubmit || selectedIds.size === 0) return;
     setBulkLinking(true);
 
     const selected = transactions.filter((transaction) =>
@@ -179,6 +181,7 @@ export function GoalTransactionLinkModal({
     linkType: LinkType,
     amountValue: string
   ) => {
+    if (!canSubmit) return;
     const currency =
       transaction.currency || goal?.currency || defaultCurrency || "ZMW";
     linkTransaction.mutate({
@@ -202,7 +205,7 @@ export function GoalTransactionLinkModal({
             Transaction linking is only available for Save Up goals and
             contribution-tracked investment goals.
           </p>
-        ) : (
+        ) : canSubmit && (
           <div className="space-y-4">
             <div className="grid gap-2">
               <Label htmlFor="transaction-search">Search transactions</Label>

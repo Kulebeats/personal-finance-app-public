@@ -19,6 +19,7 @@ import {
 import { parseMoney } from "@/lib/utils";
 import { isGoalProgressHidden } from "../GoalProgressHidden";
 import type { ScenarioKey } from "../GoalDetailTypes";
+import { goalDependentReadState } from "./GoalDependentRead";
 
 function parseAmount(value?: string | number | null) {
   return parseMoney(value);
@@ -38,9 +39,9 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
   // draft can stay mounted until access is refused or its goal changes.
   const draftGoal = isAccessDenied ? undefined : cachedGoal;
   const goal = isInvalidated ? undefined : draftGoal;
-  const { data: assignments = [] } = useGoalAssignments(open ? goalId : "");
-  const { data: transfers = [] } = useGoalTransfersForGoal(open ? goalId : "");
-  const { data: activity = [] } = useGoalActivity(open ? goalId : "", {
+  const assignmentQuery = useGoalAssignments(open ? goalId : "");
+  const transferQuery = useGoalTransfersForGoal(open ? goalId : "");
+  const activityQuery = useGoalActivity(open ? goalId : "", {
     limit: 20,
   });
   const { data: contributions = [] } = useGoalContributions(open ? goalId : "");
@@ -63,17 +64,18 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
   // Payment transactions for debt goals
   const debtAccountId =
     goal?.type === "pay_down" ? goal.debtAccountId ?? "" : "";
-  const { data: paymentTransactionsData, isLoading: paymentsLoading } =
-    useTransactions(
-      debtAccountId
-        ? {
-            accountId: debtAccountId,
-            limit: 50,
-            type: "transfer",
-          }
-        : undefined,
-      { enabled: !!debtAccountId && open }
-    );
+  const paymentQuery = useTransactions(
+    debtAccountId ? { accountId: debtAccountId, limit: 50, type: "transfer" } : undefined,
+    { enabled: !!debtAccountId && open }
+  );
+  const dependentReads = {
+    assignments: goalDependentReadState(assignmentQuery, assignmentQuery.data),
+    transfers: goalDependentReadState(transferQuery, transferQuery.data),
+    activity: goalDependentReadState(activityQuery, activityQuery.data),
+    payments: goalDependentReadState(paymentQuery, paymentQuery.data?.transactions),
+  };
+  const assignmentsVerified = dependentReads.assignments.status === "ready";
+  const assignments = assignmentsVerified ? assignmentQuery.data ?? [] : [];
 
   // Mutations
   const assignAccount = useAssignAccount(goalId);
@@ -179,8 +181,8 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
   // Permission flags
   const contributionEnabled =
     goal?.type === "save_up" || usesContributionSource;
-  const canContribute = contributionEnabled && !hasAutoSyncAssignments;
-  const canLinkTransactions = contributionEnabled && !hasAutoSyncAssignments;
+  const canContribute = contributionEnabled && assignmentsVerified && !hasAutoSyncAssignments;
+  const canLinkTransactions = canContribute;
 
   const disableFullBalanceAssignment =
     goal?.type === "save_up" && !!goal.spendingReducesProgress;
@@ -207,8 +209,9 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     [goalTransactions]
   );
 
+  const paymentsVerified = dependentReads.payments.status === "ready";
   const paymentTransactions = useMemo(() => {
-    const list = paymentTransactionsData?.transactions ?? [];
+    const list = paymentsVerified ? paymentQuery.data?.transactions ?? [] : [];
     return list
       .filter((transaction) => transaction.isTransferIn)
       .map((transaction) => ({
@@ -217,11 +220,10 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
         date: transaction.date,
         amount: transaction.amount,
       }));
-  }, [paymentTransactionsData]);
+  }, [paymentQuery.data, paymentsVerified]);
 
   return {
-    // Loading state
-    paymentsLoading,
+    dependentReads,
 
     // Core data
     isError,
@@ -231,8 +233,8 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     goal,
     draftGoal,
     assignments,
-    transfers,
-    activity,
+    transfers: dependentReads.transfers.status === "ready" ? transferQuery.data ?? [] : [],
+    activity: dependentReads.activity.status === "ready" ? activityQuery.data ?? [] : [],
     contributions,
     goalTransactions,
 

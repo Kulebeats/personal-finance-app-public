@@ -8,6 +8,7 @@ import {
   TransactionsList,
 } from "../GoalHistoryList";
 import type { GoalDetailData } from "./useGoalDetailData";
+import { GoalDependentRead, type GoalDependentReadState } from "./GoalDependentRead";
 
 export interface GoalTransactionsTabProps {
   goal: { type: string };
@@ -21,7 +22,7 @@ export interface GoalTransactionsTabProps {
   unlinkTransaction: { mutate: (id: string) => void; isPending: boolean };
   contributions: GoalDetailData["contributions"];
   usesContributionSource: boolean;
-  paymentsLoading: boolean;
+  paymentsRead: GoalDependentReadState;
   debtAccountId: string;
   paymentTransactions: Array<{
     id: string;
@@ -43,7 +44,7 @@ export function GoalTransactionsTab({
   unlinkTransaction,
   contributions,
   usesContributionSource,
-  paymentsLoading,
+  paymentsRead,
   debtAccountId,
   paymentTransactions,
 }: GoalTransactionsTabProps) {
@@ -146,13 +147,10 @@ export function GoalTransactionsTab({
       <div className="flex items-center justify-between mb-4">
         <h3 className="text-sm font-medium">Payment history</h3>
       </div>
-      {paymentsLoading ? (
-        <p className="text-sm text-muted-foreground">Loading payments...</p>
-      ) : debtAccountId ? (
-        <PaymentHistoryList
-          items={paymentTransactions}
-          formatCurrency={formatCurrency}
-        />
+      {debtAccountId ? (
+        <GoalDependentRead label="payments" read={paymentsRead}>
+          <PaymentHistoryList items={paymentTransactions} formatCurrency={formatCurrency} />
+        </GoalDependentRead>
       ) : (
         <p className="text-sm text-muted-foreground">
           No debt account assigned.
