@@ -83,10 +83,13 @@ export class AnalyticsCache {
     // A calculation started before a ledger or visibility change can finish after cache invalidation.
     // Live financial reads recheck source visibility and currency availability.
     // Balance-sensitive reports include ratios whose FX rates change at household midnight.
+    // Annual averages also change as a new household month begins.
     const liveRead = endpoint === "netWorth" || endpoint === "netWorthChanges" || endpoint === "financialRatios"
       || endpoint === "debtAnalysis" || endpoint === "budgetComparison" || endpoint === "goalsProgress"
       || endpoint === "spendingBreakdown" || endpoint === "cashflow" || endpoint === "transactions"
-      || endpoint === "sankey";
+      || endpoint === "sankey" || endpoint === "annual"
+      || endpoint === "customChart" || endpoint === "spendingTrend"
+      || endpoint === "subcategoryBreakdown" || endpoint === "expenseClassification";
     if (!backend || liveRead) {
       const result = await compute();
       backend?.assertCurrent();
