@@ -7,8 +7,10 @@
  * @module modules/categories/groups-controller
  */
 
+import type { CategoryGroup } from "@shared/schema";
 import { Request, Response, NextFunction } from "express";
 import { categoryGroupRepository } from "../../repositories/CategoryGroupRepository";
+import { categoryRepository } from "../../repositories/CategoryRepository";
 import { logger } from "../../utils/logger";
 import { success, created } from "../../core/http";
 import {
@@ -17,6 +19,7 @@ import {
   ConflictError,
 } from "../../core/errors";
 import { businessAuditService } from "../../services/BusinessAuditService";
+import { withTransaction, type TransactionType } from "../../utils/withTransaction";
 import {
   createCategoryGroupSchema,
   updateCategoryGroupSchema,
@@ -29,9 +32,10 @@ import {
 async function checkDuplicateGroupName(
   householdId: string,
   name: string,
-  excludeId?: string
+  excludeId?: string,
+  tx?: TransactionType,
 ): Promise<void> {
-  const existing = await categoryGroupRepository.findByHousehold(householdId);
+  const existing = await categoryGroupRepository.findByHousehold(householdId, tx);
   const duplicate = existing.find(
     (g) =>
       g.name.toLowerCase() === name.toLowerCase() &&
@@ -43,6 +47,52 @@ async function checkDuplicateGroupName(
       `Category group "${name}" already exists in this household`
     );
   }
+}
+
+function groupSettings(group: CategoryGroup) {
+  const { name, type, budgetMode, isArchived } = group;
+  return { name, type, budgetMode, isArchived };
+}
+
+async function writeGroup(
+  req: Request,
+  action: "UPDATE" | "DELETE" | "RESTORE",
+  updates: Partial<ReturnType<typeof groupSettings>>,
+) {
+  const { householdId, userId } = req.householdContext!;
+  const { id } = req.params;
+  return withTransaction(async (tx) => {
+    await categoryRepository.lockUpdateContext(householdId, userId, tx);
+    const existing = await categoryGroupRepository.findByIdAndHouseholdForUpdate(id, householdId, tx);
+    if (!existing) throw new NotFoundError("Category group not found");
+
+    if (updates.name && updates.name.toLowerCase() !== existing.name.toLowerCase()) {
+      await checkDuplicateGroupName(householdId, updates.name, existing.id, tx);
+    }
+
+    const oldValue = groupSettings(existing);
+    const unchanged = Object.entries(updates).every(
+      ([field, value]) => value === undefined || value === oldValue[field as keyof typeof oldValue],
+    );
+    if (unchanged) return existing;
+
+    const group = await categoryGroupRepository.update(existing.id, householdId, updates, tx);
+    if (!group) throw new NotFoundError("Category group not found");
+
+    const audit = {
+      tx, householdId, userId, entityType: "category_group" as const, entityId: group.id,
+      ipAddress: businessAuditService.getIpAddress(req),
+    };
+    const newValue = groupSettings(group);
+    if (action === "UPDATE") {
+      await businessAuditService.logUpdate({ ...audit, oldValue, newValue });
+    } else if (action === "DELETE") {
+      await businessAuditService.logDelete({ ...audit, oldValue, metadata: { name: group.name, newValue } });
+    } else {
+      await businessAuditService.log({ ...audit, action, details: { name: group.name, oldValue, newValue } });
+    }
+    return group;
+  });
 }
 
 export const categoryGroupsController = {
@@ -114,8 +164,6 @@ export const categoryGroupsController = {
    */
   async updateGroup(req: Request, res: Response, next: NextFunction) {
     try {
-      const { householdId } = req.householdContext!;
-      const { id } = req.params;
       const parseResult = updateCategoryGroupSchema.safeParse(req.body);
       if (!parseResult.success) {
         throw new ValidationError(
@@ -124,36 +172,8 @@ export const categoryGroupsController = {
         );
       }
 
-      // SEC-CRITICAL-003: Verify household ownership before updating
-      const existingGroup = await categoryGroupRepository.findByIdAndHousehold(
-        id,
-        householdId
-      );
-      if (!existingGroup) {
-        throw new NotFoundError("Category group not found");
-      }
-
-      // Check for duplicate name if name is being changed
-      if (
-        parseResult.data.name &&
-        parseResult.data.name.toLowerCase() !== existingGroup.name.toLowerCase()
-      ) {
-        await checkDuplicateGroupName(householdId, parseResult.data.name, id);
-      }
-
-      const group = await categoryGroupRepository.update(id, parseResult.data);
-
-      // Audit logging
-      await businessAuditService.logUpdate({
-        householdId,
-        userId: req.user!.id,
-        entityType: "category_group",
-        entityId: group!.id,
-        oldValue: { name: existingGroup.name, type: existingGroup.type },
-        newValue: parseResult.data,
-        ipAddress: businessAuditService.getIpAddress(req),
-      });
-
+      const { name, type, budgetMode, isArchived } = parseResult.data;
+      const group = await writeGroup(req, "UPDATE", { name, type, budgetMode, isArchived });
       return success(res, { group });
     } catch (error) {
       next(error);
@@ -166,32 +186,7 @@ export const categoryGroupsController = {
    */
   async deleteGroup(req: Request, res: Response, next: NextFunction) {
     try {
-      const { householdId } = req.householdContext!;
-      const { id } = req.params;
-
-      // SEC-CRITICAL-003: Verify household ownership before deleting
-      const existingGroup = await categoryGroupRepository.findByIdAndHousehold(
-        id,
-        householdId
-      );
-      if (!existingGroup) {
-        throw new NotFoundError("Category group not found");
-      }
-
-      const group = await categoryGroupRepository.update(id, {
-        isArchived: true,
-      });
-
-      // Audit logging
-      await businessAuditService.logDelete({
-        householdId,
-        userId: req.user!.id,
-        entityType: "category_group",
-        entityId: group!.id,
-        metadata: { name: group!.name },
-        ipAddress: businessAuditService.getIpAddress(req),
-      });
-
+      const group = await writeGroup(req, "DELETE", { isArchived: true });
       return success(res, { group });
     } catch (error) {
       next(error);
@@ -204,33 +199,7 @@ export const categoryGroupsController = {
    */
   async restoreGroup(req: Request, res: Response, next: NextFunction) {
     try {
-      const { householdId } = req.householdContext!;
-      const { id } = req.params;
-
-      // SEC-CRITICAL-003: Verify household ownership before restoring
-      const existingGroup = await categoryGroupRepository.findByIdAndHousehold(
-        id,
-        householdId
-      );
-      if (!existingGroup) {
-        throw new NotFoundError("Category group not found");
-      }
-
-      const group = await categoryGroupRepository.update(id, {
-        isArchived: false,
-      });
-
-      // Audit logging
-      await businessAuditService.log({
-        householdId,
-        userId: req.user!.id,
-        action: "RESTORE",
-        entityType: "category_group",
-        entityId: group!.id,
-        details: { name: group!.name },
-        ipAddress: businessAuditService.getIpAddress(req),
-      });
-
+      const group = await writeGroup(req, "RESTORE", { isArchived: false });
       return success(res, { group });
     } catch (error) {
       next(error);
