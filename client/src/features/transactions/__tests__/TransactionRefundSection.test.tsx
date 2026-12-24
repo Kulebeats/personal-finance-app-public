@@ -4,6 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Transaction } from "@/lib/api";
+import { activateOperationLifetime, createOperationLifetime, retireOperationLifetime } from "@/lib/operation-lifetime";
 import { TransactionRefundSection } from "../components/TransactionRefundSection";
 
 const api = vi.hoisted(() => ({ call: vi.fn(), list: vi.fn(), accounts: vi.fn() }));
@@ -33,14 +34,16 @@ type Links = { original: typeof original | null; refunds: Array<typeof refund> }
 const unlinked: Links = { original: null, refunds: [] };
 /** Answers GET with the current links, and lets each test decide what a write does to them. */
 let links: Links;
-let readLinks: () => Promise<Links>;
+let readLinks: (endpoint: string) => Promise<Links>;
 let write: () => void;
 /** A write answers with the refund's own links, which are not those of an open expense. */
 let writeReply: Links | undefined;
 let client: QueryClient;
 
-function show(row: Transaction) {
-  return render(<QueryClientProvider client={client}><TransactionRefundSection transaction={row} /></QueryClientProvider>);
+function show(...rows: Transaction[]) {
+  return render(<QueryClientProvider client={client}>
+    {rows.map(row => <TransactionRefundSection key={row.id} transaction={row} />)}
+  </QueryClientProvider>);
 }
 /** What a focus change or another screen's save does: every transaction read runs again. */
 const refetch = () => act(() => client.invalidateQueries({ queryKey: ["transactions"] }));
@@ -53,15 +56,15 @@ beforeEach(() => {
   write = () => {};
   writeReply = undefined;
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  api.call.mockReset().mockImplementation(async (_endpoint: string, options?: RequestInit) => {
-    if (!options?.method) return { success: true, data: await readLinks() };
+  api.call.mockReset().mockImplementation(async (endpoint: string, options?: RequestInit) => {
+    if (!options?.method) return { success: true, data: await readLinks(endpoint) };
     write();
     return { success: true, data: writeReply ?? links };
   });
   api.list.mockReset().mockResolvedValue(page(expense({})));
   api.accounts.mockReset().mockResolvedValue([]);
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); retireOperationLifetime(); });
 
 describe("TransactionRefundSection", () => {
   it("links an income row to the expense the user picks, then shows it", async () => {
@@ -212,6 +215,114 @@ describe("TransactionRefundSection", () => {
     readLinks = async () => links;
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Store refund")).toBeInTheDocument();
+  });
+
+  it.each(REFUSALS)("withdraws the shown refund when unlinking it is refused with a %s and the next read fails", async (status, code) => {
+    links = { original: null, refunds: [refund] };
+    write = () => { readLinks = async () => { throw outage(); }; throw failure(code, status); };
+    show(expense({}));
+    expect(await screen.findByText(/25\.00/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Unlink refund Store refund" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Refund details aren't available");
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.queryByText("Store refund")).not.toBeInTheDocument();
+    expect(screen.queryByText(/25\.00/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Unlink/ })).not.toBeInTheDocument();
+
+    readLinks = async () => ({ original: null, refunds: [{ ...refund, id: "refund-2", name: "Second refund" }] });
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Second refund")).toBeInTheDocument();
+    expect(screen.queryByText("Store refund")).not.toBeInTheDocument();
+  });
+
+  it.each<[string, () => Error]>([
+    ["a conflict", () => failure("CONFLICT", 409)], ["invalid input", () => failure("VALIDATION_ERROR", 400)],
+    ["an outage", outage], ["a lost connection", () => new TypeError("Failed to fetch")],
+  ])("keeps the shown refund when unlinking it fails with %s", async (_name, error) => {
+    links = { original: null, refunds: [refund] };
+    write = () => { readLinks = async () => { throw outage(); }; throw error(); };
+    show(expense({}));
+    await userEvent.click(await screen.findByRole("button", { name: "Unlink refund Store refund" }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(await screen.findByText(/could not be refreshed/)).toBeInTheDocument();
+    expect(screen.getByText("Store refund")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unlink refund Store refund" })).toBeEnabled();
+  });
+
+  it("forgets the refused refund in every cached panel, and leaves an unrelated one alone", async () => {
+    const other = { ...refund, id: "refund-9", name: "Unrelated refund" };
+    readLinks = async endpoint => ({ original: null, refunds: [endpoint.includes("expense-3") ? other : refund] });
+    // Opened before the refund moved to the first expense, so its cached list still names it.
+    const earlier = show(expense({ id: "expense-2" }));
+    expect(await screen.findByText("Store refund")).toBeInTheDocument();
+    earlier.unmount();
+
+    write = () => { readLinks = async () => { throw outage(); }; throw failure("NOT_FOUND", 404); };
+    const open = show(expense({}), expense({ id: "expense-3" }));
+    expect(await screen.findByText("Unrelated refund")).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "Unlink refund Store refund" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Refund details aren't available");
+    expect(await screen.findByText(/could not be refreshed/)).toBeInTheDocument();
+    expect(screen.getByText("Unrelated refund")).toBeInTheDocument();
+    open.unmount();
+
+    show(expense({ id: "expense-2" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Refund details could not be loaded");
+    expect(screen.queryByText("Store refund")).not.toBeInTheDocument();
+  });
+
+  it("forgets the refused expense in every search when linking to it is refused", async () => {
+    show(transaction({}));
+    await openPicker();
+    expect(await screen.findByRole("button", { name: /Kitchen shop/ })).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Find the original expense"), "k");
+    await waitFor(() => expect(api.list).toHaveBeenLastCalledWith(expect.objectContaining({ search: "k" })));
+    const match = await screen.findByRole("button", { name: /Kitchen shop/ });
+    await waitFor(() => expect(match).toBeEnabled());
+
+    write = () => {
+      readLinks = async () => { throw outage(); };
+      api.list.mockRejectedValue(outage());
+      throw failure("NOT_FOUND", 404);
+    };
+    await userEvent.click(match);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Refund details aren't available");
+    expect(screen.queryByRole("button", { name: /Kitchen shop/ })).not.toBeInTheDocument();
+
+    // The picker comes back with an empty search, which was cached before the refusal.
+    readLinks = async () => links;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Expenses could not be loaded.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Kitchen shop/ })).not.toBeInTheDocument();
+  });
+
+  it("does not let a read that began before the refusal bring the refund back", async () => {
+    links = { original: null, refunds: [refund] };
+    show(expense({}));
+    const unlink = await screen.findByRole("button", { name: "Unlink refund Store refund" });
+    let settle = (_answer: Links) => {};
+    readLinks = () => new Promise(resolve => { settle = resolve; });
+    act(() => { void client.invalidateQueries({ queryKey: ["transactions"] }); });
+    await waitFor(() => expect(client.isFetching()).toBe(1));
+
+    write = () => { readLinks = async () => { throw outage(); }; throw failure("NOT_FOUND", 404); };
+    await userEvent.click(unlink);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Refund details aren't available");
+    await act(async () => { settle(links); });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.queryByText("Store refund")).not.toBeInTheDocument();
+  });
+
+  it("leaves the reads alone when the refusal belongs to an earlier session", async () => {
+    links = { original: null, refunds: [refund] };
+    activateOperationLifetime(createOperationLifetime());
+    write = () => { activateOperationLifetime(createOperationLifetime()); throw failure("NOT_FOUND", 404); };
+    show(expense({}));
+    await userEvent.click(await screen.findByRole("button", { name: "Unlink refund Store refund" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("It may have been deleted");
+    expect(screen.getByText("Store refund")).toBeInTheDocument();
+    expect(api.call.mock.calls.filter(([, options]) => !options?.method)).toHaveLength(1);
   });
 
   it("keeps the last links through a failed refresh, with a way to retry", async () => {
