@@ -224,7 +224,12 @@ function GoalDetailDialog({
           onClose={closeChild}
           goal={childGoal}
           linkedIds={data.linkedTransactionIds}
-          refreshNotice={assignmentActionNotice}
+          refreshNotice={(
+            <>
+              {assignmentActionNotice}
+              <GoalDependentRead label="linked transactions" read={data.dependentReads.linkedTransactions} />
+            </>
+          )}
           canSubmit={data.canLinkTransactions}
         />
       )}

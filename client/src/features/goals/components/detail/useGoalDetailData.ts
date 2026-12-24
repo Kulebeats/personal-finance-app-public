@@ -44,10 +44,8 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
   const activityQuery = useGoalActivity(open ? goalId : "", {
     limit: 20,
   });
-  const { data: contributions = [] } = useGoalContributions(open ? goalId : "");
-  const { data: goalTransactions = [] } = useGoalTransactions(
-    open ? goalId : ""
-  );
+  const contributionQuery = useGoalContributions(open ? goalId : "");
+  const linkedTransactionsQuery = useGoalTransactions(open ? goalId : "");
 
   // Pay Down Data
   const { data: payDownGoals = [] } = useGoals({
@@ -73,8 +71,11 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     transfers: goalDependentReadState(transferQuery, transferQuery.data),
     activity: goalDependentReadState(activityQuery, activityQuery.data),
     payments: goalDependentReadState(paymentQuery, paymentQuery.data?.transactions),
+    contributions: goalDependentReadState(contributionQuery, contributionQuery.data),
+    linkedTransactions: goalDependentReadState(linkedTransactionsQuery, linkedTransactionsQuery.data),
   };
   const assignmentsVerified = dependentReads.assignments.status === "ready";
+  const linkedTransactionsVerified = dependentReads.linkedTransactions.status === "ready";
   const assignments = assignmentsVerified ? assignmentQuery.data ?? [] : [];
 
   // Mutations
@@ -182,7 +183,7 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
   const contributionEnabled =
     goal?.type === "save_up" || usesContributionSource;
   const canContribute = contributionEnabled && assignmentsVerified && !hasAutoSyncAssignments;
-  const canLinkTransactions = canContribute;
+  const canLinkTransactions = canContribute && linkedTransactionsVerified;
 
   const disableFullBalanceAssignment =
     goal?.type === "save_up" && !!goal.spendingReducesProgress;
@@ -203,9 +204,10 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     ? "Transfers are disabled for completed or archived goals."
     : null;
 
-  // Transaction lists
+  // Use only a verified link history to exclude candidates in the link dialog.
+  const goalTransactions = linkedTransactionsVerified ? linkedTransactionsQuery.data : undefined;
   const linkedTransactionIds = useMemo(
-    () => new Set(goalTransactions.map((item) => item.transactionId)),
+    () => new Set(goalTransactions?.map((item) => item.transactionId)),
     [goalTransactions]
   );
 
@@ -235,8 +237,8 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     assignments,
     transfers: dependentReads.transfers.status === "ready" ? transferQuery.data ?? [] : [],
     activity: dependentReads.activity.status === "ready" ? activityQuery.data ?? [] : [],
-    contributions,
-    goalTransactions,
+    contributions: dependentReads.contributions.status === "ready" ? contributionQuery.data ?? [] : [],
+    goalTransactions: goalTransactions ?? [],
 
     // Accounts
     accounts,

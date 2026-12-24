@@ -256,6 +256,8 @@ export function GoalDetailTabs({
           unlinkTransaction={unlinkTransaction}
           contributions={contributions}
           usesContributionSource={usesContributionSource}
+          contributionsRead={dependentReads.contributions}
+          linkedTransactionsRead={dependentReads.linkedTransactions}
           paymentsRead={dependentReads.payments}
           debtAccountId={debtAccountId}
           paymentTransactions={paymentTransactions}
