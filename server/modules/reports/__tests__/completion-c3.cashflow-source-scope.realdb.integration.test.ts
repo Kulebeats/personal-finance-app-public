@@ -173,7 +173,7 @@ describe("C3 cashflow uses household-scoped sources and their actual rate needs"
       metadata: { currencyMode: "mixed" },
     });
     const exported = await post(reader, "/api/reports/exports", input).expect(200);
-    const csv = await request(reader.app).get(`/api/reports/exports/${exported.body.data.id}/download=true`)
+    const csv = await request(reader.app).get(`/api/reports/exports/${exported.body.data.id}?download=true`)
       .set(reader.headers).expect(200);
     expect(parse(csv.text, { columns: true })).toMatchObject([
       { expenses: "57.50", debt: "0.00", currency: "ZMW", dataType: "actual" },
