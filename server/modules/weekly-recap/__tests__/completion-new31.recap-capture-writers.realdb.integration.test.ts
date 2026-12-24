@@ -3,7 +3,7 @@ import { eq, inArray } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  accounts, auditLogs, householdMembers, households, netWorthSnapshots, notificationDeliveries, securityAuditLogs,
+  accounts, auditLogs, categories, categoryGroups, householdMembers, households, netWorthSnapshots, notificationDeliveries, securityAuditLogs,
   transactions, transactionSplits, userDisplaySettings, userNotificationPreferences, users, weeklyRecapPeriodCaptures,
 } from "@shared/schema";
 import { getTestApp } from "../../../__tests__/fixtures";
@@ -32,11 +32,17 @@ const generate = (weekOf = period.periodStart) => request(app).post("/api/weekly
   .set("Cookie", cookie).send({ weekOf });
 const recap = (path = "") => request(app).get(`/api/weekly-recap${path}`).set("Cookie", cookie);
 
-function expense(currency: string | null = "ZMW", date = period.periodStart, amount = "12.50") {
+function expense(currency: string | null = "ZMW", date = period.periodStart, amount = "12.50", isPrivate = false) {
   return db.insert(transactions).values({
     id: randomUUID(), householdId, ownerUserId: ownerId, accountId, name: "Synthetic expense",
-    date, amount, type: "expense", currency,
+    date, amount, type: "expense", currency, isPrivate,
   }).returning({ id: transactions.id });
+}
+
+function onlyDeliverToFixtureRecipient() {
+  const deliver = schedule.deliverWeeklyRecapOnce;
+  vi.spyOn(schedule, "deliverWeeklyRecapOnce").mockImplementation((id, ...args) =>
+    id === memberId ? deliver(id, ...args) : Promise.resolve("done"));
 }
 
 async function worthSnapshot() {
@@ -134,7 +140,7 @@ describe("NEW-31 recap capture writers", () => {
     expect(await captures()).toEqual(first);
   });
 
-  it("counts each booked parent once across both weeks despite legacy splits", async () => {
+  it("captures and emails booked parents across both weeks while omitting malformed current detail", async () => {
     const [currentIncomplete] = await expense("ZMW", period.periodStart, "100.00");
     const [currentReconciled] = await expense("ZMW", period.periodEnd, "25.00");
     const [priorIncomplete] = await expense("ZMW", "2024-02-19", "75.00");
@@ -153,13 +159,64 @@ describe("NEW-31 recap capture writers", () => {
       .map(({ id: transactionId }) => ({ transactionId, accountId }))
       .sort((left, right) => left.transactionId.localeCompare(right.transactionId));
 
-    await generate().expect(200);
+    onlyDeliverToFixtureRecipient();
+    await processWeeklyRecapEmails(monday);
+    expect(vi.mocked(sendEmail)).toHaveBeenCalledOnce();
+    const html = vi.mocked(sendEmail).mock.calls[0][0].html;
+    expect(html).toMatch(/Spending<\/div>\s*<div class="metric-value">ZMW\s+125\.00<\/div>/);
+    expect(html).toContain("+78.6% vs last week");
+    expect(html).not.toContain('<ul class="category-list">');
+    expect(html).not.toContain("No spending this week");
     expect(await captures()).toMatchObject([{
       ...period, sections: { spending: {
         status: "available",
         facts: { totalMoney: { amount: "125.00", currency: "ZMW" }, previousMoney: { amount: "70.00", currency: "ZMW" } },
         provenance: { sources },
       } },
+    }]);
+  });
+
+  it("renders reconciled signed categories despite hidden and comparison-week malformed splits", async () => {
+    const groupId = randomUUID(), groceryId = randomUUID(), transitId = randomUUID(), hiddenId = randomUUID();
+    await db.insert(categoryGroups).values({ id: groupId, householdId, name: "Digest fixture", type: "expenses", displayOrder: 0 });
+    await db.insert(categories).values([
+      { id: groceryId, name: "Digest groceries" }, { id: transitId, name: "Digest transit" }, { id: hiddenId, name: "Hidden digest category" },
+    ].map((row, displayOrder) => ({ ...row, householdId, groupId, displayOrder })));
+
+    const [current] = await expense("zmw", period.periodStart, "100.00");
+    const [negative] = await expense("ZMW", period.periodEnd, "-10.00");
+    const [prior] = await expense("ZMW", "2024-02-19", "75.00");
+    const [hidden] = await expense(null, period.periodStart, "900.00", true);
+    await db.insert(transactionSplits).values([
+      { transactionId: current.id, categoryId: groceryId, amount: "60.00" },
+      { transactionId: current.id, categoryId: transitId, amount: "40.00" },
+      { transactionId: negative.id, categoryId: groceryId, amount: "-5.00" },
+      { transactionId: negative.id, categoryId: transitId, amount: "-5.00" },
+      { transactionId: prior.id, categoryId: hiddenId, amount: "60.00" },
+      { transactionId: hidden.id, categoryId: hiddenId, amount: "999.00" },
+    ]);
+    onlyDeliverToFixtureRecipient();
+    await processWeeklyRecapEmails(monday);
+    expect(vi.mocked(sendEmail)).toHaveBeenCalledOnce();
+    const html = vi.mocked(sendEmail).mock.calls[0][0].html;
+    expect(html).toMatch(/Spending<\/div>\s*<div class="metric-value">ZMW\s+90\.00<\/div>/);
+    expect(html).toContain("+20.0% vs last week");
+    expect(html).toMatch(/Digest groceries<\/span>\s*<span class="category-amount">ZMW\s+55\.00/);
+    expect(html).toMatch(/Digest transit<\/span>\s*<span class="category-amount">ZMW\s+35\.00/);
+    expect(html).not.toContain("Hidden digest category");
+  });
+
+  it.each([
+    { currency: null, date: period.periodStart },
+    { currency: "U1D", date: "2024-02-25" },
+  ])("withholds scheduled mail if a visible parent has unproven booked currency ($date)", async ({ currency, date }) => {
+    await expense("ZMW");
+    await expense(currency, date);
+    onlyDeliverToFixtureRecipient();
+    await processWeeklyRecapEmails(monday);
+    expect(vi.mocked(sendEmail)).not.toHaveBeenCalled();
+    expect(await captures()).toMatchObject([{
+      ...period, version: 1, sections: { spending: { status: "unavailable", reason: "FINANCIAL_DATA_UNAVAILABLE" } },
     }]);
   });
 
@@ -202,9 +259,7 @@ describe("NEW-31 recap capture writers", () => {
 
   it("records missing dated FX during the scheduled attempt without releasing an email", async () => {
     await expense("QZX");
-    const deliver = schedule.deliverWeeklyRecapOnce;
-    vi.spyOn(schedule, "deliverWeeklyRecapOnce").mockImplementation((id, ...args) =>
-      id === memberId ? deliver(id, ...args) : Promise.resolve("done"));
+    onlyDeliverToFixtureRecipient();
     await processWeeklyRecapEmails(monday);
     expect(vi.mocked(sendEmail)).not.toHaveBeenCalled();
     expect(await captures()).toMatchObject([{
@@ -214,9 +269,7 @@ describe("NEW-31 recap capture writers", () => {
 
   it("captures through the scheduled attempt and does not reopen a settled delivery after a day shift", async () => {
     await expense();
-    const deliver = schedule.deliverWeeklyRecapOnce;
-    vi.spyOn(schedule, "deliverWeeklyRecapOnce").mockImplementation((id, ...args) =>
-      id === memberId ? deliver(id, ...args) : Promise.resolve("done"));
+    onlyDeliverToFixtureRecipient();
     await processWeeklyRecapEmails(monday);
     expect(vi.mocked(sendEmail)).toHaveBeenCalledTimes(1);
     const first = await captures();
