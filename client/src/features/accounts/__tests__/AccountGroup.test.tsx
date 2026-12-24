@@ -12,13 +12,23 @@ describe("AccountGroup", () => {
   });
 
   it("renders liability group correctly with red styling", () => {
-    render(<AccountGroup title="Credit Cards" amount={-5000} currency="ZMW" isLiability />);
+    render(<AccountGroup title="Credit Cards" amount={5000} currency="ZMW" isLiability />);
 
     expect(screen.getByText("Credit Cards")).toBeDefined();
     expect(screen.getByText(/-ZMW.*5,000\.00/)).toBeDefined();
 
     const amountElement = screen.getByText(/-ZMW.*5,000\.00/);
     expect(amountElement.parentElement?.className).toContain("text-rose-600");
+  });
+  it.each([[-50, /^ZMW.50\.00 credit$/], [-30, /^ZMW.30\.00 credit$/]])("shows a card overpaid to %s as a labelled credit, in text and accessible name", (balance, credit) => {
+    render(<AccountGroup title="Credit Cards" totals={[{ amount: balance, currency: "ZMW" }]} isLiability />);
+    expect(screen.getByText(credit)).toHaveClass("text-foreground");
+    expect(screen.getByRole("group", { name: /liability total ZMW.\d0\.00 credit$/ })).toBeInTheDocument();
+  });
+  it("shows an owed card as before", () => {
+    render(<AccountGroup title="Credit Cards" totals={[{ amount: 50, currency: "ZMW" }]} isLiability />);
+    expect(screen.getByText(/^-ZMW.50\.00$/)).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: /liability total -ZMW.50\.00$/ })).toBeInTheDocument();
   });
   it("preserves focus and Enter/Space toggling with denominated totals", () => {
     const toggle = vi.fn();

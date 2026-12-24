@@ -3,7 +3,7 @@ import { cn } from "@/lib/utils";
 import { Link } from "wouter";
 import { BankLogo } from "@/components/BankLogo";
 import { getCurrencySymbol } from "@/lib/format";
-import { getAccountDisplayNumber } from "../utils/accountValue";
+import { getAccountDisplayNumber, isLiabilityCredit } from "../utils/accountValue";
 import type { Account } from "@/lib/api";
 
 interface AccountCardProps {
@@ -12,7 +12,8 @@ interface AccountCardProps {
 
 export function AccountCard({ account }: AccountCardProps) {
   const balance = getAccountDisplayNumber(account);
-  const isNegative = balance < 0;
+  const isCredit = account.isAsset === false && isLiabilityCredit(balance);
+  const isNegative = balance < 0 && !isCredit;
   const accountCurrency = account.currency || "ZMW";
   const currencySymbol = getCurrencySymbol(accountCurrency);
   const isNonDefaultCurrency = accountCurrency !== "ZMW";
@@ -54,6 +55,7 @@ export function AccountCard({ account }: AccountCardProps) {
             {isNegative && "-"}
             {currencySymbol}
             {displayBalance}
+            {isCredit && " credit"}
           </div>
           <div className="text-xs text-muted-foreground">
             {account.updatedAt

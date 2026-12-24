@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import type { Account } from "@/lib/api";
 import { AccountTypeGroup, AccountsSummaryData } from "../types";
 import { formatDenominatedAmount } from "@shared/denomination";
+import { isLiabilityCredit } from "../utils/accountValue";
 
 export type SummaryMode = "totals" | "percent";
 
@@ -31,6 +32,7 @@ export function NetWorthSummary({
   getGroupTotal,
 }: NetWorthSummaryProps) {
   const formatAmount = (value: number) => formatDenominatedAmount(value, data.currency) ?? "Amount unavailable";
+  const formatLiability = (value: number) => `${formatAmount(Math.abs(value))}${isLiabilityCredit(value) ? " credit" : ""}`;
   if (data.available === false || ![data.totalAssets, data.totalLiabilities, data.netWorthValue].every(value => formatDenominatedAmount(value, data.currency) !== null)) return <Card className="p-6 space-y-3">
     <h2 className="font-bold text-lg">Summary</h2>
     <p>Visible account-linked wealth</p>
@@ -131,7 +133,7 @@ export function NetWorthSummary({
             <span className="font-bold text-foreground">
               {summaryMode === "percent"
                 ? "100%"
-                : formatAmount(data.totalLiabilities)}
+                : formatLiability(data.totalLiabilities)}
             </span>
           </div>
 
@@ -142,7 +144,7 @@ export function NetWorthSummary({
               if (data.currency && groupAccounts.some(account => account.currency !== data.currency)) return <div key={groupName} className="flex justify-between text-sm">
                 <span>{groupName}</span><span>Base-currency breakdown unavailable</span>
               </div>;
-              const total = Math.abs(getGroupTotal(groupAccounts));
+              const total = getGroupTotal(groupAccounts);
               const percent =
                 data.totalLiabilities > 0
                   ? (total / data.totalLiabilities) * 100
@@ -159,8 +161,8 @@ export function NetWorthSummary({
                   </div>
                   <span className="font-medium text-foreground">
                     {summaryMode === "percent"
-                      ? `${percent.toFixed(1)}%`
-                      : formatAmount(total)}
+                      ? `${Math.abs(percent).toFixed(1)}%${isLiabilityCredit(total) ? " credit" : ""}`
+                      : formatLiability(total)}
                   </span>
                 </div>
               );

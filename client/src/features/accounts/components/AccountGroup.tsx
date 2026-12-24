@@ -1,6 +1,7 @@
 import { ChevronDown } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatDenominatedAmount } from "@shared/denomination";
+import { isLiabilityCredit } from "../utils/accountValue";
 
 interface AccountGroupProps {
   title: string;
@@ -21,8 +22,15 @@ export function AccountGroup({
   isLiability,
   onToggle,
 }: AccountGroupProps) {
-  const amounts = (totals ?? (amount === undefined ? [] : [{ amount, currency }])).map(total =>
-    formatDenominatedAmount(isLiability ? -Math.abs(total.amount) : total.amount, total.currency));
+  // A debt shows as a minus; an overpaid liability shows as a labelled credit.
+  const credits = new Set<string>();
+  const amounts = (totals ?? (amount === undefined ? [] : [{ amount, currency }])).map(total => {
+    const value = formatDenominatedAmount(isLiability ? -total.amount : total.amount, total.currency);
+    if (value === null || !isLiability || !isLiabilityCredit(total.amount)) return value;
+    const credit = `${value} credit`;
+    credits.add(credit);
+    return credit;
+  });
   const labels = amounts.filter((value): value is string => value !== null);
   if (denominationUnavailable || amounts.some(value => value === null) || !amounts.length) labels.push("Balance denomination unavailable");
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -53,7 +61,7 @@ export function AccountGroup({
           isLiability ? "text-rose-600" : "text-foreground"
         )}
       >
-        {labels.map(label => <div key={label}>{label}</div>)}
+        {labels.map(label => <div key={label} className={credits.has(label) ? "text-foreground" : undefined}>{label}</div>)}
       </div>
     </div>
   );

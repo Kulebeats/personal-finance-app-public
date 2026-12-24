@@ -47,6 +47,17 @@ describe("AccountCard", () => {
     expect(balanceElement.className).toContain("text-rose-600");
   });
 
+  it.each([["-50.00", "K50.00 credit"], ["-30.00", "K30.00 credit"], ["50.00", "K50.00"]])("renders a card at %s as %s, not in red", (balance, shown) => {
+    const card = { ...mockAccount, type: "credit" as const, isAsset: false, balance };
+    render(
+      <TestWrapper>
+        <AccountCard account={card} />
+      </TestWrapper>
+    );
+
+    expect(screen.getByText(shown).className).not.toContain("text-rose-600");
+  });
+
   it("renders non-default currency badge", () => {
     const usdAccount = { ...mockAccount, currency: "USD", balance: "100" };
     render(

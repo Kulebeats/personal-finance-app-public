@@ -20,6 +20,7 @@ import {
   calculatePercentComplete,
 } from "../goalCalculations";
 import { Money } from "../../core/money";
+import { owedDebt } from "../../core/money/wealth-totals";
 import { householdToday } from "../householdCalendarToday";
 import { calculateAssignmentBalance, hasBalanceUpdate } from "./assignment.calculations";
 import { isHouseholdSecurityPriceUnavailable } from "../investment/householdSecurityPriceRead";
@@ -84,7 +85,8 @@ async function syncGoal(goalId: string, trigger: string, source: SyncSource) {
         .from(accounts)
         .where(and(eq(accounts.id, source.accountId), eq(accounts.householdId, goal.householdId)));
       if (!account) return;
-      balance = new Money(account.balance).abs();
+      // NEW-05: an overpaid card is owed nothing, so nothing is left to pay down.
+      balance = owedDebt(new Money(account.balance));
     } else {
       // A link found before the lock may have been removed by an assignment edit.
       const usesLinkedHoldings = goal.linkedAccountId === source.accountId && goal.progressSource === "holdings";

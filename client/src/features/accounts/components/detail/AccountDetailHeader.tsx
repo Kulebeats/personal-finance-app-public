@@ -14,7 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { getCurrencySymbol } from "@/lib/format";
-import { getAccountDisplayNumber } from "../../utils/accountValue";
+import { getAccountDisplayNumber, isLiabilityCredit } from "../../utils/accountValue";
 import { TimeRangeSelector, type DateRange } from "@/components/accounts";
 import { useCopyBalanceHistory } from "./useCopyBalanceHistory";
 import { useExportTransactions, useExportBalanceHistory } from "@/hooks";
@@ -49,6 +49,7 @@ export function AccountDetailHeader({
   const exportBalanceHistory = useExportBalanceHistory();
 
   const balance = getAccountDisplayNumber(account);
+  const isCredit = account.isAsset === false && isLiabilityCredit(balance);
   const currencySymbol = getCurrencySymbol(account.currency || "ZMW");
   const isEstimatedValue =
     (account.type === "real_estate" || account.type === "vehicle") &&
@@ -75,11 +76,13 @@ export function AccountDetailHeader({
           </div>
           <div className="flex items-baseline gap-3">
             <h1 className="text-3xl font-bold text-foreground">
+              {balance < 0 && !isCredit && "-"}
               {currencySymbol}
               {Math.abs(balance).toLocaleString(undefined, {
                 minimumFractionDigits: 2,
                 maximumFractionDigits: 2,
               })}
+              {isCredit && " credit"}
             </h1>
           </div>
         </div>
