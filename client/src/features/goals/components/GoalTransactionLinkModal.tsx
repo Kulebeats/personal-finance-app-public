@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Dialog,
   DialogContent,
@@ -6,20 +7,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { useFormatters } from "@/contexts/SettingsContext";
-import { useTransactions } from "@/hooks/useTransactions";
-import { useLinkTransaction, type Goal } from "@/hooks/useGoals";
+import { transactionKeys, useTransactions } from "@/hooks/useTransactions";
+import { goalKeys, useLinkTransaction, type Goal } from "@/hooks/useGoals";
 import { useToast } from "@/hooks/use-toast";
+import { captureOperationLifetime } from "@/lib/operation-lifetime";
 import {
   formatDate,
   parseAmount,
@@ -30,6 +24,8 @@ import {
   GoalTransactionLinkList,
   type GoalLinkTransaction,
 } from "./GoalTransactionLinkList";
+
+const candidateFilters = { limit: 50 };
 
 export function GoalTransactionLinkModal({
   open,
@@ -42,17 +38,20 @@ export function GoalTransactionLinkModal({
   open: boolean;
   onClose: () => void;
   goal: Goal | null;
-  linkedIds: Set<string>;
+  linkedIds: ReadonlySet<string> | undefined;
   refreshNotice?: ReactNode;
   canSubmit: boolean;
 }) {
   const { formatCurrency, currency: defaultCurrency } = useFormatters();
   const { toast } = useToast();
-  const { data, isLoading } = useTransactions(
-    { limit: 50 },
-    { enabled: open }
-  );
+  const client = useQueryClient();
+  const candidateRead = useTransactions(candidateFilters, { enabled: open });
   const linkTransaction = useLinkTransaction(goal?.id ?? "");
+  // The parent mounts a new chooser for each open action. In-flight writes
+  // still settle in the mutation hook if that chooser closes.
+  const [operation] = useState(captureOperationLifetime);
+  const submitting = useRef(false);
+  const isCurrentSession = () => operation?.active === true && captureOperationLifetime() === operation;
 
   const [search, setSearch] = useState("");
   const [drafts, setDrafts] = useState<Record<string, LinkDraft>>({});
@@ -69,7 +68,8 @@ export function GoalTransactionLinkModal({
   }, [open]);
 
   const transactions = useMemo<GoalLinkTransaction[]>(() => {
-    const list = data?.transactions ?? [];
+    if (!linkedIds || !candidateRead.isSuccess) return [];
+    const list = candidateRead.data.transactions;
     const filtered = list.filter((transaction) => {
       if (linkedIds.has(transaction.id)) return false;
       if (transaction.type === "transfer") return false;
@@ -77,10 +77,10 @@ export function GoalTransactionLinkModal({
       return transaction.name.toLowerCase().includes(search.toLowerCase());
     });
     return filtered;
-  }, [data, linkedIds, search]);
+  }, [candidateRead.data, candidateRead.isSuccess, linkedIds, search]);
 
   const selectedUnlinkedIds = useMemo(
-    () => new Set([...selectedIds].filter((id) => !linkedIds.has(id))),
+    () => new Set(linkedIds ? [...selectedIds].filter((id) => !linkedIds.has(id)) : []),
     [selectedIds, linkedIds],
   );
 
@@ -110,6 +110,25 @@ export function GoalTransactionLinkModal({
     goal?.type === "save_up" ||
     (goal?.type === "investment" && goal.progressSource === "contributions");
   const allowSpending = goal?.type === "save_up";
+  const canWrite = open && isContributionGoal && !!linkedIds && canSubmit && isCurrentSession() &&
+    candidateRead.isSuccess && candidateRead.fetchStatus === "idle" && !bulkLinking && !linkTransaction.isPending;
+
+  const renderedReads = canWrite && goal ? [
+    goalKeys.detail(goal.id),
+    goalKeys.assignments(goal.id),
+    goalKeys.transactions(goal.id),
+    transactionKeys.list(candidateFilters),
+  ].map((key) => ({ key, data: client.getQueryData(key) })) : [];
+
+  const canStartWrite = () => {
+    if (!canWrite || submitting.current || !isCurrentSession()) return false;
+    // Reject invalidation or a replacement response before React shows it.
+    return renderedReads.every(({ key, data }) => {
+      const read = client.getQueryState(key);
+      return read?.status === "success" && read.fetchStatus === "idle" &&
+        !read.isInvalidated && read.data === data;
+    });
+  };
 
   const getDefaultLinkType = (type: string): LinkType => {
     if (!allowSpending) return "contribution";
@@ -124,9 +143,10 @@ export function GoalTransactionLinkModal({
   };
 
   const handleBulkLink = async () => {
-    if (!canSubmit || selectedUnlinkedIds.size === 0) return;
+    if (!canStartWrite() || selectedUnlinkedIds.size === 0) return;
     const selected = transactions.filter((transaction) => selectedUnlinkedIds.has(transaction.id));
     if (selected.length === 0) return;
+    submitting.current = true;
     setBulkLinking(true);
 
     const results = await Promise.allSettled(
@@ -151,6 +171,9 @@ export function GoalTransactionLinkModal({
         });
       })
     );
+
+    submitting.current = false;
+    if (!isCurrentSession()) return;
 
     const successCount = results.filter((result) => result.status === "fulfilled")
       .length;
@@ -179,20 +202,38 @@ export function GoalTransactionLinkModal({
     setBulkLinking(false);
   };
 
-  const handleLinkTransaction = (
+  const handleLinkTransaction = async (
     transaction: GoalLinkTransaction,
     linkType: LinkType,
     amountValue: string
   ) => {
-    if (!canSubmit || linkedIds.has(transaction.id)) return;
+    if (!canStartWrite() || linkedIds?.has(transaction.id) || !canLink(transaction.type, linkType)) return;
+    submitting.current = true;
     const currency =
       transaction.currency || goal?.currency || defaultCurrency || "ZMW";
-    linkTransaction.mutate({
-      transactionId: transaction.id,
-      linkType,
-      amount: { amount: amountValue, currency },
-    });
+    try {
+      await linkTransaction.mutateAsync({
+        transactionId: transaction.id,
+        linkType,
+        amount: { amount: amountValue, currency },
+      });
+    } catch {
+      // The mutation hook owns failure feedback.
+    } finally {
+      submitting.current = false;
+    }
   };
+
+  const candidateNotice = candidateRead.isLoading ? (
+    <p role="status" className="text-sm text-muted-foreground">Loading transactions...</p>
+  ) : candidateRead.isError ? (
+    <div className="space-y-2">
+      <p role="alert" className="text-sm text-muted-foreground">Unable to verify transactions available to link.</p>
+      <Button type="button" variant="outline" size="sm" onClick={() => { void candidateRead.refetch(); }}>Try again</Button>
+    </div>
+  ) : linkedIds && transactions.length === 0 ? (
+    <p className="text-sm text-muted-foreground">No transactions available to link.</p>
+  ) : null;
 
   return (
     <Dialog open={open} onOpenChange={(value) => (!value ? onClose() : null)}>
@@ -208,7 +249,7 @@ export function GoalTransactionLinkModal({
             Transaction linking is only available for Save Up goals and
             contribution-tracked investment goals.
           </p>
-        ) : canSubmit && (
+        ) : (
           <div className="space-y-4">
             <div className="grid gap-2">
               <Label htmlFor="transaction-search">Search transactions</Label>
@@ -220,32 +261,23 @@ export function GoalTransactionLinkModal({
               />
             </div>
 
-            {isLoading ? (
-              <p className="text-sm text-muted-foreground">
-                Loading transactions...
-              </p>
-            ) : transactions.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                No transactions available to link.
-              </p>
-            ) : (
-              <GoalTransactionLinkList
-                transactions={transactions}
-                selectedIds={selectedUnlinkedIds}
-                onToggleSelected={toggleSelected}
-                drafts={drafts}
-                updateDraft={updateDraft}
-                getDefaultLinkType={getDefaultLinkType}
-                allowSpending={allowSpending}
-                canLink={canLink}
-                formatDate={formatDate}
-                formatCurrency={formatCurrency}
-                onLinkTransaction={handleLinkTransaction}
-                onBulkLink={handleBulkLink}
-                isBulkLinking={bulkLinking}
-                isLinking={linkTransaction.isPending}
-              />
-            )}
+            <GoalTransactionLinkList
+              transactions={transactions}
+              selectedIds={selectedUnlinkedIds}
+              onToggleSelected={toggleSelected}
+              drafts={drafts}
+              updateDraft={updateDraft}
+              getDefaultLinkType={getDefaultLinkType}
+              allowSpending={allowSpending}
+              canLink={canLink}
+              formatDate={formatDate}
+              formatCurrency={formatCurrency}
+              onLinkTransaction={handleLinkTransaction}
+              onBulkLink={handleBulkLink}
+              isBulkLinking={bulkLinking}
+              canSubmit={canWrite}
+              notice={candidateNotice}
+            />
           </div>
         )}
       </DialogContent>

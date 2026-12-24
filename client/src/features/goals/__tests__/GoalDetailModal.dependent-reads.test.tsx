@@ -31,6 +31,7 @@ const session = {
 };
 const money = (amount: string) => ({ amount, currency: "ZMW" });
 const date = "2026-10-01";
+const linkCsrfToken = "signed-link-continuity-token";
 const goalFixture: GoalWire<GoalWithProgress> = {
   id: ids.goal, householdId: ids.household, name: "Emergency fund", type: "save_up", goalType: "emergency_fund",
   currency: "ZMW", currentAmount: money("80"), targetAmount: money("500"), percentComplete: 16, remaining: 420,
@@ -124,13 +125,16 @@ function mount(
   workflow: "save_up" | "pay_down" | "investment" = "save_up",
   initialAssignments?: ReturnType<typeof deferredResponse>,
   initialHistory?: { section: HistorySection; response: ReturnType<typeof deferredResponse> },
+  linkAcknowledgement?: ReturnType<typeof deferredResponse>,
 ) {
   const goal: GoalWire<GoalWithProgress> = workflow === "pay_down"
     ? { ...goalFixture, type: "pay_down", goalType: "credit_card", name: "Card payoff", debtAccountId: ids.account }
     : workflow === "investment"
       ? { ...goalFixture, type: "investment", goalType: "retirement", name: "Retirement", progressSource: "contributions" }
       : goalFixture;
+  const linkedGoal: GoalWire<GoalWithProgress> = { ...goal, currentAmount: money("92"), percentComplete: 18.4, remaining: 408 };
   const detailPath = "/api/goals/" + ids.goal;
+  const linksPath = detailPath + "/transactions";
   const location = memoryLocation({ path: "/goals/" + ids.goal });
   const sessionCheck = deferredResponse();
   const requests: Record<Section, number> = {
@@ -147,6 +151,16 @@ function mount(
     pending.push(initialHistory.response);
   }
   const writes: string[] = [];
+  const linkPosts: unknown[] = [];
+  let linkConfirmed = false;
+
+  function expectSignedRequest(init?: RequestInit) {
+    const headers = new Headers(init?.headers);
+    expect(headers.get("x-capital-subject")).toBe(ids.subject);
+    expect(headers.get("x-capital-household")).toBe(ids.household);
+    expect(init?.credentials).toBe("include");
+    return headers;
+  }
   const retrySession = vi.fn(() => sessionCheck.promise);
   let sessionReads = 0;
   let client: QueryClient | undefined;
@@ -166,23 +180,35 @@ function mount(
     const method = init?.method ?? "GET";
     if (method !== "GET") {
       writes.push(method + " " + path);
+      if (linkAcknowledgement && method === "POST" && path === linksPath && writes.length === 1) {
+        expect(expectSignedRequest(init).get("x-csrf-token")).toBe(linkCsrfToken);
+        linkPosts.push(JSON.parse(String(init?.body)));
+        const response = await linkAcknowledgement.promise;
+        linkConfirmed = response.status === 201;
+        return response;
+      }
       throw new Error("Unexpected write in the goal-dependent read fixture");
     }
     if (path === "/api/auth/session") return ++sessionReads === 1 ? ok(session) : retrySession();
+    if (path === "/api/csrf-token" && linkAcknowledgement) return Response.json({ csrfToken: linkCsrfToken });
     if (path === detailPath + "/assignments") return read("Assignments");
     if (path === detailPath + "/activity" && searchParams.get("limit") === "20") return read("Activity");
     if (path === detailPath + "/transfers") return read("Transfers");
     if (path === "/api/transactions" && searchParams.get("limit") === "50") {
       if (searchParams.get("accountId") === ids.account && searchParams.get("type") === "transfer") return read("Payments");
       if (searchParams.size === 1) {
+        if (linkAcknowledgement) return transactionPage([formerLinked, linkable, otherLinkable]);
         return transactionPage(workflow === "investment" ? [linkable, otherLinkable] : [linkable]);
       }
     }
-    if (path === detailPath) return ok(goal);
+    if (path === detailPath) return ok(linkConfirmed ? linkedGoal : goal);
     if (path === "/api/goals") return ok(searchParams.get("type") === workflow ? [goal] : []);
     if (path === "/api/goals/summary") return ok(summary);
     if (path === detailPath + "/contributions") return read("Contribution history");
-    if (path === detailPath + "/transactions") return read("Linked transactions");
+    if (path === linksPath) {
+      if (linkAcknowledgement) expectSignedRequest(init);
+      return read("Linked transactions");
+    }
     if (path === "/api/goals/available-funds") return ok([]);
     if (path === "/api/accounts") return ok([{
       id: "55555555-5555-4555-8555-555555555555", householdId: ids.household,
@@ -216,7 +242,7 @@ function mount(
     </Router>,
   );
   return {
-    goal, requests, retrySession, writes,
+    goal, linkedGoal, requests, retrySession, writes, linkPosts,
     hold(section: Section) {
       const response = deferredResponse();
       next.set(section, response);
@@ -696,8 +722,7 @@ it("preserves a link draft through a failed history refresh and excludes newly v
     act(() => view.refresh("Linked transactions"));
     await waitFor(() => {
       expect(view.requests["Linked transactions"]).toBe(2);
-      expect(draft.queryByRole("button", { name: "Link" })).not.toBeInTheDocument();
-      expect(draft.queryByRole("button", { name: "Link selected" })).not.toBeInTheDocument();
+      expectLinkWritesBlocked(draft);
     });
     await act(async () => { refresh.resolve(failed(503)); });
     expect(await draft.findByRole("alert")).toHaveTextContent("Unable to verify linked transactions");
@@ -714,6 +739,112 @@ it("preserves a link draft through a failed history refresh and excludes newly v
     expect(draft.getByRole("button", { name: "Link selected" })).toBeDisabled();
     expect(view.writes).toEqual([]);
   } finally {
+    view.dispose();
+  }
+});
+
+function expectLinkWritesBlocked(draft: ReturnType<typeof within>) {
+  const controls = draft.queryAllByRole("button", { name: /^(Link|Link selected)$/ });
+  for (const control of controls) expect(control).toBeDisabled();
+  return controls;
+}
+
+it.each([200, 403])("keeps the single-link form mounted through a held history response (%i)", async status => {
+  const user = userEvent.setup();
+  const acknowledgement = deferredResponse();
+  const view = mount("investment", undefined, undefined, acknowledgement);
+  const section = "Linked transactions";
+  const writePath = "/api/goals/" + ids.goal + "/transactions";
+  try {
+    const { panel } = await openHistory(user);
+    const openLink = panel.getByRole("button", { name: "Link transaction" });
+    await waitFor(() => expect(openLink).toBeEnabled());
+    await user.click(openLink);
+    const dialog = await screen.findByRole("dialog", { name: /^Link a transaction$/ });
+    const draft = within(dialog);
+    expect(await draft.findByText(otherLinkable.name, { exact: true })).toBeVisible();
+    expect(draft.queryByText(formerLinked.name, { exact: true })).not.toBeInTheDocument();
+
+    const [, otherCandidate] = draft.getAllByRole("checkbox");
+    const [, otherAmount] = draft.getAllByRole("spinbutton");
+    const [firstLink] = draft.getAllByRole("button", { name: /^Link$/ });
+    await user.click(otherCandidate);
+    await user.type(otherAmount, "6.25");
+    expect(draft.getByRole("button", { name: "Link selected" })).toBeEnabled();
+
+    const refresh = view.hold(section);
+    await user.click(firstLink);
+    await waitFor(() => expect(view.writes).toEqual(["POST " + writePath]));
+    expect(view.linkPosts).toEqual([{
+      transactionId: linkable.id, linkType: "contribution", amount: money("12.00"),
+    }]);
+    expect(view.requests[section]).toBe(1);
+
+    const search = draft.getByRole("textbox", { name: "Search transactions" });
+    await user.type(search, "in");
+    const scroller = dialog.querySelector<HTMLElement>(".overflow-y-auto");
+    if (!scroller) throw new Error("The transaction candidate list has no scroll container");
+    scroller.scrollTop = 96;
+    expect(search).toHaveFocus();
+
+    await act(async () => {
+      acknowledgement.resolve(Response.json({
+        success: true, data: { goal: view.linkedGoal, link: goalLink(linkable) },
+      }, { status: 201 }));
+    });
+    await waitFor(() => expect(view.requests[section]).toBe(2));
+    expect(await draft.findByText(/Checking linked transactions/i)).toHaveAttribute("role", "status");
+    expect(screen.getByRole("dialog", { name: /^Link a transaction$/ })).toBe(dialog);
+    expect(draft.getByRole("textbox", { name: "Search transactions" })).toBe(search);
+    expect(search).toHaveValue("in");
+    expect(search).toHaveFocus();
+    expect(dialog.querySelector(".overflow-y-auto")).toBe(scroller);
+    expect(scroller.scrollTop).toBe(96);
+    expect(draft.queryByText(formerLinked.name, { exact: true })).not.toBeInTheDocument();
+
+    await act(async () => {
+      for (const control of expectLinkWritesBlocked(draft)) control.click();
+    });
+    expect(view.writes).toEqual(["POST " + writePath]);
+
+    const acceptedHistory = () => ok([goalLink(formerLinked), goalLink(linkable)]);
+    if (status === 403) {
+      await act(async () => { refresh.resolve(failed(403)); });
+      await waitFor(() => expect(view.retrySession).toHaveBeenCalledTimes(1));
+      expect(await draft.findByRole("alert")).toHaveTextContent("Unable to verify linked transactions");
+      expect(draft.getByRole("textbox", { name: "Search transactions" })).toBe(search);
+      expect(dialog.querySelector(".overflow-y-auto")).toBe(scroller);
+      expect(draft.queryByText(otherLinkable.name, { exact: true })).not.toBeInTheDocument();
+      expect(draft.queryByText(linkable.name, { exact: true })).not.toBeInTheDocument();
+      expectLinkWritesBlocked(draft);
+      expect(view.writes).toEqual(["POST " + writePath]);
+
+      const retry = view.hold(section);
+      await user.click(draft.getByRole("button", { name: "Try again" }));
+      await waitFor(() => expect(view.requests[section]).toBe(3));
+      expect(draft.queryByText(otherLinkable.name, { exact: true })).not.toBeInTheDocument();
+      expectLinkWritesBlocked(draft);
+      await act(async () => { retry.resolve(acceptedHistory()); });
+    } else {
+      await act(async () => { refresh.resolve(acceptedHistory()); });
+    }
+
+    await waitFor(() => {
+      expect(draft.getByText(otherLinkable.name, { exact: true })).toBeVisible();
+      expect(draft.queryByText(linkable.name, { exact: true })).not.toBeInTheDocument();
+      expect(draft.queryByText(formerLinked.name, { exact: true })).not.toBeInTheDocument();
+      expect(draft.getByRole("button", { name: /^Link$/ })).toBeEnabled();
+      expect(draft.getByRole("button", { name: "Link selected" })).toBeEnabled();
+    });
+    expect(draft.getByRole("textbox", { name: "Search transactions" })).toBe(search);
+    expect(search).toHaveValue("in");
+    expect(dialog.querySelector(".overflow-y-auto")).toBe(scroller);
+    expect(draft.getByRole("spinbutton")).toHaveValue(6.25);
+    expect(draft.getByRole("checkbox")).toBeChecked();
+    expect(view.requests[section]).toBe(status === 403 ? 3 : 2);
+    expect(view.writes).toEqual(["POST " + writePath]);
+  } finally {
+    acknowledgement.resolve(failed(503));
     view.dispose();
   }
 });
