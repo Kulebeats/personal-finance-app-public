@@ -152,7 +152,7 @@ export function generateForecast(
       month: projectionMonth(i, householdDay),
       predicted: atLeastFloor(predicted),
       lowerBound: atLeastFloor(predicted - margin),
-      upperBound: predicted + margin,
+      upperBound: atLeastFloor(predicted + margin),
     });
   }
 
