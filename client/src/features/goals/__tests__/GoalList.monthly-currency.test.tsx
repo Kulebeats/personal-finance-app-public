@@ -1,5 +1,5 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsProvider } from "@/contexts/SettingsContext";
@@ -186,6 +186,9 @@ function expectPartialMonthlyTotals(panel: HTMLElement, label: string, expectedA
 }
 
 afterEach(() => {
+  cleanup();
+  focusManager.setFocused(undefined);
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -478,7 +481,51 @@ describe.each([
     expect(summaryRequests).toBe(4);
   });
 
-  it("hides a previously confirmed total when a summary-only refresh fails and restores it on retry", async () => {
+  it("retains the verified total during focus revalidation when the list content is unchanged", async () => {
+    let listRequests = 0;
+    let summaryRequests = 0;
+    let finishList!: () => void;
+    let finishSummary!: () => void;
+    const client = renderGoals("ZMW", "ZMW", "USD", undefined, (path, data) => {
+      if (path === "/api/goals?includeCompleted=true" && ++listRequests === 2) {
+        return new Promise<Response>(resolve => { finishList = () => resolve(success(data)); });
+      }
+      if (path === "/api/goals/summary" && ++summaryRequests === 2) {
+        return new Promise<Response>(resolve => { finishSummary = () => resolve(success(data)); });
+      }
+    });
+    const panel = await visibleGoalPanel(tab, firstGoal, secondGoal);
+    const total = monthlyCard(panel, card);
+    const expectedAmount = "$" + convertedAmount;
+    expect(await total.findByText(expectedAmount, { exact: true })).toBeVisible();
+    const acceptedList = client.getQueryData(goalListKey);
+    const summaryKey = activeSummary(client).queryKey;
+
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31_000);
+    act(() => { focusManager.setFocused(false); focusManager.setFocused(true); });
+    await waitFor(() => {
+      expect(listRequests).toBe(2);
+      expect(summaryRequests).toBe(2);
+      expect(client.getQueryState(goalListKey)?.fetchStatus).toBe("fetching");
+      expect(client.getQueryState(summaryKey)?.fetchStatus).toBe("fetching");
+      expect(total.getByText(expectedAmount, { exact: true })).toBeVisible();
+      expect(total.queryByRole("status")).not.toBeInTheDocument();
+    });
+
+    await act(async () => { finishList(); });
+    await waitFor(() => expect(client.getQueryState(goalListKey)?.fetchStatus).toBe("idle"));
+    expect(client.getQueryData(goalListKey)).toBe(acceptedList);
+    expect(activeSummary(client).queryKey).toEqual(summaryKey);
+    expect(total.getByText(expectedAmount, { exact: true })).toBeVisible();
+
+    await act(async () => { finishSummary(); });
+    await waitFor(() => expect(client.getQueryState(summaryKey)?.fetchStatus).toBe("idle"));
+    expect(total.getByText(expectedAmount, { exact: true })).toBeVisible();
+    expect(summaryRequests).toBe(2);
+    expect(listRequests).toBe(2);
+  });
+
+  it("retains a verified total and offers a scoped retry after a transient summary failure", async () => {
     let summaryRequests = 0;
     let listRequests = 0;
     const client = renderGoals("ZMW", "ZMW", "USD", undefined, path => {
@@ -496,15 +543,64 @@ describe.each([
     await act(async () => {
       await client.invalidateQueries({ queryKey, exact: true });
     });
-    expect(await total.findByRole("alert")).toHaveTextContent("Unable to load total");
-    expect(total.queryByText(expectedAmount, { exact: true })).not.toBeInTheDocument();
+    expect(await total.findByRole("alert")).toHaveTextContent("Unable to refresh total");
+    expect(total.getByText(expectedAmount, { exact: true })).toBeVisible();
     expect(within(panel).getByRole("heading", { name: firstGoal })).toBeVisible();
     expect(within(panel).getByRole("heading", { name: secondGoal })).toBeVisible();
 
     await userEvent.setup().click(total.getByRole("button", { name: "Try again" }));
-    expect(await total.findByText(expectedAmount, { exact: true })).toBeVisible();
+    await waitFor(() => {
+      expect(client.getQueryState(queryKey)).toMatchObject({ status: "success", fetchStatus: "idle" });
+      expect(total.queryByRole("alert")).not.toBeInTheDocument();
+    });
+    expect(total.getByText(expectedAmount, { exact: true })).toBeVisible();
     expect(activeSummary(client).queryKey).toEqual(queryKey);
     expect(summaryRequests).toBe(3);
+    expect(listRequests).toBe(1);
+  });
+
+  it.each([401, 403, 404])("keeps a %s summary refusal latched until a current retry succeeds", async status => {
+    const user = userEvent.setup();
+    let summaryRequests = 0;
+    let listRequests = 0;
+    const client = renderGoals("ZMW", "ZMW", "USD", undefined, path => {
+      if (path === "/api/goals?includeCompleted=true") listRequests += 1;
+      if (path !== "/api/goals/summary") return;
+      summaryRequests += 1;
+      if (summaryRequests === 2 || summaryRequests === 3) {
+        return Response.json({ success: false }, { status: summaryRequests === 2 ? status : 503 });
+      }
+    });
+    const panel = await visibleGoalPanel(tab, firstGoal, secondGoal);
+    const total = monthlyCard(panel, card);
+    const expectedAmount = "$" + convertedAmount;
+    expect(await total.findByText(expectedAmount, { exact: true })).toBeVisible();
+
+    const queryKey = activeSummary(client).queryKey;
+    const acceptedList = client.getQueryData(goalListKey);
+    await act(async () => {
+      await client.invalidateQueries({ queryKey, exact: true });
+    });
+    expect(await total.findByRole("alert")).toHaveTextContent("Unable to load total");
+    expect(total.queryByText(expectedAmount, { exact: true })).not.toBeInTheDocument();
+    expect(total.queryByText("API request failed")).not.toBeInTheDocument();
+
+    await user.click(total.getByRole("button", { name: "Try again" }));
+    await waitFor(() => {
+      expect(summaryRequests).toBe(3);
+      expect(client.getQueryState(queryKey)).toMatchObject({
+        status: "error", fetchStatus: "idle", errorUpdateCount: 2,
+      });
+      expect(total.getByRole("alert")).toHaveTextContent("Unable to load total");
+      expect(total.queryByText(expectedAmount, { exact: true })).not.toBeInTheDocument();
+    });
+
+    await user.click(total.getByRole("button", { name: "Try again" }));
+    expect(await total.findByText(expectedAmount, { exact: true })).toBeVisible();
+    expect(total.queryByRole("alert")).not.toBeInTheDocument();
+    expect(activeSummary(client).queryKey).toEqual(queryKey);
+    expect(client.getQueryData(goalListKey)).toBe(acceptedList);
+    expect(summaryRequests).toBe(4);
     expect(listRequests).toBe(1);
   });
 });
