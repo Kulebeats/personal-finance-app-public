@@ -10,7 +10,7 @@ import { SessionBoundary } from "@/components/session/SessionBoundary";
 import { CommandPaletteProvider } from "@/contexts/CommandPaletteContext";
 import { SessionProvider } from "@/contexts/SessionContext";
 import { normalizeGoal, type GoalWire } from "@/features/goals/goalMoney";
-import { goalKeys, useGoal, type GoalWithProgress } from "@/hooks/useGoals";
+import { goalKeys, useGoal, useUpdateGoal, type GoalWithProgress, type UpdateGoalInput } from "@/hooks/useGoals";
 import { clearCsrfToken } from "@/lib/api";
 import { retireOperationLifetime } from "@/lib/operation-lifetime";
 import { NOTIFICATION_TYPES } from "@shared/notificationTypes";
@@ -65,7 +65,7 @@ type FixtureNotice = Omit<typeof savedNotice, "type" | "metadata"> & {
   metadata: typeof savedNotice.metadata & { milestone?: number };
 };
 
-function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, primeUnavailable = false, invalidateDetail = false, observeDetail = false, notice = savedNotice }: {
+function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, primeUnavailable = false, invalidateDetail = false, observeDetail = false, notice = savedNotice, editedGoal }: {
   goal?: GoalWire<GoalWithProgress>;
   holdFirstGoal?: boolean;
   primeDetail?: boolean;
@@ -73,16 +73,18 @@ function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, pr
   invalidateDetail?: boolean;
   observeDetail?: boolean;
   notice?: FixtureNotice;
+  editedGoal?: GoalWire<GoalWithProgress>;
 } = {}) {
   const location = memoryLocation({ path: "/goals" });
   const sessionCheck = deferred();
   const queued: ReturnType<typeof deferred>[] = [];
   const queuedNotices: ReturnType<typeof deferred>[] = [];
   const pending: ReturnType<typeof deferred>[] = [];
-  const writes: Array<{ path: string; method: string; headers: Headers }> = [];
+  const writes: Array<{ path: string; method: string; headers: Headers; body?: string }> = [];
   const reads = { goal: 0, session: 0, notices: 0 };
   let readNotice = false;
   let client: QueryClient | undefined;
+  let saveGoalEdit: ((data: UpdateGoalInput) => Promise<unknown>) | undefined;
 
   function holdGoal() {
     const response = deferred();
@@ -96,7 +98,11 @@ function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, pr
     const { pathname: path, searchParams } = new URL(String(input), "http://localhost");
     const method = init?.method ?? "GET";
     if (method !== "GET") {
-      writes.push({ path, method, headers: new Headers(init?.headers) });
+      writes.push({
+        path, method, headers: new Headers(init?.headers),
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+      if (editedGoal && path === detailPath && method === "PUT") return ok(editedGoal);
       if (path !== acknowledgePath || method !== "PUT") throw new Error("Unexpected milestone write");
       readNotice = true;
       return ok({ ...notice, isRead: true });
@@ -128,6 +134,12 @@ function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, pr
     return null;
   }
 
+  function GoalEditObserver() {
+    const { mutateAsync } = useUpdateGoal();
+    saveGoalEdit = (data) => mutateAsync({ id: ids.goal, data });
+    return null;
+  }
+
   function Shell() {
     const queryClient = useQueryClient();
     client = queryClient;
@@ -144,6 +156,7 @@ function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, pr
     return (
       <Layout>
         {observeDetail && <OrdinaryGoalObserver />}
+        {editedGoal && <GoalEditObserver />}
         <h1>Goals page</h1>
       </Layout>
     );
@@ -161,6 +174,14 @@ function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, pr
 
   return {
     firstGoal, reads, writes, holdGoal,
+    saveGoalEdit(data: UpdateGoalInput) {
+      if (!saveGoalEdit) throw new Error("Goal edit hook is not mounted");
+      return saveGoalEdit(data);
+    },
+    goalReadsPending() {
+      if (!client) throw new Error("Session query client is not mounted");
+      return client.isFetching({ queryKey: goalKeys.detail(ids.goal) });
+    },
     holdNotices() {
       const response = deferred();
       queuedNotices.push(response);
@@ -492,6 +513,62 @@ it("formats both milestone amounts in the goal's native currency", async () => {
     expect(visible.getByText("of €500.00", { exact: true })).toBeVisible();
     expect(visible.queryByText(/\$125\.50|\$500\.00/)).not.toBeInTheDocument();
     expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
+
+it("withholds the verified milestone after a real goal edit until its scoped readback succeeds", async () => {
+  const user = userEvent.setup();
+  const edit = { targetAmount: money("415.75") };
+  const editedGoal: GoalWire<GoalWithProgress> = {
+    ...complete, ...edit, isCompleted: false, status: "on_track", percentComplete: 77, remaining: 94.5,
+  };
+  const view = mount({ editedGoal });
+  try {
+    const initial = within(await screen.findByRole("dialog", completedDialog));
+    expect(await initial.findByText("of $321.25", { exact: true })).toBeVisible();
+    expect(view.reads.goal).toBe(1);
+    expect(view.writes).toEqual([]);
+
+    const postWrite = view.holdGoal();
+    await act(async () => {
+      expect(await view.saveGoalEdit(edit)).toMatchObject({ id: ids.goal, targetAmount: "415.75" });
+    });
+    await waitFor(() => {
+      expect(view.reads.goal).toBe(2);
+      expect(view.goalReadsPending()).toBe(1);
+      expectNoMilestone();
+    });
+    const [write] = view.writes;
+    expect(view.writes).toHaveLength(1);
+    expect(write).toMatchObject({ method: "PUT", path: detailPath });
+    expect(JSON.parse(write.body ?? "{}")).toEqual(edit);
+    expect(write.headers.get("x-capital-subject")).toBe(ids.subject);
+    expect(write.headers.get("x-capital-household")).toBe(ids.household);
+
+    await act(async () => { postWrite.resolve(failed(503)); });
+    await waitFor(() => expect(view.goalReadsPending()).toBe(0));
+    expectNoMilestone();
+    expect(view.writes).toHaveLength(1);
+
+    const recovery = view.holdGoal();
+    act(() => view.invalidateGoal());
+    await waitFor(() => {
+      expect(view.reads.goal).toBe(3);
+      expect(view.goalReadsPending()).toBe(1);
+      expectNoMilestone();
+    });
+    await act(async () => { recovery.resolve(ok(editedGoal)); });
+
+    const restored = within(await screen.findByRole("dialog", completedDialog));
+    expect(restored.getByText("of $415.75", { exact: true })).toBeVisible();
+    expect(restored.getByText("77%", { exact: true })).toBeVisible();
+    expect(restored.queryByText("of $321.25", { exact: true })).not.toBeInTheDocument();
+    expect(view.writes).toHaveLength(1);
+
+    await user.click(restored.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(view.writes.map(({ path }) => path)).toEqual([detailPath, acknowledgePath]));
   } finally {
     view.dispose();
   }
