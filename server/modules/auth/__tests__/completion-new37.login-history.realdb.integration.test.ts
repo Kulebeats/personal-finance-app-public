@@ -19,6 +19,19 @@ const currentUserPath = "/api/auth/me";
 let app: Awaited<ReturnType<typeof getTestApp>>;
 let userId: string;
 let email: string;
+const failedSessionIds = new Set<string>();
+
+function captureFailedAdmission(beforeRegister?: (sid: string) => Promise<void>) {
+  const register = sessionIdentity.registerSessionIdentity;
+  return vi.spyOn(sessionIdentity, "registerSessionIdentity").mockImplementation(async (...args) => {
+    const [actor, data] = args;
+    if (actor.id === userId) {
+      failedSessionIds.add(data.sessionToken);
+      if (beforeRegister) await beforeRegister(data.sessionToken);
+    }
+    return register(...args);
+  });
+}
 
 async function evidence() {
   const history = await db.select({ id: userLoginHistory.id, success: userLoginHistory.success })
@@ -27,16 +40,16 @@ async function evidence() {
     .where(eq(userSessions.userId, userId)).orderBy(userSessions.id);
   const audit = await db.select({ eventType: securityAuditLogs.eventType, details: securityAuditLogs.details })
     .from(securityAuditLogs).where(eq(securityAuditLogs.userId, userId)).orderBy(securityAuditLogs.id);
-  const store = await pool.query<{ sid: string }>(
-    "SELECT sid FROM session WHERE sess->>'userId' = $1 ORDER BY sid", [userId],
+  const { rows: [store] } = await pool.query<{ count: number }>(
+    "SELECT count(*)::int AS count FROM session WHERE sess->>'userId' = $1", [userId],
   );
-  return { history, tracking, audit, sessions: store.rows };
+  return { history, tracking, audit, sessionCount: store.count };
 }
 
 function expectSuccesses(state: Awaited<ReturnType<typeof evidence>>, count: number) {
   expect(state.history.map(row => row.success)).toEqual(Array<boolean>(count).fill(true));
   expect(state.tracking).toHaveLength(count);
-  expect(state.sessions).toHaveLength(count);
+  expect(state.sessionCount).toBe(count);
   expect(state.audit.filter(row => row.eventType === "LOGIN_SUCCESS")).toHaveLength(count);
 }
 
@@ -78,7 +91,12 @@ describe("NEW-37 successful login history follows session admission", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    await pool.query("DELETE FROM session WHERE sess->>'userId' = $1 OR sess->>'mfaPendingUserId' = $1", [userId]);
+    const sids = [...failedSessionIds];
+    failedSessionIds.clear();
+    await pool.query(
+      "DELETE FROM session WHERE sess->>'userId' = $1 OR sess->>'mfaPendingUserId' = $1 OR sid = ANY($2::text[])",
+      [userId, sids],
+    );
     await db.delete(securityAuditLogs).where(eq(securityAuditLogs.userId, userId));
     await db.delete(users).where(eq(users.id, userId));
   });
@@ -88,22 +106,19 @@ describe("NEW-37 successful login history follows session admission", () => {
     await observer.post(loginPath).send({ email, password }).expect(200);
     const before = await evidence();
     expectSuccesses(before, 1);
-    const register = sessionIdentity.registerSessionIdentity;
-    const revoked = vi.spyOn(sessionIdentity, "registerSessionIdentity").mockImplementationOnce(async (...args) => {
-      const [actor, data] = args;
+    const admission = captureFailedAdmission(async sid => {
       await db.insert(sessionRevocations).values({
-        userId: actor.id, sessionIdHash: sessionIdentity.sessionIdentityHash(data.sessionToken),
+        userId, sessionIdHash: sessionIdentity.sessionIdentityHash(sid),
       });
-      return register(...args);
     });
 
     const refused = request.agent(app);
     try {
       const response = await refused.post(loginPath).send({ email, password }).expect(401);
       expect(response.body.error.code).toBe("UNAUTHORIZED");
-      expect(revoked).toHaveBeenCalledOnce();
+      expect(failedSessionIds.size).toBe(1);
     } finally {
-      revoked.mockRestore();
+      admission.mockRestore();
     }
 
     await refused.get(currentUserPath).expect(401);
@@ -118,10 +133,13 @@ describe("NEW-37 successful login history follows session admission", () => {
     expectSuccesses(before, 0);
     const failed = request.agent(app);
     const { spy, reached } = failHistoryInsert();
+    const admission = captureFailedAdmission();
     try {
       await failed.post(loginPath).send({ email, password }).expect(500);
       expect(reached).toHaveBeenCalledOnce();
+      expect(failedSessionIds.size).toBe(1);
     } finally {
+      admission.mockRestore();
       spy.mockRestore();
     }
 
