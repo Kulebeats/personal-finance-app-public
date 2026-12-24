@@ -21,11 +21,6 @@ export function useGoalDetailState(
   const [assignmentAccountId, setAssignmentAccountId] = useState("");
   const [partialAmount, setPartialAmount] = useState("");
 
-  const [transferOpen, setTransferOpen] = useState(false);
-  const [editOpen, setEditOpen] = useState(false);
-  const [linkModalOpen, setLinkModalOpen] = useState(false);
-  const [contributionModalOpen, setContributionModalOpen] = useState(false);
-
   const [customPayment, setCustomPayment] = useState("");
   const [customOneTime, setCustomOneTime] = useState("");
   const [scenarioKey, setScenarioKey] = useState<ScenarioKey>("current");
@@ -156,14 +151,6 @@ export function useGoalDetailState(
     setAssignmentAccountId,
     partialAmount,
     setPartialAmount,
-    transferOpen,
-    setTransferOpen,
-    editOpen,
-    setEditOpen,
-    linkModalOpen,
-    setLinkModalOpen,
-    contributionModalOpen,
-    setContributionModalOpen,
     customPayment,
     setCustomPayment,
     customOneTime,
