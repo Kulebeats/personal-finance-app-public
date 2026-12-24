@@ -4,7 +4,7 @@ import { subtractMoneyValues, sumMoneyValues } from "@/lib/money";
 import { type Category, type CategoryGroup } from "@/hooks/use-settings";
 import { type BudgetWithProgress } from "@/hooks/useBudgets";
 import { isUnbudgetedUnavailable, type UnbudgetedSpend } from "@/hooks/useUnbudgetedSpend";
-import { unavailableBudgetFor, type UnavailableBudget } from "@/hooks/useUnavailableBudgets";
+import { BUDGET_ROLLOVER_HISTORY_UNAVAILABLE, unavailableBudgetFor, type UnavailableBudget } from "@/hooks/useUnavailableBudgets";
 import type { BudgetGroup, BudgetCategory } from "../types";
 import { groupActual, groupBudgetLimit, remainingBudget, sumBudgetLimits } from "../budgetLimits";
 import { commonBudgetCurrency } from "../budgetMoneyDisplay";
@@ -57,7 +57,8 @@ export function buildBudgetGroupsFromApi(
       : null;
     const items = groupCategories.map((category): BudgetCategory => {
       const budgetEntry = isGroupBudget ? undefined : budgetByCategoryId.get(category.id);
-      const categoryUnavailable = !isGroupBudget && Boolean(unavailableBudgetFor(unavailable, { categoryId: category.id }));
+      const withheld = isGroupBudget ? undefined : unavailableBudgetFor(unavailable, { categoryId: category.id });
+      const rolloverWithheld = !budgetEntry && withheld?.reason.code === BUDGET_ROLLOVER_HISTORY_UNAVAILABLE ? withheld : undefined;
 
       return {
         id: category.id,
@@ -67,8 +68,11 @@ export function buildBudgetGroupsFromApi(
         actual: budgetEntry ? parseMoney(budgetEntry.spent) : null,
         remaining: budgetEntry ? parseMoney(budgetEntry.remaining) : null,
         budgetId: budgetEntry?.id,
+        rolloverEnabled: (budgetEntry ?? rolloverWithheld)?.rolloverEnabled,
+        rolloverBudgetId: (budgetEntry ?? rolloverWithheld)?.id,
+        rolloverWithheldReason: rolloverWithheld?.reason.message,
         currency: budgetEntry ? commonBudgetCurrency([budgetEntry.amount, budgetEntry.spent, budgetEntry.remaining]) : currency,
-        coverage: groupBudgetEntry || groupUnavailable ? "group" : categoryUnavailable ? "unavailable" : undefined,
+        coverage: groupBudgetEntry || groupUnavailable ? "group" : withheld ? "unavailable" : undefined,
       };
     });
 

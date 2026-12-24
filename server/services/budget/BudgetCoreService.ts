@@ -22,6 +22,7 @@ import { lockAccountHousehold } from "../../repositories/AccountCreationGrant";
 
 const auditedBudget = (row: Budget) => ({
   name: row.name, amount: row.amount, period: row.period, categoryId: row.categoryId, isActive: row.isActive,
+  rolloverEnabled: row.rolloverEnabled,
 });
 
 type BudgetAlert = {
@@ -117,7 +118,7 @@ export class BudgetCoreService {
     );
   }
 
-  /** Progress plus the budgets that cannot be reported in household currency. */
+  /** Progress plus the budgets that cannot be reported, each with its reason. */
   async getBudgetProgressReport(
     householdId: string,
     year: number,
@@ -394,7 +395,7 @@ export class BudgetCoreService {
     return (await this.getBudgetAlertsReport(householdId, year, month, context)).alerts;
   }
 
-  /** Alerts plus the budgets that cannot be evaluated in household currency. */
+  /** Alerts plus the budgets that cannot be evaluated, each with its reason. */
   async getBudgetAlertsReport(
     householdId: string,
     year: number,

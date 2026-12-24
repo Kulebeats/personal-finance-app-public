@@ -10,7 +10,9 @@ import type { ReactNode } from "react";
 import Layout from "@/components/Layout";
 import { useLocation } from "wouter";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { useIsHouseholdRolloverOn } from "@/hooks/useHouseholdPreferences";
 import { useBudgetRecalculationPreview } from "@/features/budget/hooks/useBudgetRecalculationPreview";
+import { useBudgetRolloverSave } from "@/features/budget/hooks/useBudgetRolloverSave";
 import { BudgetDatedEditors } from "@/features/budget/components/BudgetDatedEditors";
 import { UnavailableBudgetsNotice } from "@/features/budget/components/UnavailableBudgetsNotice";
 import { isUnbudgetedUnavailable } from "@/hooks/useUnbudgetedSpend";
@@ -42,6 +44,8 @@ export default function Budget() {
 
   const budgetData = useBudgetPageData();
   const budgetPreview = useBudgetRecalculationPreview(budgetData.isSettingsOpen);
+  const saveRollover = useBudgetRolloverSave();
+  const isHouseholdRolloverOn = useIsHouseholdRolloverOn(budgetData.selectedItem !== null);
 
   // Use modal management hook with save handlers
   const modals = useBudgetModals({
@@ -226,6 +230,8 @@ export default function Budget() {
         onClose={() => budgetData.setSelectedItem(null)}
         onUpdate={budgetData.updateItem}
         onCommitBudget={modals.handleCommitItemBudget}
+        onSaveRollover={saveRollover}
+        isHouseholdRolloverOn={isHouseholdRolloverOn}
       />
     </>);
   }

@@ -10,6 +10,7 @@ import {
   useProfile,
   type HouseholdPreferences,
 } from "@/hooks/use-settings";
+import { fetchHouseholdPreferences, householdPreferencesKey } from "@/hooks/useHouseholdPreferences";
 
 // V7 response envelope (server/core/http success()).
 interface Envelope<T> {
@@ -17,16 +18,7 @@ interface Envelope<T> {
   data: T;
 }
 
-export const householdPreferencesKey = ["householdPreferences"] as const;
-
-// GET/PUT /api/settings/preferences: household policy (owner and admin write).
-export async function fetchHouseholdPreferences(): Promise<HouseholdPreferences | null> {
-  const result = await apiCall<Envelope<{ preferences: HouseholdPreferences | null }>>(
-    "/settings/preferences",
-  );
-  return result.data.preferences;
-}
-
+// PUT /api/settings/preferences: household policy (owner and admin write).
 export async function updateAutoRolloverBudget(
   autoRolloverBudget: boolean,
 ): Promise<HouseholdPreferences> {

@@ -4,6 +4,22 @@ import { db } from "../../db";
 import { filterBudgets, loadBudgetContext } from "../budgetQueryUtils";
 import type { TransactionType } from "../../utils/withTransaction";
 
+/**
+ * NEW-16: `updatedAt` is the rollover projection's only evidence of when the
+ * recurring limit may last have changed; it refuses an earlier month without a
+ * saved period when the stamp is later. These fields say nothing about what the
+ * limit was, so writing only them leaves the stamp alone. Any other field, a new
+ * column included, moves it.
+ */
+const LIMIT_NEUTRAL_FIELDS: ReadonlySet<string> = new Set<keyof Budget>([
+  "name", "rolloverEnabled", "warningThreshold", "alertThreshold",
+]);
+
+function isLimitNeutral(data: Partial<Budget>): boolean {
+  const written = Object.entries(data).filter(([, value]) => value !== undefined);
+  return written.length > 0 && written.every(([field]) => LIMIT_NEUTRAL_FIELDS.has(field));
+}
+
 export class BudgetCrudRepository {
   async findByHousehold(
     householdId: string,
@@ -48,7 +64,7 @@ export class BudgetCrudRepository {
   ): Promise<Budget | undefined> {
     const [budget] = await (tx ?? db)
       .update(budgets)
-      .set({ ...data, updatedAt: new Date() })
+      .set(isLimitNeutral(data) ? data : { ...data, updatedAt: new Date() })
       .where(and(eq(budgets.id, id), eq(budgets.householdId, householdId)))
       .returning();
 

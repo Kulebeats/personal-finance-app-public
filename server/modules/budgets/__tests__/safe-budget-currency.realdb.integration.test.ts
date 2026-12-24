@@ -59,8 +59,8 @@ describe("C3-10 a budget in another currency does not break the household's budg
     const warned = vi.spyOn(logger, "warn");
     const response = await get("/api/budgets/progress?year=2026&month=2").expect(200);
     // Rule 1: the missing conversion is logged on the server, not only surfaced in meta.
-    expect(warned).toHaveBeenCalledWith("Budget progress set aside budgets not in the household currency",
-      expect.objectContaining({ householdId: a, year: 2026, month: 2, budgets: [{ id: usdBudget, currency: "USD" }] }));
+    expect(warned).toHaveBeenCalledWith("Budget progress set aside budgets that cannot be reported",
+      expect.objectContaining({ householdId: a, year: 2026, month: 2, budgets: [{ id: usdBudget, currency: "USD", reason: "BUDGET_CURRENCY_MISMATCH" }] }));
     warned.mockRestore();
     const rows: ProgressRow[] = response.body.data;
     expect(rows.map(row => row.id).sort()).toEqual([groceriesBudget, transportBudget].sort());

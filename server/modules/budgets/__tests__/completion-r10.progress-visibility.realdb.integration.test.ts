@@ -445,10 +445,13 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
     expect(result.body.data.find((row: ProgressRow) => row.id === flexBudget).remaining).toEqual({ amount: "59710.00", currency: "ZMW" });
   });
 
-  it("returns explicit unavailable when an old default changed and its historical monthly limit cannot be proved", async () => {
+  it("sets each budget aside when an old default changed and its historical monthly limit cannot be proved", async () => {
     await db.update(householdPreferences).set({ autoRolloverBudget: true }).where(eq(householdPreferences.householdId, a));
     await db.update(budgets).set({ rolloverEnabled: true, updatedAt: new Date("2026-02-10T00:00:00Z") }).where(eq(budgets.householdId, a));
-    const result = await get().expect(422); expect(result.body.error.code).toBe("FINANCIAL_DATA_UNAVAILABLE");
+    const result = await get().expect(200);
+    expect(result.body.data).toEqual([]);
+    expect(result.body.meta.unavailableBudgets.map((row: { id: string; reason: { code: string } }) => [row.id, row.reason.code]).sort())
+      .toEqual([categoryBudget, flexBudget].map(id => [id, "BUDGET_ROLLOVER_HISTORY_UNAVAILABLE"]).sort());
   });
 
   it("keeps opted-out rollover a no-op even when visible FX valuation is unavailable", async () => {

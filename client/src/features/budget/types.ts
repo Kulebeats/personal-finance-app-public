@@ -27,6 +27,13 @@ export interface BudgetCategory {
   budgetId?: string;
   coverage?: "group" | "unavailable";
   currency?: string | null;
+  /** The budget's own rollover flag; undefined when the dialog cannot change it. */
+  rolloverEnabled?: boolean;
+  /** The budget whose flag the dialog changes. Unlike `budgetId`, it is also set
+   * for a budget that is set aside because of its rollover. */
+  rolloverBudgetId?: string;
+  /** Why rollover keeps this budget off the page. */
+  rolloverWithheldReason?: string;
 }
 
 /**
@@ -39,7 +46,7 @@ export interface BudgetGroup {
   items: BudgetCategory[];
   expanded?: boolean;
   budget?: number | null;
-  /** A configured limit omitted from progress because its currency could not be reported. */
+  /** A configured limit omitted from progress because it could not be reported. */
   hasWithheldLimit?: boolean;
   /** Unsaved input, kept separate from the reported limit. */
   budgetDraft?: number;
