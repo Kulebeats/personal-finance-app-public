@@ -1,6 +1,6 @@
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { transactions } from "@shared/schema";
+import { transactions, transactionSplits } from "@shared/schema";
 import type { WeeklyRecapHistoryData } from "@shared/weekly-recap";
 import { createSignedHousehold, insertAccount, type SignedHousehold } from "../../../__tests__/signed-household-fixture";
 import { db } from "../../../db";
@@ -27,11 +27,11 @@ describe("FIN-05 recap history spending denomination", () => {
       const [affected, funded, retiredOnly] = before.history;
       const expense = { householdId: reader.householdId, ownerUserId: reader.userId, accountId: active,
         name: "Synthetic recap history expense", type: "expense" as const };
-      await db.insert(transactions).values([
-        { ...expense, date: affected.weekStart, currency: null, amount: "2.00" },
+      const [fundedPosting] = await db.insert(transactions).values([
         { ...expense, date: funded.weekStart, currency: "ZMW", amount: "12.34" },
+        { ...expense, date: affected.weekStart, currency: null, amount: "2.00" },
         { ...expense, date: retiredOnly.weekStart, currency: null, amount: "4.00", accountId: retired },
-      ]);
+      ]).returning({ id: transactions.id });
 
       const after: WeeklyRecapHistoryData = (await history().expect(200)).body.data;
       const rest = before.history.slice(3);
@@ -46,6 +46,22 @@ describe("FIN-05 recap history spending denomination", () => {
         retiredOnly,
         ...rest,
       ]);
+
+      await db.insert(transactionSplits).values({ transactionId: fundedPosting.id, amount: "4.00" });
+      const partial: WeeklyRecapHistoryData = (await history().expect(200)).body.data;
+      expect(partial.history).toEqual([
+        after.history[0],
+        { ...funded, summary: {
+          netWorth: funded.summary.netWorth, spending: null, spendingMoney: null,
+          spendingUnavailableReason: "FINANCIAL_DATA_UNAVAILABLE",
+        } },
+        retiredOnly,
+        ...rest,
+      ]);
+
+      await db.insert(transactionSplits).values({ transactionId: fundedPosting.id, amount: "8.34" });
+      const repaired: WeeklyRecapHistoryData = (await history().expect(200)).body.data;
+      expect(repaired).toEqual(after);
     } finally {
       vi.useRealTimers();
     }
