@@ -6,7 +6,7 @@ import { captureOperationLifetime } from "@/lib/operation-lifetime";
 import type { HttpError } from "@/lib/queryClient";
 import { invalidateReportsForChange } from "@/hooks/use-reports";
 import { transactionKeys } from "@/hooks/useTransactions";
-import { ANY_ROW, clearRefused, markRefused, refusalClock, wasRefusedSince } from "./refundRefusals";
+import { ANY_ROW, markRefused, refusalClock, wasRefusedSince } from "./refundRefusals";
 
 export interface LinkedTransaction {
   id: string;
@@ -48,29 +48,20 @@ export interface RefundRead<T> {
   retry: () => void;
 }
 
-interface RefundReadSource<T> {
-  queryKey: QueryKey;
-  /** The row a refusal of this read covers. */
-  subject: string;
-  read: (signal: AbortSignal) => Promise<T>;
-  rowIds: (data: T) => string[];
-}
-
 /**
  * A refusal is cached as null in place of the rows, so they stay withdrawn
  * through later outages and remounts until a read succeeds. The error is still
  * thrown: the query client's own handling of 401 and 403 depends on it.
  */
-function useRefundRead<T extends object>({ queryKey, subject, read, rowIds }: RefundReadSource<T>): RefundRead<T> {
+function useRefundRead<T extends object>(
+  queryKey: QueryKey, subject: string, read: (signal: AbortSignal) => Promise<T>,
+): RefundRead<T> {
   const queryClient = useQueryClient();
   const query = useQuery<T | null>({
     queryKey,
     queryFn: async ({ signal }) => {
-      const startedAt = refusalClock();
       try {
-        const data = await read(signal);
-        clearRefused(queryClient, [subject, ...rowIds(data)], startedAt);
-        return data;
+        return await read(signal);
       } catch (error) {
         // A newer read aborts this one, whose late refusal then says nothing about now.
         if (!signal.aborted && isRefusal(error)) {
@@ -92,20 +83,12 @@ function useRefundRead<T extends object>({ queryKey, subject, read, rowIds }: Re
   };
 }
 
-export const useRefundLinks = (transactionId: string) => useRefundRead({
-  queryKey: linksKey(transactionId),
-  subject: transactionId,
-  read: async signal => (await apiCall<ApiResponse<RefundLinks>>(`/transactions/${transactionId}/refunds`, { signal })).data,
-  rowIds: rowsIn,
-});
+export const useRefundLinks = (transactionId: string) => useRefundRead(linksKey(transactionId), transactionId,
+  async signal => (await apiCall<ApiResponse<RefundLinks>>(`/transactions/${transactionId}/refunds`, { signal })).data);
 
 /** Expenses a refund might pay back; the caller leaves out those that cannot match. */
-export const useRefundCandidates = (search: string) => useRefundRead({
-  queryKey: candidatesKey(search),
-  subject: ANY_ROW,
-  read: async () => (await transactionsApi.list({ type: "expense", limit: CANDIDATE_LIMIT, ...(search ? { search } : {}) })).transactions,
-  rowIds: expenses => expenses.map(expense => expense.id),
-});
+export const useRefundCandidates = (search: string) => useRefundRead(candidatesKey(search), ANY_ROW,
+  async () => (await transactionsApi.list({ type: "expense", limit: CANDIDATE_LIMIT, ...(search ? { search } : {}) })).transactions);
 
 export interface RefundLinkChange {
   kind: "link" | "unlink";
@@ -120,7 +103,6 @@ export interface RefundLinkChange {
  * either. Reads that name neither keep their rows.
  */
 function withdrawPair(queryClient: QueryClient, { refundId, originalId }: RefundLinkChange): void {
-  markRefused(queryClient, [refundId, originalId]);
   const isOfPair = ({ id }: { id: string }) => id === refundId || id === originalId;
   const panels = queryClient.getQueriesData<RefundLinks | null>({ queryKey: allLinksKey })
     .filter(([, links]) => links && (links.refunds.some(isOfPair) || (links.original && isOfPair(links.original))));
@@ -143,12 +125,14 @@ export function useChangeRefundLink() {
         { method: "PUT", body: JSON.stringify({ originalTransactionId: originalId }) })
       : apiCall<ApiResponse<RefundLinks>>(`/transactions/${refundId}/refund-of/${originalId}`, { method: "DELETE" }),
     onMutate: () => ({ operation: captureOperationLifetime(), startedAt: refusalClock() }),
-    onSuccess: async ({ data }, { kind, refundId, originalId }, { operation, startedAt }) => {
+    onSuccess: async ({ data }, { kind, refundId, originalId }, started) => {
+      if (!started || captureOperationLifetime() !== started.operation) return;
+      const { operation, startedAt } = started;
       // A read that began before the write must not land after it.
       await queryClient.cancelQueries({ queryKey: refundReadsKey });
       if (captureOperationLifetime() !== operation) return;
       // The write's own answer is shown at once, so a failed refresh cannot leave the old state on screen.
-      // Not if a row it names was refused meanwhile: then only a new read may show it.
+      // A reply predating a refusal cannot replace data from a current read.
       if (!wasRefusedSince(queryClient, [refundId, originalId, ...rowsIn(data)], startedAt)) {
         queryClient.setQueryData<RefundLinks | null>(linksKey(refundId), data);
         if (kind === "unlink") {
@@ -162,10 +146,12 @@ export function useChangeRefundLink() {
       void queryClient.invalidateQueries({ queryKey: refundReadsKey });
     },
     onError: async (error, change, started) => {
+      if (!started || captureOperationLifetime() !== started.operation) return;
       if (isRefusal(error)) {
-        // As above: a read that began before the refusal must not bring the rows back.
+        markRefused(queryClient, [change.refundId, change.originalId]);
+        // A read that began before the refusal must not bring the rows back.
         await queryClient.cancelQueries({ queryKey: refundReadsKey });
-        if (captureOperationLifetime() !== started?.operation) return;
+        if (captureOperationLifetime() !== started.operation) return;
         withdrawPair(queryClient, change);
       }
       // Any other failure keeps the rows, which may be out of date, so they are read again.
