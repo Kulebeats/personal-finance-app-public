@@ -126,20 +126,13 @@ export interface UpcomingRecurring {
   id: string;
   /** Recurring transaction name */
   name: string;
-  /** Transaction amount (number, not string). It has no unit of its own: see amountMoney. */
+  /** Transaction amount (number, not string) */
   amount: number;
-  /** Exact amount in the bill's proven currency; null when no record proves the currency. */
-  amountMoney: MoneyDto | null;
-  /** "fixed", "variable" (the amount is an estimate), or null when unrecorded. */
-  amountType: string | null;
   /** Due date in YYYY-MM-DD format (aligned: use "dueDate" not "date") */
   dueDate: string;
   /** Frequency of the recurring transaction */
   frequency: string;
 }
-
-/** Why the upcoming bills have no total. */
-export type RecapBillTotalGap = "CURRENCY_UNRECORDED" | "AMOUNT_TYPE_UNRECORDED";
 
 /**
  * Recurring transactions data section of weekly recap.
@@ -149,8 +142,25 @@ export interface RecurringData {
   upcoming: UpcomingRecurring[];
   /** Count of upcoming transactions */
   count: number;
-  /** Total amount of upcoming transactions: 0 with no bills, null when they cannot honestly be added. */
-  totalAmount: number | null;
+  /** Total amount of upcoming transactions */
+  totalAmount: number;
+}
+
+/** Why the upcoming bills have no total. */
+export type RecapBillTotalGap = "CURRENCY_UNRECORDED" | "AMOUNT_TYPE_UNRECORDED";
+
+/** One upcoming bill with what is known about its currency (OPS-006). */
+export interface UpcomingBill extends UpcomingRecurring {
+  /** Exact amount in the bill's proven currency; null when no record proves it, and then `amount` has no unit. */
+  amountMoney: MoneyDto | null;
+  /** "fixed", "variable" (the amount is an estimate), or null when unrecorded. */
+  amountType: string | null;
+}
+
+/** The week's upcoming bills, each in its own proven currency (OPS-006). */
+export interface UpcomingBillsData {
+  upcoming: UpcomingBill[];
+  count: number;
   /** Exact total in the bills' one proven currency; null with no bills or no honest total. */
   totalMoney: MoneyDto | null;
   /** Whether the total counts an estimated bill. Sent with a total. */
@@ -176,8 +186,19 @@ export interface WeeklyRecapData {
   netWorth: NetWorthData;
   /** Spending data for the week */
   spending: SpendingData;
-  /** Recurring transactions data for the week */
-  recurring: RecurringData;
+  /**
+   * The week's upcoming bills. This is the field to read. It is absent only
+   * from a server older than this field (a rollback); then show no figures.
+   */
+  upcomingBills?: UpcomingBillsData;
+  /**
+   * Kept only for browser tabs opened before `upcomingBills` existed; no current
+   * code may read it, and it can be removed in a later release. Those tabs print
+   * its amounts in the viewer's display currency and fail on a null total, so it
+   * is null (they then hide the figures) unless every bill is proven to be in
+   * that currency and there is a total.
+   */
+  recurring: RecurringData | null;
   /**
    * Which sections the recipient chose to receive (OPS-007). The server always
    * sends it; a reader treats an absent value as every section included.

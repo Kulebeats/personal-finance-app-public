@@ -29,13 +29,14 @@ import {
   assertReportExportVisibility, readReportExportVisibilityRevision, ReportExportVisibilityConflict,
 } from "../reports/reportExportVisibility";
 import { addDays, daysBetween, readHouseholdToday, RECAP_WEEK_DAYS, type RecapWeek } from "./recap-week";
-import { getWeeklyRecapSettings } from "../../repositories/UserDisplayPreferences";
+import { getWeeklyRecapSettings, readDisplayCurrency } from "../../repositories/UserDisplayPreferences";
 import type {
   WeeklyRecapData,
   WeeklyRecapHistoryData,
   RecapHistorySpending,
   SpendingData,
   RecurringData,
+  UpcomingBillsData,
   CategorySpending,
   UpcomingRecurring,
 } from "@shared/weekly-recap";
@@ -80,16 +81,16 @@ function percentChange(current: Money, previous: Money): number | null {
   return current.amount.minus(previous.amount).div(previous.amount).times(100).toDecimalPlaces(2).toNumber();
 }
 
-/** The bills' total, or why there is none. No bills is a plain zero, which needs no currency. */
-function recurringTotal(rules: VisibleRecurringRule[]): Omit<RecurringData, "upcoming" | "count"> {
-  if (!rules.length) return { totalAmount: 0, totalMoney: null };
+/** The bills' total, or why there is none. No bills needs neither. */
+function billsTotal(rules: VisibleRecurringRule[]): Omit<UpcomingBillsData, "upcoming" | "count"> {
+  if (!rules.length) return { totalMoney: null };
   const total = totalRecapBills(rules.map(({ amount, amountType, verifiedCurrency }) =>
     ({ amount, amountType, currency: verifiedCurrency })));
-  if (total.money === null) return { totalAmount: null, totalMoney: null, totalUnavailableReason: total.gap };
-  return { totalAmount: total.money.toNumber(), totalMoney: toMoneyDto(total.money), totalIsEstimate: total.isEstimate };
+  if (total.money === null) return { totalMoney: null, totalUnavailableReason: total.gap };
+  return { totalMoney: toMoneyDto(total.money), totalIsEstimate: total.isEstimate };
 }
 
-function formatRecurringBills(rules: VisibleRecurringRule[]): RecurringData {
+function formatUpcomingBills(rules: VisibleRecurringRule[]): UpcomingBillsData {
   return {
     // CONTRACT-003: Use "dueDate" instead of "date"
     // CONTRACT-004: Convert amount to number instead of string
@@ -104,7 +105,23 @@ function formatRecurringBills(rules: VisibleRecurringRule[]): RecurringData {
       frequency: bill.frequency,
     })),
     count: rules.length,
-    ...recurringTotal(rules),
+    ...billsTotal(rules),
+  };
+}
+
+/**
+ * The old `recurring` field, for tabs opened before `upcomingBills` (see
+ * WeeklyRecapData). They label every amount with the display currency, so bills
+ * proven in another currency are withheld rather than relabelled. No bills is
+ * zero in any currency.
+ */
+function formatLegacyRecurring({ upcoming, count, totalMoney }: UpcomingBillsData, displayCurrency: string | null): RecurringData | null {
+  if (!count) return { upcoming: [], count, totalAmount: 0 };
+  if (!totalMoney || totalMoney.currency !== displayCurrency) return null;
+  return {
+    upcoming: upcoming.map(({ id, name, amount, dueDate, frequency }) => ({ id, name, amount, dueDate, frequency })),
+    count,
+    totalAmount: toMoney(totalMoney).toNumber(),
   };
 }
 
@@ -146,7 +163,7 @@ class WeeklyRecapService {
         const previous = await this.getSpendingInternal(householdId, userId, prevFrom, prevTo, activeSnapshot);
         return [spending, previous] as const;
       }),
-      sections.recurring ? this.getUpcomingRecurring(recipient, from, to) : formatRecurringBills([]),
+      sections.recurring ? this.getUpcomingRecurring(recipient, from, to) : formatUpcomingBills([]),
     ]);
 
     // Build spending response with aligned field names (CONTRACT-001, CONTRACT-002, CONTRACT-005)
@@ -170,6 +187,8 @@ class WeeklyRecapService {
       trend: [],
     };
 
+    const displayCurrency = upcomingBills.totalMoney ? await readDisplayCurrency(userId) : null;
+
     await requireRecapRecipient(householdId, userId);
     // Run after other assembly: both periods share the current account audience.
     const netWorthResponse = await readRecipientWorth(householdId, userId, from, to);
@@ -178,7 +197,8 @@ class WeeklyRecapService {
       weekEnd: to,
       netWorth: netWorthResponse,
       spending: spendingResponse,
-      recurring: upcomingBills,
+      upcomingBills,
+      recurring: formatLegacyRecurring(upcomingBills, displayCurrency),
       sections,
     };
   }
@@ -311,7 +331,7 @@ class WeeklyRecapService {
     recipient: HouseholdContext,
     from: string,
     to: string
-  ): Promise<RecurringData> {
+  ): Promise<UpcomingBillsData> {
     try {
       // NEW-34: the read reaches `to` in household dates. A horizon measured
       // from the host clock to UTC midnight fell a day short of `to` for a
@@ -328,7 +348,7 @@ class WeeklyRecapService {
         return bill.type === "expense" && billDate >= from && billDate <= to;
       });
 
-      return formatRecurringBills(filtered);
+      return formatUpcomingBills(filtered);
     } catch (error) {
       logger.warn("Failed to fetch upcoming recurring for weekly recap", {
         error,

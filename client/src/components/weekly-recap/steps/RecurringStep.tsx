@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import RecapWithheld from "../components/RecapWithheld";
 import { useState } from "react";
 import { BILL_TOTAL_UNAVAILABLE, describeBillAmount } from "@shared/recap-bills";
-import type { UpcomingRecurring } from "@shared/weekly-recap";
+import type { UpcomingBill } from "@shared/weekly-recap";
 import { formatSpendingMoney } from "../formatSpendingMoney";
 
 export default function RecurringStep() {
@@ -18,7 +18,9 @@ export default function RecurringStep() {
 
   // C3-30: keep the step (and its feedback draft and controls) mounted while
   // access is re-checked; only the figures are withheld.
-  const recurring = isChecking ? undefined : data?.recurring;
+  // The old `recurring` field is for older tabs only; a server without
+  // `upcomingBills` (a rollback) shows no figures rather than unlabelled ones.
+  const bills = isChecking ? undefined : data?.upcomingBills;
 
   const handleFeedback = (type: "positive" | "negative") => {
     setFeedbackGiven(type);
@@ -38,7 +40,7 @@ export default function RecurringStep() {
   };
 
   // OPS-006: a bill prints in its own proven currency, never the viewer's.
-  const billAmount = ({ amount, amountMoney, amountType }: UpcomingRecurring) => describeBillAmount(
+  const billAmount = ({ amount, amountMoney, amountType }: UpcomingBill) => describeBillAmount(
     amountMoney ? formatSpendingMoney(amountMoney, formatCurrency)
       : amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
     Boolean(amountMoney), amountType,
@@ -53,19 +55,19 @@ export default function RecurringStep() {
         </p>
       </div>
 
-      {recurring ? <>
+      {bills ? <>
       <div className="bg-primary/5 rounded-xl p-6 flex items-center justify-between border border-primary/15">
         <div className="space-y-1">
           <p className="text-sm text-primary font-medium">
-            {recurring.totalIsEstimate ? "Estimated Total Upcoming" : "Total Upcoming"}
+            {bills.totalIsEstimate ? "Estimated Total Upcoming" : "Total Upcoming"}
           </p>
-          {recurring.upcoming.length > 0 && !recurring.totalMoney ? (
+          {bills.upcoming.length > 0 && !bills.totalMoney ? (
             <p className="text-sm font-medium">
-              {BILL_TOTAL_UNAVAILABLE[recurring.totalUnavailableReason ?? "CURRENCY_UNRECORDED"]}
+              {BILL_TOTAL_UNAVAILABLE[bills.totalUnavailableReason ?? "CURRENCY_UNRECORDED"]}
             </p>
           ) : (
             <p className="text-3xl font-bold">
-              {recurring.totalMoney ? formatSpendingMoney(recurring.totalMoney, formatCurrency) : formatCurrency(0)}
+              {bills.totalMoney ? formatSpendingMoney(bills.totalMoney, formatCurrency) : formatCurrency(0)}
             </p>
           )}
         </div>
@@ -75,13 +77,13 @@ export default function RecurringStep() {
       </div>
 
       <div className="space-y-3 flex-1 min-h-[120px]">
-        {recurring.upcoming.length === 0 ? (
+        {bills.upcoming.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-muted-foreground py-8">
             <CheckCircle2 className="w-8 h-8 mb-2 opacity-50" />
             <p>No upcoming bills next week!</p>
           </div>
         ) : (
-          recurring.upcoming.map((item, i) => (
+          bills.upcoming.map((item, i) => (
             <div
               key={i}
               className="flex items-center justify-between p-3 border rounded-xl hover:bg-muted/30 transition-colors"

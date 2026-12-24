@@ -53,6 +53,8 @@ import { useProfile } from "@/hooks/use-settings";
 import { useDashboardWidgets } from "@/hooks/useDashboardWidgets";
 import { useRefetchOnFocus } from "@/hooks/useRefetchOnFocus";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ErrorBoundary } from "@/components/reports/shared/ErrorBoundary";
+import { toast } from "@/hooks/use-toast";
 
 const NetWorthWidget = lazy(() => import("@/components/dashboard/NetWorthWidget"));
 const CashFlowWidget = lazy(() => import("@/components/dashboard/CashFlowWidget"));
@@ -284,9 +286,11 @@ export default function Dashboard() {
       />
 
       {recapOpen && (
-        <Suspense fallback={null}>
-          <WeeklyRecapWizard open={recapOpen} onOpenChange={setRecapOpen} />
-        </Suspense>
+        <ErrorBoundary fallback={<></>} onError={() => { setRecapOpen(false); toast({ title: "Your weekly recap could not be shown. Refresh the page and try again.", variant: "destructive" }); }}>
+          <Suspense fallback={null}>
+            <WeeklyRecapWizard open={recapOpen} onOpenChange={setRecapOpen} />
+          </Suspense>
+        </ErrorBoundary>
       )}
     </Layout>
   );

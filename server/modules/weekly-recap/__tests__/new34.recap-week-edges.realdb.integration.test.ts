@@ -76,7 +76,7 @@ async function seedBills(today: string, dates: string[]) {
 
 async function upcomingBillNames(from: string, to: string): Promise<string[]> {
   const response = await signed(`?weekStart=${from}&weekEnd=${to}`).expect(200);
-  return response.body.data.recurring.upcoming.map((bill: { name: string }) => bill.name);
+  return response.body.data.upcomingBills.upcoming.map((bill: { name: string }) => bill.name);
 }
 
 describe("NEW-34 the recap week is exactly seven household dates", () => {

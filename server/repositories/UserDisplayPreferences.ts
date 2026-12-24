@@ -44,6 +44,13 @@ async function ensureDisplayRow(tx: PreferencesTransaction, settings: InsertDisp
   return display;
 }
 
+/** The currency the member's browser prints an unlabelled amount in; the client also falls back to ZMW. */
+export async function readDisplayCurrency(userId: string): Promise<string> {
+  const [display] = await db.select({ currency: userDisplaySettings.currency }).from(userDisplaySettings)
+    .where(eq(userDisplaySettings.userId, userId));
+  return display?.currency || "ZMW";
+}
+
 /** The existing user row orders writers even before a preferences row exists. */
 export async function ensureDisplaySettings(settings: InsertDisplaySettings): Promise<DisplaySettings> {
   return db.transaction(async tx => {
