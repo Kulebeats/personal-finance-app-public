@@ -117,14 +117,14 @@ async function expectSaveReachable(page: Page, dialogName: string, lastControl: 
 
 interface PeriodRow { isMonthStart: boolean; isMonthEnd: boolean; amount: string; currency: string }
 
-/** Every budget period of the seeded category: whether it is exactly this month, and its limit. */
-async function periodRows(fixture: CompletionFixture): Promise<PeriodRow[]> {
+/** Every budget period of the seeded category and whether it matches the reference month. */
+async function periodRows(fixture: CompletionFixture, referenceDate: string | null = null): Promise<PeriodRow[]> {
   const { rows } = await withFixtureClient((client) => client.query<PeriodRow>(
-    `SELECT p.start_date = date_trunc('month', current_date)::date AS "isMonthStart",
-        p.end_date = (date_trunc('month', current_date) + interval '1 month - 1 day')::date AS "isMonthEnd",
+    `SELECT p.start_date = date_trunc('month', COALESCE($3::date, current_date))::date AS "isMonthStart",
+        p.end_date = (date_trunc('month', COALESCE($3::date, current_date)) + interval '1 month - 1 day')::date AS "isMonthEnd",
         p.budget_amount::text AS amount, p.currency
       FROM budget_periods p JOIN budgets b ON b.id=p.budget_id
-      WHERE b.household_id=$1 AND b.category_id=$2`, [fixture.householdId, fixture.expenseCategoryId]));
+      WHERE b.household_id=$1 AND b.category_id=$2`, [fixture.householdId, fixture.expenseCategoryId, referenceDate]));
   return rows;
 }
 
@@ -230,22 +230,39 @@ test.describe("Budget", () => {
     await page.clock.setFixedTime(new Date(fixture.budgetDate + "T12:00:00Z"));
     await openBudget(page, fixture);
 
-    const editor = page.getByRole("dialog", { name: "Edit Budget", exact: true });
+    const editor = page.getByRole("dialog", { name: "Edit Budget", exact: true, includeHidden: true });
     const limit = page.getByRole("textbox", { name: `Budget amount for ${CATEGORY}` });
+    // The category detail overlay has no dialog role, and the editor hides the rest of the page from assistive technology.
+    const detailAction = page.getByText(/^View transactions in\b/);
     const openEditor = async () => {
       await limit.fill("600");
       await limit.press("Enter");
+      await expect(editor).toHaveCount(1);
       await expect(editor).toBeVisible();
+      await expect(editor.getByLabel("Budget Amount")).toHaveValue(/^600(\.00)?$/);
+      await expect(detailAction).toHaveCount(0);
     };
+    const cancelEditor = async () => {
+      await editor.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(editor).toHaveCount(0);
+      await expect(limit).toBeFocused();
+      await expect(limit).toHaveValue(/^500(\.00)?$/);
+    };
+
     await openEditor();
     await expect(editor.getByRole("radio", { name: "This month only", exact: true })).toBeChecked();
-    await editor.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect(editor).toBeHidden();
+    await cancelEditor();
 
     const settingsButton = page.getByRole("button", { name: "Settings", exact: true });
     const settings = page.getByRole("dialog", { name: "Budget Settings", exact: true });
     const scope = settings.getByRole("radiogroup", { name: "By default, apply budget changes to", exact: true });
+    // This click blurs the restored input and must leave the editor closed.
     await settingsButton.click();
+    await expect(settings).toBeVisible();
+    await expect(editor).toHaveCount(0);
+    expect(await periodRows(fixture, fixture.budgetDate)).toEqual([
+      { isMonthStart: true, isMonthEnd: true, amount: "500.00", currency: "ZMW" },
+    ]);
     await expect(scope.getByRole("radio", { name: /^This month only\b/ })).toBeChecked();
     const future = scope.getByRole("radio", { name: /^All future months\b/ });
     await future.click();
@@ -280,8 +297,7 @@ test.describe("Budget", () => {
 
     await openEditor();
     await expect(editor.getByRole("radio", { name: "This and all future months", exact: true })).toBeChecked();
-    await editor.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect(editor).toBeHidden();
+    await cancelEditor();
 
     const { rows } = await withFixtureClient(client => client.query(
       `SELECT budget_system AS "budgetSystem", default_budget_scope AS "defaultBudgetScope",
