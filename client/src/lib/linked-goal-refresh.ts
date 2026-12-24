@@ -4,7 +4,7 @@ import { captureOperationLifetime, type OperationLifetime } from "./operation-li
 
 const goalReads = { queryKey: ["goals"] };
 const linkedGoalReads = [goalReads, { queryKey: ["reports", "goals-progress"] }];
-const transactionDeleteReads: QueryFilters[] = [
+const transactionAffectedReads: QueryFilters[] = [
   { queryKey: ["transactions"] },
   { queryKey: ["accounts"] },
   { queryKey: ["budgets"] },
@@ -23,8 +23,8 @@ export function refreshLinkedGoalReads(queryClient: QueryClient, operation: Refr
   return refreshReads(queryClient, operation, linkedGoalReads);
 }
 
-export function refreshTransactionDeleteReads(queryClient: QueryClient, operation: RefreshOperation): Promise<void> {
-  return refreshReads(queryClient, operation, transactionDeleteReads);
+export function refreshTransactionAffectedReads(queryClient: QueryClient, operation: RefreshOperation): Promise<void> {
+  return refreshReads(queryClient, operation, transactionAffectedReads);
 }
 
 async function refreshReads(

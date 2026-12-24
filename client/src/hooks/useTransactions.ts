@@ -6,7 +6,7 @@
  */
 
 import { userErrorMessage } from "@/lib/errorCopy";
-import { refreshLinkedGoalReads, refreshTransactionDeleteReads } from "@/lib/linked-goal-refresh";
+import { refreshLinkedGoalReads, refreshTransactionAffectedReads } from "@/lib/linked-goal-refresh";
 import { captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import { useEffect } from "react";
 import {
@@ -19,6 +19,7 @@ import {
 } from "@tanstack/react-query";
 import {
   transactionsApi,
+  type ApiError,
   type Transaction,
   type CreateTransactionInput,
   type CreateTransferInput,
@@ -47,7 +48,7 @@ export const transactionKeys = {
 // Cancel before invalidating so a first GET begun before the write cannot be reused.
 const transactionReads = { queryKey: transactionKeys.all };
 
-function isCurrentTransactionEdit(operation: OperationLifetime | null | undefined): boolean {
+function isCurrentTransactionOperation(operation: OperationLifetime | null | undefined): boolean {
   return captureOperationLifetime() === operation && operation?.active !== false;
 }
 
@@ -156,12 +157,20 @@ export function useCreateTransaction({ feedback = "hook" }: { feedback?: "hook" 
 
   return useMutation({
     meta: { suppressErrorToast: feedback === "caller" },
-    mutationFn: (data: CreateTransactionInput) =>
-      transactionsApi.create({
+    onMutate: captureOperationLifetime,
+    retry: false,
+    mutationFn: async (data: CreateTransactionInput) => {
+      const result = await transactionsApi.create({
         ...data,
         idempotencyKey: data.idempotencyKey || generateIdempotencyKey(),
-      }),
-    onSuccess: (result) => {
+      });
+      if (typeof result?.transaction?.id !== "string" || !result.transaction.id) {
+        throw new Error("The saved transaction could not be confirmed.");
+      }
+      return result;
+    },
+    onSuccess: (result, _variables, operation) => {
+      if (!isCurrentTransactionOperation(operation)) return;
       // Invalidate list queries
       queryClient.invalidateQueries({ queryKey: transactionKeys.all });
       // Invalidate account balances
@@ -183,7 +192,10 @@ export function useCreateTransaction({ feedback = "hook" }: { feedback?: "hook" 
         });
       }
     },
-    onError: (error: Error) => {
+    onError: (error: Error, _variables, operation) => {
+      if (!isCurrentTransactionOperation(operation)) return;
+      // The write can commit before response projection, even if the reply is 404.
+      void refreshTransactionAffectedReads(queryClient, operation);
       if (feedback === "caller") return;
       toast({
         title: "Failed to create transaction",
@@ -246,9 +258,9 @@ export function useUpdateTransfer() {
       transactionsApi.updateTransfer(id, data),
     onMutate: captureOperationLifetime,
     onSuccess: async (_updatedTransfer, _variables, operation) => {
-      if (!isCurrentTransactionEdit(operation)) return;
+      if (!isCurrentTransactionOperation(operation)) return;
       await queryClient.cancelQueries(transactionReads);
-      if (!isCurrentTransactionEdit(operation)) return;
+      if (!isCurrentTransactionOperation(operation)) return;
       void queryClient.invalidateQueries(transactionReads);
       queryClient.invalidateQueries({ queryKey: accountKeys.all });
       // Audit v2 B2: this mutation omitted budget/category/report
@@ -280,17 +292,21 @@ export function useUpdateTransaction() {
   const { toast } = useToast();
 
   return useMutation({
-    mutationFn: ({ id, data }: { id: string; data: UpdateTransactionInput }) =>
-      transactionsApi.update(id, data),
+    mutationFn: async ({ id, data }: { id: string; data: UpdateTransactionInput }) => {
+      const updated = await transactionsApi.update(id, data);
+      if (updated?.id !== id) throw new Error("The saved transaction could not be confirmed.");
+      return updated;
+    },
     onMutate: captureOperationLifetime,
+    retry: false,
     onSuccess: async (updatedTransaction, { data }, operation) => {
-      if (!isCurrentTransactionEdit(operation)) return;
+      if (!isCurrentTransactionOperation(operation)) return;
       // A new posting date can reprice any linked goal even when its source amount stays the same.
       await Promise.all([
         queryClient.cancelQueries(transactionReads),
         data.date === undefined ? undefined : refreshLinkedGoalReads(queryClient, operation),
       ]);
-      if (!isCurrentTransactionEdit(operation)) return;
+      if (!isCurrentTransactionOperation(operation)) return;
       queryClient.setQueryData(
         transactionKeys.detail(updatedTransaction.id),
         updatedTransaction,
@@ -305,13 +321,18 @@ export function useUpdateTransaction() {
         predicate: ({ queryKey }) => queryKey[1] !== "infinite",
       });
       await queryClient.invalidateQueries({ queryKey: [...transactionKeys.all, "infinite"] });
-      if (!isCurrentTransactionEdit(operation)) return;
+      if (!isCurrentTransactionOperation(operation)) return;
       toast({
         title: "Transaction updated",
         description: `${updatedTransaction.name} has been updated.`,
       });
     },
-    onError: (error: Error & { status?: number }) => {
+    onError: (error: ApiError, _variables, operation) => {
+      if (!isCurrentTransactionOperation(operation)) return;
+      // Linked-goal FX validation happens inside the update transaction and rolls it back.
+      if (error.status !== 422 || error.code !== "MISSING_FX_RATE") {
+        void refreshTransactionAffectedReads(queryClient, operation);
+      }
       if (error.status === 409) {
         toast({
           title: "Conflict",
@@ -342,9 +363,9 @@ export function useReviewTransaction() {
       transactionsApi.review(id, reviewed),
     onMutate: captureOperationLifetime,
     onSuccess: async (updatedTransaction, _variables, operation) => {
-      if (!isCurrentTransactionEdit(operation)) return;
+      if (!isCurrentTransactionOperation(operation)) return;
       await queryClient.cancelQueries(transactionReads);
-      if (!isCurrentTransactionEdit(operation)) return;
+      if (!isCurrentTransactionOperation(operation)) return;
       queryClient.setQueryData(
         transactionKeys.detail(updatedTransaction.id),
         updatedTransaction,
@@ -396,7 +417,7 @@ export function useDeleteTransaction() {
     },
     onSettled: (_data, _error, _id, operation) => {
       // A delete can commit before its reply fails, so read back the affected balances either way.
-      void refreshTransactionDeleteReads(queryClient, operation);
+      void refreshTransactionAffectedReads(queryClient, operation);
     },
   });
 }
