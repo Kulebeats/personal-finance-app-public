@@ -394,6 +394,7 @@ export class SpendingReportRepository extends BaseReportRepository {
       categoryId,
       groupId,
     } = query;
+    const normalizedCategoryId = categoryId?.toLowerCase();
 
     const currency = await this.getHouseholdCurrency(householdId);
 
@@ -406,11 +407,11 @@ export class SpendingReportRepository extends BaseReportRepository {
       scope: scope as "household" | "mine",
       userId,
       categoryGroupId: groupId,
-      requestedCategoryId: categoryId,
+      requestedCategoryId: normalizedCategoryId,
     });
 
     const items = breakdown.items
-      .filter((item) => !categoryId || item.entityId === categoryId)
+      .filter((item) => !normalizedCategoryId || item.entityId === normalizedCategoryId)
       .map((item) => ({
         id: item.entityId,
         label: item.label,
