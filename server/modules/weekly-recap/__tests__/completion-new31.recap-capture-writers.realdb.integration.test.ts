@@ -171,6 +171,18 @@ describe("NEW-31 recap capture writers", () => {
     expect(JSON.stringify(stored)).not.toContain(snapshot.captureId);
   });
 
+  it("records missing dated FX during the scheduled attempt without releasing an email", async () => {
+    await expense("QZX");
+    const deliver = schedule.deliverWeeklyRecapOnce;
+    vi.spyOn(schedule, "deliverWeeklyRecapOnce").mockImplementation((id, ...args) =>
+      id === memberId ? deliver(id, ...args) : Promise.resolve("done"));
+    await processWeeklyRecapEmails(monday);
+    expect(vi.mocked(sendEmail)).not.toHaveBeenCalled();
+    expect(await captures()).toMatchObject([{
+      ...period, version: 1, sections: { spending: { status: "unavailable", reason: "MISSING_FX_RATE" } },
+    }]);
+  });
+
   it("captures through the scheduled attempt and does not reopen a settled delivery after a day shift", async () => {
     await expense();
     const deliver = schedule.deliverWeeklyRecapOnce;
