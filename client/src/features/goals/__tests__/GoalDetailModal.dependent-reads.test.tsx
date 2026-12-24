@@ -95,7 +95,7 @@ function readResponse(section: Section, recovered = false) {
   }
 }
 
-function mount(workflow: "save_up" | "pay_down" = "save_up") {
+function mount(workflow: "save_up" | "pay_down" = "save_up", initialAssignments?: ReturnType<typeof deferredResponse>) {
   const goal: GoalWire<GoalWithProgress> = workflow === "pay_down"
     ? { ...goalFixture, type: "pay_down", goalType: "credit_card", name: "Card payoff", debtAccountId: ids.account }
     : goalFixture;
@@ -105,6 +105,10 @@ function mount(workflow: "save_up" | "pay_down" = "save_up") {
   const requests: Record<Section, number> = { Assignments: 0, Activity: 0, Transfers: 0, Payments: 0 };
   const next = new Map<Section, ReturnType<typeof deferredResponse>>();
   const pending: Array<ReturnType<typeof deferredResponse>> = [];
+  if (initialAssignments) {
+    next.set("Assignments", initialAssignments);
+    pending.push(initialAssignments);
+  }
   const writes: string[] = [];
   const retrySession = vi.fn(() => sessionCheck.promise);
   let sessionReads = 0;
@@ -232,6 +236,15 @@ it.each(sections)("withdraws warm %s on refusal and retries only that read", asy
       const transactions = await select("Transactions");
       expect(transactions.getByRole("button", { name: "Link transaction" })).toBeDisabled();
     }
+    if (section === "Activity") {
+      const transfers = await select("Transfers");
+      expect(await transfers.findByText(dependent.Transfers.old)).toBeVisible();
+      const transferFailure = view.hold("Transfers");
+      act(() => view.refresh("Transfers"));
+      await waitFor(() => expect(view.requests.Transfers).toBe(2));
+      await act(async () => { transferFailure.resolve(failed(503)); });
+      expect(await transfers.findByRole("alert")).toHaveTextContent(/unable to verify transfers/i);
+    }
     const currentPanel = await select(section);
     const siblingCounts = { ...view.requests };
     const failedRetry = view.hold(section);
@@ -249,6 +262,11 @@ it.each(sections)("withdraws warm %s on refusal and retries only that read", asy
     expect(await currentPanel.findByText(recovered)).toBeVisible();
     expect(currentPanel.queryByText(old)).not.toBeInTheDocument();
     expect(view.requests).toEqual({ ...siblingCounts, [section]: 4 });
+    if (section === "Activity") {
+      const transfers = await select("Transfers");
+      expect(transfers.getByRole("alert")).toHaveTextContent(/unable to verify transfers/i);
+      expect(transfers.queryByText(dependent.Transfers.old)).not.toBeInTheDocument();
+    }
     if (section === "Assignments") {
       expect((await select("Overview")).getByRole("button", { name: "Add Contribution" })).toBeEnabled();
       expect((await select("Transactions")).getByRole("button", { name: "Link transaction" })).toBeEnabled();
@@ -307,6 +325,36 @@ it.each(["contribution", "link"] as const)("blocks writes from an already open %
       await waitFor(() => expect(draft.getByRole("button", { name: "Add Contribution" })).toBeEnabled());
       expect(draft.getByRole("spinbutton", { name: "Amount" })).toHaveValue(15.25);
     }
+    expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
+
+it("requires the initial assignment read and keeps the verified auto-sync restriction", async () => {
+  const user = userEvent.setup();
+  const initialAssignments = deferredResponse();
+  const view = mount("save_up", initialAssignments);
+  try {
+    const detail = within(await screen.findByRole("dialog", { name: /^Goal details$/ }));
+    expect(await detail.findByRole("button", { name: "Add Contribution" })).toBeDisabled();
+    await user.click(detail.getByRole("tab", { name: "Transactions" }));
+    const link = detail.getByRole("button", { name: "Link transaction" });
+    expect(link).toBeDisabled();
+
+    await act(async () => { initialAssignments.resolve(ok([{
+      id: "verified-auto-sync", accountId: ids.account, assignmentType: "full_balance", autoUpdate: true,
+    }])); });
+    expect(await detail.findByText(/linking is disabled for goals with auto-synced accounts/i)).toBeVisible();
+    expect(link).toBeDisabled();
+    expect(detail.getByRole("button", { name: "Add Contribution" })).toBeDisabled();
+
+    const refresh = view.hold("Assignments");
+    act(() => view.refresh("Assignments"));
+    await waitFor(() => expect(view.requests.Assignments).toBe(2));
+    await act(async () => { refresh.resolve(ok([])); });
+    await waitFor(() => expect(link).toBeEnabled());
+    expect(detail.getByRole("button", { name: "Add Contribution" })).toBeEnabled();
     expect(view.writes).toEqual([]);
   } finally {
     view.dispose();
