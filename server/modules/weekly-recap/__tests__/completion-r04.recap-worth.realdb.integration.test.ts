@@ -431,7 +431,6 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
     });
     const userId = actors.get("member")!.id;
     if (boundary === "service") assertHistoricalWorth((await weeklyRecapService.getRecap(a, userId, from, to)).netWorth, false);
-
     else {
       const [recipient] = await db.select({ email: users.email }).from(users).where(eq(users.id, userId));
       expect(await sendWeeklyRecapEmail(userId, a, recipient.email, from, to)).toBe("sent");

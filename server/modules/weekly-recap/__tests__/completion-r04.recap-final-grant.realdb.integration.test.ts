@@ -219,6 +219,7 @@ describe("R04 recap final recipient grant and protected recurring query failures
   });
 
   it("requires the POST capability after audit even when the recipient can still read", async () => {
+    await seedWithdrawableSpending();
     const original = businessAuditService.log.bind(businessAuditService);
     vi.spyOn(businessAuditService, "log").mockImplementation(async entry => {
       await original(entry);
