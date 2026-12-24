@@ -85,8 +85,8 @@ const historySections = ["Contribution history", "Linked transactions"] as const
 type HistorySection = typeof historySections[number];
 
 const income = (id: string, name: string) => ({ id, date, name, type: "income", amount: money("12"), currency: "ZMW" });
-const linkable = income("synthetic-linkable", "Linkable income");
-const otherLinkable = income("synthetic-other-linkable", "Another income");
+const linkable = income("71717171-7171-4171-8171-717171717171", "Linkable income");
+const otherLinkable = income("82828282-8282-4282-8282-828282828282", "Another income");
 const formerLinked = income("synthetic-former-link", "Former linked deposit");
 const goalLink = (transaction: ReturnType<typeof income>) => ({
   id: "link-" + transaction.id, transactionId: transaction.id, linkType: "contribution",
@@ -153,6 +153,8 @@ function mount(
   const writes: string[] = [];
   const linkPosts: unknown[] = [];
   let linkConfirmed = false;
+  let candidateReads = 0;
+  let nextCandidates: ReturnType<typeof deferredResponse> | undefined;
 
   function expectSignedRequest(init?: RequestInit) {
     const headers = new Headers(init?.headers);
@@ -197,6 +199,13 @@ function mount(
     if (path === "/api/transactions" && searchParams.get("limit") === "50") {
       if (searchParams.get("accountId") === ids.account && searchParams.get("type") === "transfer") return read("Payments");
       if (searchParams.size === 1) {
+        candidateReads += 1;
+        const heldCandidates = nextCandidates;
+        nextCandidates = undefined;
+        if (heldCandidates) {
+          expectSignedRequest(init);
+          return heldCandidates.promise;
+        }
         if (linkAcknowledgement) return transactionPage([formerLinked, linkable, otherLinkable]);
         return transactionPage(workflow === "investment" ? [linkable, otherLinkable] : [linkable]);
       }
@@ -252,6 +261,17 @@ function mount(
     refresh(section: Section) {
       if (!client) throw new Error("The session query client is not ready");
       void client.refetchQueries({ queryKey: dependent[section].key, exact: true });
+    },
+    candidateReadCount: () => candidateReads,
+    holdCandidates() {
+      const response = deferredResponse();
+      nextCandidates = response;
+      pending.push(response);
+      return response;
+    },
+    refreshCandidates() {
+      if (!client) throw new Error("The session query client is not ready");
+      void client.refetchQueries({ queryKey: transactionKeys.list({ limit: 50 }), exact: true });
     },
     resumeSession() { sessionCheck.resolve(ok(session)); },
     dispose() {
@@ -800,6 +820,9 @@ it.each([200, 403])("keeps the single-link form mounted through a held history r
     expect(search).toHaveFocus();
     expect(dialog.querySelector(".overflow-y-auto")).toBe(scroller);
     expect(scroller.scrollTop).toBe(96);
+    expect(draft.getByText(otherLinkable.name, { exact: true })).toBeVisible();
+    expect(draft.getByRole("button", { name: "Link selected" })).toBeDisabled();
+    for (const control of draft.getAllByRole("button", { name: /^Link$/ })) expect(control).toBeDisabled();
     expect(draft.queryByText(formerLinked.name, { exact: true })).not.toBeInTheDocument();
 
     await act(async () => {
@@ -845,6 +868,73 @@ it.each([200, 403])("keeps the single-link form mounted through a held history r
     expect(view.writes).toEqual(["POST " + writePath]);
   } finally {
     acknowledgement.resolve(failed(503));
+    view.dispose();
+  }
+});
+
+it.each([
+  { description: "null", payload: { success: true, data: null } },
+  { description: "missing", payload: { success: true } },
+])("withholds the chooser after a 200 with $description candidates and recovers on retry", async ({ payload }) => {
+  const user = userEvent.setup();
+  const view = mount("investment");
+  try {
+    const { panel } = await openHistory(user);
+    const openLink = panel.getByRole("button", { name: "Link transaction" });
+    await waitFor(() => expect(openLink).toBeEnabled());
+    await user.click(openLink);
+    const dialog = await screen.findByRole("dialog", { name: /^Link a transaction$/ });
+    const draft = within(dialog);
+    expect(await draft.findByText(otherLinkable.name, { exact: true })).toBeVisible();
+    const [, otherCandidate] = draft.getAllByRole("checkbox");
+    const [, otherAmount] = draft.getAllByRole("spinbutton");
+    await user.click(otherCandidate);
+    await user.type(otherAmount, "6.25");
+    expect(draft.getByRole("button", { name: "Link selected" })).toBeEnabled();
+
+    const search = draft.getByRole("textbox", { name: "Search transactions" });
+    await user.type(search, "in");
+    const scroller = dialog.querySelector(".overflow-y-auto");
+    expect(scroller).not.toBeNull();
+    const dependentRequests = { ...view.requests };
+    expect(view.candidateReadCount()).toBe(1);
+
+    const malformed = view.holdCandidates();
+    act(() => view.refreshCandidates());
+    await waitFor(() => expect(view.candidateReadCount()).toBe(2));
+    await act(async () => { malformed.resolve(Response.json(payload)); });
+    expect(await draft.findByRole("alert")).toHaveTextContent("Unable to verify transactions available to link.");
+    expect(draft.queryByText(linkable.name, { exact: true })).not.toBeInTheDocument();
+    expect(draft.queryByText(otherLinkable.name, { exact: true })).not.toBeInTheDocument();
+    expect(draft.getByRole("textbox", { name: "Search transactions" })).toBe(search);
+    expect(search).toHaveValue("in");
+    expect(dialog.querySelector(".overflow-y-auto")).toBe(scroller);
+    await act(async () => {
+      for (const control of expectLinkWritesBlocked(draft)) control.click();
+    });
+    expect(view.writes).toEqual([]);
+
+    const retry = view.holdCandidates();
+    await user.click(draft.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(view.candidateReadCount()).toBe(3));
+    expect(draft.queryByText(otherLinkable.name, { exact: true })).not.toBeInTheDocument();
+    expectLinkWritesBlocked(draft);
+    await act(async () => { retry.resolve(transactionPage([otherLinkable])); });
+
+    expect(await draft.findByText(otherLinkable.name, { exact: true })).toBeVisible();
+    expect(draft.queryByText(linkable.name, { exact: true })).not.toBeInTheDocument();
+    expect(draft.queryByRole("alert")).not.toBeInTheDocument();
+    expect(draft.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(draft.getByRole("textbox", { name: "Search transactions" })).toBe(search);
+    expect(search).toHaveValue("in");
+    expect(dialog.querySelector(".overflow-y-auto")).toBe(scroller);
+    expect(draft.getByRole("spinbutton")).toHaveValue(6.25);
+    expect(draft.getByRole("checkbox")).toBeChecked();
+    expect(draft.getByRole("button", { name: /^Link$/ })).toBeEnabled();
+    expect(draft.getByRole("button", { name: "Link selected" })).toBeEnabled();
+    expect(view.requests).toEqual(dependentRequests);
+    expect(view.writes).toEqual([]);
+  } finally {
     view.dispose();
   }
 });
