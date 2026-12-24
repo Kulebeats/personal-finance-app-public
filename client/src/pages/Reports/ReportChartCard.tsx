@@ -1,4 +1,4 @@
-import { Suspense, lazy } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -12,7 +12,6 @@ import {
   SavingsSection,
   spendingItemToDrillDownFilters,
   type ReportTab,
-  type SankeyDrilldownNode,
   type useReportsData,
 } from "@/features/reports";
 import type { useActiveReportTabStatus } from "./useActiveReportTabStatus";
@@ -26,14 +25,11 @@ const CashFlowSection = lazy(() =>
   })),
 );
 
-export type ReportSelectedNode = (SankeyDrilldownNode & { label?: string }) | null;
 type TabStatus = ReturnType<typeof useActiveReportTabStatus>;
 
 interface ReportChartCardProps {
   activeTab: ReportTab;
   reportsData: ReturnType<typeof useReportsData>;
-  selectedNode: ReportSelectedNode;
-  onSelectNode: (node: ReportSelectedNode) => void;
   spendingGroupBy: "categoryGroup" | "category" | "merchant";
   dateRange: { from: string; to: string };
   drillDown: ReturnType<typeof useDrillDown>["drillDown"];
@@ -41,18 +37,23 @@ interface ReportChartCardProps {
   activeTabRefetch: TabStatus["activeTabRefetch"];
 }
 
-/** Chart card for the Reports tabs other than annual and merchants. Extracted unchanged from Reports.tsx. */
+/** Chart card for the Reports tabs other than annual and merchants. */
 export function ReportChartCard({
   activeTab,
   reportsData,
-  selectedNode,
-  onSelectNode,
   spendingGroupBy,
   dateRange,
   drillDown,
   activeTabError,
   activeTabRefetch,
 }: ReportChartCardProps) {
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const graph = reportsData.sankeyData?.sankey;
+  const selectedNode = graph?.nodes.find((node) => node.id === selectedNodeId);
+  useEffect(() => {
+    if (graph && selectedNodeId && !selectedNode) setSelectedNodeId(null);
+  }, [graph, selectedNode, selectedNodeId]);
+
   return (
     <Card className="p-6 shadow-sm min-h-[600px] flex flex-col">
       {activeTabError ? (
@@ -100,13 +101,7 @@ export function ReportChartCard({
                   isLoading={reportsData.isLoading.sankey}
                   onNodeClick={(n) => {
                     // Type guard: only nodes (not links) have an 'id' property
-                    if ("id" in n) {
-                      onSelectNode({
-                        label: n.label ?? n.id,
-                        entityType: n.entityType,
-                        entityId: n.entityId,
-                      });
-                    }
+                    if ("id" in n) setSelectedNodeId(n.id);
                   }}
                 />
               </Suspense>
@@ -150,9 +145,9 @@ export function ReportChartCard({
 
           {activeTab === "cash-flow" && (
             <CashFlowDrilldownPanel
-              node={selectedNode}
+              node={selectedNode ? { ...selectedNode, label: selectedNode.label ?? selectedNode.id } : null}
               dateRange={dateRange}
-              onClear={() => onSelectNode(null)}
+              onClear={() => setSelectedNodeId(null)}
             />
           )}
         </>
