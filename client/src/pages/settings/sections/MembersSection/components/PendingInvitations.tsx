@@ -1,5 +1,6 @@
 import { formatDistanceToNow } from "date-fns";
 import { Mail, RotateCw, X } from "lucide-react";
+import { INVITABLE_ROLES } from "@shared/household-members";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,13 +25,14 @@ import { ROLE_LABELS } from "../roleDescriptions";
 
 interface PendingInvitationsProps {
   canManage: boolean;
+  canResendAdminInvitations?: boolean;
 }
 
 /**
  * AH-05: the owner's and admins' view of invitations nobody has accepted yet,
  * with resend (a new link and a fresh expiry) and revoke (after a confirm).
  */
-export function PendingInvitations({ canManage }: PendingInvitationsProps) {
+export function PendingInvitations({ canManage, canResendAdminInvitations = false }: PendingInvitationsProps) {
   const invitations = usePendingInvitations(canManage);
 
   if (!canManage) {
@@ -60,7 +62,12 @@ export function PendingInvitations({ canManage }: PendingInvitationsProps) {
       ) : (
         <ul className="mt-2 divide-y rounded-md border" aria-label="Pending invitations">
           {invitations.data.map((invitation) => (
-            <InvitationRow key={invitation.id} invitation={invitation} />
+            <InvitationRow
+              key={invitation.id}
+              invitation={invitation}
+              canResend={INVITABLE_ROLES.includes(invitation.role) &&
+                (invitation.role !== "admin" || canResendAdminInvitations)}
+            />
           ))}
         </ul>
       )}
@@ -68,7 +75,7 @@ export function PendingInvitations({ canManage }: PendingInvitationsProps) {
   );
 }
 
-function InvitationRow({ invitation }: { invitation: PendingInvitation }) {
+function InvitationRow({ invitation, canResend }: { invitation: PendingInvitation; canResend: boolean }) {
   const resend = useResendInvitation();
   const revoke = useRevokeInvitation();
   const isBusy = resend.isPending || revoke.isPending;
@@ -85,16 +92,18 @@ function InvitationRow({ invitation }: { invitation: PendingInvitation }) {
         <span className="text-xs text-muted-foreground">Expires {expires}</span>
       </div>
       <div className="flex items-center gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={isBusy}
-          onClick={() => resend.mutate(invitation)}
-          aria-label={`Resend invitation to ${invitation.email}`}
-        >
-          <RotateCw className="mr-1 h-4 w-4" aria-hidden="true" />
-          Resend
-        </Button>
+        {canResend && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={isBusy}
+            onClick={() => resend.mutate(invitation)}
+            aria-label={`Resend invitation to ${invitation.email}`}
+          >
+            <RotateCw className="mr-1 h-4 w-4" aria-hidden="true" />
+            Resend
+          </Button>
+        )}
         <AlertDialog>
           <AlertDialogTrigger asChild>
             <Button

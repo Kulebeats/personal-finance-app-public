@@ -82,7 +82,10 @@ export default function MembersSection() {
             <MemberList members={members ?? []} currentUserId={profile?.id} />
           )}
 
-          <PendingInvitations canManage={canManageRoles} />
+          <PendingInvitations
+            canManage={canManageRoles}
+            canResendAdminInvitations={currentUserRole === "owner"}
+          />
 
           <div className="mt-4 flex justify-end">
             <LeaveHouseholdButton currentUserRole={currentUserRole} />
