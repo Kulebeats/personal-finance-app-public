@@ -173,7 +173,7 @@ describe("useBudgetModals commit outcome (A-17)", () => {
       await waitFor(() => expect(write).toHaveBeenCalledWith("PUT", "/api/budgets/flex-1", expect.any(Object)));
       const updates = client.getMutationCache().getAll();
       expect(updates.map(({ state }) => state.variables)).toEqual([
-        { id: categoryBudget.id, data: { amount } },
+        { id: categoryBudget.id, data: { amount }, deferSuccess: true },
         expect.objectContaining({ id: flexBudget.id, data: { amount: flexAmount } }),
       ]);
       expect(updates.map(({ state }) => state.status)).toEqual(["pending", "pending"]);

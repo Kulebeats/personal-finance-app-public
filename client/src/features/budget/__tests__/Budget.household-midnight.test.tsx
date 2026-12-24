@@ -8,14 +8,19 @@ import { activateOperationLifetime, createOperationLifetime, retireOperationLife
 import { protectedFetch } from "@/lib/protected-fetch";
 import Budget from "@/pages/Budget";
 
-const mutations = vi.hoisted(() => ({ forecast: vi.fn() }));
+const mutations = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn(), forecast: vi.fn(), toast: vi.fn() }));
 vi.mock("@/hooks/useBudgets", async original => ({
   ...await original<typeof import("@/hooks/useBudgets")>(),
+  useCreateBudget: () => ({ mutate: mutations.create, isPending: false }),
+  useUpdateBudget: () => ({ mutate: mutations.update, isPending: false }),
   useUpdateBudgetForecast: () => ({ mutate: mutations.forecast, isPending: false }),
 }));
 
+vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: mutations.toast }) }));
+
 const fixtures = vi.hoisted(() => ({
   mode: "category",
+  applyScope: "this_month",
   categories: {
     groups: [
       { id: "food", name: "Food", type: "expense", budgetMode: "by_category" },
@@ -100,7 +105,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(instant);
   fixtures.mode = "category";
-  mutations.forecast.mockReset();
+  fixtures.applyScope = "this_month";
+  for (const mutation of Object.values(mutations)) mutation.mockReset();
   setCalendarTimeZone("UTC");
   setHouseholdCalendarTimeZone("Africa/Lusaka");
   operation = createOperationLifetime({ household: "household", subject: "member" });
@@ -111,7 +117,7 @@ beforeEach(() => {
     const url = new URL(String(input), "https://budget.test");
     if (url.pathname === progressPath) return readProgress(url);
     if (url.pathname === "/api/budgets/settings") {
-      return Response.json({ success: true, data: { budgetSystem: fixtures.mode, defaultApplyScope: "this_month" } });
+      return Response.json({ success: true, data: { budgetSystem: fixtures.mode, defaultApplyScope: fixtures.applyScope } });
     }
     if (url.pathname === "/api/budgets/forecast") {
       return Response.json({ success: true, data: { range: [], budgets: [] } });
@@ -234,4 +240,97 @@ it("keeps a dated confirmation open and refuses its pre-midnight target while pr
   save();
   expect(mutations.forecast).not.toHaveBeenCalled();
   expect(dialog()).toHaveTextContent("November 2026");
+});
+
+it.each([
+  { firstWrite: "create", freshTarget: "same" },
+  { firstWrite: "update", freshTarget: "same" },
+  { firstWrite: "create", freshTarget: "withheld" },
+  { firstWrite: "update", freshTarget: "replaced" },
+  { firstWrite: "update", freshTarget: "different currency" },
+] as const)("$firstWrite completing across midnight handles a $freshTarget target exactly once", async ({ firstWrite, freshTarget }) => {
+  fixtures.applyScope = "all_future";
+  const saved = progress("dining-budget", { categoryId: "dining", amount: money("550.00") }, "150.00", "400.00");
+  const newDay = holdResponse();
+  let nextDay = false;
+  readProgress = () => nextDay ? newDay.promise : firstWrite === "create"
+    ? Response.json({ success: true, data: [] })
+    : response();
+
+  mountBudget();
+  await showPeriod("November 2026");
+  if (firstWrite === "create") fireEvent.click(screen.getByRole("button", { name: "Show 1 unbudgeted" }));
+  const amount = screen.getByLabelText("Budget amount for Dining");
+  fireEvent.change(amount, { target: { value: "550" } });
+  fireEvent.keyDown(amount, { key: "Enter" });
+
+  const saveButton = within(screen.getByRole("dialog", { name: "Edit Budget" })).getByRole("button", { name: "Save" });
+  fireEvent.click(saveButton);
+  fireEvent.click(saveButton);
+  const initial = mutations[firstWrite];
+  expect(initial).toHaveBeenCalledTimes(1);
+  expect(initial.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ deferSuccess: true }));
+  const completeFirstWrite: (row: BudgetWithProgress) => void = initial.mock.calls[0]?.[1]?.onSuccess;
+  expect(mutations.forecast).not.toHaveBeenCalled();
+
+  nextDay = true;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(screen.getByText("Loading budgets...")).toBeInTheDocument();
+  const rows = freshTarget === "withheld" ? [] : [
+    freshTarget === "replaced" ? { ...saved, id: "replacement" }
+      : freshTarget === "different currency" ? { ...saved, amount: { amount: "550.00", currency: "USD" } }
+      : saved,
+  ];
+  const unavailableBudgets = freshTarget === "withheld" ? [{
+    id: saved.id, categoryId: saved.categoryId, categoryGroupId: null, name: "Dining", currency: "USD",
+    reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "Dining is withheld in the refreshed period." },
+  }] : [];
+  await act(async () => { newDay.release(Response.json({ success: true, data: rows, meta: { unavailableBudgets } })); });
+  await rendered(() => expect(screen.getByText("November 2026", { selector: "h1" })).toBeInTheDocument());
+
+  act(() => {
+    completeFirstWrite(saved);
+    completeFirstWrite(saved);
+  });
+  expect(initial).toHaveBeenCalledTimes(1);
+  if (freshTarget === "same") {
+    expect(mutations.forecast).toHaveBeenCalledExactlyOnceWith({
+      id: saved.id,
+      data: { year: 2026, month: 11, amount: money("550.00"), applyScope: "all_future", months: 12 },
+      reportPartialFailure: true,
+    }, expect.anything());
+    act(() => { mutations.forecast.mock.calls[0][1].onSuccess(); });
+    expect(screen.queryByRole("dialog", { name: "Edit Budget" })).not.toBeInTheDocument();
+    expect(mutations.toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Budget partially saved" }));
+  } else {
+    expect(mutations.forecast).not.toHaveBeenCalled();
+    expect(mutations.toast).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      title: "Budget partially saved",
+      description: expect.stringMatching(/recurring budget was saved.*forecast.*reopen/i),
+    }));
+    expect(screen.queryByRole("dialog", { name: "Edit Budget" })).not.toBeInTheDocument();
+  }
+});
+
+it("reopens category history with the same household day as the refreshed Budget row", async () => {
+  let nextDay = false;
+  readProgress = url => !nextDay ? response()
+    : url.searchParams.get("month") === "10" ? response("120.00", "380.00") : response("150.00", "350.00");
+  const openDining = () => fireEvent.click(screen.getByRole("button", { name: /^Dining budget category/ }));
+  const octoberPath = progressPath + "?year=2026&month=10";
+
+  mountBudget();
+  await showPeriod("November 2026");
+  openDining();
+  await rendered(() => expect(screen.getByText(/Last month:/)).toHaveTextContent(/200[.]00/));
+  expect(reads(octoberPath)).toBe(1);
+  fireEvent.click(screen.getByRole("button", { name: "Close dialog" }));
+
+  nextDay = true;
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  await showPeriod("November 2026");
+  expect(screen.getByRole("button", { name: /^Dining budget category, .*150[.]00 spent/ })).toBeVisible();
+  openDining();
+  await rendered(() => expect(screen.getByText(/Last month:/)).toHaveTextContent(/120[.]00/));
+  expect(reads(octoberPath)).toBe(2);
 });

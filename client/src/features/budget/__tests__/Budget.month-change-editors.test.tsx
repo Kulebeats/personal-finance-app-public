@@ -541,6 +541,7 @@ it("stops the delayed all-future follow-up when March withholds the newly create
     categoryId: "dining",
     period: "monthly",
     amount: { amount: "525.00", currency: "ZMW" },
+    deferSuccess: true,
   }, expect.anything());
   expect(mocks.forecast).not.toHaveBeenCalled();
   const afterCreate = mocks.create.mock.calls[0][1].onSuccess;
@@ -557,6 +558,7 @@ it("stops the delayed all-future follow-up when March withholds the newly create
   expect(mocks.update).not.toHaveBeenCalled();
   expect(mocks.forecast).not.toHaveBeenCalled();
   expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({
-    description: "The new March Dining budget is unavailable in ZMW.",
+    title: "Budget partially saved",
+    description: expect.stringContaining("The new March Dining budget is unavailable in ZMW."),
   }));
 });
