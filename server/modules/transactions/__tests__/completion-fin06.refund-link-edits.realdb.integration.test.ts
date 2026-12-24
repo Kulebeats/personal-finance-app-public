@@ -44,7 +44,7 @@ describe("FIN-06 editing and deleting linked rows", () => {
     expect(await sharedBalance()).toBe(balance);
     expect(await storedLinks()).toEqual({ [pair.refund]: pair.original });
 
-    await unlinkRefund(pair.refund).expect(200);
+    await unlinkRefund(pair.refund, pair.original).expect(200);
     await edit(pair[side], change).expect(200);
   });
 
@@ -82,6 +82,13 @@ describe("FIN-06 editing and deleting linked rows", () => {
     const replacement = await posted("expense", "80.00");
     await linkRefund(refund, replacement).expect(200);
     expect(await storedLinks()).toEqual({ [refund]: replacement });
+  });
+
+  it("leaves no link behind when a refund of a deleted expense becomes an expense", async () => {
+    const { original, refund } = await linkedPair();
+    await remove(original).expect(200);
+    await edit(refund, { type: "expense" }).expect(200);
+    expect(await storedLinks()).toEqual({});
   });
 
   it("frees the original's limit when a refund is deleted", async () => {

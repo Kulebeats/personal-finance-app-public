@@ -7,9 +7,12 @@ import { randomUUID } from "node:crypto";
 import type { Response } from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { a, actors, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
+import { inArray, sql } from "drizzle-orm";
+import { accounts } from "@shared/schema";
+import { db } from "../../../db";
 import { clean, seed } from "../../budgets/__tests__/completion-fin06.linked-refund.fixture";
 import {
-  edit, hideAccount, linkAudits, linkRefund, posted, readRefunds, secondAccount, storedLinks, unlinkRefund, zmw,
+  edit, hideAccount, linkAudits, linkRefund, posted, readRefunds, secondAccount, storedLinks, unlinkRefund, whileLinksAreHeld, zmw,
 } from "./completion-fin06.refund-link.fixture";
 
 /** Everything the caller can observe, without the ids and times that differ on every request. */
@@ -55,7 +58,7 @@ describe("FIN-06 refund link privacy", () => {
       // A hidden row of the wrong type must not answer with the type rule.
       [id => linkRefund(mine.income, id), hidden.income],
       [id => linkRefund(id, mine.expense), hidden.income],
-      [id => unlinkRefund(id), hidden.income],
+      [id => unlinkRefund(id, mine.expense), hidden.income],
       [id => readRefunds(id), hidden.expense],
     ];
     for (const [attempt, id] of attempts) {
@@ -79,7 +82,7 @@ describe("FIN-06 refund link privacy", () => {
     const original = await posted("expense", "100.00", { isPrivate: true }), refund = await posted("income", "25.00", { isPrivate: true });
     await linkRefund(refund, original).expect(200);
     await readRefunds(original, "owner").expect(404);
-    await unlinkRefund(refund).expect(200);
+    await unlinkRefund(refund, original).expect(200);
     expect((await linkAudits(refund)).map(entry => [entry.action, entry.householdId, entry.userId]))
       .toEqual(["LINK", "UNLINK"].map(action => [action, null, actors.get("member")!.id]));
   });
@@ -102,7 +105,7 @@ describe("FIN-06 refund link privacy", () => {
       expect(JSON.parse(body).data).toEqual({ original: null, refunds: [] });
       // Its owner can still see both sides, and undo the link.
       expect((await readRefunds(original, "owner").expect(200)).body.data.refunds).toHaveLength(1);
-      await unlinkRefund(refund, "owner").expect(200);
+      await unlinkRefund(refund, original, "owner").expect(200);
       expect(await storedLinks()).toEqual({});
     });
 
@@ -138,9 +141,10 @@ describe("FIN-06 refund link privacy", () => {
       if (!kept) expect((await linkAudits(refund)).at(-1)).toMatchObject({ action: "UNLINK", householdId: null });
     });
 
-    it.each<[string, (refund: string) => Promise<[Response, string[]]>, boolean]>([
+    it.each<[string, (refund: string, original: string) => Promise<[Response, string[]]>, boolean]>([
       ["reading its refunds", async id => [await readRefunds(id), []], true],
-      ["unlinking it", async id => [await unlinkRefund(id), []], true],
+      // Naming the hidden expense must read like naming one that does not exist.
+      ["unlinking it", async (id, original) => [await unlinkRefund(id, original), []], true],
       ["changing its amount", async id => [await edit(id, { amount: zmw("20.00") }), []], false],
       ["linking it to a visible expense", async id => {
         const next = await posted("expense", "80.00");
@@ -148,7 +152,8 @@ describe("FIN-06 refund link privacy", () => {
       }, false],
     ])("treats the member's refund of a hidden expense as unlinked when %s", async (_name, action, kept) => {
       const linked = await memberRefund(true), plain = await memberRefund(false);
-      const [concealed, others] = await action(linked.refund), [absent, plainOthers] = await action(plain.refund);
+      const [concealed, others] = await action(linked.refund, linked.original!),
+        [absent, plainOthers] = await action(plain.refund, randomUUID());
       expect(concealed.status).toBe(200);
       expect(observable(concealed, [linked.refund, ...others])).toEqual(observable(absent, [plain.refund, ...plainOthers]));
       expect((await storedLinks())[linked.refund] === linked.original).toBe(kept);
@@ -156,5 +161,61 @@ describe("FIN-06 refund link privacy", () => {
       expect((await linkAudits(linked.refund)).filter(entry => entry.householdId === a).map(entry => entry.action))
         .toEqual(["LINK", ...others.map(() => "LINK")]);
     });
+  });
+
+  describe("for a member who still sees both sides", () => {
+    /** The owner's shared expense of 100.00, refunded 60.00 on an account only the owner can see now. */
+    async function mixedPair() {
+      const accountId = await secondAccount(), original = await posted("expense", "100.00", { role: "owner" });
+      const refund = await posted("income", "60.00", { role: "owner", accountId });
+      await linkRefund(refund, original, "owner").expect(200);
+      await hideAccount(accountId);
+      return { original, refund };
+    }
+
+    it.each<[string, "original" | "refund", object]>([
+      ["the expense below the refund", "original", { amount: zmw("59.99") }],
+      ["the expense to income", "original", { type: "income" }],
+      ["the refund's amount", "refund", { amount: zmw("50.00") }],
+      ["the refund to an expense", "refund", { type: "expense" }],
+    ])("refuses to change %s instead of dropping the link", async (_name, side, change) => {
+      const pair = await mixedPair();
+      expect((await edit(pair[side], change, "owner").expect(409)).body.error.code).toBe("REFUND_LINKED");
+      expect(await storedLinks()).toEqual({ [pair.refund]: pair.original });
+    });
+
+    it("counts the refund they see towards the limit", async () => {
+      const { original, refund } = await mixedPair(), next = await posted("income", "50.00", { role: "owner" });
+      expect((await linkRefund(next, original, "owner").expect(409)).body.error.code).toBe("REFUND_EXCEEDS_ORIGINAL");
+      expect(await storedLinks()).toEqual({ [refund]: original });
+    });
+
+    it("refuses a second original for a refund whose first they see", async () => {
+      const { original, refund } = await mixedPair();
+      const next = await posted("expense", "80.00", { role: "owner", isPrivate: true });
+      expect((await linkRefund(refund, next, "owner").expect(409)).body.error.code).toBe("REFUND_LINKED");
+      expect(await storedLinks()).toEqual({ [refund]: original });
+    });
+
+    it("lets them make the expense private too, which brings the two sides together", async () => {
+      const { original, refund } = await mixedPair();
+      await edit(original, { isPrivate: true }, "owner").expect(200);
+      expect(await storedLinks()).toEqual({ [refund]: original });
+    });
+  });
+
+  it.each(["refund", "original"] as const)("reads the %s and its link at one moment, across a privacy change", async (side) => {
+    const [refundAccount, originalAccount] = [await secondAccount(), await secondAccount()];
+    const pair = { original: await posted("expense", "100.00", { role: "owner", accountId: originalAccount }),
+      refund: await posted("income", "60.00", { role: "owner", accountId: refundAccount }) };
+    await linkRefund(pair.refund, pair.original, "owner").expect(200);
+    await hideAccount(side === "refund" ? originalAccount : refundAccount);
+    // One commit swaps which side is hidden, so the member can never see both.
+    const response = await whileLinksAreHeld(() => readRefunds(pair[side]), () => db.update(accounts)
+      .set({ isPrivate: sql`not ${accounts.isPrivate}`, ownerUserId: actors.get("owner")!.id })
+      .where(inArray(accounts.id, [refundAccount, originalAccount])));
+    expect(response.status).toBe(200);
+    expect(response.body.data).toEqual({ original: null, refunds: [] });
+    await readRefunds(pair[side]).expect(404);
   });
 });

@@ -45,7 +45,7 @@ describe("FIN-06 linking a refund", () => {
     expect((await readRefunds(original).expect(200)).body.data).toEqual({ original: null, refunds: [{
       id: refund, name: "Synthetic FIN-06 income", date: "2026-10-12", amount: { amount: "25.00", currency: "USD" } }] });
 
-    const unlinked = await unlinkRefund(refund).expect(200);
+    const unlinked = await unlinkRefund(refund, original).expect(200);
     expect(unlinked.body.data).toEqual({ original: null, refunds: [] });
     expect([await categorySpent(9), await categorySpent(10)]).toEqual(["200.00", "60.00"]);
     expect(await storedLinks()).toEqual({});
@@ -54,7 +54,7 @@ describe("FIN-06 linking a refund", () => {
   it("audits one link and one unlink, and nothing for a repeat of either", async () => {
     const original = await expense(), refund = await income();
     for (let attempt = 0; attempt < 2; attempt += 1) await linkRefund(refund, original).expect(200);
-    for (let attempt = 0; attempt < 2; attempt += 1) await unlinkRefund(refund).expect(200);
+    for (let attempt = 0; attempt < 2; attempt += 1) await unlinkRefund(refund, original).expect(200);
     const entry = { householdId: a, userId: actors.get("member")!.id,
       details: { originalTransactionId: original, amount: "25.00", currency: "ZMW" } };
     expect(await linkAudits(refund)).toEqual([{ action: "LINK", ...entry }, { action: "UNLINK", ...entry }]);
@@ -68,7 +68,7 @@ describe("FIN-06 linking a refund", () => {
     expect(await storedLinks()).toEqual({});
     await linkRefund(refund, original).expect(200);
     failOnce();
-    await unlinkRefund(refund).expect(500);
+    await unlinkRefund(refund, original).expect(500);
     expect(await storedLinks()).toEqual({ [refund]: original });
   });
 
@@ -77,8 +77,28 @@ describe("FIN-06 linking a refund", () => {
     await linkRefund(refund, first).expect(200);
     expect((await linkRefund(refund, second).expect(409)).body.error.code).toBe("REFUND_LINKED");
     expect(await storedLinks()).toEqual({ [refund]: first });
-    await unlinkRefund(refund).expect(200);
+    await unlinkRefund(refund, first).expect(200);
     await linkRefund(refund, second).expect(200);
+    expect(await storedLinks()).toEqual({ [refund]: second });
+  });
+
+  it("keeps a newer link when an old screen unlinks the original it still shows", async () => {
+    const first = await expense(), second = await expense(), refund = await income();
+    await linkRefund(refund, first).expect(200);
+    await unlinkRefund(refund, first).expect(200);
+    await linkRefund(refund, second).expect(200);
+    const audits = await linkAudits(refund);
+    expect((await unlinkRefund(refund, first).expect(200)).body.data.original.id).toBe(second);
+    expect(await storedLinks()).toEqual({ [refund]: second });
+    expect(await linkAudits(refund)).toEqual(audits);
+  });
+
+  it("judges an unlink by the link that exists once it holds the rows", async () => {
+    const first = await expense(), second = await expense(), refund = await income();
+    await linkRefund(refund, first).expect(200);
+    const [response] = await whileRowIsHeld(refund, [() => unlinkRefund(refund, first)], holder => holder.query(
+      "UPDATE transaction_refund_links SET original_transaction_id = $2 WHERE refund_transaction_id = $1", [refund, second]));
+    expect(response.status).toBe(200);
     expect(await storedLinks()).toEqual({ [refund]: second });
   });
 
@@ -109,7 +129,8 @@ describe("FIN-06 linking a refund", () => {
     await linkRefund(refund, refund).expect(400);
     await linkRefund(refund, "not-an-id").expect(400);
     await linkRefund("not-an-id", refund).expect(400);
-    await unlinkRefund("not-an-id").expect(400);
+    await unlinkRefund("not-an-id", refund).expect(400);
+    await unlinkRefund(refund, "not-an-id").expect(400);
     await readRefunds("not-an-id").expect(400);
   });
 
@@ -137,7 +158,7 @@ describe("FIN-06 linking a refund", () => {
     const original = await expense(), refund = await income();
     await linkRefund(refund, original, "view_only").expect(403);
     await linkRefund(refund, original).expect(200);
-    await unlinkRefund(refund, "view_only").expect(403);
+    await unlinkRefund(refund, original, "view_only").expect(403);
     expect((await readRefunds(refund, "view_only").expect(200)).body.data.original.id).toBe(original);
     expect(await storedLinks()).toEqual({ [refund]: original });
   });
