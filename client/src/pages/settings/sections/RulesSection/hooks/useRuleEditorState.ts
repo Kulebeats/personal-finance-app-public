@@ -123,9 +123,13 @@ export function useRuleEditorState({
     (action) => action.type === "set_owner" && typeof action.value !== "string",
   );
 
+  const actionError = hasUnsetOwnerAction
+    ? RULE_OWNER_CHOICE_ERROR
+    : hasEmptyTagAction ? EMPTY_TAGS_ERROR : null;
+
   const handleSave = async () => {
-    if (!name.trim() || hasUnsetOwnerAction) return;
-    if (hasEmptyTagAction) {
+    if (!name.trim()) return;
+    if (actionError) {
       setHasTriedSave(true);
       return;
     }
