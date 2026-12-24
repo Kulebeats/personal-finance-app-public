@@ -112,39 +112,28 @@ describe("OPS-006 in-app recap bill currency", () => {
     expect(recurring).toMatchObject({ count: 2, totalMoney: null, totalUnavailableReason: "CURRENCY_UNRECORDED" });
   });
 
-  it("gives an old tab the bills and total when they are proven in its display currency", async () => {
+  // Even in the tab's own currency: it cannot say "Estimated", and may hold an older display currency.
+  it.each([
+    ["one fixed bill in the display currency", false, "250.10"],
+    ["a fixed and an estimated bill", true, "325.30"],
+  ])("hides an old tab's figures for %s while the new field keeps the full total", async (_case, hasEstimate, total) => {
     await setDisplayCurrency("ZMW");
     await addProvenBill("Synthetic power", "250.10", "fixed");
-
-    const recap = await readRecap();
-
-    expect(recap.upcomingBills).toMatchObject({ count: 1, totalMoney: { amount: "250.10", currency: "ZMW" } });
-    expect(recap.recurring).toEqual({
-      upcoming: [{ id: expect.any(String), name: "Synthetic power", amount: 250.1, dueDate: day(3), frequency: "monthly" }],
-      count: 1, totalAmount: 250.1,
-    });
-    expect(readAsOldTab(recap)).toEqual([250.1, 250.1]);
-  });
-
-  it.each([
-    ["an unproven bill", "ZMW", () => addUnprovenBill("Synthetic legacy rent", "1200.00")],
-    ["bills proven in another currency than it would print", "USD", () => Promise.resolve()],
-  ])("hides an old tab's figures for %s while the new field stays complete", async (_case, displayCurrency, addOther) => {
-    await setDisplayCurrency(displayCurrency);
-    await addProvenBill("Synthetic power", "250.10", "fixed");
-    await addOther();
+    if (hasEstimate) await addProvenBill("Synthetic water", "75.20", "variable");
 
     const recap = await readRecap();
 
     expect(recap.recurring).toBeNull();
     expect(readAsOldTab(recap)).toBe("figures hidden");
-    expect(recap.upcomingBills?.upcoming[0]).toMatchObject({ name: "Synthetic power", amountMoney: { amount: "250.10", currency: "ZMW" } });
+    expect(recap.upcomingBills).toMatchObject({ count: hasEstimate ? 2 : 1,
+      totalMoney: { amount: total, currency: "ZMW" }, totalIsEstimate: hasEstimate });
   });
 
   it("still gives an old tab a plain zero when no bill is due", async () => {
     const recap = await readRecap();
 
     expect(recap.upcomingBills).toEqual({ upcoming: [], count: 0, totalMoney: null });
+    expect(recap.recurring).toEqual({ upcoming: [], count: 0, totalAmount: 0 });
     expect(readAsOldTab(recap)).toEqual([0]);
   });
 });

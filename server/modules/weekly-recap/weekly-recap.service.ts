@@ -29,7 +29,7 @@ import {
   assertReportExportVisibility, readReportExportVisibilityRevision, ReportExportVisibilityConflict,
 } from "../reports/reportExportVisibility";
 import { addDays, daysBetween, readHouseholdToday, RECAP_WEEK_DAYS, type RecapWeek } from "./recap-week";
-import { getWeeklyRecapSettings, readDisplayCurrency } from "../../repositories/UserDisplayPreferences";
+import { getWeeklyRecapSettings } from "../../repositories/UserDisplayPreferences";
 import type {
   WeeklyRecapData,
   WeeklyRecapHistoryData,
@@ -109,21 +109,8 @@ function formatUpcomingBills(rules: VisibleRecurringRule[]): UpcomingBillsData {
   };
 }
 
-/**
- * The old `recurring` field, for tabs opened before `upcomingBills` (see
- * WeeklyRecapData). They label every amount with the display currency, so bills
- * proven in another currency are withheld rather than relabelled. No bills is
- * zero in any currency.
- */
-function formatLegacyRecurring({ upcoming, count, totalMoney }: UpcomingBillsData, displayCurrency: string | null): RecurringData | null {
-  if (!count) return { upcoming: [], count, totalAmount: 0 };
-  if (!totalMoney || totalMoney.currency !== displayCurrency) return null;
-  return {
-    upcoming: upcoming.map(({ id, name, amount, dueDate, frequency }) => ({ id, name, amount, dueDate, frequency })),
-    count,
-    totalAmount: toMoney(totalMoney).toNumber(),
-  };
-}
+/** The old `recurring` field when no bill is due; with any bill it is null (see WeeklyRecapData). */
+const NO_RECURRING: RecurringData = { upcoming: [], count: 0, totalAmount: 0 };
 
 // Re-export for external use
 export type { WeeklyRecapData as WeeklyRecap };
@@ -187,8 +174,6 @@ class WeeklyRecapService {
       trend: [],
     };
 
-    const displayCurrency = upcomingBills.totalMoney ? await readDisplayCurrency(userId) : null;
-
     await requireRecapRecipient(householdId, userId);
     // Run after other assembly: both periods share the current account audience.
     const netWorthResponse = await readRecipientWorth(householdId, userId, from, to);
@@ -198,7 +183,7 @@ class WeeklyRecapService {
       netWorth: netWorthResponse,
       spending: spendingResponse,
       upcomingBills,
-      recurring: formatLegacyRecurring(upcomingBills, displayCurrency),
+      recurring: upcomingBills.count ? null : NO_RECURRING,
       sections,
     };
   }

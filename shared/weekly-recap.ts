@@ -194,9 +194,9 @@ export interface WeeklyRecapData {
   /**
    * Kept only for browser tabs opened before `upcomingBills` existed; no current
    * code may read it, and it can be removed in a later release. Those tabs print
-   * its amounts in the viewer's display currency and fail on a null total, so it
-   * is null (they then hide the figures) unless every bill is proven to be in
-   * that currency and there is a total.
+   * every amount as exact and in the display currency they last loaded, so they
+   * cannot show any bill honestly. It is therefore null whenever a bill is due
+   * (they then hide the figures) and a plain zero when none is.
    */
   recurring: RecurringData | null;
   /**
