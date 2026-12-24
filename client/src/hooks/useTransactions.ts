@@ -6,6 +6,7 @@
  */
 
 import { userErrorMessage } from "@/lib/errorCopy";
+import { refreshLinkedGoalReads, refreshTransactionDeleteReads } from "@/lib/linked-goal-refresh";
 import { captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import { useEffect } from "react";
 import {
@@ -45,10 +46,6 @@ export const transactionKeys = {
 
 // Cancel before invalidating so a first GET begun before the write cannot be reused.
 const transactionReads = { queryKey: transactionKeys.all };
-const linkedGoalReads = [
-  { queryKey: ["goals"] },
-  { queryKey: ["reports", "goals-progress"] },
-];
 
 function isCurrentTransactionEdit(operation: OperationLifetime | null | undefined): boolean {
   return captureOperationLifetime() === operation && operation?.active !== false;
@@ -289,10 +286,9 @@ export function useUpdateTransaction() {
     onSuccess: async (updatedTransaction, { data }, operation) => {
       if (!isCurrentTransactionEdit(operation)) return;
       // A new posting date can reprice any linked goal even when its source amount stays the same.
-      const goalReads = data.date === undefined ? [] : linkedGoalReads;
       await Promise.all([
         queryClient.cancelQueries(transactionReads),
-        ...goalReads.map((reads) => queryClient.cancelQueries(reads)),
+        data.date === undefined ? undefined : refreshLinkedGoalReads(queryClient, operation),
       ]);
       if (!isCurrentTransactionEdit(operation)) return;
       queryClient.setQueryData(
@@ -303,7 +299,6 @@ export function useUpdateTransaction() {
       queryClient.invalidateQueries({ queryKey: ["budgets"] });
       queryClient.invalidateQueries({ queryKey: ["categories"] });
       invalidateReportsForChange(queryClient, "transaction");
-      for (const reads of goalReads) void queryClient.invalidateQueries(reads);
       // Only the infinite feed should delay the rest of the edit form.
       void queryClient.invalidateQueries({
         ...transactionReads,
@@ -382,13 +377,11 @@ export function useDeleteTransaction() {
 
   return useMutation({
     mutationFn: (id: string) => transactionsApi.delete(id),
+    onMutate: captureOperationLifetime,
+    retry: false,
+    meta: { suppressErrorToast: true },
     onSuccess: (_, id) => {
       queryClient.removeQueries({ queryKey: transactionKeys.detail(id) });
-      queryClient.invalidateQueries({ queryKey: transactionKeys.all });
-      queryClient.invalidateQueries({ queryKey: accountKeys.all });
-      queryClient.invalidateQueries({ queryKey: ["budgets"] });
-      queryClient.invalidateQueries({ queryKey: ["categories"] });
-      invalidateReportsForChange(queryClient, "transaction");
       toast({
         title: "Transaction deleted",
         description: "The transaction has been removed.",
@@ -396,10 +389,14 @@ export function useDeleteTransaction() {
     },
     onError: (error: Error) => {
       toast({
-        title: "Failed to delete transaction",
-        description: userErrorMessage(error, "Please try again."),
+        title: "Could not confirm the deletion",
+        description: userErrorMessage(error, "Check the transaction before trying again."),
         variant: "destructive",
       });
+    },
+    onSettled: (_data, _error, _id, operation) => {
+      // A delete can commit before its reply fails, so read back the affected balances either way.
+      void refreshTransactionDeleteReads(queryClient, operation);
     },
   });
 }

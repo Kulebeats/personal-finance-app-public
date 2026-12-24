@@ -85,12 +85,15 @@ describe("useBudgetCategoryHistory", () => {
     expect(result.current.currency).toBe("USD");
     expect(mockApiCall).toHaveBeenCalledWith(
       "/budgets/progress?year=2026&month=1",
+      { signal: expect.any(AbortSignal) },
     );
     expect(mockApiCall).toHaveBeenCalledWith(
       "/budgets/progress?year=2026&month=2",
+      { signal: expect.any(AbortSignal) },
     );
     expect(mockApiCall).toHaveBeenCalledWith(
       "/budgets/progress?year=2026&month=3",
+      { signal: expect.any(AbortSignal) },
     );
   });
 
@@ -141,10 +144,12 @@ describe("useBudgetCategoryHistory", () => {
     await waitFor(() =>
       expect(mockApiCall).toHaveBeenCalledWith(
         "/budgets/progress?year=2025&month=12",
+        { signal: expect.any(AbortSignal) },
       ),
     );
     expect(mockApiCall).toHaveBeenCalledWith(
       "/budgets/progress?year=2026&month=1",
+      { signal: expect.any(AbortSignal) },
     );
   });
 
