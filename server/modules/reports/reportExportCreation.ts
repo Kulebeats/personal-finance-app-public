@@ -4,12 +4,16 @@ import { db } from "../../db";
 import { ForbiddenError, ValidationError } from "../../core/errors";
 import type { HouseholdContext } from "../../middleware/householdGuard";
 import { businessAuditService } from "../../services/BusinessAuditService";
+import type { TransactionType } from "../../utils/withTransaction";
 import { reportsExportService, toExportItem } from "./reports.export.service";
 import { validateDateRange, type ExportReportInput } from "./reports.validation";
 import type { ReportsExportItem } from "@shared/reports";
 import type { ReportScope } from "./reports.types";
 import { withReportExportAuthority, type TransactionCsvSession } from "./reportExportAuthority";
-import { assertBudgetExportRecognitionDate, lockEmittedSources, readBudgetExportRecognitionDate } from "./reportCsvPublication";
+import {
+  assertBudgetExportRecognitionDate, lockEmittedSources, readBudgetExportRecognitionDate, readTransactionCsvCandidate,
+  type TransactionCsvSourceFailure,
+} from "./reportCsvPublication";
 import {
   assertCurrentExportIntent, assertReportExportVisibility, captureAggregateResult,
   readReportExportVisibilityRevision, ReportExportVisibilityConflict, type AggregateReportResult,
@@ -38,28 +42,42 @@ export async function createAuthorizedReportExport(actor: HouseholdContext, sess
     if (!row) throw new Error("Failed to create export");
     return { record: row, revision, budgetRecognitionDate };
   }, { aggregatePhase: isTransactions ? undefined : "reservation" });
+  const ownedExport = and(eq(dataExports.id, record.id), eq(dataExports.householdId, actor.householdId),
+    eq(dataExports.userId, actor.userId));
+  const pendingExport = and(ownedExport, eq(dataExports.status, "pending"));
+  const lockCurrentExport = async (tx: TransactionType) => {
+    const [current] = await tx.select().from(dataExports)
+      .where(revision === null ? pendingExport : ownedExport).for("update");
+    if (!current) throw new ForbiddenError("Report access unavailable");
+    return current;
+  };
+  const markPendingExportFailed = async (tx: TransactionType) => {
+    const [failed] = await tx.update(dataExports).set({ status: "failed" }).where(pendingExport)
+      .returning({ status: dataExports.status });
+    if (failed?.status !== "failed") throw new ReportExportVisibilityConflict();
+  };
+  let verifiedSourceError: unknown;
   try {
     // Aggregate repositories build in their own transactions between authority checks.
     const candidate = revision === null ? null : await captureAggregateResult(
       () => reportsExportService.generateExportFile(actor.householdId, actor.userId, scope, input, undefined, budgetRecognitionDate),
     );
-    const result = await withReportExportAuthority(actor, session, async (tx, role): Promise<AggregateReportResult<ReportsExportItem>> => {
+    const result = await withReportExportAuthority(actor, session, async (tx, role):
+      Promise<AggregateReportResult<ReportsExportItem> | TransactionCsvSourceFailure> => {
       assertScope(role);
-      const [current] = await tx.select().from(dataExports).where(and(
-        eq(dataExports.id, record.id), eq(dataExports.householdId, actor.householdId), eq(dataExports.userId, actor.userId),
-        revision === null ? eq(dataExports.status, "pending") : undefined,
-      )).for("update");
-      if (!current) throw new ForbiddenError("Report access unavailable");
+      const current = await lockCurrentExport(tx);
       if (revision !== null) {
         if (current.status !== "pending") throw new ReportExportVisibilityConflict();
         assertCurrentExportIntent(record, current);
         await assertReportExportVisibility(tx, actor.householdId, revision);
       }
       if (candidate && !candidate.ok) {
+        await markPendingExportFailed(tx);
         await assertBudgetExportRecognitionDate(tx, actor.householdId, budgetRecognitionDate);
         return candidate;
       }
-      const generated = candidate ? candidate.value : await reportsExportService.generateExportFile(actor.householdId, actor.userId, scope, input, tx);
+      const generated = candidate ? candidate.value : await readTransactionCsvCandidate(tx, actor, scope, input);
+      if ("sourceError" in generated) return generated;
       if (isTransactions) await lockEmittedSources(tx, actor.householdId, generated.transactionIds ?? []);
       const recordCount = isTransactions ? generated.transactionIds?.length : generated.recordCount;
       if (recordCount === undefined) throw new Error("Missing export record count");
@@ -74,13 +92,23 @@ export async function createAuthorizedReportExport(actor: HouseholdContext, sess
       await assertBudgetExportRecognitionDate(tx, actor.householdId, budgetRecognitionDate);
       return { ok: true, value: toExportItem(completed, actor.userId) };
     }, { aggregatePhase: revision === null ? undefined : "publication" });
-    if (!result.ok) throw result.error;
-    return result.value;
+    if ("sourceError" in result) {
+      await withReportExportAuthority(actor, session, async (tx, role) => {
+        assertScope(role);
+        const current = await lockCurrentExport(tx);
+        assertCurrentExportIntent(record, current);
+        await assertReportExportVisibility(tx, actor.householdId, result.revision);
+        await markPendingExportFailed(tx);
+      }, { aggregatePhase: "publication" });
+      verifiedSourceError = result.sourceError;
+    } else {
+      if (result.ok) return result.value;
+      verifiedSourceError = result.error;
+    }
   } catch (error) {
-    await db.update(dataExports).set({ status: "failed" }).where(and(
-      eq(dataExports.id, record.id), eq(dataExports.householdId, actor.householdId),
-      eq(dataExports.userId, actor.userId), eq(dataExports.status, "pending"),
-    ));
+    await db.update(dataExports).set({ status: "failed" }).where(pendingExport);
     throw error;
   }
+  // The verified failure is already committed, so it needs no cleanup write.
+  throw verifiedSourceError;
 }
