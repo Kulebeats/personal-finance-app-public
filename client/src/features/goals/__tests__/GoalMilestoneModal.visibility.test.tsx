@@ -65,10 +65,11 @@ type FixtureNotice = Omit<typeof savedNotice, "type" | "metadata"> & {
   metadata: typeof savedNotice.metadata & { milestone?: number };
 };
 
-function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, invalidateDetail = false, observeDetail = false, notice = savedNotice }: {
+function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, primeUnavailable = false, invalidateDetail = false, observeDetail = false, notice = savedNotice }: {
   goal?: GoalWire<GoalWithProgress>;
   holdFirstGoal?: boolean;
   primeDetail?: boolean;
+  primeUnavailable?: boolean;
   invalidateDetail?: boolean;
   observeDetail?: boolean;
   notice?: FixtureNotice;
@@ -133,12 +134,12 @@ function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, in
     const [ready, setReady] = useState(!primeDetail);
     useEffect(() => {
       if (!primeDetail) return;
-      queryClient.setQueryData(goalKeys.detail(ids.goal), normalizeGoal(complete));
+      queryClient.setQueryData(goalKeys.detail(ids.goal), normalizeGoal(primeUnavailable ? unavailable : complete));
       if (invalidateDetail) {
         void queryClient.invalidateQueries({ queryKey: goalKeys.detail(ids.goal), exact: true, refetchType: "none" });
       }
       setReady(true);
-    }, [invalidateDetail, primeDetail, queryClient]);
+    }, [invalidateDetail, primeDetail, primeUnavailable, queryClient]);
     if (!ready) return null;
     return (
       <Layout>
@@ -200,7 +201,7 @@ function expectNoMilestone() {
   expect(screen.queryByText(/\$321\.25|100%|Congratulations!|Historical notice/)).not.toBeInTheDocument();
 }
 
-it("withdraws a celebration on delayed refusal and keeps the notice unread through subsequent failures", async () => {
+it.each([403, 404])("withdraws a celebration on %s and keeps the notice unread through subsequent failures", async status => {
   const user = userEvent.setup();
   const view = mount();
   try {
@@ -212,8 +213,8 @@ it("withdraws a celebration on delayed refusal and keeps the notice unread throu
     act(() => view.invalidateGoal());
     await waitFor(() => expect(view.reads.goal).toBe(2));
     expect(screen.getByRole("dialog", completedDialog)).toBe(initial);
-    await act(async () => { refusal.resolve(failed(403)); });
-    await waitFor(() => expect(view.reads.session).toBe(2));
+    await act(async () => { refusal.resolve(failed(status)); });
+    if (status === 403) await waitFor(() => expect(view.reads.session).toBe(2));
     await waitFor(expectNoMilestone);
 
     const temporary = view.holdGoal();
@@ -252,8 +253,12 @@ it("withdraws a celebration on delayed refusal and keeps the notice unread throu
   }
 });
 
-it.each([false, true])("verifies a new notice separately from cached closed detail (invalidated: %s)", async invalidateDetail => {
-  const view = mount({ holdFirstGoal: true, primeDetail: true, invalidateDetail });
+it.each([
+  { invalidateDetail: false, primeUnavailable: false },
+  { invalidateDetail: true, primeUnavailable: false },
+  { invalidateDetail: true, primeUnavailable: true },
+])("verifies a new notice separately from closed detail (invalidated: $invalidateDetail, redacted: $primeUnavailable)", async ({ invalidateDetail, primeUnavailable }) => {
+  const view = mount({ holdFirstGoal: true, primeDetail: true, invalidateDetail, primeUnavailable });
   try {
     await waitFor(() => expect(view.reads.goal).toBe(1));
     expectNoMilestone();
