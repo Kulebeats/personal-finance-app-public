@@ -67,13 +67,15 @@ describe("useWeeklyRecapData hooks", () => {
         { date: "2026-01-21", amount: 250 },
       ],
     },
-    recurring: {
+    recurring: null,
+    upcomingBills: {
       upcoming: [
-        { id: "rec-1", name: "Netflix", amount: 15.99, dueDate: "2026-01-28", frequency: "monthly" },
-        { id: "rec-2", name: "Spotify", amount: 9.99, dueDate: "2026-01-30", frequency: "monthly" },
+        { id: "rec-1", name: "Netflix", amount: 15.99, amountMoney: { amount: "15.99", currency: "ZMW" }, amountType: "fixed", dueDate: "2026-01-28", frequency: "monthly" },
+        { id: "rec-2", name: "Spotify", amount: 9.99, amountMoney: { amount: "9.99", currency: "ZMW" }, amountType: "fixed", dueDate: "2026-01-30", frequency: "monthly" },
       ],
       count: 2,
-      totalAmount: 25.98,
+      totalMoney: { amount: "25.98", currency: "ZMW" },
+      totalIsEstimate: false,
     },
   };
 
@@ -173,9 +175,9 @@ describe("useWeeklyRecapData hooks", () => {
       expect(typeof data?.spending.hasData).toBe("boolean");
 
       // Verify recurring structure
-      expect(Array.isArray(data?.recurring.upcoming)).toBe(true);
-      expect(typeof data?.recurring.count).toBe("number");
-      expect(typeof data?.recurring.totalAmount).toBe("number");
+      expect(Array.isArray(data?.upcomingBills?.upcoming)).toBe(true);
+      expect(typeof data?.upcomingBills?.count).toBe("number");
+      expect(data?.upcomingBills?.totalMoney).toEqual({ amount: "25.98", currency: "ZMW" });
     });
 
     it("has net worth series with proper date and value", async () => {
@@ -234,7 +236,7 @@ describe("useWeeklyRecapData hooks", () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-      const upcoming = result.current.data?.recurring.upcoming;
+      const upcoming = result.current.data?.upcomingBills?.upcoming;
       expect(upcoming).toHaveLength(2);
       // Verify aligned field names per CONTRACT-003/004
       expect(upcoming?.[0]).toHaveProperty("id");

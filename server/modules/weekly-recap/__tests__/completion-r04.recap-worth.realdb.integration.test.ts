@@ -145,7 +145,8 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
       previous: missing === "current" ? 900 : null,
       change: null, changePercent: null, trend: null,
     });
-    expect(response.body.data.recurring).toMatchObject({ count: 0, upcoming: [] });
+    expect(response.body.data.upcomingBills).toMatchObject({ count: 0, upcoming: [] });
+    expect(response.body.data.recurring).toEqual({ upcoming: [], count: 0, totalAmount: 0 });
     expect(response.body.data.spending).toBeDefined();
   });
 

@@ -9,10 +9,10 @@
 import { sendEmail } from "../../services/emailService";
 import { and, eq } from "drizzle-orm";
 import { isCurrencyCode } from "@shared/denomination";
+import { BILL_TOTAL_UNAVAILABLE, describeBillAmount } from "@shared/recap-bills";
 import type { MoneyDto } from "@shared/money";
 import { householdMembers, households, userNotificationPreferences, users } from "@shared/schema";
 import { can } from "../../core/authz/capabilities";
-import { Money } from "../../core/money";
 import { requireRecapRecipient } from "./weekly-recap.service";
 import { logger } from "../../utils/logger";
 import { db } from "../../db";
@@ -21,6 +21,7 @@ import { classifyRecapBuildFailure, RecapCurrencyMissingError } from "./recap-fa
 import { businessAuditService } from "../../services/BusinessAuditService";
 import { effectiveRecapEmail } from "../../repositories/UserNotificationPreferences";
 import { readDigestRelease, type DigestData } from "./digest-release";
+import { totalRecapBills } from "./recap-bills";
 import { captureRecapPeriod } from "./recap-period-capture.writer";
 import { getWeeklyRecapSettings } from "../../repositories/UserDisplayPreferences";
 import { previousCompleteWeek, readHouseholdToday, upcomingBillsWindow, type RecapWeek } from "./recap-week";
@@ -34,18 +35,13 @@ const htmlText = escapeHtml;
 
 function billAmount(bill: DigestData["bills"][number]): string {
   const raw = htmlText(bill.amount);
-  const amount = bill.currency ? `${bill.currency} ${raw}` : `${raw} (currency unrecorded)`;
-  if (bill.amountType === "variable") return `Estimated ${amount}`;
-  return bill.amountType === "fixed" ? amount : `${amount} (amount type unrecorded)`;
+  return describeBillAmount(bill.currency ? `${bill.currency} ${raw}` : raw, Boolean(bill.currency), bill.amountType);
 }
 
 function billTotal(bills: DigestData["bills"]): string {
-  const currency = bills[0]?.currency;
-  if (!currency || bills.some(bill => bill.currency !== currency)) return "Total unavailable because bill currency was not recorded";
-  if (bills.some(bill => bill.amountType !== "fixed" && bill.amountType !== "variable")) return "Total unavailable because bill amount type was not recorded";
-  const total = bills.reduce((sum, bill) => sum.add(new Money(bill.amount, currency)), Money.zero(currency));
-  const label = bills.some(bill => bill.amountType === "variable") ? "Estimated total: " : "";
-  return `${label}${currency} ${total.toString()}`;
+  const total = totalRecapBills(bills);
+  if (total.money === null) return BILL_TOTAL_UNAVAILABLE[total.gap];
+  return `${total.isEstimate ? "Estimated total: " : ""}${total.money.currency} ${total.money.toString()}`;
 }
 
 function formatSpendingMoney(money?: MoneyDto): string {

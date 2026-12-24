@@ -418,7 +418,7 @@ describe("R04 recap final recipient grant and protected recurring query failures
   it("removes a bill whose account became private after digest assembly", async () => {
     await enableRecipients(["member"]);
     const recap = await weeklyRecapService.getRecap(a, actors.get("member")!.id, due, dueEnd);
-    expect(recap.recurring.upcoming.map(bill => bill.id)).toContain(ruleIds.shared);
+    expect(recap.upcomingBills?.upcoming.map(bill => bill.id)).toContain(ruleIds.shared);
     const handoff = onRelease(async text => {
       await db.update(accounts).set({ isPrivate: true, ownerUserId: actors.get("owner")!.id })
         .where(eq(accounts.id, ids.sharedAccount));
@@ -597,7 +597,7 @@ describe("R04 recap final recipient grant and protected recurring query failures
   it("rechecks a cached completed projection immediately before the mail transport", async () => {
     await enableRecipients(["member"]);
     const recap = await weeklyRecapService.getRecap(a, actors.get("member")!.id, due, dueEnd);
-    expect(recap.recurring.upcoming.map(bill => bill.id)).toContain(ruleIds.memberPrivate);
+    expect(recap.upcomingBills?.upcoming.map(bill => bill.id)).toContain(ruleIds.memberPrivate);
     const handoff = onRelease(async text => {
       await revokeMember();
       return text;

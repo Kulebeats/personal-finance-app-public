@@ -21,7 +21,7 @@ vi.mock("@/hooks/useGoals", () => ({
 vi.mock("@/hooks/use-toast", () => ({ toast: vi.fn() }));
 vi.mock("@/contexts/SettingsContext", () => ({
   useSettings: () => ({ firstDayOfWeek: "Monday" }),
-  useFormatters: () => ({ formatCurrency: (value: number) => `ZMW ${value.toFixed(2)}` }),
+  useFormatters: () => ({ formatCurrency: (value: number | string) => `ZMW ${Number(value).toFixed(2)}` }),
 }));
 vi.mock("../components/WeeklyChart", () => ({ default: () => null }));
 
@@ -31,8 +31,9 @@ function recap(categoryName: string, sections = { goals: true, recurring: true }
     netWorth: { current: 900, previous: 800, change: 100, changePercent: 12.5, series: [], trend: "up", currency: "ZMW" },
     spending: { total: 432.1, hasData: true, changePercent: 3, trend: [],
       topCategories: [{ categoryId: "cat-1", name: categoryName, amount: 432.1, percent: 100 }] },
-    recurring: { upcoming: [{ id: "bill-1", name: "Synthetic water bill", amount: 75, dueDate: "2026-11-25", frequency: "monthly" }],
-      count: 1, totalAmount: 75 },
+    recurring: null,
+    upcomingBills: { upcoming: [{ id: "bill-1", name: "Synthetic water bill", amount: 75, amountMoney: { amount: "75.00", currency: "ZMW" }, amountType: "fixed", dueDate: "2026-11-25", frequency: "monthly" }],
+      count: 1, totalMoney: { amount: "75.00", currency: "ZMW" }, totalIsEstimate: false },
   } as WeeklyRecapData;
 }
 const ok = (data: WeeklyRecapData) => ({ ok: true, status: 200, json: async () => ({ success: true, data }) });

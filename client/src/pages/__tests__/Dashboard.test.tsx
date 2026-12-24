@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Dashboard from "../Dashboard";
 
@@ -33,6 +33,9 @@ const mocks = vi.hoisted(() => ({
   retrySave: vi.fn(),
   load: { loadError: null } as { loadError: string | null },
   retryLoad: vi.fn(),
+  widgets: [{ id: "budget-summary", label: "Budget Summary", enabled: true }],
+  recapWizard: vi.fn((): React.ReactNode => null),
+  toast: vi.fn(),
 }));
 
 type ChildrenProps = { children?: React.ReactNode };
@@ -87,10 +90,13 @@ vi.mock("@/components/dashboard/InvestmentSummaryWidget", () => ({
   default: () => <div data-testid="widget-investments" />,
 }));
 vi.mock("@/components/weekly-recap/WeeklyRecapWidget", () => ({
-  default: () => <div data-testid="widget-weekly-recap" />,
+  default: ({ onOpen }: { onOpen?: () => void }) => <button onClick={onOpen}>Open recap</button>,
 }));
 vi.mock("@/components/weekly-recap/WeeklyRecapWizard", () => ({
-  default: () => null,
+  default: () => mocks.recapWizard(),
+}));
+vi.mock("@/hooks/use-toast", async original => ({
+  ...await original<typeof import("@/hooks/use-toast")>(), toast: mocks.toast,
 }));
 vi.mock("@/components/dashboard/CustomizeDashboardModal", () => ({
   CustomizeDashboardModal: () => null,
@@ -147,7 +153,7 @@ vi.mock("@/hooks/use-settings", () => ({
 
 vi.mock("@/hooks/useDashboardWidgets", () => ({
   useDashboardWidgets: () => ({
-    widgets: [{ id: "budget-summary", label: "Budget Summary", enabled: true }],
+    widgets: mocks.widgets,
     toggleWidget: vi.fn(),
     reorderWidgets: vi.fn(),
     isLoading: false,
@@ -172,6 +178,7 @@ describe("Dashboard", () => {
     mocks.retrySave.mockClear();
     mocks.load = { loadError: null };
     mocks.retryLoad.mockClear();
+    mocks.widgets = [{ id: "budget-summary", label: "Budget Summary", enabled: true }];
   });
   afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
@@ -292,6 +299,24 @@ describe("Dashboard", () => {
     mocks.widgetSave = { saveStatus: "saved", saveError: null };
     view.rerender(<Dashboard />);
     expect(screen.getByRole("status")).toHaveTextContent("Dashboard layout saved");
+  });
+
+  it("keeps the dashboard and says so when the recap fails, and can open it again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.widgets = [{ id: "weekly-recap", label: "Weekly Recap", enabled: true }];
+    mocks.recapWizard.mockImplementation(() => { throw new Error("synthetic recap failure"); });
+    render(<Dashboard />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open recap" }));
+
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(expect.objectContaining({
+      title: expect.stringContaining("recap could not be shown"), variant: "destructive",
+    })));
+    expect(screen.getByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
+
+    mocks.recapWizard.mockImplementation(() => <p>Recap reopened</p>);
+    fireEvent.click(screen.getByRole("button", { name: "Open recap" }));
+    expect(await screen.findByText("Recap reopened")).toBeInTheDocument();
   });
 
   it("leaves household onboarding authority to the actual App boundary", () => {

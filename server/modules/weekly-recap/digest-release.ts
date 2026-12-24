@@ -13,7 +13,7 @@ import type { WeeklyRecapData } from "@shared/weekly-recap";
 import type { RecapWeek } from "./recap-week";
 
 type Bill = Pick<RecurringTransaction, "name" | "amount" | "amountType" | "nextDueDate"> & { currency: "ZMW" | null };
-export type DigestData = Omit<WeeklyRecapData, "recurring"> & { bills: Bill[] };
+export type DigestData = Omit<WeeklyRecapData, "recurring" | "upcomingBills"> & { bills: Bill[] };
 type Release = {
   outcome: "ready" | "failed" | "skipped_no_consent" | "skipped_preference";
   worth: CapturedWorthRow[]; visible: string[]; spending: DigestSpendGroup[]; bills: Bill[];

@@ -33,6 +33,7 @@ const RECAP = {
   netWorth: { current: 900, previous: 800, change: 100, changePercent: 12.5, series: [], trend: "up", currency: "ZMW" },
   spending: { total: 432.1, hasData: true, changePercent: 3, trend: [],
     topCategories: [{ categoryId: "cat-1", name: "Synthetic groceries", amount: 432.1, percent: 100 }] },
+  upcomingBills: { upcoming: [], count: 0, totalMoney: null },
   recurring: { upcoming: [], count: 0, totalAmount: 0 },
 } as unknown as WeeklyRecapData;
 const ok = () => ({ ok: true, status: 200, json: async () => ({ success: true, data: RECAP }) });

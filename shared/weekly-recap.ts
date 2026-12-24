@@ -146,6 +146,29 @@ export interface RecurringData {
   totalAmount: number;
 }
 
+/** Why the upcoming bills have no total. */
+export type RecapBillTotalGap = "CURRENCY_UNRECORDED" | "AMOUNT_TYPE_UNRECORDED";
+
+/** One upcoming bill with what is known about its currency (OPS-006). */
+export interface UpcomingBill extends UpcomingRecurring {
+  /** Exact amount in the bill's proven currency; null when no record proves it, and then `amount` has no unit. */
+  amountMoney: MoneyDto | null;
+  /** "fixed", "variable" (the amount is an estimate), or null when unrecorded. */
+  amountType: string | null;
+}
+
+/** The week's upcoming bills, each in its own proven currency (OPS-006). */
+export interface UpcomingBillsData {
+  upcoming: UpcomingBill[];
+  count: number;
+  /** Exact total in the bills' one proven currency; null with no bills or no honest total. */
+  totalMoney: MoneyDto | null;
+  /** Whether the total counts an estimated bill. Sent with a total. */
+  totalIsEstimate?: boolean;
+  /** Sent when there are bills but no total. */
+  totalUnavailableReason?: RecapBillTotalGap;
+}
+
 // ============================================================================
 // Weekly Recap Response Types
 // ============================================================================
@@ -163,8 +186,19 @@ export interface WeeklyRecapData {
   netWorth: NetWorthData;
   /** Spending data for the week */
   spending: SpendingData;
-  /** Recurring transactions data for the week */
-  recurring: RecurringData;
+  /**
+   * The week's upcoming bills. This is the field to read. It is absent only
+   * from a server older than this field (a rollback); then show no figures.
+   */
+  upcomingBills?: UpcomingBillsData;
+  /**
+   * Kept only for browser tabs opened before `upcomingBills` existed; no current
+   * code may read it, and it can be removed in a later release. Those tabs print
+   * every amount as exact and in the display currency they last loaded, so they
+   * cannot show any bill honestly. It is therefore null whenever a bill is due
+   * (they then hide the figures) and a plain zero when none is.
+   */
+  recurring: RecurringData | null;
   /**
    * Which sections the recipient chose to receive (OPS-007). The server always
    * sends it; a reader treats an absent value as every section included.

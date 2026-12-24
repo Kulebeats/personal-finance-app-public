@@ -10,6 +10,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "../../db";
 import { analyticsService } from "../../services/AnalyticsService";
 import { recurringService } from "../../services/RecurringService";
+import type { VisibleRecurringRule } from "../../services/recurring/RecurringDenomination";
 import { householdRepository } from "../../repositories/HouseholdRepository";
 import type { SpendingBreakdownSnapshot } from "../../repositories/reports/types";
 import { SpendingDenominationUnavailable } from "../../repositories/reports/spendingBreakdownInputs";
@@ -22,6 +23,7 @@ import { Money, toMoneyDto } from "../../core/money";
 import type { MoneyDto } from "@shared/money";
 import { householdMembers, households, type RecurringTransaction } from "@shared/schema";
 import type { ReportsSpendingBreakdownResponse } from "@shared/reports";
+import { totalRecapBills } from "./recap-bills";
 import { projectRecipientWorth, readRecipientWorth } from "./recap-worth.reader";
 import {
   assertReportExportVisibility, readReportExportVisibilityRevision, ReportExportVisibilityConflict,
@@ -34,6 +36,7 @@ import type {
   RecapHistorySpending,
   SpendingData,
   RecurringData,
+  UpcomingBillsData,
   CategorySpending,
   UpcomingRecurring,
 } from "@shared/weekly-recap";
@@ -78,22 +81,16 @@ function percentChange(current: Money, previous: Money): number | null {
   return current.amount.minus(previous.amount).div(previous.amount).times(100).toDecimalPlaces(2).toNumber();
 }
 
-/**
- * Safely sum an array of amount strings using Money class.
- * Returns the sum as a Money object to preserve precision.
- */
-const sumAmounts = (amounts: string[], currency = "ZMW"): Money => {
-  return amounts.reduce((sum, amt) => {
-    const money = new Money(amt || "0", currency).abs();
-    return sum.add(money);
-  }, Money.zero(currency));
-};
+/** The bills' total, or why there is none. No bills needs neither. */
+function billsTotal(rules: VisibleRecurringRule[]): Omit<UpcomingBillsData, "upcoming" | "count"> {
+  if (!rules.length) return { totalMoney: null };
+  const total = totalRecapBills(rules.map(({ amount, amountType, verifiedCurrency }) =>
+    ({ amount, amountType, currency: verifiedCurrency })));
+  if (total.money === null) return { totalMoney: null, totalUnavailableReason: total.gap };
+  return { totalMoney: toMoneyDto(total.money), totalIsEstimate: total.isEstimate };
+}
 
-function formatRecurringBills(rules: RecurringTransaction[]): RecurringData {
-  const totalAmountMoney = sumAmounts(
-    rules.map(bill => bill.amount || "0")
-  );
-
+function formatUpcomingBills(rules: VisibleRecurringRule[]): UpcomingBillsData {
   return {
     // CONTRACT-003: Use "dueDate" instead of "date"
     // CONTRACT-004: Convert amount to number instead of string
@@ -101,13 +98,19 @@ function formatRecurringBills(rules: RecurringTransaction[]): RecurringData {
       id: bill.id,
       name: bill.name,
       amount: toMoney(bill.amount).toNumber(), // Convert to number
+      // OPS-006: the proven currency travels with the amount; an unproven one is said, not guessed.
+      amountMoney: bill.verifiedCurrency ? toMoneyDto(bill.amount, bill.verifiedCurrency) : null,
+      amountType: bill.amountType,
       dueDate: bill.nextDueDate, // Renamed from "date" to "dueDate"
       frequency: bill.frequency,
     })),
     count: rules.length,
-    totalAmount: totalAmountMoney.toNumber(),
+    ...billsTotal(rules),
   };
 }
+
+/** The old `recurring` field when no bill is due; with any bill it is null (see WeeklyRecapData). */
+const NO_RECURRING: RecurringData = { upcoming: [], count: 0, totalAmount: 0 };
 
 // Re-export for external use
 export type { WeeklyRecapData as WeeklyRecap };
@@ -147,7 +150,7 @@ class WeeklyRecapService {
         const previous = await this.getSpendingInternal(householdId, userId, prevFrom, prevTo, activeSnapshot);
         return [spending, previous] as const;
       }),
-      sections.recurring ? this.getUpcomingRecurring(recipient, from, to) : formatRecurringBills([]),
+      sections.recurring ? this.getUpcomingRecurring(recipient, from, to) : formatUpcomingBills([]),
     ]);
 
     // Build spending response with aligned field names (CONTRACT-001, CONTRACT-002, CONTRACT-005)
@@ -179,7 +182,8 @@ class WeeklyRecapService {
       weekEnd: to,
       netWorth: netWorthResponse,
       spending: spendingResponse,
-      recurring: upcomingBills,
+      upcomingBills,
+      recurring: upcomingBills.count ? null : NO_RECURRING,
       sections,
     };
   }
@@ -312,7 +316,7 @@ class WeeklyRecapService {
     recipient: HouseholdContext,
     from: string,
     to: string
-  ): Promise<RecurringData> {
+  ): Promise<UpcomingBillsData> {
     try {
       // NEW-34: the read reaches `to` in household dates. A horizon measured
       // from the host clock to UTC midnight fell a day short of `to` for a
@@ -323,13 +327,13 @@ class WeeklyRecapService {
         Math.max(RECAP_WEEK_DAYS, daysBetween(today, to))
       );
 
-      // Filter to only those within the week
+      // Only bills due within the week: like the e-mail, a salary is not a bill.
       const filtered = upcoming.filter((bill: RecurringTransaction) => {
         const billDate = bill.nextDueDate;
-        return billDate >= from && billDate <= to;
+        return bill.type === "expense" && billDate >= from && billDate <= to;
       });
 
-      return formatRecurringBills(filtered);
+      return formatUpcomingBills(filtered);
     } catch (error) {
       logger.warn("Failed to fetch upcoming recurring for weekly recap", {
         error,

@@ -91,13 +91,13 @@ describe("R16.3 weekly recap content, calendar and feedback", () => {
     const excluded = await signed(week).expect(200);
 
     expect(excluded.body.data.sections).toEqual({ goals: false, recurring: false });
-    expect(excluded.body.data.recurring.upcoming).toEqual([]);
+    expect(excluded.body.data.upcomingBills.upcoming).toEqual([]);
     expect(JSON.stringify(excluded.body)).not.toContain(BILL);
 
     await patchSettings({ includeRecurring: true }).expect(200);
     const included = await signed(week).expect(200);
     expect(included.body.data.sections).toEqual({ goals: false, recurring: true });
-    expect(included.body.data.recurring.upcoming.map((bill: { name: string }) => bill.name)).toContain(BILL);
+    expect(included.body.data.upcomingBills.upcoming.map((bill: { name: string }) => bill.name)).toContain(BILL);
   });
 
   it("leaves upcoming bills out of the emailed digest when the user excluded them", async () => {

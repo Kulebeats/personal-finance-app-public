@@ -24,6 +24,7 @@ vi.mock("../hooks/useWeeklyRecapData", () => ({
         topCategories: [],
         hasData: true,
       },
+      upcomingBills: { upcoming: [], count: 0, totalMoney: null },
       recurring: {
         upcoming: [],
         count: 0,
