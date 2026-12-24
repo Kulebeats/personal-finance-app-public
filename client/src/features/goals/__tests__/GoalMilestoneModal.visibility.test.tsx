@@ -390,6 +390,27 @@ it("withdraws a cached milestone on ordinary detail refusal even when notificati
   }
 });
 
+it("retains permitted goal metadata when the ordinary detail now withholds progress", async () => {
+  const view = mount({ primeDetail: true, observeDetail: true });
+  try {
+    expect(await screen.findByRole("dialog", completedDialog)).toBeVisible();
+    const ordinary = view.holdGoal();
+    act(() => view.refreshOrdinaryGoal());
+    await waitFor(() => expect(view.reads.goal).toBe(2));
+    expect(screen.queryByRole("dialog", completedDialog)).not.toBeInTheDocument();
+    await act(async () => { ordinary.resolve(ok(unavailable)); });
+
+    const masked = within(await screen.findByRole("dialog", unavailableDialog));
+    expect(masked.getByText("Emergency fund")).toBeVisible();
+    expect(masked.getByText("Target: $500.00")).toBeVisible();
+    expect(masked.queryByText(/321\.25|100%|Congratulations!/)).not.toBeInTheDocument();
+    expect(view.reads.goal).toBe(2);
+    expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
+
 it("leaves an authorized milestone unread when the viewer dismisses it without Continue", async () => {
   const user = userEvent.setup();
   const view = mount();
