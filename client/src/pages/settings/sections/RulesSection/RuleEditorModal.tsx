@@ -36,6 +36,7 @@ export function RuleEditorModal({
   accounts,
   goals,
   members,
+  ownerRosterRetry,
   isLoading = false,
 }: RuleEditorModalProps) {
   const {
@@ -154,6 +155,7 @@ export function RuleEditorModal({
         {/* Footer */}
         <div className="px-6 py-4 border-t flex items-center justify-between">
           <div className="space-y-1">
+            {actions.some((action) => action.type === "set_owner") && ownerRosterRetry}
             {saveError ? (
               <p role="alert" className="text-sm text-destructive">
                 {saveError}

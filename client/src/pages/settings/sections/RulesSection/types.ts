@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type {
   Rule,
   RuleCondition,
@@ -34,5 +35,6 @@ export interface RuleEditorModalProps {
   accounts: Array<{ id: string; name: string }>;
   goals: Array<{ id: string; name: string }>;
   members: Array<{ id: string; name: string }>;
+  ownerRosterRetry?: ReactNode;
   isLoading?: boolean;
 }

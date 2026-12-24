@@ -1,4 +1,5 @@
 import { Suspense, useState } from "react";
+import { HouseholdRosterRetry } from "@/components/HouseholdRosterRetry";
 import { ErrorBoundary } from "@/features/settings/components/ErrorBoundary";
 import { LoadingSection } from "@/features/settings/components/LoadingSection";
 import { SettingsCard } from "@/features/settings/components/SettingsCard";
@@ -33,7 +34,7 @@ export default function RulesSection() {
   const { data: categoriesData } = useCategories();
   const { data: merchants } = useMerchants();
   const { data: accounts } = useAccounts();
-  const { data: householdMembers } = useHouseholdMembers();
+  const roster = useHouseholdMembers();
   const { data: goals } = useGoals({
     includeArchived: false,
     includeCompleted: true,
@@ -139,7 +140,7 @@ export default function RulesSection() {
     linkableGoals.map((goal) => [goal.id, goal.name]),
   );
   const members =
-    householdMembers?.map((member) => ({
+    roster.data?.map((member) => ({
       id: member.userId,
       name: member.name,
     })) || [];
@@ -253,6 +254,9 @@ export default function RulesSection() {
         accounts={accountOptions}
         goals={goalOptions}
         members={members}
+        ownerRosterRetry={roster.isError && (
+          <HouseholdRosterRetry onRetry={roster.refetch} isRetrying={roster.isFetching} />
+        )}
         isLoading={createRule.isPending || updateRule.isPending}
       />
     </>
