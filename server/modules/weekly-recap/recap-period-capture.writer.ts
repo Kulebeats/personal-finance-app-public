@@ -4,7 +4,7 @@ import {
   accounts, householdMembers, households, netWorthSnapshots, transactions, transactionSplits,
   userNotificationPreferences, users, weeklyRecapPeriodCaptures,
 } from "@shared/schema";
-import type { RecapCaptureSection } from "@shared/weekly-recap";
+import type { RecapPeriodCaptureSections } from "@shared/weekly-recap";
 import { can } from "../../core/authz/capabilities";
 import { visibleAccountPredicate, visibleTransactionPredicate } from "../../core/authz/transaction-visibility";
 import { ConflictError, ForbiddenError } from "../../core/errors";
@@ -21,6 +21,7 @@ import {
 } from "../reports/reportExportVisibility";
 import { addDays, parseRecapWeek, recapTimeZone, type RecapWeek } from "./recap-week";
 
+type RecapCaptureSection = RecapPeriodCaptureSections["spending"];
 type CaptureRequest = { kind: "explicit" } | { kind: "scheduled"; now: Date; email: string };
 const VERSION = 1;
 const WRITE_ATTEMPTS = 3;
