@@ -162,8 +162,9 @@ describe("NEW-32 signed category reorder", () => {
       .map((row: { id: string; displayOrder: number }) => [row.id, row.displayOrder]))
       .toEqual([[second, 5], [archived, 10], [first, 18]]);
     const after = await snapshot();
-    expect(after.categories.filter(row => ![first, second].includes(row.id)))
-      .toEqual(before.categories.filter(row => ![first, second].includes(row.id)));
+    const changedIds = new Set<string>([first, second]);
+    expect(after.categories.filter(row => !changedIds.has(row.id)))
+      .toEqual(before.categories.filter(row => !changedIds.has(row.id)));
     expect(after.groups).toEqual(before.groups);
     expect(after.audits).toHaveLength(1);
     await signed(request(app).put(categoryWriter.path)).send(categoryWriter.body).expect(204);
@@ -176,7 +177,9 @@ describe("NEW-32 signed category reorder", () => {
     // For a tie between both submitted IDs, request the reverse of the canonical read order.
     const categoryIds = tied === second ? [first, second].sort().reverse() : [second, first];
     const response = await signed(request(app).put(categoryWriter.path)).send({ groupId: group, categoryIds }).expect(409);
-    expect(JSON.stringify(response.body)).toMatch(/same position/i);
+    expect(response.body.error).toMatchObject({
+      code: "CATEGORY_ORDER_TIE", message: expect.stringMatching(/same position/i),
+    });
     expect(await snapshot()).toEqual(before);
   });
 
@@ -195,8 +198,9 @@ describe("NEW-32 signed category reorder", () => {
     const after = await snapshot();
     expect(after.categories.find(row => row.id === other)?.displayOrder).toBe(0);
     expect(after.categories.find(row => row.id === first)?.displayOrder).toBe(2);
-    expect(after.categories.filter(row => ![first, other].includes(row.id)))
-      .toEqual(before.categories.filter(row => ![first, other].includes(row.id)));
+    const changedIds = new Set<string>([first, other]);
+    expect(after.categories.filter(row => !changedIds.has(row.id)))
+      .toEqual(before.categories.filter(row => !changedIds.has(row.id)));
     expect(after.audits).toHaveLength(1);
     expect(after.audits[0].details).toMatchObject({ positions: expect.arrayContaining([
       { id: other, before: 3, after: 0 }, { id: first, before: 5, after: 2 },

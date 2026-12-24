@@ -200,7 +200,7 @@ describe("CategoriesSection", () => {
     render(<CategoriesSection />, { wrapper: createWrapper() });
 
     const food = screen.getAllByTestId("category-sort").find(node => within(node).queryByText("Groceries"))!;
-    const names = () => within(food).getAllByText(/Groceries|Old Food|Dining Out/).map(node => node.textContent);
+    const names = () => within(food).getAllByText(/^(Groceries|Old Food|Dining Out)$/).map(node => node.textContent);
     expect(names()).toEqual(["Groceries", "Dining Out"]);
     fireEvent.click(within(food).getByRole("button", { name: "Drop Dining Out on Groceries" }));
     expect(mockReorderCategories).toHaveBeenLastCalledWith({ groupId: "group-1", categoryIds: ["cat-2", "cat-1"] });
