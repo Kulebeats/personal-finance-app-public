@@ -110,12 +110,14 @@ function projectionMonth(offset: number, householdDay?: string): string {
 /**
  * Generate forecast projections with confidence intervals.
  * The optional household day (YYYY-MM-DD) anchors the first calendar label.
+ * Income and expenses stop at zero; net worth and net savings can go below it.
  */
 export function generateForecast(
   historicalData: DataPoint[],
   projectionMonths: number,
   confidenceLevel: number = 0.95,
   householdDay?: string,
+  canBeNegative: boolean = false,
 ): {
   baseline: { months: number; average: number; trend: number };
   projection: ForecastPoint[];
@@ -130,6 +132,7 @@ export function generateForecast(
   // Generate projections
   const tValue = getTValue(confidenceLevel, n - 2);
   const projection: ForecastPoint[] = [];
+  const atLeastFloor = (value: number) => (canBeNegative ? value : Math.max(0, value));
 
   // Calculate mean of x for confidence interval
   const meanX = historicalData.reduce((acc, p) => acc + p.x, 0) / n;
@@ -147,8 +150,8 @@ export function generateForecast(
 
     projection.push({
       month: projectionMonth(i, householdDay),
-      predicted: Math.max(0, predicted), // Don't allow negative predictions for most financial metrics
-      lowerBound: Math.max(0, predicted - margin),
+      predicted: atLeastFloor(predicted),
+      lowerBound: atLeastFloor(predicted - margin),
       upperBound: predicted + margin,
     });
   }

@@ -123,6 +123,8 @@ export async function getForecast(
     projectionMonths,
     confidenceLevel,
     householdDay,
+    // Every metric except these two is net worth or net savings, which can be negative.
+    metric !== "income" && metric !== "expenses",
   );
 
   return {
