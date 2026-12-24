@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { HouseholdMemberDto } from "@shared/household-members";
 import type { SessionStatus } from "@shared/session-status";
 import { SessionProvider, useSession } from "@/contexts/SessionContext";
+import { clearCsrfToken } from "@/lib/csrf";
 import type { Rule } from "@/hooks/use-settings";
 import RulesSection from "../index";
 
@@ -45,31 +46,45 @@ const success = (data: unknown) => Response.json({ success: true, data });
 
 afterEach(() => {
   cleanup();
+  clearCsrfToken();
   vi.unstubAllGlobals();
   window.history.replaceState({}, "", "/");
 });
 
-it("retries a refused roster inside the standalone full Rules editor without resetting its draft", async () => {
+const category = { id: "cd52196b-a617-4c49-b026-da43ae741b42", name: "Groceries category" };
+const ownerChoiceError = "Choose a household member or Shared for every Set owner action.";
+
+function mountRules({ initialRule = rule, allowWrites = false }: { initialRule?: Rule; allowWrites?: boolean } = {}) {
   window.history.replaceState({}, "", "/settings/rules");
-  const user = userEvent.setup();
   const client = Promise.withResolvers<QueryClient>();
   const retry = Promise.withResolvers<Response>();
   const rosterRequests: Array<{ subject: string | null; household: string | null }> = [];
-  const writes: string[] = [];
+  const writes: Array<{ method: string; url: string; body: unknown }> = [];
+  let stored = initialRule;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     const url = String(input);
     if (method !== "GET") {
-      writes.push(`${method} ${url}`);
-      throw new Error(`Unexpected write: ${method} ${url}`);
+      const body = init?.body ? JSON.parse(String(init.body)) as Partial<Rule> : null;
+      writes.push({ method, url, body });
+      if (!allowWrites || !body || !(
+        (method === "PUT" && url === `/api/rules/${initialRule.id}`) ||
+        (method === "POST" && url === "/api/rules")
+      )) throw new Error(`Unexpected write: ${method} ${url}`);
+      stored = { ...stored, ...body };
+      return Response.json({ success: true, data: { rule: stored } }, { status: method === "POST" ? 201 : 200 });
     }
     switch (url) {
       case "/api/auth/session":
         return success(session);
+      case "/api/settings/profile":
+        return success({ profile: { id: actor.id } });
+      case "/api/csrf-token":
+        return Response.json({ csrfToken: "rules-fixture-csrf" });
       case "/api/rules":
-        return success({ rules: [rule] });
+        return success({ rules: [stored] });
       case "/api/categories":
-        return success({ categories: [], groups: [] });
+        return success({ categories: [category], groups: [] });
       case "/api/merchants":
         return success({ merchants: [] });
       case "/api/accounts":
@@ -89,6 +104,18 @@ it("retries a refused roster inside the standalone full Rules editor without res
     }
   }));
   render(<SessionProvider><SignedRules onClient={client.resolve} /></SessionProvider>);
+  return { client, retry, rosterRequests, writes };
+}
+
+function triggerFor(element: HTMLElement) {
+  const button = element.closest("button");
+  if (!button) throw new Error("Missing select trigger");
+  return button;
+}
+
+it("retries a refused roster inside the standalone full Rules editor without resetting its draft", async () => {
+  const user = userEvent.setup();
+  const { client, retry, rosterRequests, writes } = mountRules();
   await user.click(await screen.findByRole("button", { name: "Edit rule", exact: true }));
   const dialog = within(await screen.findByRole("dialog", { name: "Edit Rule" }));
   expect(await dialog.findByText(peer.name)).toBeInTheDocument();
@@ -129,4 +156,108 @@ it("retries a refused roster inside the standalone full Rules editor without res
   expect(screen.getByRole("option", { name: "Shared (No Owner)" })).toBeInTheDocument();
   expect(rosterRequests).toEqual(Array.from({ length: 3 }, () => ({ subject: actor.id, household: household.id })));
   expect(writes).toEqual([]);
+});
+
+it("keeps an existing legacy blank owner action Shared and sends its original value on rename", async () => {
+  const user = userEvent.setup();
+  const legacyRule = { ...rule, actions: [{ type: "set_owner", value: "", enabled: true }] } satisfies Rule;
+  const { writes } = mountRules({ initialRule: legacyRule, allowWrites: true });
+
+  await user.click(await screen.findByRole("button", { name: "Edit rule", exact: true }));
+  const firstDialog = within(await screen.findByRole("dialog", { name: "Edit Rule" }));
+  expect(await firstDialog.findByText("Shared (No Owner)")).toBeInTheDocument();
+  await user.click(firstDialog.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit Rule" })).not.toBeInTheDocument());
+  expect(screen.queryByRole("alertdialog", { name: "Unsaved Changes" })).not.toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+
+  await user.click(screen.getByRole("button", { name: "Edit rule", exact: true }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Edit Rule" }));
+  fireEvent.change(dialog.getByRole("textbox", { name: "Rule Name" }), { target: { value: "Renamed Shared rule" } });
+  await user.click(dialog.getByRole("button", { name: "Save Changes" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]).toMatchObject({
+    method: "PUT",
+    url: `/api/rules/${rule.id}`,
+    body: { name: "Renamed Shared rule", actions: legacyRule.actions },
+  });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit Rule" })).not.toBeInTheDocument());
+});
+
+it("requires a choice for a new Full owner action after roster refusal even while the action is disabled", async () => {
+  const user = userEvent.setup();
+  const { client, writes } = mountRules({ allowWrites: true });
+  await user.click(await screen.findByRole("button", { name: "Edit rule", exact: true }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Edit Rule" }));
+  expect(await dialog.findByText(peer.name)).toBeInTheDocument();
+
+  const queryClient = await client.promise;
+  act(() => { void queryClient.refetchQueries({ queryKey: rosterKey, exact: true }); });
+  await dialog.findByRole("button", { name: retryName });
+  expect(dialog.getByText("Selected member unavailable")).toBeInTheDocument();
+  expect(dialog.queryByText(peer.name)).not.toBeInTheDocument();
+
+  await user.click(triggerFor(dialog.getByText("Add action", { exact: true })));
+  await user.click(await screen.findByRole("option", { name: /Set owner/ }));
+  expect(dialog.getByText("Select member")).toBeInTheDocument();
+  const newActionToolbar = dialog.getAllByRole("button", { name: "Remove action" })[1]?.parentElement;
+  if (!newActionToolbar) throw new Error("Missing new rule action");
+  const enabled = within(newActionToolbar).getByRole("switch");
+  const save = dialog.getByRole("button", { name: "Save Changes" });
+  await user.click(save);
+  expect(await dialog.findByText(ownerChoiceError)).toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+
+  await user.click(enabled);
+  expect(enabled).not.toBeChecked();
+
+  expect(save).toBeEnabled();
+  await user.click(save);
+  expect(await dialog.findByText(ownerChoiceError)).toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+
+  await user.click(enabled);
+  await user.click(triggerFor(dialog.getByText("Select member")));
+  await user.click(await screen.findByRole("option", { name: "Shared (No Owner)" }));
+  await user.click(enabled);
+  expect(dialog.queryByText(ownerChoiceError)).not.toBeInTheDocument();
+  await user.click(save);
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]).toMatchObject({
+    method: "PUT",
+    url: `/api/rules/${rule.id}`,
+    body: { actions: [{ type: "set_owner", value: peer.userId, enabled: true }, { type: "set_owner", value: "shared", enabled: false }] },
+  });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit Rule" })).not.toBeInTheDocument());
+});
+
+it("starts Quick Set owner without a category ID and submits only an explicit owner choice", async () => {
+  const user = userEvent.setup();
+  const { writes } = mountRules({ allowWrites: true });
+  await user.click(await screen.findByRole("button", { name: "Quick Rule", exact: true }));
+  await user.type(screen.getByRole("textbox", { name: "Rule Name" }), "Share a match");
+  await user.type(screen.getByPlaceholderText("Value..."), "Groceries");
+
+  await user.click(triggerFor(screen.getByText("Select category")));
+  await user.click(await screen.findByRole("option", { name: category.name }));
+  expect(screen.getByText(category.name)).toBeInTheDocument();
+  await user.click(triggerFor(screen.getByText(/Update category/)));
+  await user.click(await screen.findByRole("option", { name: /Set owner/ }));
+  expect(screen.getByText("Select owner")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "Create Rule", exact: true }));
+  expect(await screen.findByText(ownerChoiceError)).toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+
+  await user.click(triggerFor(screen.getByText("Select owner")));
+  await user.click(await screen.findByRole("option", { name: "Shared (Household)" }));
+  expect(screen.queryByText(ownerChoiceError)).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Create Rule", exact: true }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0]).toMatchObject({
+    method: "POST",
+    url: "/api/rules",
+    body: { actions: [{ type: "set_owner", value: "shared" }] },
+  });
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Create New Rule" })).not.toBeInTheDocument());
 });
