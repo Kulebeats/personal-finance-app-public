@@ -99,8 +99,8 @@ export const budgetKeys = {
   list: (params?: { includeInactive?: boolean }) =>
     [...budgetKeys.all, "list", params] as const,
   detail: (id: string) => [...budgetKeys.all, "detail", id] as const,
-  progress: (year: number, month: number) =>
-    [...budgetKeys.all, "progress", year, month] as const,
+  progress: (year: number, month: number, recognitionDay?: string) =>
+    [...budgetKeys.all, "progress", year, month, ...(recognitionDay === undefined ? [] : [recognitionDay])] as const,
   alerts: (year: number, month: number) =>
     [...budgetKeys.all, "alerts", year, month] as const,
   settings: () => [...budgetKeys.all, "settings"] as const,
@@ -121,21 +121,21 @@ export function useBudgets(params?: { includeInactive?: boolean }) {
   });
 }
 
-export async function fetchBudgetProgress(queryClient: QueryClient, year: number, month: number) {
+export async function fetchBudgetProgress(queryClient: QueryClient, year: number, month: number, recognitionDay?: string) {
   const res = await apiCall<ApiResponse<BudgetWithProgress[]> & { meta?: unknown }>(
     `/budgets/progress?year=${year}&month=${month}`
   );
   // Every reader of the progress cache must store its companion metadata.
-  storeUnavailableBudgets(queryClient, year, month, res.meta);
-  storeUnbudgetedSpend(queryClient, year, month, res.meta);
+  storeUnavailableBudgets(queryClient, year, month, res.meta, recognitionDay);
+  storeUnbudgetedSpend(queryClient, year, month, res.meta, recognitionDay);
   return res.data;
 }
 
-export function useBudgetProgress(year: number, month: number) {
+export function useBudgetProgress(year: number, month: number, recognitionDay?: string) {
   const queryClient = useQueryClient();
   return useQuery({
-    queryKey: budgetKeys.progress(year, month),
-    queryFn: () => fetchBudgetProgress(queryClient, year, month),
+    queryKey: budgetKeys.progress(year, month, recognitionDay),
+    queryFn: () => fetchBudgetProgress(queryClient, year, month, recognitionDay),
     staleTime: 60_000,
   });
 }

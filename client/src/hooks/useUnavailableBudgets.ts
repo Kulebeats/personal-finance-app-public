@@ -20,8 +20,8 @@ export interface UnavailableBudget {
 
 const EMPTY: UnavailableBudget[] = [];
 
-export const unavailableBudgetsKey = (year: number, month: number) =>
-  ["budgets", "progress-unavailable", year, month] as const;
+export const unavailableBudgetsKey = (year: number, month: number, recognitionDay?: string) =>
+  ["budgets", "progress-unavailable", year, month, ...(recognitionDay === undefined ? [] : [recognitionDay])] as const;
 
 /** Only the flex bucket has neither a category nor a group target in progress. */
 export function isUnavailableFlexBudget(row: UnavailableBudget): boolean {
@@ -37,21 +37,21 @@ function isUnavailableBudget(value: unknown): value is UnavailableBudget {
 }
 
 /** Called with the progress response's `meta`; anything malformed is dropped. */
-export function storeUnavailableBudgets(queryClient: QueryClient, year: number, month: number, meta: unknown): void {
+export function storeUnavailableBudgets(queryClient: QueryClient, year: number, month: number, meta: unknown, recognitionDay?: string): void {
   const rows = (meta as { unavailableBudgets?: unknown } | null | undefined)?.unavailableBudgets;
   const list = Array.isArray(rows) ? rows.filter(isUnavailableBudget) : EMPTY;
-  queryClient.setQueryData(unavailableBudgetsKey(year, month), list);
+  queryClient.setQueryData(unavailableBudgetsKey(year, month, recognitionDay), list);
 }
 
 /** Read-only: filled by the progress query, never fetched on its own. */
-export function useUnavailableBudgets(year: number, month: number): UnavailableBudget[] {
-  const { data } = useQuery(unavailableBudgetsOptions(year, month));
+export function useUnavailableBudgets(year: number, month: number, recognitionDay?: string): UnavailableBudget[] {
+  const { data } = useQuery(unavailableBudgetsOptions(year, month, recognitionDay));
   return data ?? EMPTY;
 }
 
-export function unavailableBudgetsOptions(year: number, month: number) {
+export function unavailableBudgetsOptions(year: number, month: number, recognitionDay?: string) {
   return {
-    queryKey: unavailableBudgetsKey(year, month),
+    queryKey: unavailableBudgetsKey(year, month, recognitionDay),
     queryFn: async () => EMPTY,
     enabled: false,
   };

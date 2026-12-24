@@ -60,6 +60,8 @@ interface BudgetEditDraft extends DatedEdit<BudgetEditData> {
   viewedPeriod: { year: number; month: number };
   currency?: string;
   withheldReason?: string;
+  readUnavailableBudgets?: UseBudgetModalsOptions["readUnavailableBudgets"];
+  canCommitProgress?: () => boolean;
 }
 
 type BudgetEditPayload = BudgetEditData & { applyScope: ApplyScope };
@@ -97,6 +99,7 @@ interface UseBudgetModalsOptions {
   /** Budgets the server could not report; never create a second one over them. */
   unavailableBudgets?: ReadonlyArray<UnavailableBudget>;
   readUnavailableBudgets?: (year: number, month: number) => ReadonlyArray<UnavailableBudget> | undefined;
+  canCommitProgress?: () => boolean;
   createBudget: ReturnType<typeof useCreateBudget>;
   updateBudget: ReturnType<typeof useUpdateBudget>;
   updateBudgetForecast: ReturnType<typeof useUpdateBudgetForecast>;
@@ -113,6 +116,7 @@ export function useBudgetModals({
   householdCurrency,
   unavailableBudgets = NO_UNAVAILABLE_BUDGETS,
   readUnavailableBudgets,
+  canCommitProgress,
   createBudget,
   updateBudget,
   updateBudgetForecast,
@@ -134,16 +138,18 @@ export function useBudgetModals({
   const budgetEditOpener = useDialogOpener(budgetEdit !== null);
   const { begin: beginCommit, settle: settleCommit } = useCommitOutcome();
   const liveCurrency = validCurrency(householdCurrency);
-  const activeEdits = useRef({ budgetEdit, forecastEdit, liveCurrency });
+  const activeEdits = useRef({ budgetEdit, forecastEdit, liveCurrency, viewedPeriod, readUnavailableBudgets });
   useLayoutEffect(() => {
-    activeEdits.current = { budgetEdit, forecastEdit, liveCurrency };
+    activeEdits.current = { budgetEdit, forecastEdit, liveCurrency, viewedPeriod, readUnavailableBudgets };
     if (budgetDraft && !budgetEdit) {
       settleCommit(false);
       setBudgetDraft(null);
     }
     if (forecastDraft && !forecastEdit) setForecastDraft(null);
-    return () => { activeEdits.current = { budgetEdit: null, forecastEdit: null, liveCurrency: undefined }; };
-  }, [budgetDraft, budgetEdit, forecastDraft, forecastEdit, liveCurrency, settleCommit]);
+    return () => {
+      activeEdits.current = { budgetEdit: null, forecastEdit: null, liveCurrency: undefined, viewedPeriod, readUnavailableBudgets };
+    };
+  }, [budgetDraft, budgetEdit, forecastDraft, forecastEdit, liveCurrency, viewedPeriod, readUnavailableBudgets, settleCommit]);
   useLayoutEffect(() => () => settleCommit(false), [settleCommit]);
   const [moveMoneyDraft, setMoveMoneyDraft] = useState<MoveMoneyState | null>(null);
   const moveMoneyState = moveMoneyDraft?.year === selectedYear && moveMoneyDraft.month === selectedMonth
@@ -210,7 +216,9 @@ export function useBudgetModals({
     _group: BudgetGroup,
     value: number
   ): Promise<boolean> => {
-    if (!canEdit || !isLiveOperation(operation) || !Number.isFinite(value)) return Promise.resolve(false);
+    if (!canEdit || !isLiveOperation(operation) || !Number.isFinite(value) || canCommitProgress?.() === false) {
+      return Promise.resolve(false);
+    }
     const outcome = beginCommit();
     const budgetId = item.budgetId;
     const withheld = budgetId ? unavailableBudgets.find(row => row.id === budgetId)
@@ -222,6 +230,8 @@ export function useBudgetModals({
       viewedPeriod,
       currency: budgetId ? budgetCurrency(budgets, budgetId) : liveCurrency,
       withheldReason: withheld?.reason.message,
+      readUnavailableBudgets,
+      canCommitProgress,
       data: {
         budgetId,
         categoryId: item.id,
@@ -258,6 +268,8 @@ export function useBudgetModals({
       const { budgetId, categoryId, categoryName, year, month } = budgetEdit.data;
       if (!isCurrent() || payload.budgetId !== budgetId || payload.categoryId !== categoryId ||
           payload.year !== year || payload.month !== month) return;
+      const canUseProgress = () => activeEdits.current.viewedPeriod !== budgetEdit.viewedPeriod || canCommitProgress?.() !== false;
+      if (!canUseProgress()) return;
       // Progress is month-scoped. After a period change it cannot confirm
       // that creating a new category budget would not duplicate a parent.
       if (!budgetId && (budgetEdit.viewedPeriod !== viewedPeriod || !budgets ||
@@ -270,7 +282,8 @@ export function useBudgetModals({
         return;
       }
       const isOriginWithheld = (targetBudgetId: string | undefined) => {
-        const originalUnavailable = readUnavailableBudgets?.(year, month) ??
+        const originalUnavailable = activeEdits.current.readUnavailableBudgets?.(year, month) ??
+          budgetEdit.readUnavailableBudgets?.(year, month) ??
           (budgetEdit.viewedPeriod === viewedPeriod ? unavailableBudgets : NO_UNAVAILABLE_BUDGETS);
         const withheld = targetBudgetId ? originalUnavailable.find(row => row.id === targetBudgetId)
           : unavailableBudgetFor(originalUnavailable, { categoryId });
@@ -280,6 +293,18 @@ export function useBudgetModals({
         return true;
       };
       if (isOriginWithheld(budgetId)) return;
+      // A confirmation may span a refresh, but an existing row must still
+      // identify the same category budget in the refreshed period.
+      if (budgetId && budgetEdit.viewedPeriod === viewedPeriod && budgetEdit.canCommitProgress?.() === false &&
+          (!budgets?.some(budget => budget.id === budgetId && budget.categoryId === categoryId) ||
+            budgetCurrency(budgets, budgetId) !== budgetEdit.currency)) {
+        toast({
+          title: "Budget not saved",
+          description: "The budget changed. Reopen the editor to review the current amount.",
+          variant: "destructive",
+        });
+        return;
+      }
       const currentCurrency = activeEdits.current.liveCurrency;
       if (!budgetId && (!currentCurrency || (budgetEdit.currency && budgetEdit.currency !== currentCurrency))) {
         toast({
@@ -305,7 +330,7 @@ export function useBudgetModals({
         setBudgetDraft(current => current === budgetEdit ? null : current);
       };
       const applyForecastUpdate = (targetBudgetId: string) => {
-        if (!isCurrent() || isOriginWithheld(targetBudgetId)) return;
+        if (!isCurrent() || !canUseProgress() || isOriginWithheld(targetBudgetId)) return;
         updateBudgetForecast.mutate(
           {
             id: targetBudgetId,
@@ -345,7 +370,7 @@ export function useBudgetModals({
       applyForecastUpdate(budgetId);
     },
     [budgetEdit, budgets, viewedPeriod, createBudget, updateBudget, updateBudgetForecast,
-      readUnavailableBudgets, unavailableBudgets, settleCommit, toast]
+      canCommitProgress, unavailableBudgets, settleCommit, toast]
   );
 
   // Forecast Edit Save Handler
@@ -378,7 +403,7 @@ export function useBudgetModals({
   const handleMoveMoneySubmit = useCallback(
     (payload: MoveMoneyPayload) => {
       // The form's options and amounts came from its opening period.
-      if (!moveMoneyState || activeMove.current !== moveMoneyState) return;
+      if (!moveMoneyState || activeMove.current !== moveMoneyState || canCommitProgress?.() === false) return;
       const currency = writeCurrency(payload.fromBudgetId);
       if (!currency) return;
       moveBudgetAmount.mutate(
@@ -392,7 +417,7 @@ export function useBudgetModals({
         { onSuccess: () => setMoveMoneyDraft(current => current === moveMoneyState ? null : current) }
       );
     },
-    [moveBudgetAmount, moveMoneyState, writeCurrency]
+    [moveBudgetAmount, moveMoneyState, writeCurrency, canCommitProgress]
   );
 
   return {

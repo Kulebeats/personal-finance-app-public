@@ -4,11 +4,12 @@
  * Manages budget page state and data transformations.
  */
 
-import { useState, useEffect, useLayoutEffect, useMemo } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useLocation } from "wouter";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useFormatters } from "@/contexts/SettingsContext";
-import { useCalendarYearMonth } from "@/lib/calendarZone";
+import { householdCalendarToday, useCalendarYearMonth } from "@/lib/calendarZone";
+import { useBudgetRecognitionDay } from "./useBudgetRecognitionDay";
 import { useCategories, useHousehold, type Category, type CategoryGroup } from "@/hooks/use-settings";
 import { useGoals } from "@/hooks/useGoals";
 import {
@@ -59,16 +60,33 @@ export function useBudgetPageData() {
   );
 
   // API Integration
-  const {
-    data: apiBudgets,
-    isLoading,
-    error,
-  } = useBudgetProgress(selectedYear, selectedMonth);
-  const unavailableBudgets = useUnavailableBudgets(selectedYear, selectedMonth);
-  const unbudgetedSpend = useUnbudgetedSpend(selectedYear, selectedMonth);
+  const { day, recognitionDay } = useBudgetRecognitionDay();
+  const progressQuery = useBudgetProgress(selectedYear, selectedMonth, recognitionDay);
+  const { data: apiBudgets, error, refetch: refetchProgress } = progressQuery;
+  const isLoading = progressQuery.isPending || progressQuery.isLoading;
+  const unavailableBudgets = useUnavailableBudgets(selectedYear, selectedMonth, recognitionDay);
+  const unbudgetedSpend = useUnbudgetedSpend(selectedYear, selectedMonth, recognitionDay);
+
+  const progress = useMemo(() => apiBudgets === undefined || error ? undefined : {
+    periodKey, apiBudgets, unavailableBudgets, unbudgetedSpend,
+  }, [apiBudgets, error, periodKey, unavailableBudgets, unbudgetedSpend]);
+  const lastProgress = useRef<typeof progress>(undefined);
+  useLayoutEffect(() => {
+    if (progress) lastProgress.current = progress;
+  }, [progress]);
+  // Keep the editor's last known targets while the same period reloads.
+  // Only the current read is admitted for display and writes.
+  const editorProgress = progress ?? (lastProgress.current?.periodKey === periodKey ? lastProgress.current : undefined);
+  const progressScope = useMemo(() => ({ recognitionDay, periodKey }), [recognitionDay, periodKey]);
+  const activeProgress = useRef<typeof progressScope | null>(null);
+  useLayoutEffect(() => {
+    activeProgress.current = progress ? progressScope : null;
+    return () => { activeProgress.current = null; };
+  }, [progress, progressScope]);
+  const canCommitProgress = () => activeProgress.current === progressScope && householdCalendarToday() === day;
   const displayedAmounts = [
-    ...(apiBudgets ?? []).flatMap(({ amount, spent, remaining }) => [amount, spent, remaining]),
-    unbudgetedSpend.income, unbudgetedSpend.expense,
+    ...(editorProgress?.apiBudgets ?? []).flatMap(({ amount, spent, remaining }) => [amount, spent, remaining]),
+    editorProgress?.unbudgetedSpend.income, editorProgress?.unbudgetedSpend.expense,
   ].filter(amount => amount != null);
   const reportingCurrency = displayedAmounts.length ? commonBudgetCurrency(displayedAmounts) : validCurrency(householdCurrency) ?? null;
   const { data: categoriesData, isLoading: categoriesLoading } =
@@ -153,19 +171,20 @@ export function useBudgetPageData() {
     updateGroupBudget,
     commitGroupBudget,
   } = useBudgetGroups({
-    apiBudgets,
+    apiBudgets: editorProgress?.apiBudgets,
     categories,
     categoryGroups,
     budgetSystem,
     isBudgetView: viewMode === "budget" && budgetSettings?.budgetSystem === "flex" &&
-      !isLoading && !error && (categoriesLoading || categoryGroups.length > 0),
+      !!editorProgress && (categoriesLoading || categoryGroups.length > 0),
     householdId: household?.id,
     selectedYear,
     selectedMonth,
     householdCurrency,
     reportingCurrency,
-    unavailableBudgets,
+    unavailableBudgets: editorProgress?.unavailableBudgets,
     unbudgetedSpend,
+    canCommitProgress,
     createBudget,
     setLocation,
   });
@@ -229,6 +248,9 @@ export function useBudgetPageData() {
   return {
     // State
     isLoading,
+    recognitionDay,
+    canCommitProgress,
+    refetchProgress,
     error,
     categoriesLoading,
     categories,
