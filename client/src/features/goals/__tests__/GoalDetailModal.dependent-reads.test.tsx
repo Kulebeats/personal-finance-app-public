@@ -242,8 +242,8 @@ it.each(sections)("withdraws warm %s on refusal and retries only that read", asy
     const detail = within(await screen.findByRole("dialog", { name: /^Goal details$/ }));
     expect(await detail.findByRole("heading", { name: view.goal.name })).toBeVisible();
     const select = async (name: string) => {
-      await user.click(detail.getByRole("tab", { name, exact: true }));
-      return within(detail.getByRole("tabpanel", { name, exact: true }));
+      await user.click(detail.getByRole("tab", { name }));
+      return within(detail.getByRole("tabpanel", { name }));
     };
     const panel = await select(section);
     expect(await panel.findByText(old)).toBeVisible();
@@ -321,7 +321,7 @@ it.each(["contribution", "link"] as const)("blocks writes from an already open %
     const detail = within(await screen.findByRole("dialog", { name: /^Goal details$/ }));
     if (action === "link") await user.click(await detail.findByRole("tab", { name: "Transactions" }));
     const opener = action === "link" ? "Link transaction" : "Add Contribution";
-    const button = await detail.findByRole("button", { name: opener, exact: true });
+    const button = await detail.findByRole("button", { name: opener });
     await waitFor(() => expect(button).toBeEnabled());
     await user.click(button);
     const dialog = await screen.findByRole("dialog", { name: action === "link" ? /^Link a transaction$/ : /^Add Contribution to Emergency fund$/ });
@@ -342,7 +342,7 @@ it.each(["contribution", "link"] as const)("blocks writes from an already open %
     await waitFor(() => expect(view.retrySession).toHaveBeenCalledTimes(1));
     expect(await draft.findByRole("alert")).toHaveTextContent(/unable to verify assignments/i);
     if (action === "link") {
-      expect(draft.queryByRole("button", { name: "Link", exact: true })).not.toBeInTheDocument();
+      expect(draft.queryByRole("button", { name: "Link" })).not.toBeInTheDocument();
       expect(draft.queryByRole("button", { name: "Link selected" })).not.toBeInTheDocument();
     } else {
       expect(draft.getByRole("spinbutton", { name: "Amount" })).toHaveValue(15.25);
@@ -526,7 +526,7 @@ it("preserves a link draft through a failed history refresh and excludes newly v
     act(() => view.refresh("Linked transactions"));
     await waitFor(() => {
       expect(view.requests["Linked transactions"]).toBe(2);
-      expect(draft.queryByRole("button", { name: "Link", exact: true })).not.toBeInTheDocument();
+      expect(draft.queryByRole("button", { name: "Link" })).not.toBeInTheDocument();
       expect(draft.queryByRole("button", { name: "Link selected" })).not.toBeInTheDocument();
     });
     await act(async () => { refresh.resolve(failed(503)); });
