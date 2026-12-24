@@ -22,6 +22,7 @@ const {
   mockCategoryGroupRepository: {
     findByHousehold: vi.fn(),
     findByIdAndHousehold: vi.fn(),
+    findByIdAndHouseholdForUpdate: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
     reorder: vi.fn(), // SCP-335: atomic, household-scoped group reorder
@@ -103,6 +104,7 @@ describe("Categories Integration Tests", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockCategoryRepository.findByHousehold.mockResolvedValue([]);
+    mockCategoryGroupRepository.findByHousehold.mockResolvedValue([]);
   });
 
   // =========================================================================
@@ -257,7 +259,7 @@ describe("Categories Integration Tests", () => {
       const existingGroup = { id: "group-1", name: "Original", type: "expense", householdId: "house-123" };
       const updatedGroup = { ...existingGroup, name: "Updated Group Name" };
 
-      mockCategoryGroupRepository.findByIdAndHousehold.mockResolvedValue(existingGroup);
+      mockCategoryGroupRepository.findByIdAndHouseholdForUpdate.mockResolvedValue(existingGroup);
       mockCategoryGroupRepository.update.mockResolvedValue(updatedGroup);
 
       const res = await request(app)
@@ -274,12 +276,13 @@ describe("Categories Integration Tests", () => {
         expect.objectContaining({
           entityType: "category_group",
           entityId: "group-1",
+          tx: mockCategoryTx,
         })
       );
     });
 
     it("should return 404 for non-existent group", async () => {
-      mockCategoryGroupRepository.findByIdAndHousehold.mockResolvedValue(null);
+      mockCategoryGroupRepository.findByIdAndHouseholdForUpdate.mockResolvedValue(null);
 
       const res = await request(app)
         .put("/api/categories/groups/non-existent")
@@ -297,7 +300,7 @@ describe("Categories Integration Tests", () => {
       const existingGroup = { id: "group-1", name: "Group", householdId: "house-123", isArchived: false };
       const archivedGroup = { ...existingGroup, isArchived: true };
 
-      mockCategoryGroupRepository.findByIdAndHousehold.mockResolvedValue(existingGroup);
+      mockCategoryGroupRepository.findByIdAndHouseholdForUpdate.mockResolvedValue(existingGroup);
       mockCategoryGroupRepository.update.mockResolvedValue(archivedGroup);
 
       const res = await request(app)
@@ -309,12 +312,13 @@ describe("Categories Integration Tests", () => {
         expect.objectContaining({
           entityType: "category_group",
           entityId: "group-1",
+          tx: mockCategoryTx,
         })
       );
     });
 
     it("should return 404 for non-existent group", async () => {
-      mockCategoryGroupRepository.findByIdAndHousehold.mockResolvedValue(null);
+      mockCategoryGroupRepository.findByIdAndHouseholdForUpdate.mockResolvedValue(null);
 
       const res = await request(app)
         .delete("/api/categories/groups/non-existent")
@@ -329,7 +333,7 @@ describe("Categories Integration Tests", () => {
       const archivedGroup = { id: "group-1", name: "Archived Group", isArchived: true, householdId: "house-123" };
       const restoredGroup = { ...archivedGroup, isArchived: false };
 
-      mockCategoryGroupRepository.findByIdAndHousehold.mockResolvedValue(archivedGroup);
+      mockCategoryGroupRepository.findByIdAndHouseholdForUpdate.mockResolvedValue(archivedGroup);
       mockCategoryGroupRepository.update.mockResolvedValue(restoredGroup);
 
       const res = await request(app)
@@ -342,6 +346,7 @@ describe("Categories Integration Tests", () => {
           action: "RESTORE",
           entityType: "category_group",
           entityId: "group-1",
+          tx: mockCategoryTx,
         })
       );
     });
@@ -797,7 +802,7 @@ describe("Categories Integration Tests", () => {
     it("should create audit entry for group restore", async () => {
       const archivedGroup = { id: "group-1", name: "Group", isArchived: true, householdId: "house-123" };
       const restoredGroup = { ...archivedGroup, isArchived: false };
-      mockCategoryGroupRepository.findByIdAndHousehold.mockResolvedValue(archivedGroup);
+      mockCategoryGroupRepository.findByIdAndHouseholdForUpdate.mockResolvedValue(archivedGroup);
       mockCategoryGroupRepository.update.mockResolvedValue(restoredGroup);
 
       await request(app)
