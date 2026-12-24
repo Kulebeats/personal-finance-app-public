@@ -189,7 +189,8 @@ describe("NEW-31 recap capture writers", () => {
     const [hidden] = await expense(null, period.periodStart, "900.00", true);
     await db.insert(transactionSplits).values([
       { transactionId: current.id, categoryId: groceryId, amount: "60.00" },
-      { transactionId: current.id, categoryId: transitId, amount: "40.00" },
+      { transactionId: current.id, categoryId: transitId, amount: "50.00" },
+      { transactionId: current.id, categoryId: transitId, amount: "-10.00" },
       { transactionId: negative.id, categoryId: groceryId, amount: "-5.00" },
       { transactionId: negative.id, categoryId: transitId, amount: "-5.00" },
       { transactionId: prior.id, categoryId: hiddenId, amount: "60.00" },
