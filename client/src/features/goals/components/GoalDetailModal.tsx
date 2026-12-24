@@ -106,6 +106,11 @@ function GoalDetailDialog({
     </div>
   );
 
+  const canShowLinkCandidates = [data.dependentReads.assignments, data.dependentReads.linkedTransactions]
+    .every((read) => read.canShowRows && read.status !== "unavailable");
+  const linkExclusions = data.dependentReads.linkedTransactions.status === "ready"
+    ? data.linkedTransactionIds
+    : new Set(data.goalTransactions.map((link) => link.transactionId));
   const assignmentActionNotice = (
     <>
       {refreshNotice}
@@ -227,14 +232,14 @@ function GoalDetailDialog({
           open
           onClose={closeChild}
           goal={childGoal}
-          linkedIds={data.linkedTransactionIds}
+          linkedIds={canShowLinkCandidates ? linkExclusions : undefined}
           refreshNotice={(
             <>
               {assignmentActionNotice}
               <GoalDependentRead label="linked transactions" read={data.dependentReads.linkedTransactions} />
             </>
           )}
-          canSubmit={data.canLinkTransactions}
+          canSubmit={data.canLinkTransactions && !data.isFetching && !data.isError}
         />
       )}
 

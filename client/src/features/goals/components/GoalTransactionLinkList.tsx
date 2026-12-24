@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import type { MoneyDto } from "@/lib/api";
 import { toMoneyNumber } from "@/lib/money";
@@ -32,7 +33,8 @@ type GoalTransactionLinkListProps = {
   ) => void;
   onBulkLink: () => void;
   isBulkLinking: boolean;
-  isLinking: boolean;
+  canSubmit: boolean;
+  notice?: ReactNode;
 };
 
 export function GoalTransactionLinkList({
@@ -49,24 +51,28 @@ export function GoalTransactionLinkList({
   onLinkTransaction,
   onBulkLink,
   isBulkLinking,
-  isLinking,
+  canSubmit,
+  notice,
 }: GoalTransactionLinkListProps) {
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between rounded-lg border px-3 py-2 text-xs">
-        <span className="text-muted-foreground">
-          {selectedIds.size} selected
-        </span>
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={onBulkLink}
-          disabled={isBulkLinking || selectedIds.size === 0}
-        >
-          {isBulkLinking ? "Linking..." : "Link selected"}
-        </Button>
-      </div>
+      {transactions.length > 0 && (
+        <div className="flex items-center justify-between rounded-lg border px-3 py-2 text-xs">
+          <span className="text-muted-foreground">
+            {selectedIds.size} selected
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={onBulkLink}
+            disabled={!canSubmit || selectedIds.size === 0}
+          >
+            {isBulkLinking ? "Linking..." : "Link selected"}
+          </Button>
+        </div>
+      )}
       <div className="space-y-3 max-h-[360px] overflow-y-auto">
+        {notice}
         {transactions.map((transaction) => {
           const transactionAmount = Math.abs(toMoneyNumber(transaction.amount));
           const draft = drafts[transaction.id] ?? {
@@ -92,7 +98,7 @@ export function GoalTransactionLinkList({
               onLink={(linkType, nextAmount) =>
                 onLinkTransaction(transaction, linkType, nextAmount)
               }
-              isPending={isBulkLinking || isLinking}
+              isPending={!canSubmit}
             />
           );
         })}
