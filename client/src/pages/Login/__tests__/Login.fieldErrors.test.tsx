@@ -156,6 +156,54 @@ describe("registration while a request is in flight", () => {
   });
 });
 
+describe("verification link requests from Login", () => {
+  beforeEach(() => {
+    clearCsrfToken();
+    vi.mocked(toast.success).mockClear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.history.pushState({}, "", "/");
+  });
+
+  it("acknowledges the uniform resend response without claiming email delivery", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/csrf-token")) return json({ csrfToken: "test-csrf" });
+      if (url === "/api/auth/login") {
+        return json({
+          success: false,
+          error: { code: "EMAIL_VERIFICATION_REQUIRED", message: "Verify your email before signing in." },
+        }, 403);
+      }
+      if (url === "/api/auth/resend-verification") {
+        return json({ success: true, data: null, message: "If verification is needed, a new link has been requested." });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    window.history.pushState({}, "", "/login");
+    const location = memoryLocation({ path: "/login" });
+    render(<Router hook={location.hook}><Login /></Router>);
+
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(/email/i), "invitee@example.test");
+    await user.type(screen.getByLabelText(/^password/i), "Synthetic-Pass-123!");
+    await user.click(screen.getByRole("button", { name: /^sign in$/i }));
+    await user.click(await screen.findByRole("button", { name: "Resend verification email" }));
+
+    expect(fetchMock).toHaveBeenCalledWith("/api/auth/resend-verification", expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({ email: "invitee@example.test" }),
+    }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith(
+      "If verification is needed, a new link has been requested.",
+      { description: "Check your inbox and spam folder." },
+    ));
+  });
+});
+
 describe("readFieldErrors", () => {
   const fields = [{ field: "email", message: "Invalid email address", code: "invalid_string" }];
 

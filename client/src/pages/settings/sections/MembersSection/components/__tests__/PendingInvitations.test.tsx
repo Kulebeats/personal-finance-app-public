@@ -61,7 +61,9 @@ describe("PendingInvitations", () => {
     render(<PendingInvitations canManage />);
 
     await user.click(screen.getByRole("button", { name: "Revoke invitation to guest@example.test" }));
-    expect(await screen.findByText(/will stop working straight away/)).toBeInTheDocument();
+    expect(await screen.findByRole("alertdialog")).toHaveAccessibleDescription(
+      "The invitation link for guest@example.test will stop working straight away. You can invite them again later.",
+    );
     expect(mockRevoke.mutate).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Revoke invitation" }));
 
