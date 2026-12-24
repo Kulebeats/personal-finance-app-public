@@ -10,8 +10,12 @@ import { activateOperationLifetime, createOperationLifetime, retireOperationLife
 import { createDataQueryClient, retireDataClient } from "@/lib/queryClient";
 import { useTransactionBulkMutations } from "@/pages/Transactions/useTransactionMutations";
 import { goalKeys, useGoal, useGoalContributions, useGoalTransactions } from "../useGoals";
-import { reportKeys, useReportsGoalsProgress } from "../use-reports";
-import { useDeleteTransaction } from "../useTransactions";
+import { reportKeys, useReportsExpenseClassification, useReportsExports, useReportsGoalsProgress, useReportsNetWorth } from "../use-reports";
+import { useAccount } from "../useAccounts";
+import { useBudgetProgress } from "../useBudgets";
+import { useDeleteTransaction, useInfiniteTransactions, useTransactionSummary } from "../useTransactions";
+import { useUnavailableBudgets } from "../useUnavailableBudgets";
+import { useUnbudgetedSpend } from "../useUnbudgetedSpend";
 
 const { transactionToast } = vi.hoisted(() => ({ transactionToast: vi.fn() }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: transactionToast }) }));
@@ -27,6 +31,13 @@ const removedId = "00000000-0000-4000-8000-000000000032";
 const siblingId = "00000000-0000-4000-8000-000000000033";
 const goalPath = `/api/goals/${goalId}`;
 const reportPath = "/api/reports/goals/progress";
+const accountId = "00000000-0000-4000-8000-000000000034";
+const accountPath = `/api/accounts/${accountId}`;
+const budgetPath = "/api/budgets/progress";
+const netWorthPath = "/api/reports/net-worth";
+const classificationPath = "/api/reports/expenses/classification";
+const exportPath = "/api/reports/exports";
+const period = { from: "2025-08-01", to: "2025-08-31" };
 const zmw = (amount: string) => ({ amount, currency: "ZMW" });
 const ok = (data: unknown) => Response.json({ success: true, data });
 const clients: ReturnType<typeof createDataQueryClient>[] = [];
@@ -46,6 +57,20 @@ function report(deleted: boolean) {
   };
 }
 
+function budgetProgress(deleted: boolean, stale = false) {
+  return Response.json({
+    success: true,
+    data: [{ id: "budget", spent: zmw(deleted ? "7.00" : "27.00") }],
+    meta: {
+      unbudgetedSpent: { expense: zmw(deleted ? "0.00" : "5.00") },
+      unavailableBudgets: stale ? [{
+        id: "stale-budget", name: "Old metadata", categoryId: "category", categoryGroupId: null, currency: "USD",
+        reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "Old budget receipt" },
+      }] : [],
+    },
+  });
+}
+
 function openSession(subject: string) {
   const operation = createOperationLifetime({ subject, household: "delete-refresh-household" });
   activateOperationLifetime(operation);
@@ -63,6 +88,8 @@ function mountDelete(kind: DeleteKind, { ambiguous = false, holdFirstReads = fal
   });
   const oldGoal = Promise.withResolvers<Response>();
   const oldReport = Promise.withResolvers<Response>();
+  const oldBudget = Promise.withResolvers<Response>();
+  let oldBudgetSignal: AbortSignal | null | undefined;
   const reply = Promise.withResolvers<void>();
   const reads = new Map<string, number>();
   const write = vi.fn();
@@ -93,7 +120,28 @@ function mountDelete(kind: DeleteKind, { ambiguous = false, holdFirstReads = fal
     reads.set(pathname, (reads.get(pathname) ?? 0) + 1);
     if (pathname === goalPath) return holdFirstReads && reads.get(pathname) === 1 ? oldGoal.promise : ok(goal(deleted));
     if (pathname === reportPath) return holdFirstReads && reads.get(pathname) === 1 ? oldReport.promise : ok(report(deleted));
+    if (pathname === budgetPath) {
+      if (holdFirstReads && reads.get(pathname) === 1) {
+        oldBudgetSignal = init?.signal;
+        return oldBudget.promise;
+      }
+      return budgetProgress(deleted);
+    }
     const visible = deleted ? [[siblingId, "7.00"]] : [[removedId, "25.00"], [siblingId, "7.00"]];
+    const balance = zmw(deleted ? "525.00" : "500.00");
+    const total = zmw(deleted ? "7.00" : "32.00");
+    if (pathname === accountPath) return ok({ id: accountId, balance });
+    if (pathname === netWorthPath) return ok({ latest: { netWorth: balance } });
+    if (pathname === classificationPath) return ok({ total });
+    if (pathname === exportPath) return ok({ exports: [] });
+    if (pathname === "/api/transactions") {
+      return Response.json({
+        success: true,
+        data: visible.map(([id, amount]) => ({ id, amount: zmw(amount) })),
+        pagination: { offset: 0, pageSize: visible.length, totalCount: visible.length },
+      });
+    }
+    if (pathname === "/api/transactions/summary") return ok({ totalExpenses: total, transactionCount: visible.length });
     if (pathname === `${goalPath}/transactions`) return ok(visible.map(([transactionId, amount]) => ({ transactionId, amount: zmw(amount) })));
     if (pathname === `${goalPath}/contributions`) return ok(visible.map(([transactionId, amount]) => ({ transactionId, amount })));
     throw new Error(`Unexpected linked delete request: ${pathname}`);
@@ -108,6 +156,11 @@ function mountDelete(kind: DeleteKind, { ambiguous = false, holdFirstReads = fal
       selection, single: useDeleteTransaction(), bulk: bulk.bulkDeleteMutation,
       detail: useGoal(goalId), links: useGoalTransactions(goalId),
       contributions: useGoalContributions(goalId), report: useReportsGoalsProgress(),
+      feed: useInfiniteTransactions({ startDate: period.from, endDate: period.to }),
+      summary: useTransactionSummary(period.from, period.to), account: useAccount(accountId),
+      budget: useBudgetProgress(2025, 8), unbudgeted: useUnbudgetedSpend(2025, 8),
+      unavailable: useUnavailableBudgets(2025, 8), netWorth: useReportsNetWorth(period),
+      classification: useReportsExpenseClassification(period), exports: useReportsExports(),
     };
   }, { wrapper });
   act(() => {
@@ -121,11 +174,18 @@ function mountDelete(kind: DeleteKind, { ambiguous = false, holdFirstReads = fal
   const oldReportResponse = ok(report(false));
   const readOldGoal = vi.spyOn(oldGoalResponse, "json");
   const readOldReport = vi.spyOn(oldReportResponse, "json");
+  const oldBudgetResponse = budgetProgress(false, true);
+  const readOldBudget = vi.spyOn(oldBudgetResponse, "json");
   const releaseOldReads = () => {
     oldGoal.resolve(oldGoalResponse);
     oldReport.resolve(oldReportResponse);
+    oldBudget.resolve(oldBudgetResponse);
   };
-  return { result, reads, write, submit, reply, operation, client, unmount, readOldGoal, readOldReport, releaseOldReads };
+  return {
+    result, reads, write, submit, reply, operation, client, unmount, readOldGoal, readOldReport, readOldBudget,
+    budgetReadWasAborted: () => oldBudgetSignal?.aborted,
+    releaseOldReads,
+  };
 }
 
 afterEach(() => {
@@ -140,11 +200,13 @@ afterEach(() => {
 
 it.each(["single", "bulk"] as const)("reconciles a %s delete before older first goal and report reads finish", async (kind) => {
   const fixture = mountDelete(kind, { holdFirstReads: true, holdReply: true });
-  const { result, reads, submit, write, reply, readOldGoal, readOldReport, releaseOldReads } = fixture;
+  const { result, reads, submit, write, reply, readOldGoal, readOldReport, readOldBudget, budgetReadWasAborted, releaseOldReads } = fixture;
   try {
     await waitFor(() => {
       expect(reads.get(goalPath)).toBe(1);
       expect(reads.get(reportPath)).toBe(1);
+      expect(reads.get(budgetPath)).toBe(1);
+      expect(result.current.exports.data).toBeDefined();
       expect(result.current.links.data?.map((link) => link.transactionId)).toEqual([removedId, siblingId]);
     });
     const { finished } = await act(async () => ({ finished: submit() }));
@@ -162,6 +224,9 @@ it.each(["single", "bulk"] as const)("reconciles a %s delete before older first 
       expect(result.current.report.data?.goals[0]?.currentAmount).toEqual(zmw("12.00"));
       expect(result.current.links.data?.map((link) => link.transactionId)).toEqual([siblingId]);
       expect(result.current.contributions.data).toEqual([{ transactionId: siblingId, amount: "7.00" }]);
+      expect(result.current.budget.data?.[0]?.spent).toEqual(zmw("7.00"));
+      expect(result.current.unbudgeted.expense).toEqual(zmw("0.00"));
+      expect(result.current.account.data?.balance).toEqual(zmw("525.00"));
     });
     if (kind === "bulk") {
       expect(write).toHaveBeenCalledExactlyOnceWith("/api/transactions/bulk", { transactionIds: [removedId, siblingId] });
@@ -172,13 +237,20 @@ it.each(["single", "bulk"] as const)("reconciles a %s delete before older first 
       expect(transactionToast).toHaveBeenCalledWith(expect.objectContaining({ title: "Transaction deleted" }));
     }
 
+    expect(budgetReadWasAborted()).toBe(true);
     await act(async () => releaseOldReads());
     await waitFor(() => {
       expect(readOldGoal).toHaveBeenCalledOnce();
       expect(readOldReport).toHaveBeenCalledOnce();
+      expect(readOldBudget).toHaveBeenCalledOnce();
     });
     expect(reads.get(goalPath)).toBe(2);
     expect(reads.get(reportPath)).toBe(2);
+    expect(reads.get(budgetPath)).toBe(2);
+    expect(reads.get(exportPath)).toBe(1);
+    expect(result.current.budget.data?.[0]?.spent).toEqual(zmw("7.00"));
+    expect(result.current.unbudgeted.expense).toEqual(zmw("0.00"));
+    expect(result.current.unavailable).toEqual([]);
     expect(result.current.detail.data?.currentAmount).toBe("12.00");
     expect(result.current.report.data?.goals[0]?.currentAmount).toEqual(zmw("12.00"));
   } finally {
@@ -188,10 +260,18 @@ it.each(["single", "bulk"] as const)("reconciles a %s delete before older first 
 });
 
 it.each(["single", "bulk"] as const)("reads back a committed %s delete whose response did not confirm it", async (kind) => {
-  const { result, submit, write } = mountDelete(kind, { ambiguous: true });
+  const { result, reads, submit, write } = mountDelete(kind, { ambiguous: true });
   await waitFor(() => {
     expect(result.current.detail.data?.currentAmount).toBe("37.00");
     expect(result.current.report.data?.goals[0]?.currentAmount).toEqual(zmw("37.00"));
+    expect(result.current.feed.data?.pages[0]?.transactions.map((row) => row.id)).toEqual([removedId, siblingId]);
+    expect(result.current.summary.data?.totalExpenses).toEqual(zmw("32.00"));
+    expect(result.current.account.data?.balance).toEqual(zmw("500.00"));
+    expect(result.current.netWorth.data?.latest.netWorth).toEqual(zmw("500.00"));
+    expect(result.current.budget.data?.[0]?.spent).toEqual(zmw("27.00"));
+    expect(result.current.unbudgeted.expense).toEqual(zmw("5.00"));
+    expect(result.current.classification.data?.total).toEqual(zmw("32.00"));
+    expect(result.current.exports.data).toBeDefined();
   });
   await act(async () => {
     if (kind === "single") await expect(submit()).rejects.toMatchObject({ status: 503 });
@@ -202,7 +282,16 @@ it.each(["single", "bulk"] as const)("reads back a committed %s delete whose res
     expect(result.current.detail.data?.currentAmount).toBe("12.00");
     expect(result.current.report.data?.goals[0]?.currentAmount).toEqual(zmw("12.00"));
     expect(result.current.links.data?.map((link) => link.transactionId)).toEqual([siblingId]);
+    expect(result.current.feed.data?.pages[0]?.transactions.map((row) => row.id)).toEqual([siblingId]);
+    expect(result.current.summary.data?.totalExpenses).toEqual(zmw("7.00"));
+    expect(result.current.summary.data?.transactionCount).toBe(1);
+    expect(result.current.account.data?.balance).toEqual(zmw("525.00"));
+    expect(result.current.netWorth.data?.latest.netWorth).toEqual(zmw("525.00"));
+    expect(result.current.budget.data?.[0]?.spent).toEqual(zmw("7.00"));
+    expect(result.current.unbudgeted.expense).toEqual(zmw("0.00"));
+    expect(result.current.classification.data?.total).toEqual(zmw("7.00"));
   });
+  expect(reads.get(exportPath)).toBe(1);
   expect(write).toHaveBeenCalledOnce();
   expect(toast.success).not.toHaveBeenCalled();
   if (kind === "bulk") expect(toast.error).toHaveBeenCalledExactlyOnceWith("0 of 2 deletion requests confirmed");
@@ -222,6 +311,8 @@ it.each(["single", "bulk"] as const)("stops a %s delete refresh when its session
     await waitFor(() => {
       expect(result.current.detail.data?.currentAmount).toBe("37.00");
       expect(result.current.report.data?.goals[0]?.currentAmount).toEqual(zmw("37.00"));
+      expect(result.current.account.data?.balance).toEqual(zmw("500.00"));
+      expect(result.current.unbudgeted.expense).toEqual(zmw("5.00"));
     });
     const { finished } = await act(async () => ({ finished: submit() }));
     await waitFor(() => expect(cancel).toHaveBeenCalledWith({ queryKey: ["goals"] }));
@@ -237,8 +328,9 @@ it.each(["single", "bulk"] as const)("stops a %s delete refresh when its session
     replacement.setQueryData(reportKey, replacementReport);
     await act(async () => { release.resolve(); await finished; });
 
-    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ["goals"] });
-    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ["reports", "goals-progress"] });
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(reads.get(accountPath)).toBe(1);
+    expect(reads.get(budgetPath)).toBe(1);
     expect(reads.get(goalPath)).toBe(1);
     expect(reads.get(reportPath)).toBe(1);
     expect(client.getQueryData(goalKeys.detail(goalId))).toBeUndefined();

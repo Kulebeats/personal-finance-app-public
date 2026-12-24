@@ -132,8 +132,10 @@ describe("useTransactionBulkMutations reports cache invalidation (audit v2 B2)",
     for (const other of ["success", "warning", "error"] as const) {
       if (other !== kind) expect(toast[other]).not.toHaveBeenCalled();
     }
-    expect(invalidateSpy.mock.calls).toContainEqual([{ queryKey: ["transactions"] }]);
-    expect(invalidatedReports(invalidateSpy)).toBe(true);
+    await waitFor(() => {
+      expect(invalidateSpy.mock.calls).toContainEqual([{ queryKey: ["transactions"] }]);
+      expect(invalidatedReports(invalidateSpy)).toBe(true);
+    });
     expect(clearSelectionIfCurrent).toHaveBeenCalledExactlyOnceWith(submittedSelection);
     expect(clearSelection).not.toHaveBeenCalled();
   });
@@ -158,8 +160,10 @@ describe("useTransactionBulkMutations reports cache invalidation (audit v2 B2)",
     expect(toast.error).toHaveBeenCalledExactlyOnceWith(unconfirmedDelete);
     expect(toast.warning).not.toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
-    expect(invalidateSpy.mock.calls).toContainEqual([{ queryKey: ["transactions"] }]);
-    expect(invalidatedReports(invalidateSpy)).toBe(true);
+    await waitFor(() => {
+      expect(invalidateSpy.mock.calls).toContainEqual([{ queryKey: ["transactions"] }]);
+      expect(invalidatedReports(invalidateSpy)).toBe(true);
+    });
     expect(clearSelectionIfCurrent).toHaveBeenCalledExactlyOnceWith(submittedSelection);
     expect(clearSelection).not.toHaveBeenCalled();
   });
