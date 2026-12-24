@@ -1,6 +1,5 @@
 import { useState, useMemo } from "react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid } from "recharts";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   Select,
   SelectContent,
@@ -25,12 +24,30 @@ import {
   type ChartConfig,
 } from "@/components/ui/chart";
 import { useFormatters } from "@/contexts/SettingsContext";
-import { startOfMonth, subMonths, format } from "date-fns";
-import { toMoneyNumber } from "@/lib/money";
+import { WidgetErrorState } from "@/components/dashboard/WidgetErrorState";
+import { isParsableMoneyString, type MoneyDto } from "@/lib/money";
+
+import type { AggregationLevel } from "./AggregationFilter";
 
 type MetricType = "net-worth" | "net-savings" | "income" | "expenses";
 
-import { AggregationLevel } from "./AggregationFilter";
+const chartConfig = {
+  History: { label: "History", color: "hsl(var(--primary))" },
+  Forecast: { label: "Forecast", color: "hsl(var(--chart-1))" },
+  "Lower Bound": { label: "Lower Bound", color: "hsl(var(--muted-foreground))" },
+  "Upper Bound": { label: "Upper Bound", color: "hsl(var(--muted-foreground))" },
+} satisfies ChartConfig;
+
+const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+function finiteAmount(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function historyAmount(value: MoneyDto | null | undefined): number | null {
+  const amount = value?.amount;
+  return isParsableMoneyString(amount) ? finiteAmount(Number(amount)) : null;
+}
 
 interface ForecastWidgetProps {
   className?: string;
@@ -43,116 +60,70 @@ export function ForecastWidget({ onHide, className }: ForecastWidgetProps) {
   const [projectionMonths, setProjectionMonths] = useState(6);
   const { formatCurrency } = useFormatters();
 
-  // History range: Last 12 months for context
   const historyRange = useLastNMonthsRange(12);
-
-  // Fetch Forecast
-  const { data: forecastData, isLoading: forecastLoading } = useReportsForecast(
-    {
-      metric,
-      projectionMonths,
-      baselineMonths: 12,
-    }
-  );
-
-  // Fetch History (conditionally based on metric)
-  const { data: netWorthData, isLoading: netWorthLoading } = useReportsNetWorth(
+  const forecast = useReportsForecast({ metric, projectionMonths, baselineMonths: 12 });
+  const netWorth = useReportsNetWorth(
     { ...historyRange, interval: "month" },
-    { enabled: metric === "net-worth" }
+    { enabled: metric === "net-worth" },
   );
-
-  const { data: cashflowData, isLoading: cashflowLoading } = useReportsCashflow(
+  const cashflow = useReportsCashflow(
     { ...historyRange, interval: "month" },
-    { enabled: metric !== "net-worth" }
+    { enabled: metric !== "net-worth" },
   );
 
-  const isLoading =
-    forecastLoading ||
-    (metric === "net-worth" ? netWorthLoading : cashflowLoading);
+  const history = metric === "net-worth" ? netWorth : cashflow;
+  const activeQueries = [forecast, history];
+  const isLoading = activeQueries.some((query) => query.fetchStatus !== "idle" || query.isPending);
+  const hasError = activeQueries.some((query) => query.fetchStatus === "idle" && query.isError);
 
-  // Transform Data
-  const chartData = useMemo(() => {
-    if (isLoading) return [];
+  const forecastData = forecast.data;
+  const netWorthData = netWorth.data;
+  const cashflowData = cashflow.data;
+  const chartRows = useMemo(() => {
+    if (isLoading || hasError) return [];
 
-    // 1. Get Historical Points
-    let historyPoints: { x: string; y: number }[] = [];
+    const historyPoints = metric === "net-worth"
+      ? (netWorthData?.series?.[0]?.data ?? []).map((point) => ({
+          x: point.x.slice(0, 7),
+          y: historyAmount(point.y),
+        }))
+      : (cashflowData?.series ?? []).map((point) => ({
+          x: point.periodStart.slice(0, 7),
+          y: historyAmount(point[metric === "net-savings" ? "savings" : metric]),
+        }));
+    const projection = forecastData?.projection ?? [];
+    const months = [
+      ...historyPoints.map((point) => point.x),
+      ...projection.map((point) => point.month),
+    ].filter((month) => monthPattern.test(month)).sort();
+    const firstMonth = months[0];
+    const lastMonth = months.at(-1);
+    if (!firstMonth || !lastMonth) return [];
 
-    if (metric === "net-worth" && netWorthData?.series?.[0]?.data) {
-      historyPoints = netWorthData.series[0].data.map((d) => ({
-        x: d.x.split("T")[0].substring(0, 7), // YYYY-MM
-        y: toMoneyNumber(d.y),
-      }));
-    } else if (metric !== "net-worth" && cashflowData?.series) {
-      historyPoints = cashflowData.series.map((s) => {
-        let val = 0;
-        if (metric === "income") val = toMoneyNumber(s.income);
-        if (metric === "expenses") val = toMoneyNumber(s.expenses);
-        if (metric === "net-savings") val = toMoneyNumber(s.savings);
-        return {
-          x: s.periodStart.substring(0, 7),
-          y: val,
-        };
+    // Include empty months so lines break across missing samples.
+    const rows = [];
+    const last = Date.parse(lastMonth + "-01T00:00:00Z");
+    for (
+      const date = new Date(firstMonth + "-01T00:00:00Z");
+      date.getTime() <= last;
+      date.setUTCMonth(date.getUTCMonth() + 1)
+    ) {
+      const x = date.toISOString().slice(0, 7);
+      const point = projection.find((item) => item.month === x);
+      rows.push({
+        x,
+        History: historyPoints.find((item) => item.x === x)?.y ?? null,
+        Forecast: finiteAmount(point?.predicted),
+        "Lower Bound": finiteAmount(point?.lowerBound),
+        "Upper Bound": finiteAmount(point?.upperBound),
       });
     }
-
-    // 2. Get Forecast Points
-    const projectionPoints =
-      forecastData?.projection?.map((p) => ({
-        x: p.month,
-        y: p.predicted,
-        lower: p.lowerBound,
-        upper: p.upperBound,
-      })) || [];
-
-    // Create Series (color preserved from original nivo colors callback)
-    const historySeries = {
-      id: "History",
-      color: "hsl(var(--primary))",
-      data: historyPoints,
-    };
-
-    const forecastSeries = {
-      id: "Forecast",
-      color: "hsl(var(--chart-1))",
-      data: projectionPoints.map((p) => ({ x: p.x, y: p.y })),
-    };
-
-    const lowerSeries = {
-      id: "Lower Bound",
-      color: "hsl(var(--muted-foreground))",
-      data: projectionPoints.map((p) => ({ x: p.x, y: p.lower })),
-    };
-    const upperSeries = {
-      id: "Upper Bound",
-      color: "hsl(var(--muted-foreground))",
-      data: projectionPoints.map((p) => ({ x: p.x, y: p.upper })),
-    };
-
-    return [historySeries, forecastSeries, lowerSeries, upperSeries];
-  }, [isLoading, metric, netWorthData, cashflowData, forecastData]);
-
-  // Pivot series-shaped data into flat rows for recharts
-  const chartConfig = useMemo(
-    () =>
-      chartData.reduce((acc, series) => {
-        acc[series.id] = { label: series.id, color: series.color };
-        return acc;
-      }, {} as ChartConfig),
-    [chartData]
+    return rows;
+  }, [isLoading, hasError, metric, forecastData, netWorthData, cashflowData]);
+  const hasPoints = chartRows.some((row) =>
+    row.History !== null || row.Forecast !== null ||
+    row["Lower Bound"] !== null || row["Upper Bound"] !== null
   );
-
-  const chartRows = useMemo(() => {
-    const xs = Array.from(
-      new Set(chartData.flatMap((s) => s.data.map((p) => String(p.x))))
-    );
-    return xs.map((x) => {
-      const row: Record<string, string | number> = { x };
-      for (const s of chartData) {
-        row[s.id] = s.data.find((p) => String(p.x) === x)?.y ?? 0;
-      }
-      return row;
-    });
-  }, [chartData]);
 
   // Determine labels
   const getMetricLabel = (m: MetricType) => {
@@ -209,9 +180,25 @@ export function ForecastWidget({ onHide, className }: ForecastWidgetProps) {
         </div>
       }
     >
-      {isLoading ? (
-        <div className="h-[300px] flex items-center justify-center">
-          <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
+      {hasError ? (
+        <WidgetErrorState
+          title="Unable to load forecast"
+          message="The chart needs both the forecast and its history."
+          onRetry={() => {
+            void Promise.all([forecast.refetch(), history.refetch()]);
+          }}
+        />
+      ) : isLoading ? (
+        <div
+          role="status"
+          aria-label="Loading forecast"
+          className="h-[300px] flex items-center justify-center"
+        >
+          <Loader2 aria-hidden="true" className="w-8 h-8 animate-spin text-muted-foreground" />
+        </div>
+      ) : !hasPoints ? (
+        <div className="h-[300px] flex items-center justify-center text-sm text-muted-foreground">
+          No forecast data available
         </div>
       ) : (
         <ChartContainer
@@ -250,12 +237,13 @@ export function ForecastWidget({ onHide, className }: ForecastWidgetProps) {
               }
             />
             <ChartLegend content={<ChartLegendContent />} />
-            {chartData.map((series) => (
+            {Object.entries(chartConfig).map(([id, { color }]) => (
               <Line
-                key={series.id}
-                dataKey={series.id}
-                stroke={series.color}
+                key={id}
+                dataKey={id}
+                stroke={color}
                 strokeWidth={2}
+                connectNulls={false}
                 dot={{ r: 3 }}
                 activeDot={{ r: 5 }}
               />
