@@ -16,6 +16,7 @@ import {
   ImageIcon,
 } from "lucide-react";
 import type { Attachment } from "@/hooks/useAttachments";
+import { userErrorMessage } from "@/lib/errorCopy";
 
 interface AttachmentPreviewModalProps {
   transactionId: string;
@@ -169,7 +170,7 @@ export function AttachmentPreviewModal({
 
         {/* Content area */}
         <div className="flex-1 overflow-hidden bg-muted/30 flex items-center justify-center relative">
-          {previewError && <p role="alert">{previewError.message}</p>}
+          {previewError && <p role="alert">{userErrorMessage(previewError, "The attachment could not be loaded.")}</p>}
           {isImage && (
             <>
               {imageLoading && (

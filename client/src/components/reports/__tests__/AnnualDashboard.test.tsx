@@ -106,7 +106,8 @@ describe("AnnualDashboard", () => {
     const refetch = vi.fn();
     vi.mocked(hooks.useReportWidgetPreferences).mockReturnValue({ data: undefined, isLoading: false, error: new Error("Preferences unavailable"), refetch } as unknown as ReturnType<typeof hooks.useReportWidgetPreferences>);
     const view = render(<TestWrapper><AnnualDashboard /></TestWrapper>);
-    expect(screen.getByRole("alert")).toHaveTextContent("Preferences unavailable");
+    expect(screen.getByRole("alert")).toHaveTextContent("Try again in a moment.");
+    expect(screen.getByRole("alert")).not.toHaveTextContent("Preferences unavailable");
     expect(screen.getByRole("button", { name: "Customize Layout" })).toBeDisabled();
     expect(screen.queryByTestId("summary-widget")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Retry Loading Preferences" }));

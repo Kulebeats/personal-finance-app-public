@@ -139,7 +139,7 @@ export function SessionBoundary({ children }: { children: ReactNode }) {
     return (
       <main className="p-6 space-y-4">
         <h1>Unable to check your session</h1>
-        <p role="alert">{error.message}</p>
+        <p role="alert">{userErrorMessage(error, "Try again in a moment.")}</p>
         <button onClick={() => { void refresh(); }}>Retry</button>{" "}
         <a href="/login">Sign in</a>{" "}<a href="/forgot-password">Account recovery</a>
       </main>

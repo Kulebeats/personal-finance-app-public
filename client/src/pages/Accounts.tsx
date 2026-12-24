@@ -13,6 +13,7 @@ import {
   ASSET_GROUPS,
   LIABILITY_GROUPS,
 } from "@/features/accounts";
+import { userErrorMessage } from "@/lib/errorCopy";
 
 export default function Accounts() {
   const [addAccountOpen, setAddAccountOpen] = useState(false);
@@ -54,7 +55,7 @@ export default function Accounts() {
     isFiltered, hasAccessibleAccounts,
   } = useAccountsData();
 
-  if (ownerPreferencesError) return <Layout><div className="space-y-4"><p role="alert">Saved account filter could not be loaded. {ownerPreferencesError.message}</p><Button ref={fallbackFocus} onClick={() => { void retryOwnerPreferences(); }}>Retry Loading Account Filter</Button></div>{editor}</Layout>;
+  if (ownerPreferencesError) return <Layout><div className="space-y-4"><p role="alert">Saved account filter could not be loaded. {userErrorMessage(ownerPreferencesError, "Try again in a moment.")}</p><Button ref={fallbackFocus} onClick={() => { void retryOwnerPreferences(); }}>Retry Loading Account Filter</Button></div>{editor}</Layout>;
 
   if (accountsLoading) {
     return (
