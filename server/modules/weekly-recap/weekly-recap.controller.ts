@@ -21,6 +21,7 @@ import {
   generateRecapSchema,
 } from "./weekly-recap.validation";
 import { readRecipientWorth } from "./recap-worth.reader";
+import { captureRecapPeriod } from "./recap-period-capture.writer";
 import { parseRecapWeek, readRecapCalendar, recentWeeks, weekContaining, type RecapWeek } from "./recap-week";
 import { feedbackSchema, recordRecapFeedback } from "./weekly-recap.feedback";
 
@@ -204,8 +205,9 @@ export const weeklyRecapController = {
       }
 
       const { weekOf } = parseResult.data;
-      const { firstDay } = await readRecapCalendar(householdId, userId);
+      const { today, firstDay } = await readRecapCalendar(householdId, userId);
       const { from, to } = weekContaining(weekOf, firstDay);
+      if (to < today) await captureRecapPeriod(householdId, userId, { from, to }, { kind: "explicit" });
 
       // Generate recap
       const recap = await weeklyRecapService.getRecap(
