@@ -233,9 +233,9 @@ async function readIntactFile(exportId: string, format: PersonalExportFileFormat
  * while they can still read its household. Writes the egress audit row first;
  * if it fails, nothing is returned.
  *
- * Every source is re-checked with plain reads and the file is read holding no
- * lock. Only then are membership and the ledger sources taken FOR SHARE and
- * re-checked, held just until the audit row commits.
+ * The file is read holding no lock. Before auditing, household exports recheck
+ * membership and ledger sources under share locks. Account-only exports lock
+ * and recheck the live subject and owned artifact through the audit commit.
  */
 export async function releasePersonalExport(
   userId: string,
@@ -243,9 +243,10 @@ export async function releasePersonalExport(
   ipAddress?: string,
 ): Promise<{ bytes: Buffer; fileName: string; contentType: string }> {
   return withTransaction(async (tx) => {
-    const [row] = await tx.select(listColumns).from(dataExports).where(and(
+    const ownedExport = and(
       eq(dataExports.id, exportId), eq(dataExports.userId, userId), eq(dataExports.exportType, PERSONAL_EXPORT_TYPE),
-    ));
+    );
+    const [row] = await tx.select(listColumns).from(dataExports).where(ownedExport);
     if (row && (row.status === "queued" || row.status === "running")) throw new ExportNotReadyError();
     const manifest = row ? readManifest(row.parameters) : null;
     if (!row || !manifest) throw new NotFoundError("Export not found");
@@ -258,7 +259,25 @@ export async function releasePersonalExport(
       throw new NotFoundError("Export not found");
     }
     const bytes = await readIntactFile(exportId, format, manifest.sha256);
-    if (manifest.householdId &&
+    if (manifest.householdId === null) {
+      // Match erasure: lock the subject before taking the export-row lock.
+      const [subject] = await tx.select({ erasedAt: users.erasedAt }).from(users)
+        .where(eq(users.id, userId)).for("share");
+      if (!subject || subject.erasedAt) throw new NotFoundError("Export not found");
+
+      const [current] = await tx.select({
+        ...listColumns,
+        isExpired: sql<boolean>`${exportExpiryBasis} <= clock_timestamp() - make_interval(days => ${PERSONAL_EXPORT_RETENTION_DAYS})`,
+      }).from(dataExports).where(ownedExport).for("share");
+      const currentManifest = current ? readManifest(current.parameters) : null;
+      if (!current || !currentManifest || currentManifest.householdId !== null ||
+          current.fileFormat !== format || currentManifest.sha256 !== manifest.sha256) {
+        throw new NotFoundError("Export not found");
+      }
+      const currentStatus = statusOf(current, currentManifest);
+      if (currentStatus === "expired") throw new ExportExpiredError();
+      if (currentStatus !== "ready") throw new NotFoundError("Export not found");
+    } else if (manifest.householdId &&
         !await areLedgerSourcesStillReadable(tx, userId, manifest, await readableHouseholds(tx, userId, true))) {
       throw new NotFoundError("Export not found");
     }
