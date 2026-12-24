@@ -78,16 +78,18 @@ it.each(["FINANCIAL_DATA_UNAVAILABLE", "MISSING_FX_RATE"])(
     act(() => {
       void client.refetchQueries({ queryKey, exact: true });
     });
-    await waitFor(() => expect(fetchReport).toHaveBeenCalledTimes(2));
-    const chartWhileRefreshing = screen.queryByTestId("forecast-chart");
-    await act(async () => refused.resolve(Response.json({
-      success: false,
-      error: { code, message: "Forecast input unavailable" },
-    }, { status: 422 })));
+    try {
+      await waitFor(() => expect(fetchReport).toHaveBeenCalledTimes(2));
+      await waitFor(expectProjectionWithheld);
+    } finally {
+      await act(async () => refused.resolve(Response.json({
+        success: false,
+        error: { code, message: "Forecast input unavailable" },
+      }, { status: 422 })));
+    }
     expect(await screen.findByText("Failed to load forecast")).toBeInTheDocument();
     expect(client.getQueryState(queryKey)?.error).toMatchObject({ status: 422, code });
     expectProjectionWithheld();
-    expect(chartWhileRefreshing).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "Try Again" }));
     try {
