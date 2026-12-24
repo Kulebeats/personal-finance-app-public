@@ -541,6 +541,53 @@ describe("useGoals hooks", () => {
     );
   });
 
+  it("restarts an unfinished first detail read after a confirmed goal edit", async () => {
+    const first = Promise.withResolvers<Response>();
+    const current = Promise.withResolvers<Response>();
+    const path = `/api/goals/${goalId}`;
+    const original = {
+      id: goalId, name: "Before edit", type: "save_up", currency: "USD",
+      targetAmount: usd("100.00"), currentAmount: usd("10.00"),
+      status: "on_track", isCompleted: false, isArchived: false, startDate: "2026-01-01",
+    };
+    const updated = { ...original, name: "After edit", targetAmount: usd("150.00") };
+    const getSignals: Array<AbortSignal | null | undefined> = [];
+    endpointFetch.mockImplementation(async (input: RequestInfo | URL, options?: RequestInit) => {
+      if (String(input) !== path) throw new Error("Unexpected goal fixture request");
+      if (options?.method === "PUT") return mockFetchResponse({ success: true, data: updated });
+      getSignals.push(options?.signal);
+      return getSignals.length === 1 ? first.promise : current.promise;
+    });
+
+    const { wrapper } = createWrapper();
+    const { result } = renderHook(() => ({
+      detail: useGoal(goalId),
+      edit: useUpdateGoal(),
+    }), { wrapper });
+    try {
+      await waitFor(() => expect(getSignals).toHaveLength(1));
+      await act(async () => {
+        await result.current.edit.mutateAsync({ id: goalId, data: { name: updated.name } });
+      });
+      await waitFor(() => expect(getSignals).toHaveLength(2));
+      expect(getSignals[0]?.aborted).toBe(true);
+      expect(result.current.detail.needsPostWriteRefresh).toBe(true);
+
+      await act(async () => { first.resolve(mockFetchResponse({ success: true, data: original })); });
+      expect(result.current.detail.data).toBeUndefined();
+      expect(result.current.detail.needsPostWriteRefresh).toBe(true);
+
+      await act(async () => { current.resolve(mockFetchResponse({ success: true, data: updated })); });
+      await waitFor(() => {
+        expect(result.current.detail.data).toMatchObject({ name: "After edit", targetAmount: "150.00" });
+        expect(result.current.detail.needsPostWriteRefresh).toBe(false);
+      });
+    } finally {
+      first.resolve(mockFetchResponse({ success: true, data: original }));
+      current.resolve(mockFetchResponse({ success: true, data: updated }));
+    }
+  });
+
   it("preserves the hidden-goal edit refusal without publishing a mutation result", async () => {
     const message = "This goal's progress includes sources you cannot see, so you cannot add to it or edit it.";
     endpointFetch.mockResolvedValue(new Response(JSON.stringify({
