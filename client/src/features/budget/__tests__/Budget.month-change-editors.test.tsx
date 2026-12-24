@@ -222,7 +222,7 @@ it("Enter opens only Edit Budget, and Cancel restores only that draft without co
   expect(groceries).toHaveValue("950");
   await userEvent.click(screen.getByRole("button", { name: "Settings", exact: true }));
   expect(screen.getByRole("dialog", { name: "Budget Settings" })).toBeVisible();
-  expect(screen.queryByRole("dialog", { name: "Edit Budget" })).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Budget Amount", { exact: true })).not.toBeInTheDocument();
   expect(mocks.forecast).not.toHaveBeenCalled();
   fireEvent.click(within(screen.getByRole("dialog", { name: "Budget Settings" })).getByRole("button", { name: "Cancel" }));
 
@@ -308,7 +308,8 @@ it.each([
     await waitFor(() => expect(within(diningRow()).getByTestId("budget-actual")).toHaveTextContent("75.00"));
     expect(dining).toHaveValue(expectedLimit);
     expect(groceries).toHaveValue("950");
-    expect(screen.getByText("Left to budget", { exact: true }).parentElement).toHaveTextContent("ZMW -" + expectedTotal);
+    const expenses = screen.getByRole("progressbar", { name: /^Expenses progress:/ }).parentElement!;
+    expect(within(expenses).getByText("ZMW " + expectedTotal + " budget", { exact: true })).toBeVisible();
   },
 );
 
