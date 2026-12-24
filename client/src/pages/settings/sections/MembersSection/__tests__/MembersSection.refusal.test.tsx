@@ -36,7 +36,11 @@ function SignedMembers({ onClient }: { onClient: (client: QueryClient) => void }
   return <QueryClientProvider client={lifetime.client}><MembersSection /></QueryClientProvider>;
 }
 
-function mountMembers() {
+function mountMembers({ role = "owner", rosterRole = role, invitations = [] }: {
+  role?: "owner" | "admin";
+  rosterRole?: string;
+  invitations?: Array<{ id: string; email: string; role: string; invitedBy: string; createdAt: string; expiresAt: string }>;
+} = {}) {
   window.history.replaceState({}, "", "/settings/members");
   const client = Promise.withResolvers<QueryClient>();
   const sessionRefresh = Promise.withResolvers<Response>();
@@ -47,29 +51,33 @@ function mountMembers() {
   const writes: Array<{ method: string; url: string }> = [];
   const rosterRequests: Array<{ subject: string | null; household: string | null }> = [];
   let sessionRequests = 0;
+  let invitationReads = 0;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const method = init?.method ?? "GET";
     if (method !== "GET") {
       writes.push({ method, url });
       if (method === "PUT" && url === "/api/household/members/previous-peer/role") return roleWrite.promise;
+      const resend = invitations.find(({ id }) => url === `/api/household/invitations/${id}/resend`);
+      if (method === "POST" && resend) return success({ invitation: resend });
       throw new Error(`Unexpected Members write: ${method} ${url}`);
     }
     switch (url) {
       case "/api/auth/session":
         sessionRequests += 1;
-        return sessionRequests === 1 ? success(session) : sessionRefresh.promise;
+        return sessionRequests === 1 ? success({ ...session, household: { ...session.household, role } }) : sessionRefresh.promise;
       case "/api/settings/profile":
         return success({ profile: { id: owner.id } });
       case "/api/household/members": {
         const headers = new Headers(init?.headers);
         rosterRequests.push({ subject: headers.get("x-capital-subject"), household: headers.get("x-capital-household") });
-        if (rosterRequests.length === 1) return success({ members: [ownerRow, previousPeer] });
+        if (rosterRequests.length === 1) return success({ members: [{ ...ownerRow, role: rosterRole }, previousPeer] });
         if (rosterRequests.length === 2) return warmRead.promise;
         return rosterRequests.length === 3 ? retryRead.promise : recoveryRead.promise;
       }
       case "/api/household/invitations":
-        return success({ invitations: [] });
+        invitationReads += 1;
+        return success({ invitations });
       case "/api/accounts":
         return success([]);
       case "/api/categories":
@@ -84,7 +92,7 @@ function mountMembers() {
   }));
   render(<SessionProvider><SignedMembers onClient={client.resolve} /></SessionProvider>);
   return { client: client.promise, sessionRefresh, warmRead, retryRead, recoveryRead, roleWrite, writes, rosterRequests,
-    sessionRequests: () => sessionRequests };
+    sessionRequests: () => sessionRequests, invitationReads: () => invitationReads };
 }
 
 function startRosterRefresh(client: QueryClient) {
@@ -261,5 +269,78 @@ it("withdraws an open invite while a malformed 401 replaces the signed session",
     await act(async () => fixture.sessionRefresh.resolve(success({ state: "anonymous" })));
   }
   expect(fixture.rosterRequests).toHaveLength(2);
+  expect(fixture.writes).toEqual([]);
+});
+
+const pendingAdmin = { id: "admin-invite", email: "admin-invite@example.test", role: "admin" };
+const pendingMember = { id: "member-invite", email: "member-invite@example.test", role: "member" };
+const pendingUnknown = { id: "unknown-invite", email: "unknown-invite@example.test", role: "unsupported-role" };
+const pendingInvitations = [pendingAdmin, pendingMember, pendingUnknown].map((invitation) => ({
+  ...invitation, invitedBy: owner.id, createdAt: "2026-12-20T00:00:00Z", expiresAt: "2099-01-01T00:00:00Z",
+}));
+const resendName = (email: string) => `Resend invitation to ${email}`;
+const revokeName = (email: string) => `Revoke invitation to ${email}`;
+
+it.each(["owner", "admin"] as const)("matches the %s roster's resend permissions without removing revoke", async (role) => {
+  const user = userEvent.setup();
+  const fixture = mountMembers({ role, invitations: pendingInvitations });
+  const pending = within(await screen.findByRole("list", { name: "Pending invitations" }));
+  const memberResend = pending.getByRole("button", { name: resendName(pendingMember.email) });
+  expect(memberResend).toBeEnabled();
+  expect(pending.queryByRole("button", { name: resendName(pendingUnknown.email) })).not.toBeInTheDocument();
+  for (const { email } of pendingInvitations) {
+    expect(pending.getByRole("button", { name: revokeName(email) })).toBeEnabled();
+  }
+
+  const adminResend = pending.queryByRole("button", { name: resendName(pendingAdmin.email) });
+  if (role === "owner") {
+    expect(adminResend).toBeEnabled();
+    await user.click(pending.getByRole("button", { name: resendName(pendingAdmin.email) }));
+  } else {
+    expect(adminResend).not.toBeInTheDocument();
+    await user.click(memberResend);
+  }
+  const invitation = role === "owner" ? pendingAdmin : pendingMember;
+  await waitFor(() => expect(fixture.writes).toEqual([{
+    method: "POST", url: `/api/household/invitations/${invitation.id}/resend`,
+  }]));
+});
+
+it("withholds pending invitations when the roster role is unknown despite a signed owner session", async () => {
+  const fixture = mountMembers({ rosterRole: "unsupported-role", invitations: pendingInvitations });
+  await screen.findByText(previousPeer.name);
+
+  expect(screen.queryByRole("heading", { name: "Pending invitations" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: resendName(pendingAdmin.email) })).not.toBeInTheDocument();
+  expect(fixture.invitationReads()).toBe(0);
+  expect(fixture.writes).toEqual([]);
+});
+
+it("withdraws warm invitation actions on roster refusal and restores only the recovered role's permissions", async () => {
+  const user = userEvent.setup();
+  const fixture = mountMembers({ invitations: pendingInvitations });
+  expect(await screen.findByRole("button", { name: resendName(pendingAdmin.email) })).toBeEnabled();
+  const client = await fixture.client;
+  startRosterRefresh(client);
+  await waitFor(() => expect(fixture.rosterRequests).toHaveLength(2));
+  await act(async () => fixture.warmRead.resolve(failure(404, "NOT_FOUND")));
+
+  const retry = await screen.findByRole("button", { name: "Retry", exact: true });
+  expect(screen.queryByRole("heading", { name: "Pending invitations" })).not.toBeInTheDocument();
+  for (const { email } of pendingInvitations) {
+    expect(screen.queryByRole("button", { name: resendName(email) })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: revokeName(email) })).not.toBeInTheDocument();
+  }
+
+  await user.click(retry);
+  await waitFor(() => expect(fixture.rosterRequests).toHaveLength(3));
+  expect(screen.queryByText(pendingAdmin.email)).not.toBeInTheDocument();
+  await act(async () => fixture.retryRead.resolve(success({ members: [{ ...ownerRow, role: "admin" }, currentPeer] })));
+
+  const pending = within(await screen.findByRole("list", { name: "Pending invitations" }));
+  expect(pending.getByRole("button", { name: resendName(pendingMember.email) })).toBeEnabled();
+  expect(pending.queryByRole("button", { name: resendName(pendingAdmin.email) })).not.toBeInTheDocument();
+  expect(pending.getByRole("button", { name: revokeName(pendingAdmin.email) })).toBeEnabled();
+  expect(fixture.sessionRequests()).toBe(1);
   expect(fixture.writes).toEqual([]);
 });
