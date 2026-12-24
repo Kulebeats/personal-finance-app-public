@@ -124,31 +124,28 @@ export class AccountImportService extends AccountReportingService {
     userId: string,
     options: { startDate?: string; endDate?: string },
   ): Promise<string> {
-    const { account, rows: txns } = await readAccountTransactionExport(accountId, householdId, userId, options);
+    return readAccountTransactionExport(accountId, householdId, userId, options, ({ account, rows }) => {
+      const lines = ["Date,Merchant,Category,Account,Original Statement,Notes,Amount,Tags"];
 
-    const lines: string[] = [];
-    lines.push(
-      "Date,Merchant,Category,Account,Original Statement,Notes,Amount,Tags",
-    );
+      for (const tx of rows) {
+        const tags = tx.tags ? tx.tags.join(", ") : "";
+        lines.push(
+          sanitizeCsvRow([
+            tx.date,
+            tx.name,
+            tx.categoryName || "",
+            account.name,
+            tx.originalName || "",
+            tx.notes || "",
+            // FIN-04: signed by direction so the import posts the same effect back.
+            new CsvDecimal(accountCsvAmount(account, tx).toString()),
+            tags,
+          ]),
+        );
+      }
 
-    for (const tx of txns) {
-      const tags = tx.tags ? tx.tags.join(", ") : "";
-      lines.push(
-        sanitizeCsvRow([
-          tx.date,
-          tx.name,
-          tx.categoryName || "",
-          account.name,
-          tx.originalName || "",
-          tx.notes || "",
-          // FIN-04: signed by direction so the import posts the same effect back.
-          new CsvDecimal(accountCsvAmount(account, tx).toString()),
-          tags,
-        ]),
-      );
-    }
-
-    return lines.join("\n");
+      return lines.join("\n");
+    });
   }
 
   /**
