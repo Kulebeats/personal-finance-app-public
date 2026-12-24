@@ -3,11 +3,12 @@ import { eq } from "drizzle-orm";
 import request from "supertest";
 import { expect, it, vi } from "vitest";
 import type { ReportsForecastResponse, ReportsIncomeResponse, ReportsSavingsRateResponse } from "@shared/reports";
-import { auditLogs, householdMembers, securityAuditLogs, transactions, users } from "@shared/schema";
+import { auditLogs, householdMembers, households, securityAuditLogs, transactions, users } from "@shared/schema";
 import { createSignedHousehold, insertAccount, type SignedHousehold } from "../../../__tests__/signed-household-fixture";
 import { hashPassword } from "../../../auth";
 import { db, pool } from "../../../db";
 import { AnalyticsCache, analyticsCache } from "../../../services/AnalyticsCache";
+import { calendarClock } from "../../../services/householdCalendarToday";
 
 type Actor = Pick<SignedHousehold, "app" | "headers" | "householdId" | "userId">;
 type DateRange = { from: string; to: string };
@@ -45,21 +46,6 @@ async function readReports(actor: Actor, range: DateRange) {
   };
 }
 
-function forecastWindow(today: Date) {
-  const start = new Date(today.getTime());
-  start.setMonth(start.getMonth() - baselineMonths);
-  const from = start.toISOString().slice(0, 10);
-  const to = today.toISOString().slice(0, 10);
-  const dates = [from];
-  const first = new Date(from + "T00:00:00Z");
-  // Seed one date within every inclusive month, including both partial months.
-  for (const month = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 1));
-    month.toISOString().slice(0, 10) <= to; month.setUTCMonth(month.getUTCMonth() + 1)) {
-    dates.push(month.toISOString().slice(0, 10));
-  }
-  return { range: { from, to }, dates };
-}
-
 const money = (amount: number) => ({ amount: amount.toFixed(2), currency: "ZMW" });
 
 function expectReports(
@@ -82,7 +68,8 @@ function expectReports(
   );
   expect(reports.forecast.metric).toBe("income");
   expect(reports.forecast.baseline).toEqual({ months: periods, average: income, trend: 0 });
-  expect(reports.forecast.projection.map(({ predicted }) => predicted)).toEqual([income]);
+  expect(reports.forecast.projection.map(({ month, predicted }) => ({ month, predicted })))
+    .toEqual([{ month: "2026-03", predicted: income }]);
 }
 
 function backendFixture() {
@@ -135,8 +122,11 @@ it("uses current custody for identical signed income, savings-rate and forecast 
     };
     const keptAccount = await insertAccount(owner);
     const withdrawnAccount = await insertAccount(owner);
-    const today = new Date();
-    const { range, dates } = forecastWindow(today);
+    const householdZone = "America/Los_Angeles";
+    await db.update(households).set({ timeZone: householdZone }).where(eq(households.id, owner.householdId));
+    // April 1 at 01:00 UTC is March 31 in the household. Four months back clamps to Nov 30.
+    const range = { from: "2025-11-30", to: "2026-03-31" };
+    const dates = [range.from, "2025-12-01", "2026-01-01", "2026-02-01", "2026-03-01"];
     await db.insert(transactions).values(dates.flatMap(date => {
       const posting = {
         householdId: owner.householdId, ownerUserId: owner.userId, currency: "ZMW", date, isPending: false,
@@ -151,7 +141,10 @@ it("uses current custody for identical signed income, savings-rate and forecast 
     const { cache, entries, read, write, assertCurrent } = backendFixture();
     const binding = vi.spyOn(analyticsCache, "getOrCompute").mockImplementation(cache.getOrCompute.bind(cache));
     const calls = () => binding.mock.calls.map(([endpoint, householdId, params]) => ({ endpoint, householdId, params }));
-    vi.useFakeTimers({ toFake: ["Date"], now: today });
+    // Freeze receipt timestamps at the session's real time independently of the household date.
+    const receiptTime = new Date();
+    vi.useFakeTimers({ toFake: ["Date"], now: receiptTime });
+    const clock = vi.spyOn(calendarClock, "now").mockImplementation(() => new Date("2026-04-01T01:00:00Z"));
     try {
       const before = await readReports(reader, range);
       expectReports(before, dates.length, 160, 75);
@@ -161,13 +154,13 @@ it("uses current custody for identical signed income, savings-rate and forecast 
         params: expect.objectContaining({ ...reportQuery(endpoint, range), userId }),
       })));
 
-      const oldGeneratedAt = new Date(today.getTime() - 60_000).toISOString();
+      const oldGeneratedAt = new Date(receiptTime.getTime() - 60_000).toISOString();
       const oldKeys = new Map<string, unknown>();
       for (const [index, endpoint] of endpoints.entries()) {
         const { householdId, params } = beforeCalls[index]!;
         const key = await reportCacheKey(endpoint, householdId, params);
         const { generatedAt, ...data } = before[endpoint];
-        expect(generatedAt).toBe(today.toISOString());
+        expect(generatedAt).toBe(receiptTime.toISOString());
         const oldEntry = { data, generatedAt: oldGeneratedAt };
         entries.set(key, oldEntry);
         oldKeys.set(key, oldEntry);
@@ -196,7 +189,7 @@ it("uses current custody for identical signed income, savings-rate and forecast 
       const after = await readReports(reader, range);
       expect(calls()).toEqual(beforeCalls);
       expectReports(after, dates.length, 100, 60);
-      for (const endpoint of endpoints) expect(after[endpoint].generatedAt).toBe(today.toISOString());
+      for (const endpoint of endpoints) expect(after[endpoint].generatedAt).toBe(receiptTime.toISOString());
       for (const [key, entry] of oldKeys) expect(entries.get(key)).toEqual(entry);
       expect(assertCurrent).toHaveBeenCalledTimes(6);
       expect(read).not.toHaveBeenCalled();
@@ -214,6 +207,7 @@ it("uses current custody for identical signed income, savings-rate and forecast 
       expect(binding).not.toHaveBeenCalled();
       expect(assertCurrent).toHaveBeenCalledTimes(6);
     } finally {
+      clock.mockRestore();
       vi.useRealTimers();
       binding.mockRestore();
     }

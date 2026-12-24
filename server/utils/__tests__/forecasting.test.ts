@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   linearRegression,
   generateForecast,
@@ -50,6 +50,28 @@ describe("Forecasting Utility", () => {
 
       expect(result.projection[0].predicted).toBeCloseTo(50);
       expect(result.regression.slope).toBeCloseTo(10);
+    });
+
+    it("keeps the household month first and labels Jan 31 projections consecutively", () => {
+      // Make the ambient clock disagree with the explicit date.
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date("2030-08-14T12:00:00Z") });
+      try {
+        const values = [
+          { x: 0, y: 10 },
+          { x: 1, y: 20 },
+          { x: 2, y: 30 },
+          { x: 3, y: 40 },
+        ];
+        const result = generateForecast(values, 3, 0.95, "2026-01-31");
+        expect(result.baseline).toEqual({ months: 4, average: 25, trend: 10 });
+        expect(result.projection).toEqual([
+          { month: "2026-01", predicted: 50, lowerBound: 50, upperBound: 50 },
+          { month: "2026-02", predicted: 60, lowerBound: 60, upperBound: 60 },
+          { month: "2026-03", predicted: 70, lowerBound: 70, upperBound: 70 },
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("calculates confidence intervals", () => {

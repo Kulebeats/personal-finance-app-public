@@ -93,13 +93,29 @@ function getTValue(confidenceLevel: number, df: number): number {
   return values[Math.max(0, idx)] ?? 2.0;
 }
 
+function projectionMonth(offset: number, householdDay?: string): string {
+  if (householdDay !== undefined) {
+    const monthStart = new Date(householdDay.slice(0, 7) + "-01T00:00:00Z");
+    monthStart.setUTCMonth(monthStart.getUTCMonth() + offset);
+    return monthStart.toISOString().slice(0, 7);
+  }
+
+  const referenceDate = new Date();
+  referenceDate.setMonth(referenceDate.getMonth() + offset);
+  return (
+    String(referenceDate.getFullYear()) + "-" + String(referenceDate.getMonth() + 1).padStart(2, "0")
+  );
+}
+
 /**
- * Generate forecast projections with confidence intervals
+ * Generate forecast projections with confidence intervals.
+ * The optional household day (YYYY-MM-DD) anchors the first calendar label.
  */
 export function generateForecast(
   historicalData: DataPoint[],
   projectionMonths: number,
-  confidenceLevel: number = 0.95
+  confidenceLevel: number = 0.95,
+  householdDay?: string,
 ): {
   baseline: { months: number; average: number; trend: number };
   projection: ForecastPoint[];
@@ -107,7 +123,6 @@ export function generateForecast(
 } {
   const regression = linearRegression(historicalData);
   const n = historicalData.length;
-  const startMonth = n; // Start projection from the next month
 
   // Calculate baseline statistics
   const average = historicalData.reduce((acc, p) => acc + p.y, 0) / n;
@@ -121,7 +136,7 @@ export function generateForecast(
   const ssX = historicalData.reduce((acc, p) => acc + (p.x - meanX) ** 2, 0);
 
   for (let i = 0; i < projectionMonths; i++) {
-    const x = startMonth + i;
+    const x = n + i;
     const predicted = regression.intercept + regression.slope * x;
 
     // Calculate prediction interval width
@@ -130,15 +145,8 @@ export function generateForecast(
       regression.standardError * Math.sqrt(1 + 1 / n + distanceFromMean / ssX);
     const margin = tValue * predictionSE;
 
-    // Generate month label (YYYY-MM format)
-    const referenceDate = new Date();
-    referenceDate.setMonth(referenceDate.getMonth() + i);
-    const month = `${referenceDate.getFullYear()}-${String(
-      referenceDate.getMonth() + 1
-    ).padStart(2, "0")}`;
-
     projection.push({
-      month,
+      month: projectionMonth(i, householdDay),
       predicted: Math.max(0, predicted), // Don't allow negative predictions for most financial metrics
       lowerBound: Math.max(0, predicted - margin),
       upperBound: predicted + margin,
