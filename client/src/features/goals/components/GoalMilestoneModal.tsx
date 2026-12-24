@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from "@/components/ui/dialog";
+import { useFormatters } from "@/contexts/SettingsContext";
 import { MilestoneModal } from "./MilestoneModal";
 import {
   useNotifications,
@@ -6,8 +12,9 @@ import {
   type Notification,
 } from "@/hooks/useNotifications";
 import { useGoal } from "@/hooks/useGoals";
-import { NOTIFICATION_TYPES } from "@shared/notificationTypes"; // This failed in previous test, need to be careful. Check if @shared alias exists.
+import { NOTIFICATION_TYPES } from "@shared/notificationTypes";
 import { parseMoney } from "@/lib/utils";
+import { isGoalProgressHidden } from "./GoalProgressHidden";
 
 function parseAmount(value?: string | null) {
   return parseMoney(value);
@@ -54,73 +61,101 @@ function extractMilestone(notification: Notification) {
   return null;
 }
 
+const notificationOptions = { limit: 20, unreadOnly: true };
+
 export function GoalMilestoneModal() {
-  const { data: notifications = [] } = useNotifications({
-    limit: 20,
-    unreadOnly: true,
-  });
+  const client = useQueryClient();
+  const notifications = useNotifications(notificationOptions);
   const markAsRead = useMarkAsRead();
-  const [closedId, setClosedId] = useState<string | null>(null);
+  const { formatCurrency } = useFormatters();
+  const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
 
-  const milestoneNotifications = useMemo(
-    () =>
-      notifications.filter((notification) => {
-        const milestone = extractMilestone(notification);
-        if (!milestone) return false;
-        return !!extractGoalId(notification);
-      }),
-    [notifications]
+  const activeNotification = notifications.data?.find((notice) =>
+    !notice.isRead && !dismissedIds.has(notice.id) && !!extractMilestone(notice) && !!extractGoalId(notice)
   );
-
-  useEffect(() => {
-    if (
-      closedId &&
-      !milestoneNotifications.some((item) => item.id === closedId)
-    ) {
-      setClosedId(null);
-    }
-  }, [closedId, milestoneNotifications]);
-
-  const activeNotification = useMemo(() => {
-    const visible = milestoneNotifications.filter(
-      (notification) => notification.id !== closedId
-    );
-    return visible[0] ?? null;
-  }, [milestoneNotifications, closedId]);
-
   const goalId = activeNotification ? extractGoalId(activeNotification) : null;
-  const milestone = activeNotification
-    ? extractMilestone(activeNotification)
-    : null;
-  const { data: goal } = useGoal(goalId ?? "");
+  const milestone = activeNotification ? extractMilestone(activeNotification) : null;
+  // Learn about refusal or redaction in the open Goals screen without making an
+  // extra ordinary GET for every notice.
+  const ordinary = useGoal(goalId ?? "", { observeOnly: true });
+  const ordinaryGoal = ordinary.isSuccess && !ordinary.isAccessDenied &&
+    !ordinary.isInvalidated && ordinary.data?.id === goalId ? ordinary.data : undefined;
+  const redactedGoal = ordinaryGoal && isGoalProgressHidden(ordinaryGoal) ? ordinaryGoal : undefined;
+  const ordinaryUnavailable = ordinary.isAccessDenied ||
+    (ordinary.isSuccess && ordinary.isInvalidated) || redactedGoal !== undefined;
+  const sourceChecking = notifications.fetchStatus !== "idle" || ordinary.fetchStatus !== "idle";
+  const canVerify = notifications.isSuccess && !sourceChecking && !ordinaryUnavailable;
 
-  if (!activeNotification || !goal || milestone === null) {
-    return null;
-  }
+  const noticeRevision = client.getQueryState(["notifications", notificationOptions])?.dataUpdateCount ?? 0;
+  const goalRead = useGoal(goalId ?? "", activeNotification ? {
+    milestoneNoticeId: activeNotification.id,
+    noticeRevision,
+    ordinaryRevision: ordinary.acceptedUpdates,
+    enabled: canVerify,
+  } : undefined);
 
-  const targetAmount = parseAmount(goal.originalBalance ?? goal.targetAmount);
-  const currentAmount = parseAmount(goal.currentAmount);
-  if (targetAmount <= 0) {
-    return null;
-  }
-  const progressAmount =
-    goal.type === "pay_down"
-      ? Math.max(0, targetAmount - currentAmount)
-      : Math.min(targetAmount, currentAmount);
-  const isCompleted =
-    milestone >= 100 ||
-    activeNotification.type === NOTIFICATION_TYPES.GOAL_ACHIEVED;
+  if (!activeNotification || milestone === null) return null;
 
-  const handleClose = () => {
-    setClosedId(activeNotification.id);
-    markAsRead.mutate(activeNotification.id);
+  const dismiss = () => setDismissedIds((current) => new Set([...current, activeNotification.id]));
+  const checking = sourceChecking || (canVerify && (goalRead.fetchStatus !== "idle" || goalRead.isPending));
+  const confirmed = canVerify && !checking && goalRead.isSuccess &&
+    !goalRead.isAccessDenied && !goalRead.isInvalidated && goalRead.data?.id === goalId;
+  const goal = confirmed ? goalRead.data : undefined;
+  const metadata = goal ?? (notifications.isSuccess && !sourceChecking ? redactedGoal : undefined);
+  const targetAmount = parseAmount(goal?.originalBalance ?? goal?.targetAmount);
+  const retry = () => {
+    if (notifications.isError) void notifications.refetch({ cancelRefetch: false });
+    else if (ordinaryUnavailable) void ordinary.refetch({ cancelRefetch: false });
+    else void goalRead.refetch({ cancelRefetch: false });
   };
+
+  if (!goal || goal.progressAvailability !== "available" || isGoalProgressHidden(goal) || targetAmount <= 0) {
+    return (
+      <Dialog open onOpenChange={(open) => { if (!open) dismiss(); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{checking ? "Checking goal progress" : "Goal progress unavailable"}</DialogTitle>
+            <DialogDescription>
+              {checking ? "Checking whether goal progress is available." : "Current goal progress could not be verified."}
+            </DialogDescription>
+          </DialogHeader>
+          {metadata && (
+            <div className="space-y-1 text-sm">
+              <p className="font-medium">{metadata.name}</p>
+              {metadata.type !== "pay_down" && metadata.targetAmount != null && (
+                <p>Target: {formatCurrency(metadata.targetAmount as `${number}`, metadata.currency)}</p>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={dismiss}>Not now</Button>
+            <Button type="button" disabled={checking} onClick={retry}>
+              Try again
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
+  const currentAmount = parseAmount(goal.currentAmount);
+  const progressAmount = goal.type === "pay_down"
+    ? Math.max(0, targetAmount - currentAmount)
+    : Math.min(targetAmount, currentAmount);
+  const isCompleted = milestone >= 100 || activeNotification.type === NOTIFICATION_TYPES.GOAL_ACHIEVED;
+
+  function acknowledge() {
+    dismiss();
+    if (activeNotification) markAsRead.mutate(activeNotification.id);
+  }
 
   return (
     <MilestoneModal
       open={true}
-      onClose={handleClose}
+      onClose={acknowledge}
+      onDismiss={dismiss}
       goalName={goal.name}
+      currency={goal.currency}
       milestone={milestone}
       currentAmount={progressAmount}
       targetAmount={targetAmount}

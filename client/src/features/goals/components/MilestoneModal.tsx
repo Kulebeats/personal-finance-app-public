@@ -15,7 +15,9 @@ import { cn } from "@/lib/utils";
 interface MilestoneModalProps {
   open: boolean;
   onClose: () => void;
+  onDismiss?: () => void;
   goalName: string;
+  currency?: string;
   milestone: number;
   currentAmount: number;
   targetAmount: number;
@@ -52,7 +54,9 @@ const MILESTONE_CONFIG: Record<
 export function MilestoneModal({
   open,
   onClose,
+  onDismiss = onClose,
   goalName,
+  currency,
   milestone,
   currentAmount,
   targetAmount,
@@ -76,7 +80,7 @@ export function MilestoneModal({
   const progress = Math.min(100, Math.round((currentAmount / targetAmount) * 100));
 
   return (
-    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onClose()}>
+    <Dialog open={open} onOpenChange={(isOpen) => !isOpen && onDismiss()}>
         <DialogContent className="sm:max-w-md text-center">
           <div className="flex flex-col items-center pt-4">
             <div
@@ -112,8 +116,8 @@ export function MilestoneModal({
                   color={color}
                 />
                 <div className="flex items-center justify-between text-sm text-muted-foreground">
-                  <span>{formatCurrency(currentAmount)}</span>
-                  <span>of {formatCurrency(targetAmount)}</span>
+                  <span>{formatCurrency(currentAmount, currency)}</span>
+                  <span>of {formatCurrency(targetAmount, currency)}</span>
                 </div>
               </div>
             </div>

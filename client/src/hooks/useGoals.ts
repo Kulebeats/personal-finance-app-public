@@ -407,9 +407,25 @@ export function useGoals(params?: {
 // an observer remounts or its next request fails for a different reason.
 const goalDetailRecoveryUpdates = new WeakMap<object, number>();
 
-export function useGoal(id: string) {
+type GoalDetailReadOptions =
+  | { observeOnly: true }
+  | {
+    milestoneNoticeId: string;
+    noticeRevision: number;
+    ordinaryRevision: number;
+    enabled: boolean;
+  };
+
+export function useGoal(id: string, options?: GoalDetailReadOptions) {
   const client = useQueryClient();
-  const queryKey = goalKeys.detail(id);
+  const passive = options && "observeOnly" in options;
+  const milestone = options && "milestoneNoticeId" in options ? options : undefined;
+  // A notice and its verified inputs get their own detail read. Keep the detail
+  // prefix so writes invalidate the ordinary detail and this observer together.
+  const queryKey = milestone ? [
+    ...goalKeys.detail(id), "milestone",
+    milestone.milestoneNoticeId, milestone.noticeRevision, milestone.ordinaryRevision,
+  ] as const : goalKeys.detail(id);
   const query = useQuery({
     queryKey,
     queryFn: async ({ signal }) => {
@@ -430,7 +446,8 @@ export function useGoal(id: string) {
         throw error;
       }
     },
-    enabled: !!id,
+    enabled: !!id && !passive && (milestone?.enabled ?? true),
+    ...(milestone ? { gcTime: 0, refetchOnMount: "always" as const } : {}),
   });
   const entry = client.getQueryCache().find({ queryKey, exact: true });
   const recoveryUpdate = entry ? goalDetailRecoveryUpdates.get(entry) : undefined;
@@ -438,6 +455,7 @@ export function useGoal(id: string) {
     ...query,
     isAccessDenied: !!entry && recoveryUpdate !== undefined && entry.state.dataUpdateCount < recoveryUpdate,
     isInvalidated: entry?.state.isInvalidated ?? false,
+    acceptedUpdates: entry?.state.dataUpdateCount ?? 0,
   };
 }
 
