@@ -6,7 +6,7 @@ import { GoalListItem } from "./GoalListItem";
 import { AvailableFundsDashboard } from "./AvailableFundsDashboard";
 import type { Goal } from "@/hooks/useGoals";
 import { useFormatters } from "@/contexts/SettingsContext";
-import { useGoalsData } from "../hooks/useGoalsData";
+import { useGoalListSummary, useGoalsData } from "../hooks/useGoalsData";
 import { formatCurrency as formatCurrencyValue } from "@/lib/format";
 import { parseMoneyString, type MoneyDto } from "@/lib/money";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -56,6 +56,23 @@ function GoalMonthlyTotals({ goals, field }: {
   );
 }
 
+function GoalSummaryTotal({ amount, read, numberFormat }: {
+  amount?: MoneyDto;
+  read: ReturnType<typeof useGoalListSummary>;
+  numberFormat: string;
+}) {
+  if (read.checking) return <p role="status" className="text-sm">Checking total…</p>;
+  if (read.failed) {
+    return (
+      <div className="space-y-2 text-sm">
+        <p role="alert">Unable to load total.</p>
+        <Button type="button" variant="outline" size="sm" onClick={read.retry}>Try again</Button>
+      </div>
+    );
+  }
+  return amount ? <>{formatGoalMoney(amount, numberFormat)}</> : null;
+}
+
 export function GoalList({
   initialTab = "save_up",
   onGoalClick,
@@ -63,7 +80,8 @@ export function GoalList({
   onOpenTransfer,
   onOpenAccounts,
 }: GoalListProps) {
-  const { saveUpGoals, payDownGoals, summary } = useGoalsData();
+  const { saveUpGoals, payDownGoals, list } = useGoalsData();
+  const summary = useGoalListSummary(list);
   const { numberFormat } = useFormatters();
 
   return (
@@ -83,7 +101,11 @@ export function GoalList({
                   Total Saved
                 </div>
                 <div className="text-2xl font-bold text-emerald-900 dark:text-emerald-100">
-                  {summary ? formatGoalMoney(summary.saveUp.totalSaved, numberFormat) : "..."}
+                  <GoalSummaryTotal
+                    amount={summary.data?.saveUp.totalSaved}
+                    read={summary}
+                    numberFormat={numberFormat}
+                  />
                 </div>
               </Card>
               <Card className="p-4 bg-blue-50/50 border-blue-100 dark:bg-blue-950/20 dark:border-blue-900/50">
@@ -130,7 +152,11 @@ export function GoalList({
                   Total Debt
                 </div>
                 <div className="text-2xl font-bold text-orange-900 dark:text-orange-100">
-                  {summary ? formatGoalMoney(summary.payDown.totalDebt, numberFormat) : "..."}
+                  <GoalSummaryTotal
+                    amount={summary.data?.payDown.totalDebt}
+                    read={summary}
+                    numberFormat={numberFormat}
+                  />
                 </div>
               </Card>
               <Card className="p-4 bg-slate-50/50 border-slate-100 dark:bg-slate-950/20 dark:border-slate-800/50">

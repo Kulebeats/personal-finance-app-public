@@ -1,12 +1,11 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { renderHook } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
 import { useGoalsData } from "../hooks/useGoalsData";
-import { useGoals, useGoalsSummary } from "@/hooks/useGoals";
+import { useGoals } from "@/hooks/useGoals";
 
 // Mock the hooks
 vi.mock("@/hooks/useGoals", () => ({
   useGoals: vi.fn(),
-  useGoalsSummary: vi.fn(),
 }));
 
 describe("useGoalsData", () => {
@@ -22,11 +21,6 @@ describe("useGoalsData", () => {
       isLoading: false,
       error: null,
       refetch: vi.fn(),
-    });
-
-    (useGoalsSummary as any).mockReturnValue({
-      data: { saveUp: {}, payDown: {} },
-      isLoading: false,
     });
 
     const { result } = renderHook(() => useGoalsData());
@@ -50,11 +44,6 @@ describe("useGoalsData", () => {
       isLoading: true,
       error: null,
     });
-    (useGoalsSummary as any).mockReturnValue({
-      data: undefined,
-      isLoading: true,
-    });
-
     const { result } = renderHook(() => useGoalsData());
     expect(result.current.isLoading).toBe(true);
     expect(result.current.saveUpGoals).toHaveLength(0);

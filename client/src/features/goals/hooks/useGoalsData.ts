@@ -1,9 +1,11 @@
 import {
+  fetchGoalsSummary,
+  goalKeys,
   useGoals,
-  useGoalsSummary,
-  Goal,
-  GoalsSummaryResponse,
+  type Goal,
+  type GoalsSummaryResponse,
 } from "@/hooks/useGoals";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 export type { GoalsSummaryResponse };
@@ -20,18 +22,36 @@ function sortGoalsByPriority(list: Goal[]) {
   });
 }
 
-export function useGoalsData() {
-  const {
-    data: goals,
-    isLoading,
-    error,
-    refetch,
-  } = useGoals({
-    includeArchived: false,
-    includeCompleted: true,
-  });
+const goalListParams = { includeArchived: false, includeCompleted: true };
 
-  const { data: summary, isLoading: isSummaryLoading } = useGoalsSummary();
+export function useGoalListSummary(list: ReturnType<typeof useGoals>) {
+  const client = useQueryClient();
+  const listKey = goalKeys.list(goalListParams);
+  const acceptedUpdates = client.getQueryState(listKey)?.dataUpdateCount ?? 0;
+  const listConfirmed = list.isSuccess && list.fetchStatus === "idle";
+  // Each confirmed list has its own summary read. An older in-flight result can
+  // contain progress the new list withholds and must stay under its old key.
+  const summary = useQuery({
+    queryKey: [...goalKeys.summary(), "current-list", list.dataUpdatedAt, acceptedUpdates],
+    queryFn: fetchGoalsSummary,
+    enabled: listConfirmed,
+    gcTime: 0,
+  });
+  const checking = !listConfirmed || summary.isPending || summary.fetchStatus !== "idle";
+
+  return {
+    data: !checking && summary.isSuccess ? summary.data : undefined,
+    checking,
+    failed: !checking && summary.isError,
+    retry: () => {
+      if (listConfirmed) void summary.refetch({ cancelRefetch: false });
+    },
+  };
+}
+
+export function useGoalsData() {
+  const list = useGoals(goalListParams);
+  const { data: goals, isLoading, error, refetch } = list;
 
   const { saveUpGoals, payDownGoals, goalsOnTrack } = useMemo(() => {
     const list = goals ?? [];
@@ -54,9 +74,8 @@ export function useGoalsData() {
 
   return {
     goals,
-    summary,
+    list,
     isLoading,
-    isSummaryLoading,
     error,
     refetch,
     saveUpGoals,
