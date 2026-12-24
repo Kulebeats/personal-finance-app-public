@@ -83,6 +83,8 @@ function GoalDetailDialog({
 }: GoalDetailDialogProps) {
   const { formatCurrency } = useFormatters();
   const state = useGoalDetailState(data);
+  // The tabs unmount while a saved change is read back; keep the member's place.
+  const [activeTab, setActiveTab] = useState("overview");
   const childGoal = action ? data.draftGoal : undefined;
   const showReadError = data.isError || data.isAccessDenied;
   const refreshNotice = showReadError && (
@@ -131,6 +133,8 @@ function GoalDetailDialog({
         {!childGoal && refreshNotice}
         {data.goal ? (
           <GoalDetailTabs
+            activeTab={activeTab}
+            onTabChange={setActiveTab}
             goal={data.goal}
             goalId={goalId}
             formatCurrency={formatCurrency}
