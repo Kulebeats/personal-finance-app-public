@@ -32,6 +32,10 @@ export function useTransactionSelection(
     setSelectedIds(new Set());
   }, []);
 
+  const clearSelectionIfCurrent = useCallback((submitted: ReadonlySet<string>) => {
+    setSelectedIds((current) => current === submitted ? new Set<string>() : current);
+  }, []);
+
   const selectRange = useCallback(
     (startId: string, endId: string) => {
       const startIndex = transactions.findIndex((t) => t.id === startId);
@@ -64,6 +68,7 @@ export function useTransactionSelection(
     toggleSelection,
     selectAll,
     clearSelection,
+    clearSelectionIfCurrent,
     selectRange,
     hasSelection: selectedIds.size > 0,
   };
