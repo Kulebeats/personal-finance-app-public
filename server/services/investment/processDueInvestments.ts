@@ -3,6 +3,7 @@ import { recurringInvestments, households, recurringExecutionLog } from "@shared
 import { eq, and, lte } from "drizzle-orm";
 import { shiftCalendarDate } from "@shared/household-calendar";
 import { calculateNextDate as advanceRecurringDate } from "../../core/calculations/recurring/dates";
+import { assertJobRunCurrent, isRunFenced } from "../../core/scheduling/jobRunFence";
 import { logger } from "../../utils/logger";
 import { withTransaction } from "../../utils/withTransaction";
 import { calendarClock } from "../householdCalendarToday";
@@ -102,12 +103,11 @@ export async function processDueInvestments(): Promise<SipExecutionResults> {
         if (booked === 0) results.skipped++;
         break;
       }
-    } catch {
-      // Raw SQL/source diagnostics can contain hidden financial history. Keep
-      // the public result and separately persisted failure log bounded alike.
-      logger.error("Recurring plan execution refused", { planId: plan.id });
-      results.failed++;
-      results.errors.push(`Plan ${plan.id}: ${SIP_EXECUTION_REFUSAL}`);
+    } catch (error) {
+      if (isRunFenced(error)) throw error;
+
+      // The occurrence transaction rolled back. Check the run again before
+      // recording a genuine item failure in a separate transaction.
       await withTransaction(async tx => {
         const [household] = await tx.select({ id: households.id }).from(households)
           .where(eq(households.id, plan.householdId)).for("share");
@@ -115,9 +115,15 @@ export async function processDueInvestments(): Promise<SipExecutionResults> {
         const [remaining] = await tx.select({ id: recurringInvestments.id }).from(recurringInvestments)
           .where(and(eq(recurringInvestments.id, plan.id), eq(recurringInvestments.householdId, plan.householdId))).for("share");
         if (!remaining) return;
+        await assertJobRunCurrent(tx);
         await tx.insert(recurringExecutionLog).values({ recurringInvestmentId: plan.id,
           status: "failed", amount: plan.amount, errorMessage: SIP_EXECUTION_REFUSAL, executionDate: new Date() });
       });
+
+      // Keep raw SQL and source diagnostics out of the visible failure.
+      logger.error("Recurring plan execution refused", { planId: plan.id });
+      results.failed++;
+      results.errors.push(`Plan ${plan.id}: ${SIP_EXECUTION_REFUSAL}`);
     }
   }
   return results;
