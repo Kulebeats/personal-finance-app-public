@@ -9,8 +9,9 @@ import { Button } from "@/components/ui/button";
 import type { Transaction } from "@/lib/api";
 import { userErrorMessage } from "@/lib/errorCopy";
 import { formatCurrency } from "@/lib/money";
-import { useChangeRefundLink, useRefundLinks, type LinkedTransaction } from "../hooks/useRefundLinks";
+import { useChangeRefundLink, useRefundLinks, type LinkedTransaction, type RefundLinkChange } from "../hooks/useRefundLinks";
 import { RefundOriginalPicker } from "./RefundOriginalPicker";
+import { RefundReadNotice } from "./RefundReadNotice";
 
 interface LinkedRowProps {
   row: LinkedTransaction;
@@ -43,13 +44,14 @@ export function TransactionRefundSection({ transaction }: { transaction: Transac
 }
 
 function RefundLinksPanel({ transaction }: { transaction: Transaction }) {
-  const { data: links, isError, refetch } = useRefundLinks(transaction.id);
+  const { rows: links, isRefused, hasFailed, isVerified, retry } = useRefundLinks(transaction.id);
   const change = useChangeRefundLink();
   const [isPicking, setIsPicking] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const isRefund = transaction.type === "income";
+  const original = links?.original;
 
-  const save = (refundId: string, originalId: string | null) => change.mutate({ refundId, originalId }, {
+  const save = (linkChange: RefundLinkChange) => change.mutate(linkChange, {
     onSuccess: () => {
       setIsPicking(false);
       // The button that was pressed is gone; keep keyboard users in this section.
@@ -57,16 +59,13 @@ function RefundLinksPanel({ transaction }: { transaction: Transaction }) {
     },
   });
 
-  if (isError && !links) {
-    return (
-      <div className="space-y-2 text-sm">
-        <p role="alert">Refund details could not be loaded.</p>
-        <Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>Try again</Button>
-      </div>
-    );
+  if (isRefused) {
+    return <RefundReadNotice onRetry={retry}
+      message="Refund details aren't available. The transaction may have been removed, or your access may have changed." />;
   }
+  if (hasFailed && !links) return <RefundReadNotice onRetry={retry} message="Refund details could not be loaded." />;
   // Most expenses have no refund. After an unlink the section stays, so focus has somewhere to go.
-  if (!links || (!isRefund && links.refunds.length === 0 && change.isIdle)) return null;
+  if (!links || (!isRefund && links.refunds.length === 0 && change.isIdle && !hasFailed)) return null;
 
   return (
     <section className="space-y-3 rounded-lg border p-4">
@@ -74,21 +73,24 @@ function RefundLinksPanel({ transaction }: { transaction: Transaction }) {
         <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
         {isRefund ? "Refund of an expense" : "Refunds"}
       </h3>
-      {(links.original || links.refunds.length > 0) && (
+      {hasFailed && (
+        <RefundReadNotice onRetry={retry} isQuiet message="Refund details could not be refreshed. These are the last ones loaded." />
+      )}
+      {(original || links.refunds.length > 0) && (
         <p className="text-xs text-muted-foreground">
           Budgets take linked refunds off the original expense, in the month it was spent.
         </p>
       )}
-      {isRefund && links.original && (
-        <LinkedRow row={links.original} unlinkLabel={`Unlink refund from ${links.original.name}`}
-          isSaving={change.isPending} onUnlink={() => save(transaction.id, null)} />
+      {isRefund && original && (
+        <LinkedRow row={original} unlinkLabel={`Unlink refund from ${original.name}`} isSaving={change.isPending}
+          onUnlink={() => save({ kind: "unlink", refundId: transaction.id, originalId: original.id })} />
       )}
-      {isRefund && !links.original && !isPicking && (
-        <Button type="button" variant="outline" size="sm" onClick={() => setIsPicking(true)}>Link to an expense</Button>
+      {isRefund && !original && !isPicking && (
+        <Button type="button" variant="outline" size="sm" disabled={!isVerified} onClick={() => setIsPicking(true)}>Link to an expense</Button>
       )}
-      {isRefund && !links.original && isPicking && (
-        <RefundOriginalPicker refund={transaction} isSaving={change.isPending}
-          onPick={originalId => save(transaction.id, originalId)}
+      {isRefund && !original && isPicking && (
+        <RefundOriginalPicker refund={transaction} canPick={isVerified && !change.isPending} isSaving={change.isPending}
+          onPick={originalId => save({ kind: "link", refundId: transaction.id, originalId })}
           onCancel={() => { change.reset(); setIsPicking(false); }} />
       )}
       {!isRefund && links.refunds.length === 0 && <p className="text-sm">No refunds are linked.</p>}
@@ -97,7 +99,7 @@ function RefundLinksPanel({ transaction }: { transaction: Transaction }) {
           {links.refunds.map(refund => (
             <li key={refund.id}>
               <LinkedRow row={refund} unlinkLabel={`Unlink refund ${refund.name}`}
-                isSaving={change.isPending} onUnlink={() => save(refund.id, null)} />
+                isSaving={change.isPending} onUnlink={() => save({ kind: "unlink", refundId: refund.id, originalId: transaction.id })} />
             </li>
           ))}
         </ul>
