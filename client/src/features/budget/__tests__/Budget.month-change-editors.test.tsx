@@ -253,6 +253,65 @@ it("reverts only the rejected category draft and retains the amount in its retry
   expect(mocks.forecast).toHaveBeenCalledTimes(2);
 });
 
+it.each([
+  { newer: false, expectedLimit: "500", expectedTotal: "1450.00" },
+  { newer: true, expectedLimit: "600", expectedTotal: "1550.00" },
+])("retires only the submitted inline draft after saving the original amount (newer edit: $newer)",
+  async ({ newer, expectedLimit, expectedTotal }) => {
+    mountMarch();
+    const dining = screen.getByLabelText("Budget amount for Dining");
+    const groceries = screen.getByLabelText("Budget amount for Groceries");
+    fireEvent.change(groceries, { target: { value: "950" } });
+    fireEvent.change(dining, { target: { value: "600" } });
+    fireEvent.keyDown(dining, { key: "Enter" });
+    const chooser = within(screen.getByRole("dialog", { name: "Edit Budget" }));
+    fireEvent.change(chooser.getByLabelText("Budget Amount"), { target: { value: "500.00" } });
+    fireEvent.click(chooser.getByRole("button", { name: "Save" }));
+    expect(mocks.forecast).toHaveBeenCalledExactlyOnceWith({
+      id: "dining-budget",
+      data: {
+        year: 2026, month: 3, amount: { amount: "500.00", currency: "ZMW" },
+        applyScope: "this_month", months: undefined,
+      },
+    }, expect.anything());
+
+    if (newer) {
+      // A distinct edit can arrive with the very same displayed value.
+      fireEvent.change(dining, { target: { value: "601" } });
+      fireEvent.change(dining, { target: { value: "600" } });
+    }
+
+    const refreshProgress = async (spent: string, remaining: string) => {
+      vi.mocked(protectedFetch).mockImplementationOnce(async input => {
+        expect(input).toBe("/api/budgets/progress?year=2026&month=3");
+        return Response.json({ success: true, data: [
+          {
+            ...progress("dining", "Dining", "500.00"),
+            spent: { amount: spent, currency: "ZMW" }, remaining: { amount: remaining, currency: "ZMW" },
+          },
+          progress("groceries", "Groceries", "900.00"),
+        ] });
+      });
+      await act(async () => {
+        await client.refetchQueries({ queryKey: periodProgressKey(2026, 3), exact: true });
+      });
+    };
+    await refreshProgress("50.00", "450.00");
+    const diningRow = () => dining.closest<HTMLElement>('[role="button"]')!;
+    await waitFor(() => expect(within(diningRow()).getByTestId("budget-actual")).toHaveTextContent("50.00"));
+    expect(dining).toHaveValue("600");
+
+    act(() => mocks.forecast.mock.calls[0][1].onSuccess({ budgetId: "dining-budget" }));
+    expect(screen.queryByRole("dialog", { name: "Edit Budget" })).not.toBeInTheDocument();
+
+    await refreshProgress("75.00", "425.00");
+    await waitFor(() => expect(within(diningRow()).getByTestId("budget-actual")).toHaveTextContent("75.00"));
+    expect(dining).toHaveValue(expectedLimit);
+    expect(groceries).toHaveValue("950");
+    expect(screen.getByText("Left to budget", { exact: true }).parentElement).toHaveTextContent("ZMW -" + expectedTotal);
+  },
+);
+
 it("allows changing April to March's former amount after the detail period changes", async () => {
   mountMarch();
   fireEvent.click(screen.getByRole("button", { name: /^Dining budget category/ }));
