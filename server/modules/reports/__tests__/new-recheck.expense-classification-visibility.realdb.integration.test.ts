@@ -20,7 +20,7 @@ const householdId = randomUUID(), aliceId = randomUUID(), bobId = randomUUID(), 
 const aliceShared = randomUUID(), aliceHidden = randomUUID(), bobShared = randomUUID(), bobPrivate = randomUUID();
 const privateTxnCategory = randomUUID(), privateAccountCategory = randomUUID(), hiddenAccountCategory = randomUUID();
 const tag = randomUUID().replaceAll("-", "").slice(0, 12), password = "SyntheticClassify123!";
-const range = { from: "2026-01-01", to: "2026-02-28", scope: "household", includePending: "false" };
+const range = { from: "2026-01-01", to: "2026-02-28", scope: "household" };
 const fixedLabels = {
   [privateTxnCategory]: ["fixed", "200.00"],
   [privateAccountCategory]: ["fixed", "200.00"],
@@ -41,9 +41,11 @@ async function spend(member: Member, accountId: string, categoryId: string, date
 }
 
 /** Category id -> [label, amount] in Alice's household classification. */
-async function aliceLabels() {
+async function aliceLabels(includePending?: boolean) {
   await analyticsCache.invalidateHousehold(householdId);
-  const data = (await request(app).get("/api/reports/expenses/classification").set(headers.alice).query(range).expect(200)).body.data;
+  const query = includePending === undefined ? range : { ...range, includePending };
+  const response = await request(app).get("/api/reports/expenses/classification").set(headers.alice).query(query).expect(200);
+  const { data } = response.body;
   const labels: Record<string, [Label, string]> = {};
   for (const label of ["fixed", "variable", "discretionary"] as const) {
     for (const category of data.classification[label].categories as ClassifiedCategory[]) {
@@ -109,10 +111,10 @@ describe("expense classification ignores rows the viewer cannot see", () => {
   });
 
   it("labels each category from Alice's visible months only: a private expense, a private account and a hidden account change nothing", async () => {
-    expect(await aliceLabels()).toEqual(fixedLabels);
+    expect(await aliceLabels(false)).toEqual(fixedLabels);
   });
 
-  it("keeps pending rows and cross-household account references out of both inputs", async () => {
+  it("applies the resolved pending flag to both inputs and always excludes foreign account custody", async () => {
     const foreignHousehold = randomUUID(), foreignAccount = randomUUID();
     const pending = randomUUID(), mismatched = randomUUID();
     const extra = { householdId, ownerUserId: aliceId, type: "expense" as const, date: "2026-02-20",
@@ -126,7 +128,22 @@ describe("expense classification ignores rows the viewer cannot see", () => {
         { ...extra, id: pending, accountId: aliceShared, categoryId: privateTxnCategory, isPending: true },
         { ...extra, id: mismatched, accountId: foreignAccount, categoryId: privateAccountCategory },
       ]);
+      const withPending = { ...fixedLabels, [privateTxnCategory]: ["discretionary", "1100.00"] };
+      const savePendingPreference = (showPendingTransactions: boolean) =>
+        request(app).put("/api/settings/preferences").set(headers.alice).send({ showPendingTransactions }).expect(200);
+
+      expect(await aliceLabels(false)).toEqual(fixedLabels);
+      expect(await aliceLabels()).toEqual(withPending);
+
+      const disabled = await savePendingPreference(false);
+      expect(disabled.body.data.preferences.showPendingTransactions).toBe(false);
       expect(await aliceLabels()).toEqual(fixedLabels);
+      expect(await aliceLabels(true)).toEqual(withPending);
+
+      const enabled = await savePendingPreference(true);
+      expect(enabled.body.data.preferences.showPendingTransactions).toBe(true);
+      expect(await aliceLabels()).toEqual(withPending);
+      expect(await aliceLabels(false)).toEqual(fixedLabels);
     } finally {
       await db.delete(transactions).where(inArray(transactions.id, [pending, mismatched]));
       await db.delete(accounts).where(eq(accounts.id, foreignAccount));
@@ -143,9 +160,9 @@ describe("expense classification ignores rows the viewer cannot see", () => {
         return breakdown;
       });
     try {
-      expect(await aliceLabels()).toEqual(fixedLabels);
+      expect(await aliceLabels(false)).toEqual(fixedLabels);
       expect(read).toHaveBeenCalledOnce();
-      expect(await aliceLabels()).toEqual({});
+      expect(await aliceLabels(false)).toEqual({});
     } finally {
       read.mockRestore();
       await db.update(accounts).set({ hideTransactions: false }).where(eq(accounts.id, aliceShared));

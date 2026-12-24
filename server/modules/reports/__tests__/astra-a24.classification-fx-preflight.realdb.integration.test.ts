@@ -14,6 +14,7 @@ import { getTestApp } from "../../../__tests__/fixtures";
 import { hashPassword } from "../../../auth";
 import { createFXRateRepository, createFXRateService, setGlobalFXService } from "../../../core/calculations";
 import { analyticsCache } from "../../../services/AnalyticsCache";
+import { cashflowReportRepository } from "../../../repositories/reports/CashflowReportRepository";
 
 const householdId = randomUUID(), ownerId = randomUUID();
 const localId = randomUUID(), hiddenForeignId = randomUUID(), visibleForeignId = randomUUID();
@@ -115,6 +116,35 @@ describe("A-24 classification and breakdown rate checks follow the rows the repo
       expect(partial.body).not.toHaveProperty("data");
     } finally {
       await db.delete(transactions).where(eq(transactions.id, legacy.id));
+    }
+  });
+
+  it("requires booked units and dated rates for pending rows only when included", async () => {
+    const pending = { ...row(visibleForeignId, "expense", "BWP", "15.00"), isPending: true };
+    const path = "/api/reports/expenses/classification";
+    await db.insert(transactions).values(pending);
+    try {
+      const excluded = await get(path, { ...range, includePending: "false" });
+      expect(excluded.status).toBe(200);
+      expect(excluded.body.data.total).toEqual({ amount: "120.00", currency: "ZMW" });
+
+      const direct = await cashflowReportRepository.getExpenseClassification(householdId, { ...range, userId: ownerId });
+      expect(direct.total).toEqual({ amount: "120.00", currency: "ZMW" });
+
+      const included = await get(path, { ...range, includePending: "true" });
+      expect(included.status).toBe(422);
+      expect(included.body.error).toMatchObject({
+        code: "MISSING_FX_RATE", details: { from: "BWP", to: "ZMW", date: pending.date },
+      });
+
+      await db.update(transactions).set({ currency: null }).where(eq(transactions.id, pending.id));
+      const unknown = await get(path, { ...range, includePending: "true" });
+      expect(unknown.status).toBe(422);
+      expect(unknown.body).toMatchObject({ success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } });
+      expect(unknown.body.error.details).toBeUndefined();
+      expect(unknown.body).not.toHaveProperty("data");
+    } finally {
+      await db.delete(transactions).where(eq(transactions.id, pending.id));
     }
   });
 
