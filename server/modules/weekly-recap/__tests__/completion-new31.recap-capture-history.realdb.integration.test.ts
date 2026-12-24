@@ -65,6 +65,10 @@ describe("NEW-31 signed v1 recap history", () => {
       { ...decoy, householdId: foreign.householdId },
     ]);
     const baseline = await readCaptures();
+    expect((await history()).find(item => item.weekStart === week.weekStart)?.summary).toMatchObject({
+      spending: 12.5, spendingMoney: { amount: "12.50", currency: "ZMW" },
+      netWorth: { asOf: week.weekEnd, currentMoney: { amount: "100.00", currency: "ZMW" } },
+    });
 
     await db.update(transactions).set({ amount: "80.25" }).where(eq(transactions.id, posting.id));
     await seedLegacyCashCapture(reader.householdId, week.weekEnd, { accountId: worthAccount, balance: "300.00" });

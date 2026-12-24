@@ -390,7 +390,7 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
         await db.update(accounts).set(state === "private" ? { isPrivate: true } : { deletedAt: new Date() })
           .where(eq(accounts.id, ids.privateAccount));
       });
-      vi.spyOn(analyticsService, "getSpendingBreakdown").mockImplementationOnce(async (...args) => {
+      const preview = vi.spyOn(analyticsService, "getSpendingBreakdown").mockImplementationOnce(async (...args) => {
         const spending = await read(...args);
         expect(args[2]).toMatchObject({ from: firstWeek.weekStart, to: firstWeek.weekEnd });
         await withdraw();
@@ -399,6 +399,7 @@ describe("weekly recap net worth projects persisted snapshot facts to its recipi
 
       const published = await history().expect(200);
       expect(withdraw).toHaveBeenCalledOnce();
+      expect(preview).toHaveBeenCalledTimes(2);
       expect(published.body.data.history[2]).toMatchObject({
         weekStart: thirdWeek.weekStart,
         weekEnd: thirdWeek.weekEnd,
