@@ -380,6 +380,7 @@ export class SpendingReportRepository extends BaseReportRepository {
       type?: string;
       categoryId?: string;
       scope?: string;
+      includePending?: boolean;
       userId?: string;
       confidenceLevel?: number;
       groupId?: string;
@@ -390,6 +391,7 @@ export class SpendingReportRepository extends BaseReportRepository {
       to,
       type = "expense",
       scope = "household",
+      includePending = false,
       userId,
       categoryId,
       groupId,
@@ -407,6 +409,7 @@ export class SpendingReportRepository extends BaseReportRepository {
       scope: scope as "household" | "mine",
       userId,
       categoryGroupId: groupId,
+      includePending,
       requestedCategoryId: normalizedCategoryId,
     });
 

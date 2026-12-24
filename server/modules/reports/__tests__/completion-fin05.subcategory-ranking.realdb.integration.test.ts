@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { categories, categoryGroups, transactions } from "@shared/schema";
+import { categories, categoryGroups, householdMembers, transactions } from "@shared/schema";
 import { createSignedHousehold, insertAccount, type SignedHousehold } from "../../../__tests__/signed-household-fixture";
 import { db } from "../../../db";
 import { resolvedDatedFlowFxRate } from "../../../repositories/fx/resolvedFxRate";
@@ -19,10 +19,15 @@ const money = (amount: string) => ({ amount, currency: "ZMW" });
 
 describe("FIN-05 signed subcategory ranking", () => {
   let reader: SignedHousehold;
+  let peer: SignedHousehold;
   let expense: Pick<typeof transactions.$inferInsert, "householdId" | "ownerUserId" | "accountId" | "date" | "type" | "name">;
 
   beforeAll(async () => {
     reader = await createSignedHousehold("fin05-subcategory-ranking", "ZMW");
+    peer = await createSignedHousehold("fin05-subcategory-pending-peer", "ZMW");
+    await db.insert(householdMembers).values({
+      householdId: reader.householdId, userId: peer.userId, role: "member",
+    });
     const accountId = await insertAccount(reader);
     const usd = await insertAccount(reader, { currency: "USD" });
     const hidden = await insertAccount(reader, { hideTransactions: true });
@@ -46,18 +51,26 @@ describe("FIN-05 signed subcategory ranking", () => {
       { ...expense, categoryId: target.id, accountId: usd, amount: "0.50", currency: "USD" },
       { ...expense, categoryId: other.id, amount: "20.00", currency: "ZMW" },
       { ...expense, categoryId: target.id, accountId: hidden, amount: "90.00", currency: null },
+      { ...expense, categoryId: target.id, amount: "3.00", currency: "ZMW", isPending: true },
+      { ...expense, categoryId: target.id, ownerUserId: peer.userId, amount: "90.00", currency: null,
+        isPrivate: true, isPending: true },
+      { ...expense, categoryId: other.id, amount: "1.00", currency: "XTS", isPending: true },
     ]);
   }, 30_000);
 
   afterAll(async () => {
     if (reader) await reader.cleanup();
+    if (peer) await peer.cleanup();
   });
+
+  function requestSubcategory(filters: { groupId?: string; categoryId?: string; includePending?: boolean }) {
+    return request(reader.app).get("/api/reports/spending/subcategory").set(reader.headers)
+      .query({ from: date, to: date, type: "expense", scope: "household", ...filters });
+  }
 
   async function read(filters: { groupId?: string; categoryId?: string } = {}, status = 200) {
     await analyticsCache.invalidateHousehold(reader.householdId);
-    return request(reader.app).get("/api/reports/spending/subcategory").set(reader.headers)
-      .query({ from: date, to: date, type: "expense", scope: "household", includePending: false, ...filters })
-      .expect(status);
+    return requestSubcategory({ includePending: false, ...filters }).expect(status);
   }
 
   it("retains the group denominator when a requested category falls below the cap", async () => {
@@ -100,6 +113,46 @@ describe("FIN-05 signed subcategory ranking", () => {
       categoryId: uppercaseCategoryId, total: money("101.00"),
       items: [{ id: target.id, label: target.name, value: money("1.00"), percent: 0.99 }],
     });
+  });
+
+  it("honors explicit pending flags and the signed household preference", async () => {
+    const selection = { groupId, categoryId: target.id };
+    const postedOnly = {
+      total: money("101.00"), items: [{ id: target.id, value: money("1.00"), percent: 0.99 }],
+    };
+    const withPending = {
+      total: money("104.00"), items: [{ id: target.id, value: money("4.00"), percent: 3.85 }],
+    };
+    const savePendingPreference = (showPendingTransactions: boolean) =>
+      request(reader.app).put("/api/settings/preferences").set(reader.headers)
+        .send({ showPendingTransactions }).expect(200);
+
+    const defaultReport = await requestSubcategory(selection).expect(200);
+    expect(defaultReport.body.data).toMatchObject(withPending);
+
+    const disabled = await savePendingPreference(false);
+    expect(disabled.body.data.preferences.showPendingTransactions).toBe(false);
+    const savedFalse = await requestSubcategory(selection).expect(200);
+    expect(savedFalse.body.data).toMatchObject(postedOnly);
+    const explicitTrue = await requestSubcategory({ ...selection, includePending: true }).expect(200);
+    expect(explicitTrue.body.data).toMatchObject(withPending);
+
+    const enabled = await savePendingPreference(true);
+    expect(enabled.body.data.preferences.showPendingTransactions).toBe(true);
+    const savedTrue = await requestSubcategory(selection).expect(200);
+    expect(savedTrue.body.data).toMatchObject(withPending);
+    const explicitFalse = await requestSubcategory({ ...selection, includePending: false }).expect(200);
+    expect(explicitFalse.body.data).toMatchObject(postedOnly);
+
+    const postedAllGroups = await requestSubcategory({ categoryId: target.id, includePending: false }).expect(200);
+    expect(postedAllGroups.body.data).toMatchObject({
+      total: money("121.00"), items: [{ id: target.id, value: money("1.00"), percent: 0.83 }],
+    });
+    const unavailable = await requestSubcategory({ categoryId: target.id, includePending: true }).expect(422);
+    expect(unavailable.body).toMatchObject({
+      success: false, error: { code: "MISSING_FX_RATE", details: { from: "XTS", to: "ZMW", date } },
+    });
+    expect(unavailable.body).not.toHaveProperty("data");
   });
 
   it("requires dated FX for all eligible rows in the selected denominator", async () => {
