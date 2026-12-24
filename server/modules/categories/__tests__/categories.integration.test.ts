@@ -45,7 +45,7 @@ const {
     getIpAddress: vi.fn().mockReturnValue("127.0.0.1"),
   },
   mockSeedDefaultCategories: vi.fn(),
-  mockCategoryTx: {},
+  mockCategoryTx: { select: vi.fn() },
 }));
 
 // Mock Repositories (paths relative to test file in __tests__)
@@ -720,6 +720,18 @@ describe("Categories Integration Tests", () => {
   // =========================================================================
 
   describe("POST /api/categories/seed - Seed Default Categories", () => {
+    const householdLock = vi.fn();
+    const membershipLock = vi.fn();
+
+    beforeEach(() => {
+      householdLock.mockReset().mockResolvedValue([{ id: "house-123" }]);
+      membershipLock.mockReset().mockResolvedValue([{ role: "admin" }]);
+      mockCategoryTx.select.mockReset();
+      for (const lock of [householdLock, membershipLock]) {
+        mockCategoryTx.select.mockReturnValueOnce({ from: () => ({ where: () => ({ for: lock }) }) });
+      }
+    });
+
     it("should seed default categories for new household", async () => {
       const mockCategories = [
         { id: "cat-1", name: "Food" },
@@ -742,9 +754,19 @@ describe("Categories Integration Tests", () => {
         .expect(201);
 
       expect(res.body.success).toBe(true);
-      expect(res.body.data.categories.length).toBeGreaterThan(0);
-      expect(res.body.data.groups.length).toBeGreaterThan(0);
-      expect(mockSeedDefaultCategories).toHaveBeenCalledWith("house-123");
+      expect(res.body.data.categories).toEqual(mockCategories);
+      expect(res.body.data.groups).toEqual(mockGroups);
+      expect(householdLock).toHaveBeenCalledWith("update");
+      expect(membershipLock).toHaveBeenCalledWith("share");
+      expect(mockCategoryRepository.findByHousehold).toHaveBeenNthCalledWith(1, "house-123", mockCategoryTx);
+      expect(mockSeedDefaultCategories).toHaveBeenCalledWith("house-123", mockCategoryTx);
+      expect(mockCategoryRepository.findByHousehold).toHaveBeenNthCalledWith(2, "house-123", mockCategoryTx);
+      expect(mockCategoryGroupRepository.findByHousehold).toHaveBeenCalledWith("house-123", mockCategoryTx);
+      expect(mockBusinessAuditService.log).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        tx: mockCategoryTx,
+        householdId: "house-123", userId: "user-123", action: "CREATE", entityType: "category_seed", entityId: "house-123",
+        details: { action: "seed_defaults", categoryCount: 2, groupCount: 1 },
+      }));
     });
 
     it("should reject seeding if categories already exist", async () => {
@@ -759,6 +781,18 @@ describe("Categories Integration Tests", () => {
 
       expect(res.body.success).toBe(false);
       expect(res.body.error.code).toBe("CONFLICT");
+      expect(mockSeedDefaultCategories).not.toHaveBeenCalled();
+      expect(mockBusinessAuditService.log).not.toHaveBeenCalled();
+    });
+
+    it("refuses seeding when the live role is no longer admin", async () => {
+      membershipLock.mockResolvedValueOnce([{ role: "member" }]);
+
+      await request(app).post("/api/categories/seed").expect(403);
+
+      expect(mockCategoryRepository.findByHousehold).not.toHaveBeenCalled();
+      expect(mockSeedDefaultCategories).not.toHaveBeenCalled();
+      expect(mockBusinessAuditService.log).not.toHaveBeenCalled();
     });
   });
 
