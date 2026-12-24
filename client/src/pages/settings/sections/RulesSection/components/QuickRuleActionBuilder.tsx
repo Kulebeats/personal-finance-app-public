@@ -55,7 +55,7 @@ export function QuickRuleActionBuilder({
             onChange({ type, value: defaultValueFor(type, action) })
           }
         >
-          <SelectTrigger className="w-[150px]">
+          <SelectTrigger aria-label="Action" className="w-[150px]">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -74,7 +74,7 @@ export function QuickRuleActionBuilder({
               onChange({ ...action, value })
             }
           >
-            <SelectTrigger className="flex-1">
+            <SelectTrigger aria-label="Category" className="flex-1">
               <SelectValue placeholder="Select category" />
             </SelectTrigger>
             <SelectContent>
@@ -92,7 +92,7 @@ export function QuickRuleActionBuilder({
               onChange({ ...action, value })
             }
           >
-            <SelectTrigger className="flex-1">
+            <SelectTrigger aria-label="Merchant" className="flex-1">
               <SelectValue placeholder="Select merchant" />
             </SelectTrigger>
             <SelectContent>
@@ -105,7 +105,7 @@ export function QuickRuleActionBuilder({
           </Select>
         ) : currentActionType === "set_owner" ? (
           <div className="flex-1">
-            <OwnerSelector
+            <OwnerSelector aria-label="Owner"
               value={stringValue === "shared" ? null : stringValue}
               onChange={(value) =>
                 onChange({
@@ -122,7 +122,7 @@ export function QuickRuleActionBuilder({
               onChange({ ...action, value })
             }
           >
-            <SelectTrigger className="flex-1">
+            <SelectTrigger aria-label="Goal" className="flex-1">
               <SelectValue placeholder="Select goal" />
             </SelectTrigger>
             <SelectContent>

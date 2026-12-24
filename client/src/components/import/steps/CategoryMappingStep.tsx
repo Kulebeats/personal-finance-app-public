@@ -88,7 +88,7 @@ export function CategoryMappingStep() {
                     value={categoryMapping[csvCat] || "new"}
                     onValueChange={(val) => updateCategoryMapping(csvCat, val)}
                   >
-                    <SelectTrigger className="w-full">
+                    <SelectTrigger aria-label={`Category for ${csvCat}`} className="w-full">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent className="max-h-[300px]">

@@ -57,7 +57,7 @@ export function ReceiptDetailsTab({
               </div>
             ) : hasAccounts ? (
               <Select value={selectedAccountId} onValueChange={onAccountChange}>
-                <SelectTrigger>
+                <SelectTrigger aria-label="Account">
                   <SelectValue placeholder="Select an account" />
                 </SelectTrigger>
                 <SelectContent>

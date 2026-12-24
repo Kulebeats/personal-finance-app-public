@@ -192,7 +192,7 @@ export function GoalLinkingSection({
               onValueChange={setLinkGoalId}
               disabled={goalsLoading || availableLinkGoals.length === 0}
             >
-              <SelectTrigger>
+              <SelectTrigger aria-label="Link to goal">
                 <SelectValue
                   placeholder={
                     goalsLoading

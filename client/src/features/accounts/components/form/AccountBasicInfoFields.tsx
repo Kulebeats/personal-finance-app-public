@@ -73,7 +73,7 @@ export function AccountBasicInfoFields({
       <div className="space-y-2">
         <Label htmlFor="type">Account Type</Label>
         <Select value={type} onValueChange={(value) => onTypeChange(value as Account["type"])}>
-          <SelectTrigger>
+          <SelectTrigger aria-label="Account Type">
             <SelectValue placeholder="Select type" />
           </SelectTrigger>
           <SelectContent>

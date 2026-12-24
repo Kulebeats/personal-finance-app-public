@@ -53,7 +53,7 @@ export function FilterOptions({ filters, onFiltersChange }: FilterOptionsProps) 
                   })
                 }
               >
-                <SelectTrigger>
+                <SelectTrigger aria-label="Forecast Horizon">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

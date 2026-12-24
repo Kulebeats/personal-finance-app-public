@@ -138,7 +138,7 @@ export function BirthdayPicker({
           value={month}
           onValueChange={(val) => handleDateChange("month", val)}
         >
-          <SelectTrigger
+          <SelectTrigger aria-label="Birth month"
             className={cn(
               "input-glass focus:ring-ring transition-all duration-200 focus:scale-[1.02]",
               !month && "text-muted-foreground",
@@ -160,7 +160,7 @@ export function BirthdayPicker({
           value={day}
           onValueChange={(val) => handleDateChange("day", val)}
         >
-          <SelectTrigger
+          <SelectTrigger aria-label="Birth day"
             className={cn(
               "input-glass focus:ring-ring transition-all duration-200 focus:scale-[1.02]",
               !day && "text-muted-foreground",

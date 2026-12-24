@@ -43,7 +43,7 @@ export function MerchantDeleteSection({ state }: MerchantDeleteSectionProps) {
         value={viewState.deleteAction}
         onValueChange={(value) => actions.setDeleteAction(value as DeleteAction)}
       >
-        <SelectTrigger>
+        <SelectTrigger aria-label="Delete Action">
           <SelectValue placeholder="Select action" />
         </SelectTrigger>
         <SelectContent>
@@ -63,7 +63,7 @@ export function MerchantDeleteSection({ state }: MerchantDeleteSectionProps) {
             value={viewState.mergeTarget}
             onValueChange={actions.setMergeTarget}
           >
-            <SelectTrigger>
+            <SelectTrigger aria-label="Merge target">
               <SelectValue placeholder="Select merge target" />
             </SelectTrigger>
             <SelectContent>

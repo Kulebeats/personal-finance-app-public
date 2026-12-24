@@ -202,7 +202,7 @@ function SplitEditor({ transaction: current, onOpenChange, onSubmit, isLoading }
                       updateSplit(split.id, "categoryId", val)
                     }
                   >
-                    <SelectTrigger className="h-9">
+                    <SelectTrigger aria-label="Category" className="h-9">
                       <SelectValue placeholder="Select category" />
                     </SelectTrigger>
                     <SelectContent>

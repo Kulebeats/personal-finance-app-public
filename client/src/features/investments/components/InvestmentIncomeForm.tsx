@@ -79,7 +79,7 @@ export function InvestmentIncomeForm({
               }
             }}
           >
-            <SelectTrigger>
+            <SelectTrigger aria-label="WHT Rate (%)">
               <SelectValue placeholder="Choose the recorded rate" />
             </SelectTrigger>
             <SelectContent>

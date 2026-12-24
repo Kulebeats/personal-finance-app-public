@@ -108,7 +108,7 @@ export function RecurringModal({
               value={frequency}
               onValueChange={(val) => setFrequency(val as RecurringFrequency)}
             >
-              <SelectTrigger>
+              <SelectTrigger aria-label="Frequency">
                 <SelectValue placeholder="Select frequency" />
               </SelectTrigger>
               <SelectContent>

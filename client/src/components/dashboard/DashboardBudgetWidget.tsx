@@ -120,7 +120,7 @@ export default function DashboardBudgetWidget() {
               setRangeKey(value as "month" | "last3" | "ytd")
             }
           >
-            <SelectTrigger className="h-8 w-[140px] text-xs">
+            <SelectTrigger aria-label="Budget period" className="h-8 w-[140px] text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

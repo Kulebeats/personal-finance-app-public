@@ -33,7 +33,7 @@ export function BankAccountTypeFields({
           value={accountSubType}
           onValueChange={onAccountSubTypeChange}
         >
-          <SelectTrigger className="bg-background">
+          <SelectTrigger aria-label="Account Type" className="bg-background">
             <SelectValue placeholder="Select type" />
           </SelectTrigger>
           <SelectContent>
@@ -46,7 +46,7 @@ export function BankAccountTypeFields({
       <div className="space-y-2">
         <Label htmlFor="currency">Currency</Label>
         <Select value={currency} onValueChange={onCurrencyChange}>
-          <SelectTrigger className="bg-background">
+          <SelectTrigger aria-label="Currency" className="bg-background">
             <SelectValue placeholder="Select currency" />
           </SelectTrigger>
           <SelectContent>

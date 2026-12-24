@@ -168,7 +168,7 @@ export function BudgetDetailModal({
               </div>
               <div className="flex items-center gap-2 mt-2">
                 <Select defaultValue="monthly">
-                  <SelectTrigger className="h-8 text-xs w-full">
+                  <SelectTrigger aria-label="Frequency" className="h-8 text-xs w-full">
                     <SelectValue placeholder="Frequency" />
                   </SelectTrigger>
                   <SelectContent>

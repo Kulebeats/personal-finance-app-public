@@ -104,7 +104,7 @@ export function ActionCard({
                       value={split.categoryId}
                       onValueChange={(v) => updateSplit(i, { categoryId: v })}
                     >
-                      <SelectTrigger className="flex-1 h-8 text-xs">
+                      <SelectTrigger aria-label={`Split ${i + 1} category`} className="flex-1 h-8 text-xs">
                         <SelectValue placeholder="Category" />
                       </SelectTrigger>
                       <SelectContent>
@@ -177,7 +177,7 @@ export function ActionCard({
               value={action.value as string}
               onValueChange={(value) => onUpdate({ value })}
             >
-              <SelectTrigger className="h-8 text-xs">
+              <SelectTrigger aria-label="Category" className="h-8 text-xs">
                 <SelectValue placeholder="Select category" />
               </SelectTrigger>
               <SelectContent>
@@ -193,7 +193,7 @@ export function ActionCard({
               value={action.value as string}
               onValueChange={(value) => onUpdate({ value })}
             >
-              <SelectTrigger className="h-8 text-xs">
+              <SelectTrigger aria-label="Goal" className="h-8 text-xs">
                 <SelectValue placeholder="Select goal" />
               </SelectTrigger>
               <SelectContent>
@@ -212,7 +212,7 @@ export function ActionCard({
                 if (isOwnerChoice(value)) onUpdate({ value });
               }}
             >
-              <SelectTrigger className="h-8 text-xs">
+              <SelectTrigger aria-label="Member" className="h-8 text-xs">
                 <SelectValue placeholder={selectionUnavailable ? "Selected member unavailable" : "Select member"} />
               </SelectTrigger>
               <SelectContent>

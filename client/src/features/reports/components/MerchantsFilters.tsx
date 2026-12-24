@@ -46,7 +46,7 @@ export function MerchantsFilters({ filters }: { filters: MerchantFilters }) {
           }
         }}
       >
-        <SelectTrigger className="w-[170px]">
+        <SelectTrigger aria-label="Date range" className="w-[170px]">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -76,7 +76,7 @@ export function MerchantsFilters({ filters }: { filters: MerchantFilters }) {
         value={filters.categoryFilter}
         onValueChange={filters.onCategoryFilterChange}
       >
-        <SelectTrigger className="w-[190px]">
+        <SelectTrigger aria-label="Merchant category" className="w-[190px]">
           <SelectValue placeholder="All merchant categories" />
         </SelectTrigger>
         <SelectContent>
@@ -92,7 +92,7 @@ export function MerchantsFilters({ filters }: { filters: MerchantFilters }) {
         value={String(filters.limit)}
         onValueChange={(v) => filters.onLimitChange(Number(v))}
       >
-        <SelectTrigger className="w-[140px]">
+        <SelectTrigger aria-label="Number of results" className="w-[140px]">
           <SelectValue placeholder="Top results" />
         </SelectTrigger>
         <SelectContent>
@@ -109,7 +109,7 @@ export function MerchantsFilters({ filters }: { filters: MerchantFilters }) {
           }
         }}
       >
-        <SelectTrigger className="w-[160px]">
+        <SelectTrigger aria-label="Sort by" className="w-[160px]">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

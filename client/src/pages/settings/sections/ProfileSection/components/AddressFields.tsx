@@ -204,7 +204,7 @@ export function AddressFields() {
                     value={field.value || ""}
                     onValueChange={field.onChange}
                   >
-                    <SelectTrigger className="input-glass focus:ring-rose-200 transition-all duration-200">
+                    <SelectTrigger aria-label={countryMeta.stateLabel} className="input-glass focus:ring-rose-200 transition-all duration-200">
                       <SelectValue
                         placeholder={`Select ${countryMeta.stateLabel.toLowerCase()}...`}
                       />

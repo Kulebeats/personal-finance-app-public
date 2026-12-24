@@ -92,7 +92,7 @@ export function GoalAssignmentsTab({
                 value={assignmentAccountId}
                 onValueChange={setAssignmentAccountId}
               >
-                <SelectTrigger>
+                <SelectTrigger aria-label="Account">
                   <SelectValue placeholder="Select account" />
                 </SelectTrigger>
                 <SelectContent>
@@ -114,7 +114,7 @@ export function GoalAssignmentsTab({
                   )
                 }
               >
-                <SelectTrigger>
+                <SelectTrigger aria-label="Type">
                   <SelectValue placeholder="Select type" />
                 </SelectTrigger>
                 <SelectContent>

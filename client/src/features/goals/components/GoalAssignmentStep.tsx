@@ -139,7 +139,7 @@ export function GoalAssignmentStep({
                     })
                   }
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label={`Assignment for ${account.name}`}>
                     <SelectValue placeholder="Select" />
                   </SelectTrigger>
                   <SelectContent>

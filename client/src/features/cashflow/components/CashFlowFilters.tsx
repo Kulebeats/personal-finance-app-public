@@ -134,7 +134,7 @@ export function CashFlowFilters({
                 }))
               }
             >
-              <SelectTrigger>
+              <SelectTrigger aria-label="Group By">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -157,7 +157,7 @@ export function CashFlowFilters({
                 setDraftFilters((prev) => ({ ...prev, scope: value }))
               }
             >
-              <SelectTrigger>
+              <SelectTrigger aria-label="Show Data For">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

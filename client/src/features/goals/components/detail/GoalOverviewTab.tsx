@@ -114,7 +114,7 @@ export function GoalOverviewTab({
                 }
                 disabled={payoffScenarios.isLoading}
               >
-                <SelectTrigger className="w-[180px]">
+                <SelectTrigger aria-label="Payoff scenario" className="w-[180px]">
                   <SelectValue placeholder="Select scenario" />
                 </SelectTrigger>
                 <SelectContent>

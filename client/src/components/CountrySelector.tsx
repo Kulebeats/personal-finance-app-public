@@ -106,7 +106,7 @@ export function CountrySelector({
 
   return (
     <Select value={value} onValueChange={onChange}>
-      <SelectTrigger className={className}>
+      <SelectTrigger aria-label="Country" className={className}>
         <div className="flex w-full flex-nowrap items-center gap-3 overflow-hidden">
           <img
             src={getFlagUrl(selectedCountry.code, "w40")}

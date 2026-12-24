@@ -80,7 +80,7 @@ export function GoalTransactionLinkRow({
               })
             }
           >
-            <SelectTrigger>
+            <SelectTrigger aria-label="Link type">
               <SelectValue placeholder="Select link type" />
             </SelectTrigger>
             <SelectContent>

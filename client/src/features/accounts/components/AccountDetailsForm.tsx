@@ -243,7 +243,7 @@ export function AccountDetailsForm({
 
         <div className="space-y-2">
           <Label>Owner</Label>
-          <OwnerSelector value={ownerUserId} onChange={onOwnerChange} />
+          <OwnerSelector aria-label="Owner" value={ownerUserId} onChange={onOwnerChange} />
         </div>
 
         <div className="space-y-2">

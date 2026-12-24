@@ -205,7 +205,7 @@ export function GoalAccountCard({
                 onValueChange={handleGoalChange}
                 disabled={!setting.enabled || hasMultipleAssignments || isSaving}
               >
-                <SelectTrigger className="w-full">
+                <SelectTrigger aria-label="Linked goal" className="w-full">
                   <SelectValue placeholder="Select a goal" />
                 </SelectTrigger>
                 <SelectContent>

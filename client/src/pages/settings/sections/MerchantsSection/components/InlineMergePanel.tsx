@@ -29,7 +29,7 @@ export function InlineMergePanel({ state }: InlineMergePanelProps) {
           value={viewState.mergeTarget}
           onValueChange={actions.setMergeTarget}
         >
-          <SelectTrigger className="flex-1">
+          <SelectTrigger aria-label="Target merchant" className="flex-1">
             <SelectValue placeholder="Select target merchant" />
           </SelectTrigger>
           <SelectContent>

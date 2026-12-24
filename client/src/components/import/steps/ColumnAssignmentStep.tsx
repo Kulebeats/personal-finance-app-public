@@ -81,7 +81,7 @@ export function ColumnAssignmentStep() {
                     updateMapping(field.key as keyof typeof mapping, val)
                   }
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label={`Column for ${field.label}`}>
                     <SelectValue placeholder="Select a column..." />
                   </SelectTrigger>
                   <SelectContent>
@@ -118,7 +118,7 @@ export function ColumnAssignmentStep() {
                     )
                   }
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label={`Column for ${field.label}`}>
                     <SelectValue placeholder="Select a column..." />
                   </SelectTrigger>
                   <SelectContent>
