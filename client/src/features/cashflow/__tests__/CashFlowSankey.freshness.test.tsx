@@ -41,7 +41,7 @@ function graph(label: string, range = table.range): ReportsSankeyResponse {
 function StandaloneCashFlow({ range }: { range: CashFlowFiltersState }) {
   const data = useCashFlowData(range, "sankey");
   return <>
-    <CashFlowChart view="sankey" {...data} />
+    <CashFlowChart view="sankey" {...data} totals={data.totals ?? undefined} />
     <CashFlowTable
       data={data.cashflowData}
       isLoading={data.tableIsLoading}

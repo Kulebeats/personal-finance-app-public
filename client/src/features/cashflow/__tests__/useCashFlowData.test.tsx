@@ -522,7 +522,7 @@ describe("useCashFlowData", () => {
     function readSummary(data: ReportsCashflowResponse | undefined, error: Error | null = null) {
       vi.mocked(useReportsCashflow).mockReturnValue({
         data, error, isLoading: false, refetch: vi.fn(),
-      } as ReturnType<typeof useReportsCashflow>);
+      } as unknown as ReturnType<typeof useReportsCashflow>);
       vi.mocked(useReportsSankey).mockReturnValue({
         data: undefined, error: null, isLoading: false,
       } as ReturnType<typeof useReportsSankey>);
