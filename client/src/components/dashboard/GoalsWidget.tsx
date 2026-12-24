@@ -2,7 +2,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { ArrowRight, Target } from "lucide-react";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { useGoalsSummary } from "@/hooks/useGoals";
-import { toMoneyNumber } from "@/lib/money";
+import { moneyValueToDecimal, type MoneyDto } from "@/lib/money";
 import { Link } from "wouter";
 import { cn } from "@/lib/utils";
 import { WidgetErrorState } from "./WidgetErrorState";
@@ -38,9 +38,14 @@ export default function GoalsWidget() {
   const payDown = summary?.payDown;
   const recentActivity = summary?.recentActivity?.slice(0, 4) ?? [];
 
-  const payDownPaid = toMoneyNumber(payDown?.totalPaid ?? 0);
-  const payDownTotal = payDownPaid + toMoneyNumber(payDown?.totalDebt ?? 0);
-  const payDownProgress = payDownTotal > 0 ? Math.round((payDownPaid / payDownTotal) * 100) : 0;
+  const formatTotal = (total?: MoneyDto) =>
+    formatCurrency((total?.amount ?? "0") as `${number}`, total?.currency);
+
+  const payDownPaid = moneyValueToDecimal(payDown?.totalPaid);
+  const payDownTotal = payDownPaid.plus(moneyValueToDecimal(payDown?.totalDebt));
+  const payDownProgress = payDownTotal.isFinite() && payDownTotal.greaterThan(0)
+    ? payDownPaid.dividedBy(payDownTotal).times(100).round().toNumber()
+    : 0;
 
   const totalGoals = (saveUp?.total ?? 0) + (payDown?.total ?? 0);
 
@@ -146,10 +151,10 @@ export default function GoalsWidget() {
                     Saved
                   </p>
                   <p className="font-display text-base font-semibold text-[hsl(var(--widget-income))]">
-                    {formatCurrency(toMoneyNumber(saveUp?.totalSaved ?? 0))}
+                    {formatTotal(saveUp?.totalSaved)}
                   </p>
                   <p className="font-body text-[10px] text-muted-foreground">
-                    of {formatCurrency(toMoneyNumber(saveUp?.totalTarget ?? 0))}
+                    of {formatTotal(saveUp?.totalTarget)}
                   </p>
                 </div>
               )}
@@ -166,10 +171,10 @@ export default function GoalsWidget() {
                     Paid
                   </p>
                   <p className="font-display text-base font-semibold text-[hsl(var(--widget-savings))]">
-                    {formatCurrency(payDownPaid)}
+                    {formatTotal(payDown?.totalPaid)}
                   </p>
                   <p className="font-body text-[10px] text-muted-foreground">
-                    {formatCurrency(toMoneyNumber(payDown?.totalDebt ?? 0))} remaining
+                    {formatTotal(payDown?.totalDebt)} remaining
                   </p>
                 </div>
               )}
