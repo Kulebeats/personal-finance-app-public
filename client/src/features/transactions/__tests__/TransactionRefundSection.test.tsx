@@ -35,7 +35,7 @@ const unlinked: Links = { original: null, refunds: [] };
 /** Answers GET with the current links, and lets each test decide what a write does to them. */
 let links: Links;
 let readLinks: (endpoint: string) => Promise<Links>;
-let write: () => void;
+let write: () => void | Promise<void>;
 /** A write answers with the refund's own links, which are not those of an open expense. */
 let writeReply: Links | undefined;
 let client: QueryClient;
@@ -48,6 +48,27 @@ function show(...rows: Transaction[]) {
 /** What a focus change or another screen's save does: every transaction read runs again. */
 const refetch = () => act(() => client.invalidateQueries({ queryKey: ["transactions"] }));
 const openPicker = async () => userEvent.click(await screen.findByRole("button", { name: "Link to an expense" }));
+/** Picks the offered expense; the write then waits until the returned function lets it succeed. */
+async function holdLink() {
+  let succeed = () => {};
+  write = () => new Promise<void>(resolve => { succeed = resolve; });
+  await pickExpense();
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  return async () => {
+    writeReply = { original, refunds: [] };
+    const calls = api.call.mock.calls.length;
+    await act(async () => { succeed(); });
+    // Its own refresh follows, whether or not the reply was shown.
+    await waitFor(() => expect(api.call.mock.calls.length).toBeGreaterThan(calls));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+  };
+}
+async function pickExpense() {
+  await openPicker();
+  const match = await screen.findByRole("button", { name: /Kitchen shop/ });
+  await waitFor(() => expect(match).toBeEnabled());
+  await userEvent.click(match);
+}
 const writes = () => api.call.mock.calls.filter(([, options]) => options?.method);
 
 beforeEach(() => {
@@ -58,7 +79,7 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   api.call.mockReset().mockImplementation(async (endpoint: string, options?: RequestInit) => {
     if (!options?.method) return { success: true, data: await readLinks(endpoint) };
-    write();
+    await write();
     return { success: true, data: writeReply ?? links };
   });
   api.list.mockReset().mockResolvedValue(page(expense({})));
@@ -312,6 +333,71 @@ describe("TransactionRefundSection", () => {
     await act(async () => { settle(links); });
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(screen.queryByText("Store refund")).not.toBeInTheDocument();
+  });
+
+  it("does not let an older link's late success undo a newer refusal", async () => {
+    const expectWithdrawn = () => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Refund details aren't available");
+      expect(screen.queryByText("Kitchen shop")).not.toBeInTheDocument();
+      expect(screen.queryByText(/100\.00/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Unlink/ })).not.toBeInTheDocument();
+    };
+    const first = show(transaction({}));
+    const succeedLate = await holdLink();
+    first.unmount();
+
+    // Reopened, still unlinked. The expense has since become private.
+    show(transaction({}));
+    write = () => { readLinks = async () => { throw outage(); }; throw failure("NOT_FOUND", 404); };
+    await pickExpense();
+    await screen.findByText(/Refund details aren't available/);
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expectWithdrawn();
+
+    const cameBack = vi.fn();
+    const stop = client.getQueryCache().subscribe(() => {
+      if (client.getQueryData<Links | null>(["transactions", "refunds", "links", "refund-1"])?.original) cameBack();
+    });
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    await succeedLate();
+    stop();
+    expect(cameBack).not.toHaveBeenCalled();
+    expectWithdrawn();
+    // The link was written, so the figures still refresh.
+    for (const queryKey of [["budgets"], ["reports", "cashflow"]]) expect(invalidate).toHaveBeenCalledWith({ queryKey });
+
+    readLinks = async () => ({ original, refunds: [] });
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Unlink refund from Kitchen shop" })).toBeInTheDocument();
+  });
+
+  it.each(["links", "expenses"])("does not let a late success undo a refused read of the %s", async (read) => {
+    show(transaction({}));
+    const succeedLate = await holdLink();
+    if (read === "links") readLinks = async () => { throw failure("NOT_FOUND", 404); };
+    else api.list.mockRejectedValue(failure("FORBIDDEN", 403));
+    await refetch();
+    expect(await screen.findByText(/aren't available/)).toBeInTheDocument();
+
+    readLinks = async () => { throw outage(); };
+    await succeedLate();
+    expect(screen.queryByText("Kitchen shop")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Unlink/ })).not.toBeInTheDocument();
+  });
+
+  it("shows a late success again once a newer read was accepted", async () => {
+    show(transaction({}));
+    const succeedLate = await holdLink();
+    readLinks = async () => { throw failure("NOT_FOUND", 404); };
+    await refetch();
+    await screen.findByText(/Refund details aren't available/);
+    readLinks = async () => links;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByText(/Refund details aren't available/)).not.toBeInTheDocument());
+
+    readLinks = async () => { throw outage(); };
+    await succeedLate();
+    expect(screen.getByRole("button", { name: "Unlink refund from Kitchen shop" })).toBeInTheDocument();
   });
 
   it("leaves the reads alone when the refusal belongs to an earlier session", async () => {
