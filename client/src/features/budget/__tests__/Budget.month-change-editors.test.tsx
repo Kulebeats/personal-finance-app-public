@@ -187,12 +187,15 @@ it("updates the selected sibling budget and follows through on its forecast only
   }, expect.anything());
 });
 
-it("refuses the first write if the selected id was replaced while the chooser was open", async () => {
+it.each([
+  { changed: "identity", newer: { id: "replacement" } },
+  { changed: "denomination", newer: { amount: { amount: "500.00", currency: "USD" } } },
+])("refuses the first write if the selected $changed changed while the chooser was open", async ({ newer }) => {
   mocks.settings.defaultApplyScope = "all_future";
   mountMarch();
   const chooser = openBudgetChooser();
   act(() => {
-    client.setQueryData(periodProgressKey(2026, 3), [{ ...progress("dining", "Dining", "500.00"), id: "replacement" }]);
+    client.setQueryData(periodProgressKey(2026, 3), [{ ...progress("dining", "Dining", "500.00"), ...newer }]);
   });
   await waitFor(() => expect(screen.getByLabelText("Budget amount for Dining")).toHaveValue("500"));
 
@@ -221,6 +224,17 @@ it("Enter opens only Edit Budget, and Cancel restores only that draft without co
   expect(screen.getByRole("dialog", { name: "Budget Settings" })).toBeVisible();
   expect(screen.queryByRole("dialog", { name: "Edit Budget" })).not.toBeInTheDocument();
   expect(mocks.forecast).not.toHaveBeenCalled();
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Budget Settings" })).getByRole("button", { name: "Cancel" }));
+
+  act(() => {
+    client.setQueryData(periodProgressKey(2026, 3), [
+      { ...progress("dining", "Dining", "500.00"), spent: { amount: "50.00", currency: "ZMW" }, remaining: { amount: "450.00", currency: "ZMW" } },
+      progress("groceries", "Groceries", "900.00"),
+    ]);
+  });
+  await waitFor(() => expect(screen.getByRole("button", { name: /^Dining budget category/ })).toHaveAccessibleName(/450\.00 remaining/));
+  expect(dining).toHaveValue("500");
+  expect(groceries).toHaveValue("950");
 });
 
 it("reverts only the rejected category draft and retains the amount in its retryable chooser", async () => {
