@@ -130,7 +130,7 @@ describe("C3 cashflow uses household-scoped sources and their actual rate needs"
   });
 
   it("requires booked units only on cash and debt contributions in signed JSON and CSV", async () => {
-    const date = "2026-10-24";
+    const date = "2026-10-26";
     const hidden = await insertAccount(reader, { hideTransactions: true });
     const credit = await insertAccount(reader, { type: "credit", isAsset: false });
     const visibleUnknown = randomUUID();
