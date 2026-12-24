@@ -42,6 +42,7 @@ function mountMembers() {
   const sessionRefresh = Promise.withResolvers<Response>();
   const warmRead = Promise.withResolvers<Response>();
   const retryRead = Promise.withResolvers<Response>();
+  const recoveryRead = Promise.withResolvers<Response>();
   const roleWrite = Promise.withResolvers<Response>();
   const writes: Array<{ method: string; url: string }> = [];
   const rosterRequests: Array<{ subject: string | null; household: string | null }> = [];
@@ -64,7 +65,8 @@ function mountMembers() {
         const headers = new Headers(init?.headers);
         rosterRequests.push({ subject: headers.get("x-capital-subject"), household: headers.get("x-capital-household") });
         if (rosterRequests.length === 1) return success({ members: [ownerRow, previousPeer] });
-        return rosterRequests.length === 2 ? warmRead.promise : retryRead.promise;
+        if (rosterRequests.length === 2) return warmRead.promise;
+        return rosterRequests.length === 3 ? retryRead.promise : recoveryRead.promise;
       }
       case "/api/household/invitations":
         return success({ invitations: [] });
@@ -81,7 +83,7 @@ function mountMembers() {
     }
   }));
   render(<SessionProvider><SignedMembers onClient={client.resolve} /></SessionProvider>);
-  return { client: client.promise, sessionRefresh, warmRead, retryRead, roleWrite, writes, rosterRequests,
+  return { client: client.promise, sessionRefresh, warmRead, retryRead, recoveryRead, roleWrite, writes, rosterRequests,
     sessionRequests: () => sessionRequests };
 }
 
@@ -157,7 +159,7 @@ it("withdraws the roster and open invite during a delayed session check and reco
   expect(fixture.writes).toEqual([]);
 });
 
-it("removes a stale shared-view confirmation and keeps a late role rollback from reviving the roster", async () => {
+it("latches a malformed 404 through a late rollback and a transient Retry until a fresh roster arrives", async () => {
   const user = userEvent.setup();
   const fixture = mountMembers();
   await screen.findByText(previousPeer.email);
@@ -172,7 +174,7 @@ it("removes a stale shared-view confirmation and keeps a late role rollback from
   expect(await screen.findByRole("alertdialog", { name: /delete.*recovery view/i })).toBeInTheDocument();
   startRosterRefresh(client);
   await waitFor(() => expect(fixture.rosterRequests).toHaveLength(2));
-  await act(async () => fixture.warmRead.resolve(failure(503, "UNAVAILABLE")));
+  await act(async () => fixture.warmRead.resolve(new Response("<html>Roster unavailable</html>", { status: 404 })));
   await screen.findByText(/could not load members/i);
   expectRosterWithheld();
   expect(screen.queryByRole("alertdialog", { name: /delete.*recovery view/i })).not.toBeInTheDocument();
@@ -185,9 +187,79 @@ it("removes a stale shared-view confirmation and keeps a late role rollback from
 
   await user.click(screen.getByRole("button", { name: "Retry", exact: true }));
   await waitFor(() => expect(fixture.rosterRequests).toHaveLength(3));
-  await act(async () => fixture.retryRead.resolve(success({ members: [ownerRow, currentPeer] })));
+  await act(async () => fixture.retryRead.resolve(failure(503, "UNAVAILABLE")));
+  const retry = screen.getByRole("button", { name: "Retry", exact: true });
+  await waitFor(() => expect(retry).toBeEnabled());
+  expectRosterWithheld();
+  await user.click(retry);
+  await waitFor(() => expect(fixture.rosterRequests).toHaveLength(4));
+  expectRosterWithheld();
+  await act(async () => fixture.recoveryRead.resolve(success({ members: [ownerRow, currentPeer] })));
   await screen.findByText(currentPeer.name);
   expect(screen.getByRole("button", { name: "Delete Recovery view" })).toBeEnabled();
   expect(screen.queryByRole("alertdialog", { name: /delete.*recovery view/i })).not.toBeInTheDocument();
   expect(fixture.writes).toEqual([{ method: "PUT", url: "/api/household/members/previous-peer/role" }]);
+});
+
+it.each(["network", "503"] as const)("keeps the open invite and roster after a warm %s failure", async (transient) => {
+  const user = userEvent.setup();
+  const fixture = mountMembers();
+  await screen.findByText(previousPeer.email);
+  const client = await fixture.client;
+  await user.click(screen.getByRole("button", { name: "Add Member" }));
+  const modal = await screen.findByRole("dialog", { name: "Invite a household member" });
+  await user.type(within(modal).getByLabelText("Email address"), "keep-draft@example.test");
+  await user.click(within(modal).getByRole("combobox", { name: "Select role for new member" }));
+  await user.click(await screen.findByRole("option", { name: /View Only/ }));
+
+  startRosterRefresh(client);
+  await waitFor(() => expect(fixture.rosterRequests).toHaveLength(2));
+  await act(async () => {
+    if (transient === "network") fixture.warmRead.reject(new TypeError("Failed to fetch"));
+    else fixture.warmRead.resolve(failure(503, "UNAVAILABLE"));
+  });
+  const retry = await within(modal).findByRole("button", { name: "Retry", exact: true });
+  expect(screen.getByRole("dialog", { name: "Invite a household member" })).toBe(modal);
+  expect(screen.getByText(previousPeer.email)).toBeInTheDocument();
+  expect(within(modal).getByLabelText("Email address")).toHaveValue("keep-draft@example.test");
+  expect(within(modal).getByRole("combobox")).toHaveTextContent("View Only");
+
+  await user.click(retry);
+  await waitFor(() => expect(retry).toBeDisabled());
+  expect(fixture.rosterRequests).toHaveLength(3);
+  expect(within(modal).getByLabelText("Email address")).toHaveValue("keep-draft@example.test");
+  await act(async () => fixture.retryRead.resolve(success({ members: [ownerRow, currentPeer] })));
+
+  expect(await screen.findByText(currentPeer.name)).toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "Invite a household member" })).toBe(modal);
+  expect(within(modal).getByLabelText("Email address")).toHaveValue("keep-draft@example.test");
+  expect(within(modal).getByRole("combobox")).toHaveTextContent("View Only");
+  expect(within(modal).queryByRole("button", { name: "Retry", exact: true })).not.toBeInTheDocument();
+  expect(fixture.writes).toEqual([]);
+});
+
+it("withdraws an open invite while a malformed 401 replaces the signed session", async () => {
+  const user = userEvent.setup();
+  const fixture = mountMembers();
+  await screen.findByText(previousPeer.email);
+  const client = await fixture.client;
+  await user.click(screen.getByRole("button", { name: "Add Member" }));
+  const invite = await screen.findByRole("dialog", { name: "Invite a household member" });
+  await user.type(within(invite).getByLabelText("Email address"), "retired-draft@example.test");
+
+  startRosterRefresh(client);
+  await waitFor(() => expect(fixture.rosterRequests).toHaveLength(2));
+  await act(async () => fixture.warmRead.resolve(new Response("<html>Expired session</html>", { status: 401 })));
+  try {
+    await waitFor(() => expect(fixture.sessionRequests()).toBe(2));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Invite a household member" })).not.toBeInTheDocument();
+      expect(screen.queryByText(previousPeer.email)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Add Member" })).not.toBeInTheDocument();
+    });
+  } finally {
+    await act(async () => fixture.sessionRefresh.resolve(success({ state: "anonymous" })));
+  }
+  expect(fixture.rosterRequests).toHaveLength(2);
+  expect(fixture.writes).toEqual([]);
 });
