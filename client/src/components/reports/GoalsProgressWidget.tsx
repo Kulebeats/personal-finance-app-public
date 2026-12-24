@@ -96,13 +96,13 @@ function GoalItem({
   );
 }
 
-/** Keep an explicit target without showing progress derived from hidden sources. */
+/** An explicit target can still be shown when progress is unavailable. */
 function UnavailableGoalItem({ name, targetAmount }: { name: string; targetAmount: MoneyDto | null }) {
   return (
     <div className="space-y-1">
       <span className="text-sm font-medium truncate block">{name}</span>
       <p className="text-xs text-muted-foreground">
-        Progress unavailable: it includes sources you cannot see.
+        Progress unavailable
       </p>
       {hasNativeAmount(targetAmount) && (
         <p className="text-xs text-muted-foreground">Target: {formatGoalAmount(targetAmount)}</p>

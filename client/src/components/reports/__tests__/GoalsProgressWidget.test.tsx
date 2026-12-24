@@ -39,7 +39,7 @@ it("shows debt remaining in its native currency and keeps the savings and unavai
   expect(screen.getByText("€500.25 remaining")).toBeDefined();
   expect(screen.getByText("€0.00 remaining")).toBeDefined();
   expect(screen.getByText("Private debt")).toBeDefined();
-  expect(screen.getByText("Progress unavailable: it includes sources you cannot see.")).toBeDefined();
+  expect(screen.getByText("Progress unavailable")).toBeVisible();
   expect(screen.getAllByText(/ saved$/).map(label => label.textContent)).toEqual(["£200 saved"]);
   expect(screen.getAllByText(/^of /).map(label => label.textContent)).toEqual(["of £1,000"]);
 });
@@ -66,6 +66,30 @@ it("keeps exact savings and monthly amounts in their native units under GBP disp
   expect(screen.getByText("of $1,000.75")).toBeVisible();
   expect(screen.getByText("$20.50/mo needed")).toBeVisible();
   expect(screen.getByText("1 on track")).toBeVisible();
+});
+
+it("uses a neutral message for an investment with an unpriced visible holding", () => {
+  report = {
+    goals: [{
+      id: "unpriced",
+      name: "Retirement investment",
+      type: "investment",
+      targetAmount: usd("2000.00"),
+      currentAmount: null,
+      progress: null,
+      monthlyRequired: null,
+      progressAvailability: "unavailable",
+      onTrack: null,
+    }],
+    summary: { totalGoals: 1, onTrackCount: 0, behindCount: 0, completedCount: 0 },
+  };
+
+  render(<GoalsProgressWidget />);
+
+  expect(screen.getByText("Retirement investment")).toBeVisible();
+  expect(screen.getByText("Progress unavailable")).toBeVisible();
+  expect(screen.getByText("Target: $2,000.00")).toBeVisible();
+  expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
 });
 
 it("shows only the explicitly available shared target when progress is unavailable", () => {
@@ -95,7 +119,7 @@ it("shows only the explicitly available shared target when progress is unavailab
   expect(screen.getByText("Savings with unknown unit")).toBeVisible();
   expect(screen.getByText("0 on track")).toBeVisible();
   expect(screen.getAllByText(/^Target:/).map(label => label.textContent)).toEqual(["Target: $864.50"]);
-  expect(screen.getAllByText("Progress unavailable: it includes sources you cannot see.")).toHaveLength(4);
+  expect(screen.getAllByText("Progress unavailable")).toHaveLength(4);
   expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
   expect(screen.queryByText(/321\.45|45\.67|938\.71|482\.36|37%|48%/)).not.toBeInTheDocument();
 });
