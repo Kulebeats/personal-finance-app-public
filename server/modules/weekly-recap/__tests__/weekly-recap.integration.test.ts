@@ -125,6 +125,7 @@ describe("Weekly Recap Integration Tests", () => {
         date: date.toISOString().split("T")[0],
         name: `Test Transaction ${i}`,
         amount: ((i + 1) * 100).toString(),
+        currency: "ZMW",
         type: i % 2 === 0 ? "expense" : "income",
         categoryId: testCategoryId,
         ownerUserId: userId,

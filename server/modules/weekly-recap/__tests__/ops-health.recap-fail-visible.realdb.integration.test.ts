@@ -54,7 +54,7 @@ describe("weekly recap fails visibly instead of reporting zero spending", () => 
     await db.insert(accounts).values({ id: unratedAccount, householdId: a, name: "OPS unrated", type: "checking",
       currency: UNRATED_CURRENCY, initialBalance: "500.00", balance: "500.00", isPrivate: false, ownerUserId: owner });
     await db.insert(transactions).values({ id: unratedTx, householdId: a, accountId: unratedAccount, ownerUserId: owner,
-      date: spentOn, name: "OPS unrated purchase", amount: "40.00", type: "expense", isPrivate: false });
+      date: spentOn, name: "OPS unrated purchase", amount: "40.00", currency: UNRATED_CURRENCY, type: "expense", isPrivate: false });
 
     const response = await signedRecap();
 
@@ -65,7 +65,7 @@ describe("weekly recap fails visibly instead of reporting zero spending", () => 
   it("labels the digest's spending with the household currency, never $", async () => {
     const owner = actors.get("owner")!.id;
     await db.insert(transactions).values({ id: zmwTx, householdId: a, accountId: ids.sharedAccount, ownerUserId: owner,
-      date: spentOn, name: "OPS kwacha purchase", amount: "1234.50", type: "expense", isPrivate: false });
+      date: spentOn, name: "OPS kwacha purchase", amount: "1234.50", currency: "ZMW", type: "expense", isPrivate: false });
     const [recipient] = await db.select({ email: users.email }).from(users).where(eq(users.id, owner));
 
     expect(await sendWeeklyRecapEmail(owner, a, recipient.email, from, to)).toBe("sent");

@@ -62,7 +62,7 @@ async function seedSpendingEdges(from: string) {
   const dates = [addDays(from, -1), from, addDays(from, 6), addDays(from, 7)];
   await db.insert(transactions).values(dates.map((date, index) => ({
     id: txIds[index], householdId: a, accountId: ids.sharedAccount, ownerUserId: owner().id, date,
-    name: `NEW34 edge ${index}`, amount: EDGE_AMOUNTS[index], type: "expense" as const, isPrivate: false,
+    name: `NEW34 edge ${index}`, amount: EDGE_AMOUNTS[index], currency: "ZMW", type: "expense" as const, isPrivate: false,
   })));
 }
 
