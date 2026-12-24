@@ -21,6 +21,8 @@ import type { GoalAccountAssignmentWithGoal } from "@/hooks/useGoals";
 
 type GoalAccountCardProps = {
   account: Account;
+  /** Place in the list, such as "Savings 2"; two accounts can share a name. */
+  rowLabel: string;
   icon: LucideIcon;
   setting: AccountGoalSetting;
   accountAssignments: GoalAccountAssignmentWithGoal[];
@@ -38,6 +40,7 @@ type GoalAccountCardProps = {
 
 export function GoalAccountCard({
   account,
+  rowLabel,
   icon: Icon,
   setting,
   accountAssignments,
@@ -205,7 +208,7 @@ export function GoalAccountCard({
                 onValueChange={handleGoalChange}
                 disabled={!setting.enabled || hasMultipleAssignments || isSaving}
               >
-                <SelectTrigger aria-label={`Linked goal for ${account.name}`} className="w-full">
+                <SelectTrigger aria-label={`Linked goal for ${account.name}, ${rowLabel}`} className="w-full">
                   <SelectValue placeholder="Select a goal" />
                 </SelectTrigger>
                 <SelectContent>
