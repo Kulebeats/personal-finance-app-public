@@ -40,10 +40,14 @@ function getRecap(viewer: Viewer) {
   return request(app).get(`/api/weekly-recap?weekStart=${day(-3)}&weekEnd=${day(3)}`)
     .set("Cookie", actors.get(viewer)!.cookie);
 }
+// These rules are inserted without a currency receipt, so no currency or total may be claimed for them (OPS-006).
+const unproven = { amountMoney: null, amountType: "fixed" };
+const noTotal = { totalAmount: null, totalMoney: null, totalUnavailableReason: "CURRENCY_UNRECORDED" };
 const expectedRetainedBill = () => ({
   id: ruleIds.retainedPaymentRule,
   name: "VISIBLE_BILL_AFTER_PAYMENT_DELETION",
   amount: 12.34,
+  ...unproven,
   dueDate: day(3),
   frequency: "monthly",
 });
@@ -111,14 +115,14 @@ describe("R04 weekly recap recurring projection follows the signed viewer and di
   afterEach(async () => { vi.restoreAllMocks(); await clearOwnRows(); });
   afterAll(async () => { await clearOwnRows(); await stop(); });
 
-  it.each(["admin", "view_only", "professional"] as const)("%s signed recap contains only visible recurring names, IDs, count and total", async viewer => {
+  it.each(["admin", "view_only", "professional"] as const)("%s signed recap contains only visible recurring names, IDs and count", async viewer => {
     const response = await getRecap(viewer).expect(200);
     expect(response.body.data.recurring).toEqual({
       upcoming: [
-        { id: ruleIds.shared, name: "VISIBLE_SHARED_BILL", amount: 11.11, dueDate: day(0), frequency: "monthly" },
-        { id: ruleIds.hidden, name: "VISIBLE_DISPLAY_HIDDEN_BILL", amount: 22.22, dueDate: day(1), frequency: "monthly" },
+        { id: ruleIds.shared, name: "VISIBLE_SHARED_BILL", amount: 11.11, ...unproven, dueDate: day(0), frequency: "monthly" },
+        { id: ruleIds.hidden, name: "VISIBLE_DISPLAY_HIDDEN_BILL", amount: 22.22, ...unproven, dueDate: day(1), frequency: "monthly" },
         expectedRetainedBill(),
-      ], count: 3, totalAmount: 45.67,
+      ], count: 3, ...noTotal,
     });
     const body = JSON.stringify(response.body.data.recurring);
     for (const secret of [ruleIds.ownerPrivate, ruleIds.ownerSource, ruleIds.memberPrivate, ruleIds.memberSource,
@@ -134,14 +138,16 @@ describe("R04 weekly recap recurring projection follows the signed viewer and di
     expect(recurring.upcoming.filter((bill: { id: string }) => bill.id === ruleIds.retainedPaymentRule))
       .toEqual([expectedRetainedBill()]);
     expect(recurring.count).toBe(viewer === "owner" ? 6 : 5);
-    expect(recurring.totalAmount).toBe(viewer === "owner" ? 1201.21 : 167.88);
+    expect(recurring).toMatchObject(noTotal);
+    const listed = recurring.upcoming.reduce((sum: number, bill: { amount: number }) => sum + bill.amount, 0);
+    expect(listed).toBeCloseTo(viewer === "owner" ? 1201.21 : 167.88, 2);
     expect(JSON.stringify(recurring)).not.toContain("902.34");
     expect(JSON.stringify(recurring)).not.toContain(viewer === "owner" ? "MEMBER_PRIVATE" : "OWNER_PRIVATE");
   });
 
   it("isolates an outsider's signed recap and retains a legitimate foreign-household bill", async () => {
     const response = await getRecap("outsider").expect(200);
-    expect(response.body.data.recurring).toMatchObject({ upcoming: [{ id: ruleIds.foreign, amount: 201 }], count: 1, totalAmount: 201 });
+    expect(response.body.data.recurring).toMatchObject({ upcoming: [{ id: ruleIds.foreign, amount: 201 }], count: 1, ...noTotal });
     expect(JSON.stringify(response.body.data.recurring)).not.toContain(ruleIds.shared);
     expect(JSON.stringify(response.body.data.recurring)).not.toContain(ruleIds.retainedPaymentRule);
   });
@@ -197,7 +203,7 @@ describe("R04 weekly recap recurring projection follows the signed viewer and di
   it("returns an empty recurring section when the viewer has no visible bills", async () => {
     const visibleIds = [...expectedIds.member, ruleIds.retainedPaymentRule];
     await db.update(recurringTransactions).set({ isActive: false }).where(inArray(recurringTransactions.id, visibleIds));
-    expect((await getRecap("member").expect(200)).body.data.recurring).toEqual({ upcoming: [], count: 0, totalAmount: 0 });
+    expect((await getRecap("member").expect(200)).body.data.recurring).toEqual({ upcoming: [], count: 0, totalAmount: 0, totalMoney: null });
   });
 
   it("rejects a removed or cross-household recipient before generating a financial digest", async () => {

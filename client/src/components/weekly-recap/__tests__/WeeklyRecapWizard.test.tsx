@@ -28,6 +28,7 @@ vi.mock("../hooks/useWeeklyRecapData", () => ({
         upcoming: [],
         count: 0,
         totalAmount: 0,
+        totalMoney: null,
       },
     },
     isLoading: false,

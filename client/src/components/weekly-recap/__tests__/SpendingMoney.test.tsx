@@ -38,7 +38,7 @@ const data = {
     trend: null,
   },
   spending,
-  recurring: { upcoming: [], count: 0, totalAmount: 0 },
+  recurring: { upcoming: [], count: 0, totalAmount: 0, totalMoney: null },
   sections: { goals: true, recurring: false },
 } satisfies WeeklyRecapData;
 

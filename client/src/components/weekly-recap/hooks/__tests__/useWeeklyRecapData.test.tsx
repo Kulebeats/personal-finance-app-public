@@ -69,11 +69,13 @@ describe("useWeeklyRecapData hooks", () => {
     },
     recurring: {
       upcoming: [
-        { id: "rec-1", name: "Netflix", amount: 15.99, dueDate: "2026-01-28", frequency: "monthly" },
-        { id: "rec-2", name: "Spotify", amount: 9.99, dueDate: "2026-01-30", frequency: "monthly" },
+        { id: "rec-1", name: "Netflix", amount: 15.99, amountMoney: { amount: "15.99", currency: "ZMW" }, amountType: "fixed", dueDate: "2026-01-28", frequency: "monthly" },
+        { id: "rec-2", name: "Spotify", amount: 9.99, amountMoney: { amount: "9.99", currency: "ZMW" }, amountType: "fixed", dueDate: "2026-01-30", frequency: "monthly" },
       ],
       count: 2,
       totalAmount: 25.98,
+      totalMoney: { amount: "25.98", currency: "ZMW" },
+      totalIsEstimate: false,
     },
   };
 

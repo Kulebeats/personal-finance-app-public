@@ -5,6 +5,9 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import RecapWithheld from "../components/RecapWithheld";
 import { useState } from "react";
+import { BILL_TOTAL_UNAVAILABLE, describeBillAmount } from "@shared/recap-bills";
+import type { UpcomingRecurring } from "@shared/weekly-recap";
+import { formatSpendingMoney } from "../formatSpendingMoney";
 
 export default function RecurringStep() {
   const { data, isChecking, nextStep, prevStep, submitStepFeedback } = useWeeklyRecap();
@@ -34,6 +37,13 @@ export default function RecurringStep() {
     return `on start ${dueDay}`;
   };
 
+  // OPS-006: a bill prints in its own proven currency, never the viewer's.
+  const billAmount = ({ amount, amountMoney, amountType }: UpcomingRecurring) => describeBillAmount(
+    amountMoney ? formatSpendingMoney(amountMoney, formatCurrency)
+      : amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+    Boolean(amountMoney), amountType,
+  );
+
   return (
     <div className="flex flex-col space-y-6">
       <div className="text-center space-y-2">
@@ -47,11 +57,17 @@ export default function RecurringStep() {
       <div className="bg-primary/5 rounded-xl p-6 flex items-center justify-between border border-primary/15">
         <div className="space-y-1">
           <p className="text-sm text-primary font-medium">
-            Total Upcoming
+            {recurring.totalIsEstimate ? "Estimated Total Upcoming" : "Total Upcoming"}
           </p>
-          <p className="text-3xl font-bold">
-            {formatCurrency(recurring.totalAmount)}
-          </p>
+          {recurring.upcoming.length > 0 && !recurring.totalMoney ? (
+            <p className="text-sm font-medium">
+              {BILL_TOTAL_UNAVAILABLE[recurring.totalUnavailableReason ?? "CURRENCY_UNRECORDED"]}
+            </p>
+          ) : (
+            <p className="text-3xl font-bold">
+              {recurring.totalMoney ? formatSpendingMoney(recurring.totalMoney, formatCurrency) : formatCurrency(0)}
+            </p>
+          )}
         </div>
         <div className="h-10 w-10 bg-primary/10 rounded-full flex items-center justify-center text-primary">
           <Calendar className="w-5 h-5" />
@@ -81,8 +97,8 @@ export default function RecurringStep() {
                   </p>
                 </div>
               </div>
-              <span className="font-semibold">
-                {formatCurrency(item.amount)}
+              <span className="font-semibold text-right">
+                {billAmount(item)}
               </span>
             </div>
           ))

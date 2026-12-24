@@ -10,6 +10,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "../../db";
 import { analyticsService } from "../../services/AnalyticsService";
 import { recurringService } from "../../services/RecurringService";
+import type { VisibleRecurringRule } from "../../services/recurring/RecurringDenomination";
 import { householdRepository } from "../../repositories/HouseholdRepository";
 import type { SpendingBreakdownSnapshot } from "../../repositories/reports/types";
 import { SpendingDenominationUnavailable } from "../../repositories/reports/spendingBreakdownInputs";
@@ -22,6 +23,7 @@ import { Money, toMoneyDto } from "../../core/money";
 import type { MoneyDto } from "@shared/money";
 import { householdMembers, households, type RecurringTransaction } from "@shared/schema";
 import type { ReportsSpendingBreakdownResponse } from "@shared/reports";
+import { totalRecapBills } from "./recap-bills";
 import { projectRecipientWorth, readRecipientWorth } from "./recap-worth.reader";
 import {
   assertReportExportVisibility, readReportExportVisibilityRevision, ReportExportVisibilityConflict,
@@ -78,22 +80,16 @@ function percentChange(current: Money, previous: Money): number | null {
   return current.amount.minus(previous.amount).div(previous.amount).times(100).toDecimalPlaces(2).toNumber();
 }
 
-/**
- * Safely sum an array of amount strings using Money class.
- * Returns the sum as a Money object to preserve precision.
- */
-const sumAmounts = (amounts: string[], currency = "ZMW"): Money => {
-  return amounts.reduce((sum, amt) => {
-    const money = new Money(amt || "0", currency).abs();
-    return sum.add(money);
-  }, Money.zero(currency));
-};
+/** The bills' total, or why there is none. No bills is a plain zero, which needs no currency. */
+function recurringTotal(rules: VisibleRecurringRule[]): Omit<RecurringData, "upcoming" | "count"> {
+  if (!rules.length) return { totalAmount: 0, totalMoney: null };
+  const total = totalRecapBills(rules.map(({ amount, amountType, verifiedCurrency }) =>
+    ({ amount, amountType, currency: verifiedCurrency })));
+  if (total.money === null) return { totalAmount: null, totalMoney: null, totalUnavailableReason: total.gap };
+  return { totalAmount: total.money.toNumber(), totalMoney: toMoneyDto(total.money), totalIsEstimate: total.isEstimate };
+}
 
-function formatRecurringBills(rules: RecurringTransaction[]): RecurringData {
-  const totalAmountMoney = sumAmounts(
-    rules.map(bill => bill.amount || "0")
-  );
-
+function formatRecurringBills(rules: VisibleRecurringRule[]): RecurringData {
   return {
     // CONTRACT-003: Use "dueDate" instead of "date"
     // CONTRACT-004: Convert amount to number instead of string
@@ -101,11 +97,14 @@ function formatRecurringBills(rules: RecurringTransaction[]): RecurringData {
       id: bill.id,
       name: bill.name,
       amount: toMoney(bill.amount).toNumber(), // Convert to number
+      // OPS-006: the proven currency travels with the amount; an unproven one is said, not guessed.
+      amountMoney: bill.verifiedCurrency ? toMoneyDto(bill.amount, bill.verifiedCurrency) : null,
+      amountType: bill.amountType,
       dueDate: bill.nextDueDate, // Renamed from "date" to "dueDate"
       frequency: bill.frequency,
     })),
     count: rules.length,
-    totalAmount: totalAmountMoney.toNumber(),
+    ...recurringTotal(rules),
   };
 }
 
@@ -323,10 +322,10 @@ class WeeklyRecapService {
         Math.max(RECAP_WEEK_DAYS, daysBetween(today, to))
       );
 
-      // Filter to only those within the week
+      // Only bills due within the week: like the e-mail, a salary is not a bill.
       const filtered = upcoming.filter((bill: RecurringTransaction) => {
         const billDate = bill.nextDueDate;
-        return billDate >= from && billDate <= to;
+        return bill.type === "expense" && billDate >= from && billDate <= to;
       });
 
       return formatRecurringBills(filtered);

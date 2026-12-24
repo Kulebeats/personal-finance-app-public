@@ -126,13 +126,20 @@ export interface UpcomingRecurring {
   id: string;
   /** Recurring transaction name */
   name: string;
-  /** Transaction amount (number, not string) */
+  /** Transaction amount (number, not string). It has no unit of its own: see amountMoney. */
   amount: number;
+  /** Exact amount in the bill's proven currency; null when no record proves the currency. */
+  amountMoney: MoneyDto | null;
+  /** "fixed", "variable" (the amount is an estimate), or null when unrecorded. */
+  amountType: string | null;
   /** Due date in YYYY-MM-DD format (aligned: use "dueDate" not "date") */
   dueDate: string;
   /** Frequency of the recurring transaction */
   frequency: string;
 }
+
+/** Why the upcoming bills have no total. */
+export type RecapBillTotalGap = "CURRENCY_UNRECORDED" | "AMOUNT_TYPE_UNRECORDED";
 
 /**
  * Recurring transactions data section of weekly recap.
@@ -142,8 +149,14 @@ export interface RecurringData {
   upcoming: UpcomingRecurring[];
   /** Count of upcoming transactions */
   count: number;
-  /** Total amount of upcoming transactions */
-  totalAmount: number;
+  /** Total amount of upcoming transactions: 0 with no bills, null when they cannot honestly be added. */
+  totalAmount: number | null;
+  /** Exact total in the bills' one proven currency; null with no bills or no honest total. */
+  totalMoney: MoneyDto | null;
+  /** Whether the total counts an estimated bill. Sent with a total. */
+  totalIsEstimate?: boolean;
+  /** Sent when there are bills but no total. */
+  totalUnavailableReason?: RecapBillTotalGap;
 }
 
 // ============================================================================
