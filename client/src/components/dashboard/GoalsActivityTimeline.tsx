@@ -1,7 +1,7 @@
 import { Link } from "wouter";
-import { useFormatters } from "@/contexts/SettingsContext";
+import type { useFormatters } from "@/contexts/SettingsContext";
 import type { GoalsSummaryResponse } from "@/hooks/useGoals";
-import { toMoneyNumber } from "@/lib/money";
+import { isPositive } from "@/lib/money";
 import { cn } from "@/lib/utils";
 
 /**
@@ -87,9 +87,9 @@ export function GoalsActivityTimeline({
                 </span>
               </div>
               <div className="flex items-center gap-2 flex-shrink-0">
-                {activity.amount && toMoneyNumber(activity.amount) > 0 && (
+                {activity.amount && isPositive(activity.amount) && (
                   <span className="font-display text-xs font-medium text-[hsl(var(--widget-income))]">
-                    +{formatCurrency(toMoneyNumber(activity.amount))}
+                    +{formatCurrency(activity.amount.amount as `${number}`, activity.amount.currency)}
                   </span>
                 )}
                 <span className="font-body text-[10px] text-muted-foreground/70">
