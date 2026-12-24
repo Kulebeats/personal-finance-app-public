@@ -57,6 +57,7 @@ export function useCashFlowData(
   const {
     data: cashflowData,
     isLoading: cashflowLoading,
+    isFetching: cashflowFetching,
     error: cashflowError,
     refetch: refetchCashflow,
   } = useReportsCashflow({
@@ -171,6 +172,7 @@ export function useCashFlowData(
     sankeyData,
     // Chart loading: depends on view (bar uses cashflow, sankey uses sankey)
     isLoading: view === "bar" ? cashflowLoading : sankeyLoading,
+    cashflowIsFetching: cashflowFetching,
     // Table loading: always tied to cashflow only
     tableIsLoading: cashflowLoading,
     // Chart error: depends on view
