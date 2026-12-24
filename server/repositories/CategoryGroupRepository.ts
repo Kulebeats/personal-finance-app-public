@@ -47,8 +47,8 @@ export class CategoryGroupRepository {
     return group;
   }
 
-  async create(data: InsertCategoryGroup): Promise<CategoryGroup> {
-    const result = await db.insert(categoryGroups).values(data).returning();
+  async create(data: InsertCategoryGroup, tx: TransactionType): Promise<CategoryGroup> {
+    const result = await tx.insert(categoryGroups).values(data).returning();
     return result[0];
   }
 
