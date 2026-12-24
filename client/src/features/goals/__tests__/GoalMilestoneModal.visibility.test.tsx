@@ -65,10 +65,11 @@ type FixtureNotice = Omit<typeof savedNotice, "type" | "metadata"> & {
   metadata: typeof savedNotice.metadata & { milestone?: number };
 };
 
-function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, observeDetail = false, notice = savedNotice }: {
+function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, invalidateDetail = false, observeDetail = false, notice = savedNotice }: {
   goal?: GoalWire<GoalWithProgress>;
   holdFirstGoal?: boolean;
   primeDetail?: boolean;
+  invalidateDetail?: boolean;
   observeDetail?: boolean;
   notice?: FixtureNotice;
 } = {}) {
@@ -133,8 +134,11 @@ function mount({ goal = complete, holdFirstGoal = false, primeDetail = false, ob
     useEffect(() => {
       if (!primeDetail) return;
       queryClient.setQueryData(goalKeys.detail(ids.goal), normalizeGoal(complete));
+      if (invalidateDetail) {
+        void queryClient.invalidateQueries({ queryKey: goalKeys.detail(ids.goal), exact: true, refetchType: "none" });
+      }
       setReady(true);
-    }, [primeDetail, queryClient]);
+    }, [invalidateDetail, primeDetail, queryClient]);
     if (!ready) return null;
     return (
       <Layout>
@@ -190,51 +194,45 @@ afterEach(() => {
 });
 
 const completedDialog = { name: "Goal Completed!" };
-const unavailableDialog = { name: "Goal progress unavailable" };
 
-it("withdraws a warm completion through a delayed 403 and failed retry, then acknowledges only authorized success", async () => {
+function expectNoMilestone() {
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.queryByText(/\$321\.25|100%|Congratulations!|Historical notice/)).not.toBeInTheDocument();
+}
+
+it("withdraws a celebration on delayed refusal and keeps the notice unread through subsequent failures", async () => {
   const user = userEvent.setup();
   const view = mount();
   try {
-    const initial = within(await screen.findByRole("dialog", completedDialog));
-    expect(await initial.findByText("$321.25", { exact: true })).toBeVisible();
-    expect(initial.getByText("100%", { exact: true })).toBeVisible();
+    const initial = await screen.findByRole("dialog", completedDialog);
+    expect(await within(initial).findByText("$321.25", { exact: true })).toBeVisible();
+    expect(within(initial).getByText("100%", { exact: true })).toBeVisible();
 
     const refusal = view.holdGoal();
     act(() => view.invalidateGoal());
-    await waitFor(() => {
-      expect(view.reads.goal).toBe(2);
-      expect(screen.queryByRole("dialog", completedDialog)).not.toBeInTheDocument();
-    });
+    await waitFor(() => expect(view.reads.goal).toBe(2));
+    expect(screen.getByRole("dialog", completedDialog)).toBe(initial);
     await act(async () => { refusal.resolve(failed(403)); });
     await waitFor(() => expect(view.reads.session).toBe(2));
-    const refused = within(await screen.findByRole("dialog", unavailableDialog));
-    expect(refused.queryByText(/321\.25|100%|Historic|Synthetic private error|Emergency fund/)).not.toBeInTheDocument();
-    expect(refused.queryByRole("button", { name: "Share" })).not.toBeInTheDocument();
-    expect(view.writes).toEqual([]);
+    await waitFor(expectNoMilestone);
 
     const temporary = view.holdGoal();
-    await user.click(refused.getByRole("button", { name: "Try again" }));
+    act(() => view.invalidateGoal());
     await waitFor(() => expect(view.reads.goal).toBe(3));
     await act(async () => { temporary.resolve(failed(503)); });
-    const failedRetry = within(await screen.findByRole("dialog", unavailableDialog));
-    expect(await failedRetry.findByRole("button", { name: "Try again" })).toBeEnabled();
-    expect(screen.queryByText(/\$321\.25|100%|Congratulations!/)).not.toBeInTheDocument();
+    expectNoMilestone();
 
     const redacted = view.holdGoal();
-    await user.click(failedRetry.getByRole("button", { name: "Try again" }));
+    act(() => view.invalidateGoal());
     await waitFor(() => expect(view.reads.goal).toBe(4));
     await act(async () => { redacted.resolve(ok(unavailable)); });
-    const allowed = within(await screen.findByRole("dialog", unavailableDialog));
-    expect(await allowed.findByText("Emergency fund")).toBeVisible();
-    expect(allowed.getByText("Target: $500.00")).toBeVisible();
-    expect(allowed.queryByText(/\$0\.00|0%|Congratulations!/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("dialog", completedDialog)).not.toBeInTheDocument();
+    expectNoMilestone();
     expect(view.writes).toEqual([]);
 
     const authorized = view.holdGoal();
-    await user.click(allowed.getByRole("button", { name: "Try again" }));
+    act(() => view.invalidateGoal());
     await waitFor(() => expect(view.reads.goal).toBe(5));
+    expectNoMilestone();
     await act(async () => { authorized.resolve(ok({
       ...complete, currentAmount: money("415.75"), targetAmount: money("415.75"),
     })); });
@@ -254,19 +252,17 @@ it("withdraws a warm completion through a delayed 403 and failed retry, then ack
   }
 });
 
-it("checks a new notice separately from an already warm ordinary goal and leaves an unseen notice unread", async () => {
-  const user = userEvent.setup();
-  const view = mount({ holdFirstGoal: true, primeDetail: true });
+it.each([false, true])("verifies a new notice separately from cached closed detail (invalidated: %s)", async invalidateDetail => {
+  const view = mount({ holdFirstGoal: true, primeDetail: true, invalidateDetail });
   try {
     await waitFor(() => expect(view.reads.goal).toBe(1));
-    expect(screen.queryByRole("dialog", completedDialog)).not.toBeInTheDocument();
-    expect(screen.queryByText(/\$321\.25|100%|Congratulations!/)).not.toBeInTheDocument();
-    await act(async () => { view.firstGoal?.resolve(ok(unavailable)); });
-    const masked = within(await screen.findByRole("dialog", unavailableDialog));
-    expect(await masked.findByText("Target: $500.00")).toBeVisible();
-
-    await user.click(masked.getByRole("button", { name: "Not now" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expectNoMilestone();
+    await act(async () => { view.firstGoal?.resolve(ok(invalidateDetail ? complete : unavailable)); });
+    if (invalidateDetail) {
+      expect(await screen.findByRole("dialog", completedDialog)).toBeVisible();
+    } else {
+      expectNoMilestone();
+    }
     expect(view.writes).toEqual([]);
   } finally {
     view.dispose();
@@ -274,19 +270,51 @@ it("checks a new notice separately from an already warm ordinary goal and leaves
 });
 
 it.each([
-  { label: "missing balance", goal: { ...unavailable, progressAvailability: "available" as const }, showTarget: true },
-  { label: "missing visibility verdict", goal: { ...complete, progressAvailability: undefined }, showTarget: true },
-  { label: "unavailable debt", goal: { ...unavailable, type: "pay_down" as const }, showTarget: false },
-])("keeps milestone evidence withheld with $label", async ({ goal, showTarget }) => {
+  { label: "missing balance", goal: { ...unavailable, progressAvailability: "available" as const } },
+  { label: "missing visibility verdict", goal: { ...complete, progressAvailability: undefined } },
+  { label: "unavailable debt", goal: { ...unavailable, type: "pay_down" as const } },
+])("shows nothing and leaves notices unread with $label", async ({ goal }) => {
   const notice = { ...savedNotice, type: NOTIFICATION_TYPES.GOAL_PROGRESS, metadata: {
     ...savedNotice.metadata, milestone: 50,
   } };
-  const view = mount({ goal, notice });
+  const view = mount({ holdFirstGoal: true, notice });
   try {
-    const masked = within(await screen.findByRole("dialog", unavailableDialog));
-    expect(masked.getByText("Emergency fund")).toBeVisible();
-    expect(masked.queryByText("Target:", { exact: false }) !== null).toBe(showTarget);
-    expect(masked.queryByText(/Halfway There|50%|\$0\.00/)).not.toBeInTheDocument();
+    await waitFor(() => expect(view.reads.goal).toBe(1));
+    await act(async () => { view.firstGoal?.resolve(ok(goal)); });
+    expectNoMilestone();
+    expect(screen.queryByText(/Halfway There|50%|\$0\.00/)).not.toBeInTheDocument();
+    expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
+
+it("keeps the same open celebration through list refresh, list failure and goal failure", async () => {
+  const view = mount();
+  try {
+    const visible = await screen.findByRole("dialog", completedDialog);
+    expect(await within(visible).findByText("$321.25", { exact: true })).toBeVisible();
+
+    const refresh = view.holdNotices();
+    act(() => view.refreshNotices());
+    await waitFor(() => expect(view.reads.notices).toBe(2));
+    expect(screen.getByRole("dialog", completedDialog)).toBe(visible);
+    await act(async () => { refresh.resolve(ok([savedNotice])); });
+    expect(screen.getByRole("dialog", completedDialog)).toBe(visible);
+    expect(view.reads.goal).toBe(1);
+
+    const transientList = view.holdNotices();
+    act(() => view.refreshNotices());
+    await waitFor(() => expect(view.reads.notices).toBe(3));
+    await act(async () => { transientList.resolve(failed(503)); });
+    expect(screen.getByRole("dialog", completedDialog)).toBe(visible);
+
+    const transientGoal = view.holdGoal();
+    act(() => view.invalidateGoal());
+    await waitFor(() => expect(view.reads.goal).toBe(2));
+    await act(async () => { transientGoal.resolve(failed(503)); });
+    expect(screen.getByRole("dialog", completedDialog)).toBe(visible);
+    expect(within(visible).getByText("$321.25", { exact: true })).toBeVisible();
     expect(view.writes).toEqual([]);
   } finally {
     view.dispose();
@@ -311,72 +339,73 @@ it("preserves genuine zero progress after a confirmed current read", async () =>
 });
 
 it("rechecks goal visibility after a refused notification read recovers", async () => {
-  const user = userEvent.setup();
   const view = mount();
   try {
-    expect(await screen.findByRole("dialog", completedDialog)).toBeVisible();
+    const visible = await screen.findByRole("dialog", completedDialog);
     const refusal = view.holdNotices();
     act(() => view.refreshNotices());
-    await waitFor(() => {
-      expect(view.reads.notices).toBe(2);
-      expect(screen.queryByRole("dialog", completedDialog)).not.toBeInTheDocument();
-    });
+    await waitFor(() => expect(view.reads.notices).toBe(2));
+    expect(screen.getByRole("dialog", completedDialog)).toBe(visible);
     await act(async () => { refusal.resolve(failed(403)); });
     await waitFor(() => expect(view.reads.session).toBe(2));
-    const blocked = within(await screen.findByRole("dialog", unavailableDialog));
-    expect(blocked.queryByText(/Emergency fund|321\.25|100%/)).not.toBeInTheDocument();
+    await waitFor(expectNoMilestone);
+
+    const temporary = view.holdNotices();
+    act(() => view.refreshNotices());
+    await waitFor(() => expect(view.reads.notices).toBe(3));
+    await act(async () => { temporary.resolve(failed(503)); });
+    expectNoMilestone();
+    expect(view.reads.goal).toBe(1);
 
     const notices = view.holdNotices();
     const goal = view.holdGoal();
-    await user.click(blocked.getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(view.reads.notices).toBe(3));
-    expect(view.reads.goal).toBe(1);
+    act(() => view.refreshNotices());
+    await waitFor(() => expect(view.reads.notices).toBe(4));
     await act(async () => { notices.resolve(ok([savedNotice])); });
     await waitFor(() => expect(view.reads.goal).toBe(2));
-    expect(screen.queryByRole("dialog", completedDialog)).not.toBeInTheDocument();
+    expectNoMilestone();
     await act(async () => { goal.resolve(ok(unavailable)); });
-    const masked = within(await screen.findByRole("dialog", unavailableDialog));
-    expect(await masked.findByText("Target: $500.00")).toBeVisible();
+    expectNoMilestone();
     expect(view.writes).toEqual([]);
   } finally {
     view.dispose();
   }
 });
 
-it("withdraws a cached milestone on ordinary detail refusal even when notifications refresh successfully", async () => {
-  const user = userEvent.setup();
+it("withdraws an open milestone on ordinary detail refusal even when notifications refresh successfully", async () => {
   const view = mount({ primeDetail: true, observeDetail: true });
   try {
-    const visible = within(await screen.findByRole("dialog", completedDialog));
-    expect(await visible.findByText("$321.25", { exact: true })).toBeVisible();
+    const visible = await screen.findByRole("dialog", completedDialog);
+    expect(await within(visible).findByText("$321.25", { exact: true })).toBeVisible();
 
     const refusal = view.holdGoal();
     act(() => view.refreshOrdinaryGoal());
-    await waitFor(() => {
-      expect(view.reads.goal).toBe(2);
-      expect(screen.queryByRole("dialog", completedDialog)).not.toBeInTheDocument();
-    });
+    await waitFor(() => expect(view.reads.goal).toBe(2));
+    expect(screen.getByRole("dialog", completedDialog)).toBe(visible);
     await act(async () => { refusal.resolve(failed(403)); });
     await waitFor(() => expect(view.reads.session).toBe(2));
-    const refused = within(await screen.findByRole("dialog", unavailableDialog));
-    expect(refused.queryByText(/321\.25|100%|Emergency fund/)).not.toBeInTheDocument();
+    await waitFor(expectNoMilestone);
 
     const poll = view.holdNotices();
     act(() => view.refreshNotices());
     await waitFor(() => expect(view.reads.notices).toBe(2));
     await act(async () => { poll.resolve(ok([savedNotice])); });
-    const stillRefused = within(await screen.findByRole("dialog", unavailableDialog));
-    expect(stillRefused.queryByText(/321\.25|100%|Emergency fund/)).not.toBeInTheDocument();
+    expectNoMilestone();
     expect(view.reads.goal).toBe(2);
+
+    const temporary = view.holdGoal();
+    act(() => view.refreshOrdinaryGoal());
+    await waitFor(() => expect(view.reads.goal).toBe(3));
+    await act(async () => { temporary.resolve(failed(503)); });
+    expectNoMilestone();
 
     const ordinary = view.holdGoal();
     const milestone = view.holdGoal();
-    await user.click(stillRefused.getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(view.reads.goal).toBe(3));
-    await act(async () => { ordinary.resolve(ok(complete)); });
+    act(() => view.refreshOrdinaryGoal());
     await waitFor(() => expect(view.reads.goal).toBe(4));
-    expect(screen.queryByRole("dialog", completedDialog)).not.toBeInTheDocument();
-    expect(screen.queryByText(/\$321\.25/)).not.toBeInTheDocument();
+    await act(async () => { ordinary.resolve(ok(complete)); });
+    await waitFor(() => expect(view.reads.goal).toBe(5));
+    expectNoMilestone();
 
     await act(async () => { milestone.resolve(ok({
       ...complete, currentAmount: money("415.75"), targetAmount: money("415.75"),
@@ -408,21 +437,23 @@ it("clears a warm milestone when notification refresh returns an invalid list", 
   }
 });
 
-it("retains permitted goal metadata when the ordinary detail now withholds progress", async () => {
+it("shows no popup after ordinary detail redaction or a later temporary error", async () => {
   const view = mount({ primeDetail: true, observeDetail: true });
   try {
-    expect(await screen.findByRole("dialog", completedDialog)).toBeVisible();
+    const visible = await screen.findByRole("dialog", completedDialog);
     const ordinary = view.holdGoal();
     act(() => view.refreshOrdinaryGoal());
     await waitFor(() => expect(view.reads.goal).toBe(2));
-    expect(screen.queryByRole("dialog", completedDialog)).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", completedDialog)).toBe(visible);
     await act(async () => { ordinary.resolve(ok(unavailable)); });
+    await waitFor(expectNoMilestone);
 
-    const masked = within(await screen.findByRole("dialog", unavailableDialog));
-    expect(masked.getByText("Emergency fund")).toBeVisible();
-    expect(masked.getByText("Target: $500.00")).toBeVisible();
-    expect(masked.queryByText(/321\.25|100%|Congratulations!/)).not.toBeInTheDocument();
-    expect(view.reads.goal).toBe(2);
+    const temporary = view.holdGoal();
+    act(() => view.refreshOrdinaryGoal());
+    await waitFor(() => expect(view.reads.goal).toBe(3));
+    await act(async () => { temporary.resolve(failed(503)); });
+    expectNoMilestone();
+    expect(view.reads.goal).toBe(3);
     expect(view.writes).toEqual([]);
   } finally {
     view.dispose();
