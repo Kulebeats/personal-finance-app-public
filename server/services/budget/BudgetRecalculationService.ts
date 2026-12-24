@@ -15,7 +15,7 @@ import { BudgetForecastService } from "./BudgetForecastService";
 import { businessAuditService } from "../BusinessAuditService";
 import { lockAccountHousehold } from "../../repositories/AccountCreationGrant";
 import { saveEarlierLimits } from "../../repositories/budgets/BudgetLimitHistory";
-import { householdToday } from "../householdCalendarToday";
+import { calendarClock, householdCalendarZone } from "../householdCalendarToday";
 // BUDGET-TIME-001: Import timezone-safe date utilities
 import { getMonthStart, getMonthEnd } from "../../utils/dateUtils";
 
@@ -312,7 +312,8 @@ export class BudgetRecalculationService extends BudgetForecastService {
         .select()
         .from(budgets)
         .where(eq(budgets.householdId, householdId));
-      const editMonth = (await householdToday(tx, householdId)).slice(0, 7);
+      // Read under the lock: one instant decides the month of the edit and stamps the rows.
+      const zone = await householdCalendarZone(tx, householdId), editedAt = calendarClock.now();
 
       const budgetsByCategory = new Map(
         existingBudgets
@@ -351,10 +352,10 @@ export class BudgetRecalculationService extends BudgetForecastService {
         const amount = categoryBudget.amount.toString();
 
         if (existing) {
-          await saveEarlierLimits(tx, existing, editMonth);
+          await saveEarlierLimits(tx, existing, editedAt, zone);
           await tx
             .update(budgets)
-            .set({ amount, updatedAt: new Date() })
+            .set({ amount, updatedAt: editedAt })
             .where(
               and(
                 eq(budgets.id, existing.id),
@@ -381,10 +382,10 @@ export class BudgetRecalculationService extends BudgetForecastService {
         const amount = amountValue.toString();
 
         if (existing) {
-          await saveEarlierLimits(tx, existing, editMonth);
+          await saveEarlierLimits(tx, existing, editedAt, zone);
           await tx
             .update(budgets)
-            .set({ amount, updatedAt: new Date() })
+            .set({ amount, updatedAt: editedAt })
             .where(
               and(
                 eq(budgets.id, existing.id),

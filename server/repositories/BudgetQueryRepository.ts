@@ -9,7 +9,8 @@ import type { BudgetReadContext } from "./BudgetReadContext";
 import { readBudgetProgressInputs, type BudgetProgressInputs } from "./BudgetProgressReadRepository";
 import { assembleBudgetSpentBatch, type BudgetSpentBatch } from "./BudgetSpendBatchQueries";
 import { unbudgetedSpend, type UnbudgetedSpend } from "./BudgetUnbudgetedSpend";
-import { firstLimitMonth, monthBounds, monthsBefore, provesLimitFor } from "./budgets/BudgetLimitHistory";
+import { storedHouseholdCalendarZone } from "../services/householdCalendarToday";
+import { firstLimitMonth, limitEvidence, monthBounds, monthsBefore, provesLimitFor, type LimitEvidence } from "./budgets/BudgetLimitHistory";
 
 export type BudgetProgressRow = Budget & { amount: string; spent: Money; remaining: Money; percentUsed: number; rolloverIn: Money };
 type Options = { context: BudgetReadContext; currency?: string; autoRolloverBudget?: boolean; rolloverPercentage?: number; rolloverOnly?: boolean; observedAt?: Date };
@@ -32,8 +33,8 @@ function periodFor(input: BudgetProgressInputs, budgetId: string, range: ReturnT
   return matching[0];
 }
 /** Missing monthly evidence is explicitly unavailable, never a guess. */
-function isLimitUnproven(budget: BudgetProgressInputs["budgets"][number], override: ReturnType<typeof periodFor> | undefined, month: string): boolean {
-  return !override && !provesLimitFor(budget, month);
+function isLimitUnproven(evidence: LimitEvidence, override: ReturnType<typeof periodFor> | undefined, month: string): boolean {
+  return !override && !provesLimitFor(evidence, month);
 }
 type DenominationEvidence = { budget: BudgetProgressInputs["budgets"][number]; current?: { currency: string | null }; enabled: unknown };
 /** The first valid currency this budget's limit is held in that is not the
@@ -61,7 +62,7 @@ export function assembleBudgetProgress(input: BudgetProgressInputs, year: number
   }
   const currency = input.currency;
   if (!isCurrencyCode(currency) || (options.currency !== undefined && options.currency !== currency)) throw new BudgetDenominationUnavailable();
-  const currentRange = monthBounds(year, month);
+  const currentRange = monthBounds(year, month), zone = storedHouseholdCalendarZone(input.timeZone);
   const categorySettings = new Map(input.categorySettings.map(row => [row.id, row]));
   const groupSettings = new Map(input.groupSettings.map(row => [row.id, row]));
   const autoRollover = options.autoRolloverBudget ?? input.preferences.autoRolloverBudget;
@@ -73,18 +74,19 @@ export function assembleBudgetProgress(input: BudgetProgressInputs, year: number
     const enabled = autoRollover && (budget.rolloverEnabled || category?.rolloverEnabled || group?.rolloverEnabled);
     const seed = !budget.rolloverEnabled && category?.rolloverEnabled ? category.rolloverStartBalance ?? "0" : budget.rolloverAmount ?? "0";
     // R5-03: rollover starts at the first month with a limit.
-    const firstLimit = firstLimitMonth(budget, input.periods.filter(row => row.budgetId === budget.id).map(row => row.from));
+    const evidence = limitEvidence(budget, zone);
+    const firstLimit = firstLimitMonth(evidence, input.periods.filter(row => row.budgetId === budget.id).map(row => row.from));
     const anchor = [firstLimit ?? currentRange.from.slice(0, 7), currentRange.from.slice(0, 7)].sort()[0];
     const isInherited = Boolean(category?.rolloverEnabled || group?.rolloverEnabled);
-    return { budget, current, enabled, seed, anchor, isInherited };
+    return { budget, current, enabled, seed, anchor, evidence, isInherited };
   }).filter(row => (row.current?.amount ?? row.budget.amount) !== null)
     .map(row => {
-      const { budget, current, enabled, anchor } = row, foreign = foreignDenomination(input, row, currency);
+      const { budget, current, enabled, anchor, evidence } = row, foreign = foreignDenomination(input, row, currency);
       if (foreign || !enabled) return { ...row, foreign, isUnproven: false };
       // An invalid limit for this month still fails the whole read.
       readBudgetMoney((current?.amount ?? budget.amount)!, current ? current.currency : budget.currency, currency);
       return { ...row, foreign, isUnproven: monthsBefore(anchor, currentRange.from.slice(0, 7))
-        .some(range => isLimitUnproven(budget, periodFor(input, budget.id, range), range.from.slice(0, 7))) };
+        .some(range => isLimitUnproven(evidence, periodFor(input, budget.id, range), range.from.slice(0, 7))) };
     });
   // A budget that cannot be reported is set aside on its own. It does not change
   // any other budget's spend (flex spend never depends on the budget list).
@@ -109,7 +111,7 @@ export function assembleBudgetProgress(input: BudgetProgressInputs, year: number
   const amountSpent = (budget: Pick<Budget, "isFlexBucket" | "categoryId" | "categoryGroupId">, spent: BudgetSpentBatch) => budget.isFlexBucket ? spent.flexTotal
     : budget.categoryId ? spent.byCategoryId.get(budget.categoryId) ?? Money.zero(currency)
       : budget.categoryGroupId ? spent.byCategoryGroupId.get(budget.categoryGroupId) ?? Money.zero(currency) : Money.zero(currency);
-  const progress = configured.map(({ budget, current, enabled, seed, anchor }): BudgetProgressRow => {
+  const progress = configured.map(({ budget, current, enabled, seed, anchor, evidence }): BudgetProgressRow => {
     const currentLimit = readBudgetMoney((current?.amount ?? budget.amount)!, current ? current.currency : budget.currency, currency);
     const spent = amountSpent(budget, currentSpent);
     let rolloverIn = Money.zero(currency);
@@ -118,7 +120,7 @@ export function assembleBudgetProgress(input: BudgetProgressInputs, year: number
       for (const range of monthsBefore(anchor, currentRange.from.slice(0, 7))) {
         const key = range.from.slice(0, 7), override = periodFor(input, budget.id, range);
         // Such a budget was set aside above; never guess a limit if one gets here.
-        if (isLimitUnproven(budget, override, key)) throw new BudgetDenominationUnavailable();
+        if (isLimitUnproven(evidence, override, key)) throw new BudgetDenominationUnavailable();
         const limit = readBudgetMoney((override?.amount ?? budget.amount)!, override ? override.currency : budget.currency, currency);
         if (!pastSpend.has(key)) pastSpend.set(key, spentFor(range, configured.filter(row => row.enabled && row.anchor <= key)));
         rolloverIn = rolloverIn.add(limit).subtract(amountSpent(budget, pastSpend.get(key)!));

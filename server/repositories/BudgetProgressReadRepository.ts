@@ -11,6 +11,8 @@ import type { BudgetSpendInputs } from "./BudgetSpendBatchQueries";
 
 export interface BudgetProgressInputs extends BudgetSpendInputs, Record<string, unknown> {
   recognitionDate: string;
+  /** The household's stored calendar zone, from the same statement as the budgets; null for a legacy household. */
+  timeZone: string | null;
   currency: string | null;
   readerRole: string | null;
   preferences: { autoRolloverBudget: boolean; rolloverPercentage: number; warningThreshold: number; alertThreshold: number };
@@ -32,7 +34,9 @@ export interface BudgetProgressInputs extends BudgetSpendInputs, Record<string, 
 }
 
 /** Limits, preferences, identity, both months, audience and provider evidence
- * are projected in one statement using the supplied date for this snapshot. */
+ * are projected in one statement using the supplied date for this snapshot.
+ * A budget starts in its creation month on the household's calendar, which is
+ * less than a day behind UTC, so source_start allows a day to load that month. */
 export function budgetProgressInputsQuery(householdId: string, year: number, month: number,
   context: BudgetReadContext, recognitionDate: string) {
   assertBudgetReadContext(householdId, context);
@@ -48,7 +52,7 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
   return sql`with clock as (
     select make_date(${year}::int,${month}::int,1) as target
   ), base as (
-    select h.currency,coalesce(p.auto_rollover_budget,false) as auto_rollover,
+    select h.currency,h.time_zone,coalesce(p.auto_rollover_budget,false) as auto_rollover,
       coalesce(p.rollover_percentage,100) as rollover_percentage,coalesce(p.budget_warning_threshold,75) as warning_threshold,
       coalesce(p.budget_danger_threshold,90) as alert_threshold from ${households} h
     left join ${householdPreferences} p on p.household_id=h.id where h.id=${householdId}::uuid and ${permitted}
@@ -68,7 +72,7 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
       inner join current_budgets b on b.id=p.budget_id cross join clock
     where p.start_date<((clock.target+interval '1 month')::date)
   ), source_start as (
-    select least(clock.target,coalesce((select min(date_trunc('month',created_at)::date) from current_budgets),clock.target),
+    select least(clock.target,coalesce((select min(date_trunc('month',created_at-interval '1 day')::date) from current_budgets),clock.target),
       coalesce((select min(start_date) from relevant_periods),clock.target)) as first from clock
   ), visible_parents as (
     select ${transactions.id} as id,${transactions.accountId} as account_id,${transactions.categoryId} as category_id,${transactions.amount} as amount,
@@ -105,7 +109,7 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
     union select refund_id,account_id from counted_refunds where parent_id in(select parent_id from used_parents)
   ), selected_quotes as (
     ${budgetFlowRates(householdId, sql`(select currency from base)`)}
-  ) select ${permitted} as allowed,(select currency from base) as currency,${recognitionDate}::text as "recognitionDate",
+  ) select ${permitted} as allowed,(select currency from base) as currency,(select time_zone from base) as "timeZone",${recognitionDate}::text as "recognitionDate",
     ${context.kind === "actor" ? sql`(select role::text from ${householdMembers} where household_id=${householdId}::uuid and user_id=${context.actor.userId}::uuid)` : sql`null`} as "readerRole",
     jsonb_build_object('autoRolloverBudget',coalesce((select auto_rollover from base),false),'rolloverPercentage',coalesce((select rollover_percentage from base),100),
       'warningThreshold',coalesce((select warning_threshold from base),75),'alertThreshold',coalesce((select alert_threshold from base),90)) as preferences,

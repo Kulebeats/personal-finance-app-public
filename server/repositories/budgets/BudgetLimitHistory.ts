@@ -1,14 +1,21 @@
 import { and, eq, lt } from "drizzle-orm";
+import { householdCalendarDate } from "@shared/household-calendar";
 import { budgetPeriods, type Budget } from "@shared/schema";
 import type { TransactionType } from "../../utils/withTransaction";
 
 /**
  * NEW-16: which months a budget's recurring limit is known for. The rollover
  * projection reads by these rules and a limit edit saves by them, so that an
- * edit never destroys the proof of an earlier month.
+ * edit never destroys the proof of an earlier month. Every month here is a
+ * month of the household's calendar, never the UTC month of a stamp.
  */
-type LimitRow = { amount: string | null; createdAt: Date | string; updatedAt: Date | string };
-const monthOf = (instant: Date | string) => new Date(instant).toISOString().slice(0, 7);
+export type LimitEvidence = { amount: string | null; createdMonth: string; changedMonth: string };
+
+/** What the row itself proves, in the household's zone. Work it out once per budget. */
+export function limitEvidence(budget: { amount: string | null; createdAt: Date | string; updatedAt: Date | string }, zone: string): LimitEvidence {
+  const monthOf = (instant: Date | string) => householdCalendarDate(new Date(instant), zone).slice(0, 7);
+  return { amount: budget.amount, createdMonth: monthOf(budget.createdAt), changedMonth: monthOf(budget.updatedAt) };
+}
 
 export function monthBounds(year: number, month: number) {
   return { from: new Date(Date.UTC(year, month - 1, 1)).toISOString().slice(0, 10), to: new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10) };
@@ -25,30 +32,32 @@ export function monthsBefore(anchor: string, until: string) {
 
 /** The first month with a limit. R5-03: a budget with no recurring default
  * (month-only) has none before its earliest saved period. */
-export function firstLimitMonth(budget: LimitRow, periodStarts: readonly string[]): string | undefined {
-  const born = monthOf(budget.createdAt), earliest = periodStarts.map(start => start.slice(0, 7)).sort()[0];
-  return budget.amount === null ? earliest : [born, earliest ?? born].sort()[0];
+export function firstLimitMonth({ amount, createdMonth }: LimitEvidence, periodStarts: readonly string[]): string | undefined {
+  const earliest = periodStarts.map(start => start.slice(0, 7)).sort()[0];
+  return amount === null ? earliest : [createdMonth, earliest ?? createdMonth].sort()[0];
 }
 
 /** Whether the recurring limit is known to have stood in `month` (YYYY-MM).
  * A later edit is not evidence of an earlier limit. */
-export function provesLimitFor(budget: LimitRow, month: string): boolean {
-  return budget.amount !== null && monthOf(budget.updatedAt) <= month;
+export function provesLimitFor({ amount, changedMonth }: LimitEvidence, month: string): boolean {
+  return amount !== null && changedMonth <= month;
 }
 
 /**
- * Saves the outgoing recurring limit for each month before `editMonth` (YYYY-MM)
- * that the row still proves and that has no saved period. Call it before the
- * limit is replaced, in that transaction, with the budget row locked. An
- * existing period is never changed. Returns the months it saved.
+ * Saves the outgoing recurring limit for each month before the household month
+ * of the edit (`editedAt` in `zone`) that the row still proves and that has no
+ * saved period. Call it before the limit is replaced, in that transaction, with
+ * the budget row locked, and stamp the row with the same `editedAt`. An existing
+ * period is never changed. Returns the months it saved.
  */
-export async function saveEarlierLimits(tx: TransactionType, budget: Budget, editMonth: string): Promise<string[]> {
+export async function saveEarlierLimits(tx: TransactionType, budget: Budget, editedAt: Date, zone: string): Promise<string[]> {
   const { amount } = budget;
   if (amount === null) return [];
+  const evidence = limitEvidence(budget, zone), editMonth = householdCalendarDate(editedAt, zone).slice(0, 7);
   const saved = await tx.select({ from: budgetPeriods.startDate, to: budgetPeriods.endDate }).from(budgetPeriods)
     .where(and(eq(budgetPeriods.budgetId, budget.id), lt(budgetPeriods.startDate, `${editMonth}-01`)));
-  const months = monthsBefore(firstLimitMonth(budget, saved.map(row => row.from)) ?? editMonth, editMonth)
-    .filter(month => provesLimitFor(budget, month.from.slice(0, 7)) && !saved.some(row => row.from <= month.to && row.to >= month.from));
+  const months = monthsBefore(firstLimitMonth(evidence, saved.map(row => row.from)) ?? editMonth, editMonth)
+    .filter(month => provesLimitFor(evidence, month.from.slice(0, 7)) && !saved.some(row => row.from <= month.to && row.to >= month.from));
   if (months.length === 0) return [];
   const rows = await tx.insert(budgetPeriods).values(months.map(month => ({
     budgetId: budget.id, startDate: month.from, endDate: month.to, budgetAmount: amount, currency: budget.currency,

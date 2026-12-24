@@ -8,7 +8,7 @@ import * as progressReads from "../BudgetProgressReadRepository";
 import type { BudgetProgressInputs } from "../BudgetProgressReadRepository";
 
 function coherentRolloverInputs(): BudgetProgressInputs {
-  return { allowed: true, readerRole: null, currency: "ZMW", invalidSplits: false, quotes: [], recognitionDate: "2025-06-30",
+  return { allowed: true, readerRole: null, timeZone: null, currency: "ZMW", invalidSplits: false, quotes: [], recognitionDate: "2025-06-30",
     preferences: { autoRolloverBudget: true, rolloverPercentage: 100, warningThreshold: 75, alertThreshold: 90 },
     budgets: [{ id: "budget-1", householdId: "house-1", name: "Groceries", categoryId: "cat-1", categoryGroupId: null,
       amount: "100.00", period: "monthly", rolloverEnabled: false, rolloverAmount: "0.00", warningThreshold: 80, alertThreshold: 100,

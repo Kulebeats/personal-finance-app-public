@@ -64,7 +64,7 @@ export class BudgetCrudRepository {
   ): Promise<Budget | undefined> {
     const [budget] = await (tx ?? db)
       .update(budgets)
-      .set(isLimitNeutral(data) ? data : { ...data, updatedAt: new Date() })
+      .set(isLimitNeutral(data) ? data : { updatedAt: new Date(), ...data })
       .where(and(eq(budgets.id, id), eq(budgets.householdId, householdId)))
       .returning();
 

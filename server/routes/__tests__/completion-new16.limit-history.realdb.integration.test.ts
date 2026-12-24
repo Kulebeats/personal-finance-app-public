@@ -27,6 +27,7 @@ const progress = async (month: number) => {
   return (await request(app).get("/api/budgets/progress").query({ year: 2026, month }).set("Cookie", member.cookie)
     .set("X-Capital-Subject", member.id).set("X-Capital-Household", a).expect(200)).body;
 };
+const setZone = (timeZone: string) => db.update(households).set({ timeZone }).where(eq(households.id, a));
 const stored = async () => (await db.select().from(budgets).where(eq(budgets.id, budgetId)))[0];
 /** Saved periods before `until`, as [month, limit, version]. */
 const savedBefore = async (until: string) => (await db.select().from(budgetPeriods)
@@ -110,9 +111,57 @@ describe("NEW-16 a limit edit keeps the earlier months' limits", () => {
   });
 
   it("treats 00:30 on 1 March in Lusaka as a March edit, although it is still February in UTC", async () => {
-    await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, a));
+    await setZone("Africa/Lusaka");
     await at("2026-02-28T22:30:00Z", () => editLimit("1200.00"));
     expect(await savedBefore("2027-01-01")).toEqual([["2026-01", "1000.00", 1], ["2026-02", "1000.00", 1]]);
     expect((await progress(3)).data).toEqual([expect.objectContaining({ id: budgetId, amount: zmw("1200.00"), remaining: zmw("2500.00") })]);
+  });
+
+  it("never takes a March limit in Lusaka as proof for an unproven February, although its stamp is February in UTC", async () => {
+    await setZone("Africa/Lusaka");
+    // Changed at 00:10 on 1 March in Lusaka, before edits saved the earlier
+    // months. January has a saved limit, so only February is unproven.
+    await db.update(budgets).set({ updatedAt: new Date("2026-02-28T22:10:00Z") }).where(eq(budgets.id, budgetId));
+    await db.insert(budgetPeriods).values({ budgetId, startDate: "2026-01-01", endDate: "2026-01-31", budgetAmount: "1000.00", currency: "ZMW" });
+    const expectSetAside = async () => {
+      const march = await progress(3);
+      expect(march.data).toEqual([]);
+      expect(march.meta.unavailableBudgets).toEqual([expect.objectContaining({ id: budgetId,
+        reason: expect.objectContaining({ code: "BUDGET_ROLLOVER_HISTORY_UNAVAILABLE" }) })]);
+    };
+    await expectSetAside();
+    await at("2026-02-28T22:30:00Z", () => editLimit("1200.00"));
+    expect(await savedBefore("2027-01-01")).toEqual([["2026-01", "1000.00", 1]]);
+    await expectSetAside();
+  });
+
+  it("treats 00:30Z on 1 March in New York as a February edit, for a March read and an April edit", async () => {
+    await setZone("America/New_York");
+    await at("2026-03-01T00:30:00Z", () => editLimit("1200.00"));
+    expect(await savedBefore("2027-01-01")).toEqual([["2026-01", "1000.00", 1]]);
+    // (1000 - 550) + (1200 - 100) = 1550; 1550 + 1200 - 50 = 2700.
+    expect((await progress(3)).data).toEqual([expect.objectContaining({ id: budgetId, amount: zmw("1200.00"), remaining: zmw("2700.00") })]);
+
+    await at("2026-04-10T09:00:00Z", () => editLimit("1500.00"));
+    expect(await savedBefore("2027-01-01")).toEqual([["2026-01", "1000.00", 1], ["2026-02", "1200.00", 1], ["2026-03", "1200.00", 1]]);
+    expect((await progress(4)).data).toEqual([expect.objectContaining({ id: budgetId, amount: zmw("1500.00"), remaining: zmw("4200.00") })]);
+  });
+
+  // March alone leaves 1000 - 50 = 950; a February start adds 1000 - 100 = 900.
+  it.each([
+    { zone: "Africa/Lusaka", createdAt: "2026-02-28T22:30:00Z", first: "March", remaining: "950.00" },
+    { zone: "America/New_York", createdAt: "2026-03-01T00:30:00Z", first: "February", remaining: "1850.00" },
+    { zone: null, createdAt: "2026-02-28T22:30:00Z", first: "February", remaining: "1850.00" },
+    { zone: null, createdAt: "2026-03-01T00:30:00Z", first: "March", remaining: "950.00" },
+  ])("starts a budget created at $createdAt with zone $zone in $first", async ({ zone, createdAt, remaining }) => {
+    if (zone) await setZone(zone);
+    await db.update(budgets).set({ createdAt: new Date(createdAt), updatedAt: new Date(createdAt) }).where(eq(budgets.id, budgetId));
+    expect((await progress(3)).data).toEqual([expect.objectContaining({ id: budgetId, remaining: zmw(remaining) })]);
+  });
+
+  it("keeps the UTC month of an edit for a household with no zone", async () => {
+    await at("2026-02-28T22:30:00Z", () => editLimit("1200.00"));
+    expect(await savedBefore("2027-01-01")).toEqual([["2026-01", "1000.00", 1]]);
+    expect((await progress(3)).data).toEqual([expect.objectContaining({ id: budgetId, amount: zmw("1200.00"), remaining: zmw("2700.00") })]);
   });
 });

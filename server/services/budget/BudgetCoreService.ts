@@ -14,7 +14,7 @@ import { logger } from "../../utils/logger";
 import { getMonthStart, getMonthEnd } from "../../utils/dateUtils";
 import { householdCalendarDate } from "@shared/household-calendar";
 import { db } from "../../db";
-import { calendarClock, householdCalendarZone, householdToday } from "../householdCalendarToday";
+import { calendarClock, householdCalendarZone } from "../householdCalendarToday";
 import { saveEarlierLimits } from "../../repositories/budgets/BudgetLimitHistory";
 import { insertAuditedBudget, type BudgetCreateActor, type BudgetMonth } from "./budgetCreate";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
@@ -337,10 +337,12 @@ export class BudgetCoreService {
 
     // NEW-16: re-saving the same limit is not an edit of it, so it is not written.
     const { amount: _amount, currency: _currency, ...others } = data;
-    const written = isSameLimit ? others : data;
     if (isSameLimit && Object.keys(others).length === 0) return { updated: existing, earlierMonths: [] };
-    const earlierMonths = data.amount !== undefined && !isSameLimit && existing.amount !== null
-      ? await saveEarlierLimits(tx, existing, (await householdToday(tx, existing.householdId)).slice(0, 7)) : [];
+    // One instant decides the month of the edit and stamps the row.
+    const editedAt = calendarClock.now(), isNewLimit = data.amount !== undefined && !isSameLimit;
+    const written = isSameLimit ? others : isNewLimit ? { ...data, updatedAt: editedAt } : data;
+    const earlierMonths = isNewLimit && existing.amount !== null
+      ? await saveEarlierLimits(tx, existing, editedAt, await householdCalendarZone(tx, existing.householdId)) : [];
 
     const updated = await budgetRepository.update(existing.id, existing.householdId, written, tx);
 
