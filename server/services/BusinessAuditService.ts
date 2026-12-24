@@ -30,6 +30,7 @@ export type AuditEntityType =
   | "balance_history_import"
   | "budget"
   | "category"
+  | "category_seed"
   | "category_group"
   | "recurring_rule"
   | "recurring_batch"
