@@ -8,12 +8,14 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useKeyboardShortcuts } from "@/features/transactions/hooks/useKeyboardShortcuts";
 import { useBulkDeleteConfirm } from "../useBulkDeleteConfirm";
 
 afterEach(() => vi.restoreAllMocks());
 
 function Harness({ ids, onDelete }: { ids: Set<string>; onDelete: (ids: string[]) => void }) {
   const bulkDelete = useBulkDeleteConfirm(ids, onDelete);
+  useKeyboardShortcuts({ onDelete: bulkDelete.request });
   return (
     <>
       <button type="button" onClick={bulkDelete.request}>Delete selected</button>
@@ -42,6 +44,22 @@ describe("useBulkDeleteConfirm", () => {
     expect(onDelete).toHaveBeenCalledTimes(1);
     expect(onDelete).toHaveBeenCalledWith(["t1", "t2"]);
     expect(nativeConfirm).not.toHaveBeenCalled();
+  });
+
+  it("keeps the confirmed IDs when the selection changes and Delete is pressed again", async () => {
+    const onDelete = vi.fn();
+    const user = userEvent.setup();
+    const { rerender } = render(<Harness ids={new Set(["original-1", "original-2"])} onDelete={onDelete} />);
+
+    await user.click(screen.getByRole("button", { name: "Delete selected" }));
+    await screen.findByRole("alertdialog", { name: "Delete 2 transactions?" });
+    rerender(<Harness ids={new Set(["replacement-1", "replacement-2"])} onDelete={onDelete} />);
+    await user.keyboard("{Delete}");
+    expect(onDelete).not.toHaveBeenCalled();
+
+    const dialog = screen.getByRole("alertdialog", { name: "Delete 2 transactions?" });
+    await user.click(within(dialog).getByRole("button", { name: "Delete 2 transactions" }));
+    expect(onDelete).toHaveBeenCalledExactlyOnceWith(["original-1", "original-2"]);
   });
 
   it("Cancel deletes nothing", async () => {

@@ -115,7 +115,7 @@ describe("useTransactions reports cache invalidation (audit v2 B2)", () => {
     mockTransactionsApi.create.mockResolvedValue({ transaction: { id: "p1" }, isDuplicate: false });
     mockTransactionsApi.update.mockResolvedValue({ id: "p1", name: purchase.name });
     mockTransactionsApi.delete.mockResolvedValue({ success: true });
-    mockTransactionsApi.bulkDelete.mockResolvedValue({ successCount: 1 });
+    mockTransactionsApi.bulkDelete.mockResolvedValue({ successCount: 1, totalCount: 1 });
     mockTransactionsApi.createTransfer.mockResolvedValue({ isDuplicate: false });
 
     nextReport("4500.00");

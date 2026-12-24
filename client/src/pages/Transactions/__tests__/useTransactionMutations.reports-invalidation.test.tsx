@@ -10,9 +10,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ReactNode } from "react";
+import { toast } from "sonner";
+import { createDataQueryClient } from "@/lib/queryClient";
 
 vi.mock("sonner", () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
+  toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
 
 const { mockTransactionsApi } = vi.hoisted(() => ({
@@ -35,8 +37,8 @@ type InvalidateQueriesSpy = {
   mock: { calls: Array<[{ queryKey?: unknown[] } | undefined, ...unknown[]]> };
 };
 
-function createSpiedWrapper() {
-  const queryClient = new QueryClient({
+function createSpiedWrapper(client?: QueryClient) {
+  const queryClient = client ?? new QueryClient({
     defaultOptions: {
       queries: { retry: false, gcTime: 0 },
       mutations: { retry: false },
@@ -63,6 +65,8 @@ function invalidatedReports(invalidateSpy: InvalidateQueriesSpy): boolean {
   });
 }
 
+const unconfirmedDelete = "Could not confirm which transactions were deleted";
+
 describe("useTransactionBulkMutations reports cache invalidation (audit v2 B2)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -81,17 +85,52 @@ describe("useTransactionBulkMutations reports cache invalidation (audit v2 B2)",
     await waitFor(() => expect(invalidatedReports(invalidateSpy)).toBe(true));
   });
 
-  it("invalidates reports caches after bulk delete", async () => {
-    mockTransactionsApi.bulkDelete.mockResolvedValue({ successCount: 2 });
+  it.each([
+    { name: "full success", response: { successCount: 2, totalCount: 2 }, kind: "success", message: "2 transactions deleted" },
+    { name: "partial success", response: { successCount: 1, totalCount: 2 }, kind: "warning", message: "Deleted 1 of 2 transactions" },
+    { name: "all failed", response: { successCount: 0, totalCount: 2 }, kind: "error", message: "No transactions were deleted" },
+    { name: "missing result", response: undefined, kind: "error", message: unconfirmedDelete },
+    { name: "missing count", response: { successCount: 2 }, kind: "error", message: unconfirmedDelete },
+    { name: "wrong batch size", response: { successCount: 1, totalCount: 1 }, kind: "error", message: unconfirmedDelete },
+    { name: "impossible count", response: { successCount: 3, totalCount: 2 }, kind: "error", message: unconfirmedDelete },
+    { name: "fractional count", response: { successCount: 1.5, totalCount: 2 }, kind: "error", message: unconfirmedDelete },
+  ] as const)("reports $name and refreshes after bulk delete", async ({ response, kind, message }) => {
+    mockTransactionsApi.bulkDelete.mockResolvedValue(response);
     const { Wrapper, invalidateSpy } = createSpiedWrapper();
-    const { result } = renderHook(
-      () => useTransactionBulkMutations(vi.fn()),
-      { wrapper: Wrapper },
-    );
+    const clearSelection = vi.fn();
+    const { result } = renderHook(() => useTransactionBulkMutations(clearSelection), { wrapper: Wrapper });
+    const ids = ["txn-1", "txn-2"];
 
-    await result.current.bulkDeleteMutation.mutateAsync(["txn-1", "txn-2"]);
+    await result.current.bulkDeleteMutation.mutateAsync(ids);
 
-    await waitFor(() => expect(invalidatedReports(invalidateSpy)).toBe(true));
+    expect(mockTransactionsApi.bulkDelete).toHaveBeenCalledExactlyOnceWith(ids);
+    expect(toast[kind]).toHaveBeenCalledExactlyOnceWith(message);
+    for (const other of ["success", "warning", "error"] as const) {
+      if (other !== kind) expect(toast[other]).not.toHaveBeenCalled();
+    }
+    expect(invalidateSpy.mock.calls).toContainEqual([{ queryKey: ["transactions"] }]);
+    expect(invalidatedReports(invalidateSpy)).toBe(true);
+    expect(clearSelection).toHaveBeenCalledOnce();
+  });
+
+  it("refreshes and reports an unknown outcome after a rejected delete without replaying it", async () => {
+    const queryClient = createDataQueryClient();
+    queryClient.setDefaultOptions({ mutations: { retry: 1, retryDelay: 0 } });
+    const { Wrapper, invalidateSpy } = createSpiedWrapper(queryClient);
+    const rawError = new Error("raw provider detail");
+    mockTransactionsApi.bulkDelete.mockRejectedValue(rawError);
+    const clearSelection = vi.fn();
+    const { result } = renderHook(() => useTransactionBulkMutations(clearSelection), { wrapper: Wrapper });
+
+    await expect(result.current.bulkDeleteMutation.mutateAsync(["txn-1"])).rejects.toBe(rawError);
+
+    expect(mockTransactionsApi.bulkDelete).toHaveBeenCalledExactlyOnceWith(["txn-1"]);
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(unconfirmedDelete);
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(invalidateSpy.mock.calls).toContainEqual([{ queryKey: ["transactions"] }]);
+    expect(invalidatedReports(invalidateSpy)).toBe(true);
+    expect(clearSelection).toHaveBeenCalledOnce();
   });
 
   it("invalidates reports caches after bulk categorize", async () => {
