@@ -46,7 +46,7 @@ function InviteMemberAction({ canInviteAdmin, rosterNotice }: { canInviteAdmin: 
 }
 
 export default function MembersSection() {
-  const membersQuery = useHouseholdMembers({ keepOnTransientFailure: true });
+  const membersQuery = useHouseholdMembers();
   const { data: members, isLoading, isError: hasLoadFailed } = membersQuery;
   const { data: profile } = useProfile();
 

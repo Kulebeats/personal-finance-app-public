@@ -44,9 +44,12 @@ export function BudgetRolloverSetting() {
     queryKey: householdPreferencesKey,
     queryFn: fetchHouseholdPreferences,
   });
-  const { data: members = [], isError: rosterUnavailable, isFetching: rosterFetching, refetch: retryRoster } = useHouseholdMembers();
+  const {
+    data: members, isError: rosterError, isFetching: rosterFetching, refetch: retryRoster,
+  } = useHouseholdMembers();
   const { data: profile } = useProfile();
-  const role = members.find((m) => m.userId === profile?.id)?.role;
+  const rosterUnavailable = rosterError && members === undefined;
+  const role = members?.find((m) => m.userId === profile?.id)?.role;
   const canEdit = role === "owner" || role === "admin";
 
   const mutation = useMutation({
@@ -74,7 +77,7 @@ export function BudgetRolloverSetting() {
           next month.
           {!rosterUnavailable && !canEdit && " Only owners and admins can change this."}
         </p>
-        {rosterUnavailable && <HouseholdRosterRetry onRetry={retryRoster} isRetrying={rosterFetching} />}
+        {rosterError && <HouseholdRosterRetry onRetry={retryRoster} isRetrying={rosterFetching} />}
       </div>
       {rosterUnavailable ? (
         <span className="text-sm font-medium">

@@ -646,10 +646,6 @@ function rosterAuthorityWithheld(error: RosterReadError | null | undefined) {
     error?.status === 401 || error?.status === 403 || error?.status === 404;
 }
 
-function isTransientRosterError(error: RosterReadError | null) {
-  return error?.status === undefined ? error instanceof TypeError : error.status >= 500 && error.status <= 599;
-}
-
 async function fetchHouseholdMembers(signal: AbortSignal, previousError: RosterReadError | null | undefined): Promise<HouseholdMember[]> {
   try {
     const response = await protectedFetch("/api/household/members", {
@@ -698,15 +694,15 @@ async function removeMember(userId: string): Promise<void> {
 
 const householdMembersKey = ["householdMembers"] as const;
 
-export function useHouseholdMembers({ keepOnTransientFailure = false } = {}) {
+export function useHouseholdMembers() {
   const roster = useQuery({
     queryKey: householdMembersKey,
     queryFn: ({ client, signal }) => fetchHouseholdMembers(signal, client.getQueryState(householdMembersKey)?.error),
     retry: false,
   });
-  // Members opts in to retaining its current view and draft on a transient failure.
-  const withhold = roster.isError &&
-    (!keepOnTransientFailure || rosterAuthorityWithheld(roster.error) || !isTransientRosterError(roster.error));
+  // A failed refresh alone does not revoke the last accepted roster. The
+  // refusal latch still withholds it through later failures until a read succeeds.
+  const withhold = rosterAuthorityWithheld(roster.error);
   return withhold ? { ...roster, data: undefined } : roster;
 }
 

@@ -22,7 +22,9 @@ interface OwnerFilterProps {
 }
 
 export function OwnerFilter({ value, onChange, className, currentUserId, allLabel = "All Transactions", mineLabel = "My Transactions", ariaLabel = "Filter by owner" }: OwnerFilterProps) {
-  const { data: members = [], isError, isFetching, refetch } = useHouseholdMembers();
+  const { data: roster, isError, isFetching, refetch } = useHouseholdMembers();
+  const members = roster ?? [];
+  const rosterUnavailable = isError && roster === undefined;
   const { data: profile } = useProfile();
   const ownId = currentUserId ?? profile?.id;
 
@@ -38,7 +40,7 @@ export function OwnerFilter({ value, onChange, className, currentUserId, allLabe
   return (
     <>
       <Select
-        key={isError ? "unavailable" : "available"}
+        key={rosterUnavailable ? "unavailable" : "available"}
         value={value === null ? "shared" : selectionUnavailable ? "" : value}
         onValueChange={(val) => {
           if (val === "shared") onChange(null);

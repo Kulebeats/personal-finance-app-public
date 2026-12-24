@@ -27,7 +27,9 @@ export const OwnerSelector = forwardRef<HTMLButtonElement, OwnerSelectorProps>(f
   className,
   ...triggerProps
 }, ref) {
-  const { data: members = [], isError, isFetching, refetch } = useHouseholdMembers();
+  const { data: roster, isError, isFetching, refetch } = useHouseholdMembers();
+  const members = roster ?? [];
+  const rosterUnavailable = isError && roster === undefined;
   const { data: profile } = useProfile();
 
   const selectionUnavailable = Boolean(value) && !members.some((member) => member.userId === value);
@@ -42,7 +44,7 @@ export const OwnerSelector = forwardRef<HTMLButtonElement, OwnerSelectorProps>(f
   return (
     <>
       <Select
-        key={isError ? "unavailable" : "available"}
+        key={rosterUnavailable ? "unavailable" : "available"}
         value={value === null ? "shared" : selectionUnavailable ? "" : value}
         onValueChange={(val) => {
           if (val === "shared") onChange(null);
