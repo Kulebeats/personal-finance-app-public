@@ -48,24 +48,6 @@ export const authSessionService = {
       ? 30 * 24 * 60 * 60 * 1000
       : 24 * 60 * 60 * 1000;
 
-    // Log successful login
-    await userRepository.createLoginHistory({
-      userId: user.id,
-      deviceName: deviceInfo.deviceName,
-      ipAddress,
-      success: true,
-    });
-
-    // Run security monitor checks (async, fire-and-forget)
-    authSecurityMonitor
-      .checkGeoAnomaly(user.id, ipAddress, user.email)
-      .catch((err) =>
-        logger.error("Security monitor failed", {
-          userId: user.id.substring(0, 8) + "...",
-          err,
-        }),
-      );
-
     // Create session record and notify for new devices
     try {
       let isNewDevice = true;
@@ -89,7 +71,17 @@ export const authSessionService = {
         expiresAt: new Date(
           Date.now() + (req.session.cookie.maxAge || 86400000),
         ),
-      });
+      }, { recordSuccessfulLogin: true });
+
+      // Check only admitted logins, after their history is committed.
+      authSecurityMonitor
+        .checkGeoAnomaly(user.id, ipAddress, user.email)
+        .catch((err) =>
+          logger.error("Security monitor failed", {
+            userId: user.id.substring(0, 8) + "...",
+            err,
+          }),
+        );
 
       if (isNewDevice) {
         // Fire and forget

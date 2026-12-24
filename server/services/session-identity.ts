@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { db } from "../db";
-import { sessionRevocations, userSessions, users, type User } from "@shared/schema";
+import { sessionRevocations, userLoginHistory, userSessions, users, type User } from "@shared/schema";
 import { eq, sql } from "drizzle-orm";
 import { UnauthorizedError } from "../core/errors";
 import { withTransaction, type TransactionType } from "../utils/withTransaction";
@@ -41,7 +41,11 @@ export async function lockCurrentSessionCredential(tx: TransactionType, snapshot
 }
 
 /** Serialize tracking creation with resets/revocations; no ghost device row. */
-export async function registerSessionIdentity(user: User, data: typeof userSessions.$inferInsert): Promise<void> {
+export async function registerSessionIdentity(
+  user: User,
+  data: typeof userSessions.$inferInsert,
+  options: { recordSuccessfulLogin?: boolean } = {},
+): Promise<void> {
   await withTransaction(async (tx) => {
     const [current] = await tx.select().from(users).where(eq(users.id, user.id)).for("update");
     if (!current || current.erasedAt || current.securityGeneration !== (user.securityGeneration ?? 0) || current.passwordHash !== user.passwordHash) {
@@ -50,6 +54,11 @@ export async function registerSessionIdentity(user: User, data: typeof userSessi
     const [revoked] = await tx.select().from(sessionRevocations).where(eq(sessionRevocations.sessionIdHash, sessionIdentityHash(data.sessionToken)));
     if (revoked) throw new UnauthorizedError("Authentication changed; sign in again");
     await tx.insert(userSessions).values(data).onConflictDoUpdate({ target: userSessions.sessionToken, set: data });
+    if (options.recordSuccessfulLogin) {
+      await tx.insert(userLoginHistory).values({
+        userId: current.id, deviceName: data.deviceName, ipAddress: data.ipAddress, success: true,
+      });
+    }
   });
 }
 
