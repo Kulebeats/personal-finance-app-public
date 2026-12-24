@@ -200,7 +200,13 @@ async function drainGoalViewer(context: BrowserContext) {
   await context.unrouteAll({ behavior: "wait" });
 }
 
-async function fundGoalFromPrivateAccount(page: Page, owner: CompletionFixture, goalId: string, accountId: string) {
+async function fundGoalFromPrivateAccount(
+  page: Page,
+  owner: CompletionFixture,
+  goalId: string,
+  accountId: string,
+  name = "Synthetic private savings",
+) {
   const csrf = await page.request.get("/api/csrf-token");
   expect(csrf.status()).toBe(200);
   const { csrfToken } = await csrf.json() as { csrfToken: string };
@@ -211,7 +217,7 @@ async function fundGoalFromPrivateAccount(page: Page, owner: CompletionFixture, 
   };
   const request = ledgerRequest(page.request);
   const income = await request.post("/api/transactions", { headers, data: {
-    accountId, type: "income", name: "Synthetic private savings",
+    accountId, type: "income", name,
     date: new Date().toISOString().slice(0, 10), amount: privateContribution,
   } });
   expect(income.status()).toBe(201);
@@ -328,6 +334,13 @@ test("shared save-up goal keeps its native target when private funding hides pro
   const accountId = randomUUID();
   const funded = { id: randomUUID(), name: "Synthetic shared savings" };
   const unfunded = { id: randomUUID(), name: "Synthetic unfunded savings" };
+  const privateForecast = { id: randomUUID(), name: "Synthetic savings with a withheld projection" };
+  const privateMonthlyAmount = "691.60";
+  const visibleForecasts = [
+    { id: randomUUID(), name: "Synthetic ZMW projection", amount: "10.25", currency: "ZMW", shown: "K10.25", completed: false },
+    { id: randomUUID(), name: "Synthetic USD projection", amount: "20.50", currency: "USD", shown: "$20.50", completed: false },
+    { id: randomUUID(), name: "Synthetic completed EUR goal", amount: "0.00", currency: "EUR", shown: "\u20ac0.00", completed: true },
+  ];
   const owner = await createCompletionFixture();
   let peerContext: BrowserContext | undefined;
 
@@ -340,13 +353,28 @@ test("shared save-up goal keeps its native target when private funding hides pro
         [peerId, `goal-peer-${peerId}`, peerEmail, owner.userId]);
         await client.query("INSERT INTO household_members (household_id, user_id, role) VALUES ($1, $2, 'member')",
           [owner.householdId, peerId]);
-        await client.query("INSERT INTO user_display_settings (user_id) VALUES ($1)", [peerId]);
+        await client.query("INSERT INTO user_display_settings (user_id, currency, number_format) VALUES ($1, 'GBP', 'US')", [peerId]);
         await client.query(`INSERT INTO accounts (id, household_id, owner_user_id, name, type, currency, is_private)
           VALUES ($1, $2, $3, 'Synthetic private cash', 'checking', $4, true)`,
         [accountId, owner.householdId, owner.userId, nativeTarget.currency]);
         await client.query(`INSERT INTO goals (id, name, household_id, created_by, type, goal_type, target_amount, currency)
           VALUES ($1, $2, $5, $6, 'save_up', 'vacation', $7, $8), ($3, $4, $5, $6, 'save_up', 'vacation', $7, $8)`,
         [funded.id, funded.name, unfunded.id, unfunded.name, owner.householdId, owner.userId, nativeTarget.amount, nativeTarget.currency]);
+        // The signed link recalculates the dated private goal after funding. This
+        // deadline keeps the monthly divisor at one across a household-day rollover.
+        await client.query(`INSERT INTO goals (id, name, household_id, created_by, type, goal_type, target_amount, currency, target_date)
+          VALUES ($1, $2, $3, $4, 'save_up', 'vacation', $5, $6, CURRENT_DATE + 14)`,
+        [privateForecast.id, privateForecast.name, owner.householdId, owner.userId, nativeTarget.amount, nativeTarget.currency]);
+        for (const forecast of visibleForecasts) {
+          const target = forecast.completed ? "45.00" : forecast.amount;
+          await client.query(`INSERT INTO goals
+            (id, name, household_id, created_by, type, goal_type, target_amount, current_amount, currency, target_date,
+             monthly_projection, status, is_completed, completed_at)
+            VALUES ($1, $2, $3, $4, 'save_up', 'vacation', $5, $6, $7, CURRENT_DATE + 14,
+                    $8, $9, $10, CASE WHEN $10 THEN now() END)`,
+          [forecast.id, forecast.name, owner.householdId, owner.userId, target, forecast.completed ? target : "0.00",
+            forecast.currency, forecast.amount, forecast.completed ? "completed" : "on_track", forecast.completed]);
+        }
         await client.query("COMMIT");
       } catch (error) {
         await client.query("ROLLBACK");
@@ -356,9 +384,17 @@ test("shared save-up goal keeps its native target when private funding hides pro
 
     await signInGoalViewer(page, owner.email, owner.password);
     await fundGoalFromPrivateAccount(page, owner, funded.id, accountId);
+    await fundGoalFromPrivateAccount(page, owner, privateForecast.id, accountId, "Synthetic private forecast funding");
     peerContext = await browser.newContext({ baseURL: test.info().project.use.baseURL });
     const peerPage = await peerContext.newPage();
     await signInGoalViewer(peerPage, peerEmail, owner.password);
+
+    const display = await peerPage.request.get("/api/settings/display");
+    expect(display.status()).toBe(200);
+    expect(await display.json()).toMatchObject({
+      success: true,
+      data: { settings: { userId: peerId, currency: "GBP", numberFormat: "US" } },
+    });
 
     for (const viewer of [
       { page, id: owner.userId, goals: [{ ...funded, progress: { amount: privateContribution.amount, percent: 20 } }] },
@@ -371,6 +407,36 @@ test("shared save-up goal keeps its native target when private funding hides pro
       const listed = await signedGoalData<Array<{ id: string; percentComplete?: number | null }>>(
         listResponse, viewer.id, owner.householdId,
       );
+      await test.step("Monthly projections use this viewer's signed goal list", async () => {
+        const isPeer = viewer.id === peerId;
+        expect(listed.find(goal => goal.id === privateForecast.id)).toMatchObject({
+          name: privateForecast.name,
+          targetAmount: nativeTarget,
+          progressAvailability: isPeer ? "unavailable" : "available",
+          currentAmount: isPeer ? null : privateContribution,
+          monthlyProjection: isPeer ? null : { amount: privateMonthlyAmount, currency: nativeTarget.currency },
+          ...(isPeer ? { projectedCompletionDate: null } : {}),
+        });
+
+        if (isPeer) {
+          const panel = viewer.page.getByRole("tabpanel", { name: "Save Up", exact: true });
+          const card = panel.getByText("Monthly Projection", { exact: true }).locator("..");
+          await expect(card).toBeVisible();
+          for (const { id, name, amount, currency, shown, completed } of visibleForecasts) {
+            expect(listed.find(goal => goal.id === id)).toMatchObject({
+              name, progressAvailability: "available", isCompleted: completed,
+              monthlyProjection: { amount, currency },
+            });
+            await expect(card.getByText(shown, { exact: true })).toBeVisible();
+          }
+          const hiddenRow = goalRow(viewer.page, privateForecast.name);
+          await expect(hiddenRow.getByText("Progress unavailable", { exact: true })).toBeVisible();
+          await expect(hiddenRow.getByText("Target: $864.50", { exact: true })).toBeVisible();
+          await expect(card.getByText(/^[^\d]*\d[\d,.]*$/)).toHaveCount(visibleForecasts.length);
+          await expect(card.getByText("Combined total unavailable", { exact: true })).toBeVisible();
+          await expect(card).not.toContainText(privateMonthlyAmount);
+        }
+      });
 
       for (const { id, name, progress } of viewer.goals) {
         const expected = {
