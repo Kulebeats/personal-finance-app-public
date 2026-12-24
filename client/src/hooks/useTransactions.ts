@@ -6,6 +6,7 @@
  */
 
 import { userErrorMessage } from "@/lib/errorCopy";
+import { refreshLinkedGoalReads, refreshTransactionDeleteReads } from "@/lib/linked-goal-refresh";
 import { captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import { useEffect } from "react";
 import {
@@ -282,9 +283,13 @@ export function useUpdateTransaction() {
     mutationFn: ({ id, data }: { id: string; data: UpdateTransactionInput }) =>
       transactionsApi.update(id, data),
     onMutate: captureOperationLifetime,
-    onSuccess: async (updatedTransaction, _variables, operation) => {
+    onSuccess: async (updatedTransaction, { data }, operation) => {
       if (!isCurrentTransactionEdit(operation)) return;
-      await queryClient.cancelQueries(transactionReads);
+      // A new posting date can reprice any linked goal even when its source amount stays the same.
+      await Promise.all([
+        queryClient.cancelQueries(transactionReads),
+        data.date === undefined ? undefined : refreshLinkedGoalReads(queryClient, operation),
+      ]);
       if (!isCurrentTransactionEdit(operation)) return;
       queryClient.setQueryData(
         transactionKeys.detail(updatedTransaction.id),
@@ -373,13 +378,11 @@ export function useDeleteTransaction() {
 
   return useMutation({
     mutationFn: (id: string) => transactionsApi.delete(id),
+    onMutate: captureOperationLifetime,
+    retry: false,
+    meta: { suppressErrorToast: true },
     onSuccess: (_, id) => {
       queryClient.removeQueries({ queryKey: transactionKeys.detail(id) });
-      queryClient.invalidateQueries({ queryKey: transactionKeys.all });
-      queryClient.invalidateQueries({ queryKey: accountKeys.all });
-      queryClient.invalidateQueries({ queryKey: ["budgets"] });
-      queryClient.invalidateQueries({ queryKey: ["categories"] });
-      invalidateReportsForChange(queryClient, "transaction");
       toast({
         title: "Transaction deleted",
         description: "The transaction has been removed.",
@@ -387,10 +390,14 @@ export function useDeleteTransaction() {
     },
     onError: (error: Error) => {
       toast({
-        title: "Failed to delete transaction",
-        description: userErrorMessage(error, "Please try again."),
+        title: "Could not confirm the deletion",
+        description: userErrorMessage(error, "Check the transaction before trying again."),
         variant: "destructive",
       });
+    },
+    onSettled: (_data, _error, _id, operation) => {
+      // A delete can commit before its reply fails, so read back the affected balances either way.
+      void refreshTransactionDeleteReads(queryClient, operation);
     },
   });
 }

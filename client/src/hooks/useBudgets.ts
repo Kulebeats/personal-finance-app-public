@@ -121,11 +121,18 @@ export function useBudgets(params?: { includeInactive?: boolean }) {
   });
 }
 
-export async function fetchBudgetProgress(queryClient: QueryClient, year: number, month: number, recognitionDay?: string) {
+export async function fetchBudgetProgress(
+  queryClient: QueryClient,
+  year: number,
+  month: number,
+  recognitionDay?: string,
+  signal?: AbortSignal,
+) {
   const res = await apiCall<ApiResponse<BudgetWithProgress[]> & { meta?: unknown }>(
-    `/budgets/progress?year=${year}&month=${month}`
+    `/budgets/progress?year=${year}&month=${month}`, { signal },
   );
-  // Every reader of the progress cache must store its companion metadata.
+  // Guard the companion writes even when the transport delivers a canceled reply.
+  signal?.throwIfAborted();
   storeUnavailableBudgets(queryClient, year, month, res.meta, recognitionDay);
   storeUnbudgetedSpend(queryClient, year, month, res.meta, recognitionDay);
   return res.data;
@@ -135,7 +142,7 @@ export function useBudgetProgress(year: number, month: number, recognitionDay?: 
   const queryClient = useQueryClient();
   return useQuery({
     queryKey: budgetKeys.progress(year, month, recognitionDay),
-    queryFn: () => fetchBudgetProgress(queryClient, year, month, recognitionDay),
+    queryFn: ({ signal }) => fetchBudgetProgress(queryClient, year, month, recognitionDay, signal),
     staleTime: 60_000,
   });
 }

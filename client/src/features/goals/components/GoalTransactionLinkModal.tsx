@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Dialog,
   DialogContent,
@@ -36,11 +36,13 @@ export function GoalTransactionLinkModal({
   onClose,
   goal,
   linkedIds,
+  refreshNotice,
 }: {
   open: boolean;
   onClose: () => void;
   goal: Goal | null;
   linkedIds: Set<string>;
+  refreshNotice?: ReactNode;
 }) {
   const { formatCurrency, currency: defaultCurrency } = useFormatters();
   const { toast } = useToast();
@@ -192,6 +194,8 @@ export function GoalTransactionLinkModal({
         <DialogHeader>
           <DialogTitle>Link a transaction</DialogTitle>
         </DialogHeader>
+
+        {refreshNotice}
 
         {!goal || !isContributionGoal ? (
           <p className="text-sm text-muted-foreground">

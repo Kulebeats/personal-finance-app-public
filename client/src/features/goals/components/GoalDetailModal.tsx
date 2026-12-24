@@ -1,9 +1,11 @@
+import { useState, type SetStateAction } from "react";
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
 import { useFormatters } from "@/contexts/SettingsContext";
 
 import { GoalEditModal } from "./GoalEditModal";
@@ -13,19 +15,107 @@ import { GoalTransferModal } from "./GoalTransferModal";
 import { GoalDetailTabs } from "./GoalDetailTabs";
 import { useGoalDetailData, useGoalDetailState } from "./detail";
 
-export function GoalDetailModal({
-  goalId,
-  open,
-  onClose,
-}: {
+interface GoalDetailModalProps {
   goalId: string;
   open: boolean;
   onClose: () => void;
-}) {
-  const { formatCurrency } = useFormatters();
+}
 
+type GoalAction = "transfer" | "edit" | "link" | "contribution";
+
+interface OpenGoalAction {
+  name: GoalAction;
+}
+
+interface GoalInteraction {
+  goalId: string;
+  action: OpenGoalAction | null;
+  discarded: boolean;
+}
+
+export function GoalDetailModal({ goalId, open, onClose }: GoalDetailModalProps) {
   const data = useGoalDetailData({ goalId, open });
+  const [interaction, setInteraction] = useState<GoalInteraction>({ goalId, action: null, discarded: false });
+
+  // Retire the action before rendering a different goal or after access is refused.
+  if (interaction.goalId !== goalId ||
+      (!open && (interaction.action !== null || interaction.discarded)) ||
+      (data.isAccessDenied && interaction.action !== null)) {
+    setInteraction({ goalId, action: null, discarded: open && interaction.action !== null });
+  }
+
+  return (
+    <GoalDetailDialog
+      key={goalId}
+      goalId={goalId}
+      open={open}
+      onClose={onClose}
+      data={data}
+      action={interaction.action}
+      discarded={interaction.discarded}
+      openAction={(name) => setInteraction(current => current.goalId === goalId
+        ? { goalId, action: { name }, discarded: false }
+        : current)}
+      closeAction={(action) => setInteraction(current => current.action === action
+        ? { ...current, action: null }
+        : current)}
+    />
+  );
+}
+
+interface GoalDetailDialogProps extends GoalDetailModalProps {
+  data: ReturnType<typeof useGoalDetailData>;
+  action: OpenGoalAction | null;
+  discarded: boolean;
+  openAction: (name: GoalAction) => void;
+  closeAction: (action: OpenGoalAction) => void;
+}
+
+function GoalDetailDialog({
+  goalId,
+  open,
+  onClose,
+  data,
+  action,
+  discarded,
+  openAction,
+  closeAction,
+}: GoalDetailDialogProps) {
+  const { formatCurrency } = useFormatters();
   const state = useGoalDetailState(data);
+  // The tabs unmount while a saved change is read back; keep the member's place.
+  const [activeTab, setActiveTab] = useState("overview");
+  const childGoal = action ? data.draftGoal : undefined;
+  const showReadError = data.isError || data.isAccessDenied;
+  const refreshNotice = showReadError && (
+    <div className="space-y-3">
+      <p role="alert" className="text-sm text-muted-foreground">
+        {data.goal || childGoal
+          ? "Unable to refresh goal details. Showing the last loaded details."
+          : "Unable to load goal details."}
+      </p>
+      <Button
+        type="button"
+        variant="outline"
+        disabled={data.isFetching}
+        onClick={() => { void data.refetchGoal(); }}
+      >
+        Try again
+      </Button>
+    </div>
+  );
+
+  function closeChild() {
+    if (action) closeAction(action);
+  }
+
+  function setChildOpen(name: GoalAction, value: SetStateAction<boolean>) {
+    const isOpen = action?.name === name;
+    const next = typeof value === "function" ? value(isOpen) : value;
+    if (next === isOpen) return;
+    if (next) openAction(name);
+    else closeChild();
+  }
 
   return (
     <Dialog open={open} onOpenChange={(value) => (!value ? onClose() : null)}>
@@ -34,14 +124,21 @@ export function GoalDetailModal({
           <DialogTitle>Goal details</DialogTitle>
         </DialogHeader>
 
-        {data.isLoading || !data.goal ? (
-          <div className="text-sm text-muted-foreground" role="status" aria-live="polite">Loading goal...</div>
-        ) : (
+        {discarded && (
+          <p role="status" className="text-sm text-muted-foreground">
+            The goal form closed. Any unsaved changes were discarded.
+          </p>
+        )}
+
+        {!childGoal && refreshNotice}
+        {data.goal ? (
           <GoalDetailTabs
+            activeTab={activeTab}
+            onTabChange={setActiveTab}
             goal={data.goal}
             goalId={goalId}
             formatCurrency={formatCurrency}
-            onEdit={() => state.setEditOpen(true)}
+            onEdit={() => openAction("edit")}
             onClose={onClose}
             percentComplete={data.percentComplete}
             progressAmount={data.progressAmount}
@@ -69,9 +166,9 @@ export function GoalDetailModal({
             contributionEnabled={data.contributionEnabled}
             hasAutoSyncAssignments={data.hasAutoSyncAssignments}
             canContribute={data.canContribute}
-            setContributionModalOpen={state.setContributionModalOpen}
+            setContributionModalOpen={(value) => setChildOpen("contribution", value)}
             canLinkTransactions={data.canLinkTransactions}
-            setLinkModalOpen={state.setLinkModalOpen}
+            setLinkModalOpen={(value) => setChildOpen("link", value)}
             assignments={data.assignments}
             usesContributionSource={data.usesContributionSource}
             filteredAccounts={data.filteredAccounts}
@@ -86,7 +183,7 @@ export function GoalDetailModal({
             canAssign={state.canAssign}
             isAssigning={data.assignAccount.isPending}
             transfers={data.transfers}
-            setTransferOpen={state.setTransferOpen}
+            setTransferOpen={(value) => setChildOpen("transfer", value)}
             transferDisabled={data.transferDisabled}
             transferDisabledReason={data.transferDisabledReason}
             activity={data.activity}
@@ -98,34 +195,27 @@ export function GoalDetailModal({
             debtAccountId={data.debtAccountId}
             paymentTransactions={data.paymentTransactions}
           />
+        ) : !showReadError && (
+          <div className="text-sm text-muted-foreground" role="status" aria-live="polite">Loading goal...</div>
         )}
       </DialogContent>
 
-      <GoalTransferModal
-        open={state.transferOpen}
-        onClose={() => state.setTransferOpen(false)}
-        sourceGoal={data.goal ?? undefined}
-      />
+      {childGoal && action?.name === "transfer" && (
+        <GoalTransferModal open onClose={closeChild} sourceGoal={childGoal} refreshNotice={refreshNotice} />
+      )}
 
-      <GoalEditModal
-        goal={data.goal ?? null}
-        open={state.editOpen}
-        onClose={() => state.setEditOpen(false)}
-      />
+      {childGoal && action?.name === "edit" && (
+        <GoalEditModal open onClose={closeChild} goal={childGoal} refreshNotice={refreshNotice} />
+      )}
 
-      <GoalTransactionLinkModal
-        open={state.linkModalOpen}
-        onClose={() => state.setLinkModalOpen(false)}
-        goal={data.goal ?? null}
-        linkedIds={data.linkedTransactionIds}
-      />
-
-      {data.goal && (
-        <GoalContributionModal
-          goal={data.goal}
-          open={state.contributionModalOpen}
-          onClose={() => state.setContributionModalOpen(false)}
+      {childGoal && action?.name === "link" && (
+        <GoalTransactionLinkModal
+          open onClose={closeChild} goal={childGoal} linkedIds={data.linkedTransactionIds} refreshNotice={refreshNotice}
         />
+      )}
+
+      {childGoal && action?.name === "contribution" && (
+        <GoalContributionModal open onClose={closeChild} goal={childGoal} refreshNotice={refreshNotice} />
       )}
     </Dialog>
   );

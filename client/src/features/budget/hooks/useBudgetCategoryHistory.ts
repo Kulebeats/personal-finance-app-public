@@ -86,7 +86,8 @@ export function useBudgetCategoryHistory(
   const results = useQueries({
     queries: periods.map((period) => ({
       queryKey: budgetKeys.progress(period.year, period.month, recognitionDay),
-      queryFn: () => fetchBudgetProgress(queryClient, period.year, period.month, recognitionDay),
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        fetchBudgetProgress(queryClient, period.year, period.month, recognitionDay, signal),
       enabled: Boolean(categoryId),
       staleTime: 60_000,
     })),

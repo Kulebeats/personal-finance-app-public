@@ -1,5 +1,5 @@
 import { userErrorMessage } from "@/lib/errorCopy";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { format } from "date-fns";
 import { calendarDateAsLocalDate, useHouseholdDateDefault } from "@/lib/calendarZone";
 import {
@@ -29,10 +29,12 @@ export function GoalTransferModal({
   open,
   onClose,
   sourceGoal,
+  refreshNotice,
 }: {
   open: boolean;
   onClose: () => void;
   sourceGoal?: Goal | null;
+  refreshNotice?: ReactNode;
 }) {
   const { data: goals = [] } = useGoals({ includeArchived: false });
   const { data: accounts = [] } = useAccounts();
@@ -225,6 +227,8 @@ export function GoalTransferModal({
         <DialogHeader>
           <DialogTitle>Transfer / Contribute</DialogTitle>
         </DialogHeader>
+
+        {refreshNotice}
 
         <GoalTransferForm
           mode={mode}

@@ -6,10 +6,17 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { transactionsApi } from "@/lib/api";
+import { refreshTransactionDeleteReads } from "@/lib/linked-goal-refresh";
+import { captureOperationLifetime } from "@/lib/operation-lifetime";
 import { invalidateReportsForChange } from "@/hooks/use-reports";
 import { toast } from "sonner";
 
-export function useTransactionBulkMutations(clearSelection: () => void) {
+const BULK_DELETE_UNCONFIRMED = "Could not verify the result of the deletion requests";
+
+export function useTransactionBulkMutations(
+  clearSelection: () => void,
+  clearSelectionIfCurrent: (submitted: ReadonlySet<string>) => void,
+) {
   const queryClient = useQueryClient();
 
   const bulkReviewMutation = useMutation({
@@ -24,14 +31,40 @@ export function useTransactionBulkMutations(clearSelection: () => void) {
   });
 
   const bulkDeleteMutation = useMutation({
-    mutationFn: (ids: string[]) => transactionsApi.bulkDelete(ids),
-    onSuccess: (data) => {
-      toast.success(`${data.successCount} transactions deleted`);
-      queryClient.invalidateQueries({ queryKey: ["transactions"] });
-      invalidateReportsForChange(queryClient, "transaction");
-      clearSelection();
+    mutationFn: (selection: ReadonlySet<string>) => transactionsApi.bulkDelete(Array.from(selection)),
+    onMutate: captureOperationLifetime,
+    retry: false,
+    meta: { suppressErrorToast: true },
+    onSuccess: (data, submitted) => {
+      if (
+        !data ||
+        submitted.size === 0 ||
+        data.totalCount !== submitted.size ||
+        !Number.isInteger(data.successCount) ||
+        data.successCount < 0 ||
+        data.successCount > data.totalCount
+      ) {
+        toast.error(BULK_DELETE_UNCONFIRMED);
+        return;
+      }
+
+      // A transfer can remove both legs, and a request can fail after a delete commits.
+      const { successCount, totalCount } = data;
+      const requestLabel = totalCount === 1 ? "deletion request" : "deletion requests";
+      const message = `${successCount} of ${totalCount} ${requestLabel} confirmed`;
+      if (successCount === 0) {
+        toast.error(message);
+      } else if (successCount < totalCount) {
+        toast.warning(message);
+      } else {
+        toast.success(message);
+      }
     },
-    onError: () => toast.error("Failed to delete transactions"),
+    onError: () => toast.error(BULK_DELETE_UNCONFIRMED),
+    onSettled: (_data, _error, submitted, operation) => {
+      clearSelectionIfCurrent(submitted);
+      void refreshTransactionDeleteReads(queryClient, operation);
+    },
   });
 
   const bulkCategorizeMutation = useMutation({

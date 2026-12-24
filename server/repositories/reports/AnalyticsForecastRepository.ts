@@ -5,6 +5,9 @@ import {
 } from "@shared/reports";
 import { ValidationError } from "../../core/errors";
 import { Money } from "../../core/money";
+import { db } from "../../db";
+import { addCalendarMonths } from "../../services/goal/goalCalendarDays";
+import { householdToday, HouseholdCalendarUnavailable } from "../../services/householdCalendarToday";
 import { moneyFromDto, percentOf } from "./moneyUtils";
 import type { SpendingReportRepository } from "./SpendingReportRepository";
 import type { CashflowReportRepository } from "./CashflowReportRepository";
@@ -43,12 +46,24 @@ export async function getForecast(
   } = query;
   const currency = await ctx.getHouseholdCurrency(householdId);
 
-  const endDate = new Date();
-  const startDate = new Date();
-  startDate.setMonth(startDate.getMonth() - baselineMonths);
-
-  const from = startDate.toISOString().split("T")[0]!;
-  const to = endDate.toISOString().split("T")[0]!;
+  const householdDay = await householdToday(db, householdId).catch((error: unknown) => {
+    if (error instanceof HouseholdCalendarUnavailable) return undefined;
+    throw error;
+  });
+  let from: string;
+  let to: string;
+  if (householdDay !== undefined) {
+    from = addCalendarMonths(householdDay, -baselineMonths);
+    to = householdDay;
+  } else {
+    // Preserve the date range for invalid saved zones. Each history reader still
+    // decides whether it can serve its data, including stored net worth snapshots.
+    const endDate = new Date();
+    const startDate = new Date(endDate.getTime());
+    startDate.setMonth(startDate.getMonth() - baselineMonths);
+    from = startDate.toISOString().slice(0, 10);
+    to = endDate.toISOString().slice(0, 10);
+  }
 
   let dataPoints: Array<{ x: number; y: number }> = [];
   const toNumber = (value?: MoneyDto) =>
@@ -106,7 +121,8 @@ export async function getForecast(
   const result = generateForecast(
     dataPoints,
     projectionMonths,
-    confidenceLevel
+    confidenceLevel,
+    householdDay,
   );
 
   return {

@@ -21,7 +21,8 @@ import {
 } from "@shared/schema";
 import { shiftCalendarDate } from "@shared/household-calendar";
 import { Money } from "../../core/money";
-import { CashflowSeriesRepository } from "./CashflowSeriesRepository";
+import type { TransactionType } from "../../utils/withTransaction";
+import { bookedCashflowCurrency, CashflowSeriesRepository } from "./CashflowSeriesRepository";
 import type {
   ReportsCashflowResponse,
   ReportsIncomeResponse,
@@ -253,18 +254,28 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
     householdId: string,
     query: QueryWithUser<ReportsCashflowQuery>,
   ): Promise<ReportsCashflowResponse> {
-    const actuals = await this.getCashflow(householdId, query);
-
     if (!query.includeForecast || query.interval !== "month") {
-      return actuals;
+      return this.getCashflow(householdId, query);
     }
+
+    const { actuals, categoryAverages } = await db.transaction(async tx => {
+      const actuals = await this.readCashflow(tx, householdId, query);
+      // The actual series counts its started prefix once, including months with no activity.
+      const monthCount = actuals.range.elapsedPeriods ?? 0;
+      const firstUnstartedMonth = actuals.series[monthCount];
+      const categoryAverages = query.userId && monthCount > 0
+        ? await this.getCategoryAverages(tx, householdId, query.userId, {
+          from: query.from,
+          to: firstUnstartedMonth ? shiftCalendarDate(firstUnstartedMonth.periodStart, -1) : query.to,
+          monthCount,
+          currency: actuals.range.baseCurrency,
+        })
+        : [];
+      return { actuals, categoryAverages };
+    }, { isolationLevel: "repeatable read", accessMode: "read only" });
 
     const currency = actuals.range.baseCurrency;
     const forecastMonths = query.forecastMonths ?? 3;
-    // The actual series counts its started prefix once on the household calendar,
-    // including selected months with zero activity.
-    const monthCount = actuals.range.elapsedPeriods ?? 0;
-    const firstUnstartedMonth = actuals.series[monthCount];
 
     const toDate = new Date(query.to + "T00:00:00Z");
     const forecastStart = new Date(toDate);
@@ -276,16 +287,9 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
       "./CashflowForecastRepository"
     );
 
-    const [recurringRules, budgetData, categoryAverages] = await Promise.all([
+    const [recurringRules, budgetData] = await Promise.all([
       getActiveRecurringRules(householdId, query.userId, currency),
       getBudgetsForHousehold(householdId),
-      query.userId && monthCount > 0
-        ? this.getCategoryAverages(householdId, query.userId, {
-          from: query.from,
-          to: firstUnstartedMonth ? shiftCalendarDate(firstUnstartedMonth.periodStart, -1) : query.to,
-          monthCount,
-        })
-        : [],
     ]);
 
     const forecast = generateForecast(
@@ -323,13 +327,12 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
    * Category averages for the fallback forecast, over rows the reader may see (FIN-01 / OPS-005).
    */
   private async getCategoryAverages(
+    tx: TransactionType,
     householdId: string,
     userId: string,
-    { from, to, monthCount }: { from: string; to: string; monthCount: number },
+    { from, to, monthCount, currency }: { from: string; to: string; monthCount: number; currency: string },
   ): Promise<CategoryAverageInput[]> {
-    const currency = await this.getHouseholdCurrency(householdId);
-    const currencyExpr = this.buildCurrencyExpr(currency);
-    const fxRateExpr = this.buildFxRateExpr(currencyExpr, currency, sql`t.date`, { householdId });
+    const fxRateExpr = this.buildFxRateExpr(bookedCashflowCurrency, currency, sql`t.date`, { householdId });
 
     // Forecast history includes pending rows and hidden accounts the reader may see.
     const historyEntries = sql`
@@ -345,16 +348,14 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
         AND (t.is_private = FALSE OR t.owner_user_id = ${userId}::uuid)
         AND (a.is_private = FALSE OR a.owner_user_id = ${userId}::uuid)
     `;
-    await this.assertFxRatesAvailable(householdId, currency, {
-      from,
-      to,
-      rateSources: sql`
-        SELECT ${currencyExpr} AS currency, t.date AS rate_date
-        ${historyEntries}
-      `,
-    });
+    const rateSources = sql`
+      SELECT ${bookedCashflowCurrency} AS currency, t.date AS rate_date
+      ${historyEntries}
+    `;
+    await this.readCashflowUnits(tx, currency, rateSources);
+    await this.assertFxRatesAvailable(householdId, currency, { from, to, rateSources }, tx);
 
-    const result = await db.execute<{
+    const result = await tx.execute<{
       category_id: string;
       category_name: string;
       type: CategoryAverageInput["type"];

@@ -15,6 +15,8 @@ import {
 import type { GoalDetailData } from "./detail/useGoalDetailData";
 
 type GoalDetailTabsProps = {
+  activeTab: string;
+  onTabChange: (tab: string) => void;
   goal: NonNullable<GoalDetailData["goal"]>;
   goalId: string;
   formatCurrency: (value: number) => string;
@@ -82,6 +84,8 @@ type GoalDetailTabsProps = {
 };
 
 export function GoalDetailTabs({
+  activeTab,
+  onTabChange,
   goal,
   goalId,
   formatCurrency,
@@ -143,7 +147,7 @@ export function GoalDetailTabs({
   paymentTransactions,
 }: GoalDetailTabsProps) {
   return (
-    <Tabs defaultValue="overview">
+    <Tabs value={activeTab} onValueChange={onTabChange}>
       <TabsList className="grid w-full grid-cols-5">
         <TabsTrigger value="overview">Overview</TabsTrigger>
         <TabsTrigger value="assignments">Assignments</TabsTrigger>

@@ -253,7 +253,8 @@ describe("AnalyticsReportRepository", () => {
   });
 
   describe("getForecast", () => {
-    it("generates forecast based on net worth history", async () => {
+    it.each(["UTC", "Invalid/Zone"])("generates a stored-history net worth forecast with saved zone %s", async (timeZone) => {
+      vi.mocked(db.select).mockReturnValueOnce(createSelectResult([{ timeZone }]));
       vi.spyOn(repository, "getHouseholdCurrency" as any).mockResolvedValue(
         "USD"
       );
@@ -283,6 +284,7 @@ describe("AnalyticsReportRepository", () => {
     });
 
     it("generates forecast based on expenses history", async () => {
+      vi.mocked(db.select).mockReturnValueOnce(createSelectResult([{ timeZone: "UTC" }]));
       vi.spyOn(repository, "getHouseholdCurrency" as any).mockResolvedValue(
         "USD"
       );

@@ -389,6 +389,7 @@ export class AnalyticsService {
       type?: string;
       categoryId?: string;
       scope?: string;
+      includePending?: boolean;
     },
   ) {
     validateDateRange(query.from, query.to);

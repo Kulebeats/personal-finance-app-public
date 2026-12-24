@@ -5,12 +5,12 @@ import {
   type CategoryGroup,
   type InsertCategoryGroup,
 } from "@shared/schema";
-import { withTransaction } from "../utils/withTransaction";
+import { withTransaction, type TransactionType } from "../utils/withTransaction";
 import { NotFoundError } from "../core/errors";
 
 export class CategoryGroupRepository {
-  async findByHousehold(householdId: string): Promise<CategoryGroup[]> {
-    return await db
+  async findByHousehold(householdId: string, tx?: TransactionType): Promise<CategoryGroup[]> {
+    return await (tx ?? db)
       .select()
       .from(categoryGroups)
       .where(eq(categoryGroups.householdId, householdId))
@@ -19,9 +19,10 @@ export class CategoryGroupRepository {
 
   async findByIdAndHousehold(
     id: string,
-    householdId: string
+    householdId: string,
+    tx?: TransactionType,
   ): Promise<CategoryGroup | undefined> {
-    const result = await db
+    const query = (tx ?? db)
       .select()
       .from(categoryGroups)
       .where(
@@ -31,22 +32,36 @@ export class CategoryGroupRepository {
         )
       )
       .limit(1);
-    return result[0];
+    const [group] = await (tx ? query.for("share") : query);
+    return group;
   }
 
-  async create(data: InsertCategoryGroup): Promise<CategoryGroup> {
-    const result = await db.insert(categoryGroups).values(data).returning();
+  async findByIdAndHouseholdForUpdate(
+    id: string,
+    householdId: string,
+    tx: TransactionType,
+  ): Promise<CategoryGroup | undefined> {
+    const [group] = await tx.select().from(categoryGroups)
+      .where(and(eq(categoryGroups.id, id), eq(categoryGroups.householdId, householdId)))
+      .for("update");
+    return group;
+  }
+
+  async create(data: InsertCategoryGroup, tx: TransactionType): Promise<CategoryGroup> {
+    const result = await tx.insert(categoryGroups).values(data).returning();
     return result[0];
   }
 
   async update(
     id: string,
-    data: Partial<CategoryGroup>
+    householdId: string,
+    data: Partial<CategoryGroup>,
+    tx: TransactionType,
   ): Promise<CategoryGroup | undefined> {
-    const result = await db
+    const result = await tx
       .update(categoryGroups)
       .set({ ...data, updatedAt: new Date() })
-      .where(eq(categoryGroups.id, id))
+      .where(and(eq(categoryGroups.id, id), eq(categoryGroups.householdId, householdId)))
       .returning();
     return result[0];
   }

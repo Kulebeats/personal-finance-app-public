@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Dialog,
   DialogContent,
@@ -30,10 +30,12 @@ export function GoalEditModal({
   goal,
   open,
   onClose,
+  refreshNotice,
 }: {
   goal: Goal | null;
   open: boolean;
   onClose: () => void;
+  refreshNotice?: ReactNode;
 }) {
   const updateGoal = useUpdateGoal();
   const { data: accounts = [], isLoading: accountsLoading } = useAccounts({
@@ -47,8 +49,15 @@ export function GoalEditModal({
   const [investmentDraft, setInvestmentDraft] =
     useState<InvestmentGoalDraft | null>(null);
 
+  const initializedGoalId = useRef<string | null>(null);
   useEffect(() => {
-    if (!open || !goal) return;
+    if (!open) {
+      initializedGoalId.current = null;
+      return;
+    }
+    // A fresh response should not replace a draft for the same open goal.
+    if (!goal || initializedGoalId.current === goal.id) return;
+    initializedGoalId.current = goal.id;
     setGoalType(goal.type);
     if (goal.type === "save_up") {
       setSaveUpDraft(buildSaveUpDraft(goal));
@@ -209,6 +218,8 @@ export function GoalEditModal({
         <DialogHeader>
           <DialogTitle>Edit goal</DialogTitle>
         </DialogHeader>
+
+        {refreshNotice}
 
         {goalType === "save_up" && saveUpDraft ? (
           <SaveUpGoalForm value={saveUpDraft} onChange={setSaveUpDraft} />
