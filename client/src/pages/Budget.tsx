@@ -53,6 +53,7 @@ export default function Budget() {
     householdCurrency: budgetData.householdCurrency,
     unavailableBudgets: budgetData.unavailableBudgets,
     canCommitProgress: budgetData.canCommitProgress,
+    recognitionDay: budgetData.recognitionDay,
     readUnavailableBudgets: (year, month) =>
       queryClient.getQueryData<UnavailableBudget[]>(unavailableBudgetsKey(year, month, budgetData.recognitionDay)),
     createBudget: budgetData.createBudget,

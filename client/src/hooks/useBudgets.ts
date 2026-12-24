@@ -223,6 +223,7 @@ export function useUpdateBudgetForecast() {
       data,
     }: {
       id: string;
+      reportPartialFailure?: boolean;
       data: {
         year: number;
         month: number;
@@ -244,7 +245,8 @@ export function useUpdateBudgetForecast() {
       queryClient.invalidateQueries({ queryKey: budgetKeys.all });
       toast({ title: "Forecast updated" });
     },
-    onError: (error: Error) => {
+    onError: (error: Error, { reportPartialFailure }) => {
+      if (reportPartialFailure) return;
       toast({
         title: "Failed to update forecast",
         description: userErrorMessage(error, "Please try again."),
@@ -351,15 +353,16 @@ export function useCreateBudget() {
   const { toast } = useToast();
 
   return useMutation({
-    mutationFn: async (data: CreateBudgetInput) => {
+    mutationFn: async ({ deferSuccess: _deferSuccess, ...data }: CreateBudgetInput & { deferSuccess?: boolean }) => {
       const res = await apiCall<ApiResponse<Budget>>("/budgets", {
         method: "POST",
         body: JSON.stringify(data),
       });
       return res.data;
     },
-    onSuccess: (budget) => {
+    onSuccess: (budget, { deferSuccess }) => {
       queryClient.invalidateQueries({ queryKey: budgetKeys.all });
+      if (deferSuccess) return;
       toast({
         title: "Budget created",
         description: `${budget.name} has been added.`,
@@ -401,6 +404,7 @@ export function useUpdateBudget() {
       data: Partial<CreateBudgetInput>;
       /** The inline editor may have retired while the request was in flight. */
       canShowFeedback?: () => boolean;
+      deferSuccess?: boolean;
     }) => {
       const res = await apiCall<ApiResponse<Budget>>(`/budgets/${id}`, {
         method: "PUT",
@@ -408,9 +412,9 @@ export function useUpdateBudget() {
       });
       return res.data;
     },
-    onSuccess: (budget, { canShowFeedback }) => {
+    onSuccess: (budget, { canShowFeedback, deferSuccess }) => {
       queryClient.invalidateQueries({ queryKey: budgetKeys.all });
-      if (canShowFeedback && !canShowFeedback()) return;
+      if (deferSuccess || (canShowFeedback && !canShowFeedback())) return;
       toast({
         title: "Budget updated",
         description: `${budget.name} has been updated.`,
