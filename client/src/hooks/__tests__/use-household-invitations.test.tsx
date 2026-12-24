@@ -8,6 +8,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { clearCsrfToken } from "@/lib/api";
+import { toast } from "sonner";
 import {
   usePendingInvitations,
   useResendInvitation,
@@ -70,6 +71,9 @@ describe("household invitation hooks", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
     expect(lastRequest()).toEqual({ url: "/api/household/invitations/inv-1/resend", method: "POST", csrf: "test-csrf" });
+    expect(toast.success).toHaveBeenCalledWith("Invitation renewed for guest@example.test", {
+      description: "The previous link no longer works. If no email arrives, try Resend again.",
+    });
   });
 
   it("revokes through DELETE /api/household/invitations/:id and accepts the 204", async () => {

@@ -112,7 +112,7 @@ function InvitationRow({ invitation }: { invitation: PendingInvitation }) {
             <AlertDialogHeader>
               <AlertDialogTitle>Revoke this invitation?</AlertDialogTitle>
               <AlertDialogDescription>
-                The link sent to {invitation.email} will stop working straight away. You can
+                The invitation link for {invitation.email} will stop working straight away. You can
                 invite them again later.
               </AlertDialogDescription>
             </AlertDialogHeader>
