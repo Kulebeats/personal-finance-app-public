@@ -89,17 +89,6 @@ export class CompositeReportRepository extends BaseReportRepository {
     const from = `${year}-01-01`;
     const to = `${year}-12-31`;
 
-    const fromDate = new Date(from);
-    const toDate = new Date(to);
-    const today = new Date();
-    const effectiveEnd = toDate > today ? today : toDate;
-    const monthsInRange = Math.max(
-      1,
-      (effectiveEnd.getFullYear() - fromDate.getFullYear()) * 12 +
-        (effectiveEnd.getMonth() - fromDate.getMonth()) +
-        1
-    );
-
     // Get cashflow data using injected repository
     const cashflowData = await this.cashflow.getCashflow(householdId, {
       from,
@@ -111,6 +100,9 @@ export class CompositeReportRepository extends BaseReportRepository {
       userId,
       timezone,
     });
+    // Cashflow counts started household months, including months with no activity.
+    // Keep the annual report's minimum divisor for a wholly future year.
+    const monthsInRange = Math.max(1, cashflowData.range.elapsedPeriods ?? 0);
 
     // Get net worth for beginning and end of year
     const netWorthData = await this.netWorth.getNetWorth(householdId, {
@@ -133,10 +125,7 @@ export class CompositeReportRepository extends BaseReportRepository {
           )
         : beginningNetWorth;
     const totalNetWorthChange = endingNetWorth.subtract(beginningNetWorth);
-    const avgMonthlyNetWorthChange =
-      monthsInRange > 0
-        ? totalNetWorthChange.divide(monthsInRange)
-        : Money.zero(baseCurrency);
+    const avgMonthlyNetWorthChange = totalNetWorthChange.divide(monthsInRange);
 
     // Calculate totals
     const incomeTotal = moneyFromDto(cashflowData.totals.income, baseCurrency);
