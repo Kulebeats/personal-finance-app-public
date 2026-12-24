@@ -1,10 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Button } from "@/components/ui/button";
-import {
-  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
-} from "@/components/ui/dialog";
-import { useFormatters } from "@/contexts/SettingsContext";
+import type { HttpError } from "@/lib/queryClient";
 import { MilestoneModal } from "./MilestoneModal";
 import {
   useNotifications,
@@ -62,12 +58,45 @@ function extractMilestone(notification: Notification) {
 }
 
 const notificationOptions = { limit: 20, unreadOnly: true };
+const notificationKey = ["notifications", notificationOptions] as const;
+
+function isAccessRefusal(error: unknown) {
+  const status = (error as HttpError | null)?.status;
+  return status === 401 || status === 403 || status === 404;
+}
+
+// A list error can be replaced by another error before the popup renders.
+// Record authority changes as requests settle, independent of render timing.
+function useNoticeAuthority() {
+  const client = useQueryClient();
+  const [authority, setAuthority] = useState({ ready: false, revision: 0 });
+
+  useEffect(() => {
+    const cache = client.getQueryCache();
+    const entry = cache.find({ queryKey: notificationKey, exact: true });
+    const confirm = () => setAuthority((current) => current.ready ? current : { ...current, ready: true });
+    const withdraw = () => setAuthority((current) => current.ready
+      ? { ready: false, revision: current.revision + 1 }
+      : current);
+
+    if (entry?.state.status === "success" && Array.isArray(entry.state.data)) confirm();
+    return cache.subscribe((event) => {
+      if (event.type !== "updated" || event.query !== entry) return;
+      if (event.action.type === "error" && isAccessRefusal(event.action.error)) withdraw();
+      if (event.action.type === "success" && !event.action.manual) {
+        if (Array.isArray(event.action.data)) confirm();
+        else withdraw();
+      }
+    });
+  }, [client]);
+
+  return authority;
+}
 
 export function GoalMilestoneModal() {
-  const client = useQueryClient();
   const notifications = useNotifications(notificationOptions);
+  const authority = useNoticeAuthority();
   const markAsRead = useMarkAsRead();
-  const { formatCurrency } = useFormatters();
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
 
   const notices = Array.isArray(notifications.data) ? notifications.data : [];
@@ -76,68 +105,34 @@ export function GoalMilestoneModal() {
   );
   const goalId = activeNotification ? extractGoalId(activeNotification) : null;
   const milestone = activeNotification ? extractMilestone(activeNotification) : null;
-  // Learn about refusal or redaction in the open Goals screen without making an
-  // extra ordinary GET for every notice.
+  // Observe the ordinary key even if its Goals screen is closed. An invalidated
+  // cached success cannot veto the milestone's independent read.
   const ordinary = useGoal(goalId ?? "", { observeOnly: true });
-  const ordinaryGoal = ordinary.isSuccess && !ordinary.isAccessDenied &&
-    !ordinary.isInvalidated && ordinary.data?.id === goalId ? ordinary.data : undefined;
-  const redactedGoal = ordinaryGoal && isGoalProgressHidden(ordinaryGoal) ? ordinaryGoal : undefined;
-  const ordinaryUnavailable = ordinary.isAccessDenied ||
-    (ordinary.isSuccess && ordinary.isInvalidated) || redactedGoal !== undefined;
-  const sourceChecking = notifications.fetchStatus !== "idle" || ordinary.fetchStatus !== "idle";
-  const canVerify = notifications.isSuccess && !sourceChecking && !ordinaryUnavailable;
-
-  const noticeRevision = client.getQueryState(["notifications", notificationOptions])?.dataUpdateCount ?? 0;
+  const ordinaryGoal = ordinary.data;
+  const ordinaryRedacted = ordinaryGoal && ordinaryGoal.id === goalId &&
+    !(ordinary.isSuccess && ordinary.isInvalidated) &&
+    (ordinaryGoal.progressAvailability !== "available" || isGoalProgressHidden(ordinaryGoal));
+  const canVerify = authority.ready && !isAccessRefusal(notifications.error) &&
+    !ordinary.isAccessDenied && !ordinaryRedacted;
   const goalRead = useGoal(goalId ?? "", activeNotification ? {
     milestoneNoticeId: activeNotification.id,
-    noticeRevision,
-    ordinaryRevision: ordinary.acceptedUpdates,
+    noticeRevision: authority.revision,
+    ordinaryRevision: ordinary.authorityRevision,
     enabled: canVerify,
   } : undefined);
 
   if (!activeNotification || milestone === null) return null;
 
-  const dismiss = () => setDismissedIds((current) => new Set([...current, activeNotification.id]));
-  const checking = sourceChecking || (canVerify && (goalRead.fetchStatus !== "idle" || goalRead.isPending));
-  const confirmed = canVerify && !checking && goalRead.isSuccess &&
-    !goalRead.isAccessDenied && !goalRead.isInvalidated && goalRead.data?.id === goalId;
-  const goal = confirmed ? goalRead.data : undefined;
-  const metadata = goal ?? (notifications.isSuccess && !sourceChecking ? redactedGoal : undefined);
-  const targetAmount = parseAmount(goal?.originalBalance ?? goal?.targetAmount);
-  const retry = () => {
-    if (notifications.isError) void notifications.refetch({ cancelRefetch: false });
-    else if (ordinaryUnavailable) void ordinary.refetch({ cancelRefetch: false });
-    else void goalRead.refetch({ cancelRefetch: false });
-  };
-
-  if (!goal || goal.progressAvailability !== "available" || isGoalProgressHidden(goal) || targetAmount <= 0) {
-    return (
-      <Dialog open onOpenChange={(open) => { if (!open) dismiss(); }}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>{checking ? "Checking goal progress" : "Goal progress unavailable"}</DialogTitle>
-            <DialogDescription>
-              {checking ? "Checking whether goal progress is available." : "Current goal progress could not be verified."}
-            </DialogDescription>
-          </DialogHeader>
-          {metadata && (
-            <div className="space-y-1 text-sm">
-              <p className="font-medium">{metadata.name}</p>
-              {metadata.type !== "pay_down" && metadata.targetAmount != null && (
-                <p>Target: {formatCurrency(metadata.targetAmount as `${number}`, metadata.currency)}</p>
-              )}
-            </div>
-          )}
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={dismiss}>Not now</Button>
-            <Button type="button" disabled={checking} onClick={retry}>
-              Try again
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    );
+  // B8 attaches this marker to reads superseded by a confirmed write.
+  const awaitingWriteReadback = "needsPostWriteRefresh" in goalRead && goalRead.needsPostWriteRefresh === true;
+  const goal = goalRead.data;
+  if (!canVerify || goalRead.isAccessDenied || awaitingWriteReadback || !goal ||
+      goal.id !== goalId || goal.progressAvailability !== "available" || isGoalProgressHidden(goal)) {
+    return null;
   }
+
+  const targetAmount = parseAmount(goal.originalBalance ?? goal.targetAmount);
+  if (targetAmount <= 0) return null;
 
   const currentAmount = parseAmount(goal.currentAmount);
   const progressAmount = goal.type === "pay_down"
@@ -145,10 +140,12 @@ export function GoalMilestoneModal() {
     : Math.min(targetAmount, currentAmount);
   const isCompleted = milestone >= 100 || activeNotification.type === NOTIFICATION_TYPES.GOAL_ACHIEVED;
 
-  function acknowledge() {
+  const notificationId = activeNotification.id;
+  const dismiss = () => setDismissedIds((current) => new Set([...current, notificationId]));
+  const acknowledge = () => {
     dismiss();
-    if (activeNotification) markAsRead.mutate(activeNotification.id);
-  }
+    markAsRead.mutate(notificationId);
+  };
 
   return (
     <MilestoneModal
