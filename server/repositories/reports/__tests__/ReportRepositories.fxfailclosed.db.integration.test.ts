@@ -226,7 +226,7 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
       { hideTransactions: true },
     );
 
-    // Drill-down and Sankey require household scope to read the ownerless fixture rows.
+    // Drill-down, Sankey and spending require household scope to read the ownerless fixture rows.
     await db.insert(householdMembers).values([noRate, withRate].map(({ householdId }) => ({
       householdId, userId: REPORT_ADMIN_ID, role: "admin" as const,
     })));
@@ -279,7 +279,7 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
         spendingRepo.getSpendingBreakdown(noRate.householdId, {
           from: FROM,
           to: TO,
-          userId: USER_ID,
+          userId: REPORT_ADMIN_ID,
           groupBy: "category",
           type: "expense",
         }),
@@ -292,7 +292,7 @@ describe("Report SQL aggregation — FX fail-closed (real DB)", () => {
         {
           from: FROM,
           to: TO,
-          userId: USER_ID,
+          userId: REPORT_ADMIN_ID,
           groupBy: "category",
           type: "expense",
         },
