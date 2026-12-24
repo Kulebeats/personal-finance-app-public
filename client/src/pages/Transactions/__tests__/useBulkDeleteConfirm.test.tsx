@@ -3,7 +3,7 @@
  *
  * NEW-37: bulk delete on the Transactions page (toolbar button and keyboard
  * shortcut) asks through the app's AlertDialog, never the browser's native
- * confirm box. Confirm deletes the selected ids once; Cancel deletes nothing.
+ * confirm box. Confirm requests deletion for the selected IDs once; Cancel sends nothing.
  */
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -13,7 +13,7 @@ import { useBulkDeleteConfirm } from "../useBulkDeleteConfirm";
 
 afterEach(() => vi.restoreAllMocks());
 
-function Harness({ ids, onDelete }: { ids: Set<string>; onDelete: (ids: string[]) => void }) {
+function Harness({ ids, onDelete }: { ids: Set<string>; onDelete: (ids: ReadonlySet<string>) => void }) {
   const bulkDelete = useBulkDeleteConfirm(ids, onDelete);
   useKeyboardShortcuts({ onDelete: bulkDelete.request });
   return (
@@ -42,14 +42,15 @@ describe("useBulkDeleteConfirm", () => {
     await user.click(within(dialog).getByRole("button", { name: /^delete 2 transactions$/i }));
 
     expect(onDelete).toHaveBeenCalledTimes(1);
-    expect(onDelete).toHaveBeenCalledWith(["t1", "t2"]);
+    expect(onDelete).toHaveBeenCalledWith(new Set(["t1", "t2"]));
     expect(nativeConfirm).not.toHaveBeenCalled();
   });
 
   it("keeps the confirmed IDs when the selection changes and Delete is pressed again", async () => {
     const onDelete = vi.fn();
     const user = userEvent.setup();
-    const { rerender } = render(<Harness ids={new Set(["original-1", "original-2"])} onDelete={onDelete} />);
+    const originalSelection = new Set(["original-1", "original-2"]);
+    const { rerender } = render(<Harness ids={originalSelection} onDelete={onDelete} />);
 
     await user.click(screen.getByRole("button", { name: "Delete selected" }));
     await screen.findByRole("alertdialog", { name: "Delete 2 transactions?" });
@@ -59,7 +60,8 @@ describe("useBulkDeleteConfirm", () => {
 
     const dialog = screen.getByRole("alertdialog", { name: "Delete 2 transactions?" });
     await user.click(within(dialog).getByRole("button", { name: "Delete 2 transactions" }));
-    expect(onDelete).toHaveBeenCalledExactlyOnceWith(["original-1", "original-2"]);
+    expect(onDelete).toHaveBeenCalledExactlyOnceWith(originalSelection);
+    expect(onDelete.mock.calls[0]?.[0]).toBe(originalSelection);
   });
 
   it("Cancel deletes nothing", async () => {

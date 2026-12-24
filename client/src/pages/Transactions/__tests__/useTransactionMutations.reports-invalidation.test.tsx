@@ -7,11 +7,12 @@
  * after a bulk edit.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ReactNode } from "react";
 import { toast } from "sonner";
 import { createDataQueryClient } from "@/lib/queryClient";
+import { useTransactionSelection } from "@/features/transactions/hooks/useTransactionSelection";
 
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
@@ -65,7 +66,8 @@ function invalidatedReports(invalidateSpy: InvalidateQueriesSpy): boolean {
   });
 }
 
-const unconfirmedDelete = "Could not confirm which transactions were deleted";
+const unconfirmedDelete = "Could not verify the result of the deletion requests";
+const ordinaryBatch = ["txn-1", "txn-2"];
 
 describe("useTransactionBulkMutations reports cache invalidation (audit v2 B2)", () => {
   beforeEach(() => {
@@ -76,7 +78,7 @@ describe("useTransactionBulkMutations reports cache invalidation (audit v2 B2)",
     mockTransactionsApi.bulkReview.mockResolvedValue({ successCount: 2 });
     const { Wrapper, invalidateSpy } = createSpiedWrapper();
     const { result } = renderHook(
-      () => useTransactionBulkMutations(vi.fn()),
+      () => useTransactionBulkMutations(vi.fn(), vi.fn()),
       { wrapper: Wrapper },
     );
 
@@ -86,22 +88,44 @@ describe("useTransactionBulkMutations reports cache invalidation (audit v2 B2)",
   });
 
   it.each([
-    { name: "full success", response: { successCount: 2, totalCount: 2 }, kind: "success", message: "2 transactions deleted" },
-    { name: "partial success", response: { successCount: 1, totalCount: 2 }, kind: "warning", message: "Deleted 1 of 2 transactions" },
-    { name: "all failed", response: { successCount: 0, totalCount: 2 }, kind: "error", message: "No transactions were deleted" },
-    { name: "missing result", response: undefined, kind: "error", message: unconfirmedDelete },
-    { name: "missing count", response: { successCount: 2 }, kind: "error", message: unconfirmedDelete },
-    { name: "wrong batch size", response: { successCount: 1, totalCount: 1 }, kind: "error", message: unconfirmedDelete },
-    { name: "impossible count", response: { successCount: 3, totalCount: 2 }, kind: "error", message: unconfirmedDelete },
-    { name: "fractional count", response: { successCount: 1.5, totalCount: 2 }, kind: "error", message: unconfirmedDelete },
-  ] as const)("reports $name and refreshes after bulk delete", async ({ response, kind, message }) => {
+    {
+      name: "full confirmation",
+      ids: ordinaryBatch,
+      response: { successCount: 2, totalCount: 2 },
+      kind: "success",
+      message: "2 of 2 deletion requests confirmed",
+    },
+    {
+      name: "one confirmed request when both transfer legs were selected",
+      ids: ["transfer-debit", "transfer-credit"],
+      response: { successCount: 1, totalCount: 2 },
+      kind: "warning",
+      message: "1 of 2 deletion requests confirmed",
+    },
+    {
+      name: "zero confirmed requests after a post-commit cache failure",
+      ids: ["deleted-before-cache-failure"],
+      response: { successCount: 0, totalCount: 1 },
+      kind: "error",
+      message: "0 of 1 deletion request confirmed",
+    },
+    { name: "missing result", ids: ordinaryBatch, response: undefined, kind: "error", message: unconfirmedDelete },
+    { name: "missing count", ids: ordinaryBatch, response: { successCount: 2 }, kind: "error", message: unconfirmedDelete },
+    { name: "wrong batch size", ids: ordinaryBatch, response: { successCount: 1, totalCount: 1 }, kind: "error", message: unconfirmedDelete },
+    { name: "impossible count", ids: ordinaryBatch, response: { successCount: 3, totalCount: 2 }, kind: "error", message: unconfirmedDelete },
+    { name: "fractional count", ids: ordinaryBatch, response: { successCount: 1.5, totalCount: 2 }, kind: "error", message: unconfirmedDelete },
+  ] as const)("reports $name and refreshes after bulk delete", async ({ ids, response, kind, message }) => {
     mockTransactionsApi.bulkDelete.mockResolvedValue(response);
     const { Wrapper, invalidateSpy } = createSpiedWrapper();
     const clearSelection = vi.fn();
-    const { result } = renderHook(() => useTransactionBulkMutations(clearSelection), { wrapper: Wrapper });
-    const ids = ["txn-1", "txn-2"];
+    const clearSelectionIfCurrent = vi.fn();
+    const { result } = renderHook(
+      () => useTransactionBulkMutations(clearSelection, clearSelectionIfCurrent),
+      { wrapper: Wrapper },
+    );
+    const submittedSelection = new Set(ids);
 
-    await result.current.bulkDeleteMutation.mutateAsync(ids);
+    await result.current.bulkDeleteMutation.mutateAsync(submittedSelection);
 
     expect(mockTransactionsApi.bulkDelete).toHaveBeenCalledExactlyOnceWith(ids);
     expect(toast[kind]).toHaveBeenCalledExactlyOnceWith(message);
@@ -110,7 +134,8 @@ describe("useTransactionBulkMutations reports cache invalidation (audit v2 B2)",
     }
     expect(invalidateSpy.mock.calls).toContainEqual([{ queryKey: ["transactions"] }]);
     expect(invalidatedReports(invalidateSpy)).toBe(true);
-    expect(clearSelection).toHaveBeenCalledOnce();
+    expect(clearSelectionIfCurrent).toHaveBeenCalledExactlyOnceWith(submittedSelection);
+    expect(clearSelection).not.toHaveBeenCalled();
   });
 
   it("refreshes and reports an unknown outcome after a rejected delete without replaying it", async () => {
@@ -120,9 +145,14 @@ describe("useTransactionBulkMutations reports cache invalidation (audit v2 B2)",
     const rawError = new Error("raw provider detail");
     mockTransactionsApi.bulkDelete.mockRejectedValue(rawError);
     const clearSelection = vi.fn();
-    const { result } = renderHook(() => useTransactionBulkMutations(clearSelection), { wrapper: Wrapper });
+    const clearSelectionIfCurrent = vi.fn();
+    const { result } = renderHook(
+      () => useTransactionBulkMutations(clearSelection, clearSelectionIfCurrent),
+      { wrapper: Wrapper },
+    );
+    const submittedSelection = new Set(["txn-1"]);
 
-    await expect(result.current.bulkDeleteMutation.mutateAsync(["txn-1"])).rejects.toBe(rawError);
+    await expect(result.current.bulkDeleteMutation.mutateAsync(submittedSelection)).rejects.toBe(rawError);
 
     expect(mockTransactionsApi.bulkDelete).toHaveBeenCalledExactlyOnceWith(["txn-1"]);
     expect(toast.error).toHaveBeenCalledExactlyOnceWith(unconfirmedDelete);
@@ -130,14 +160,48 @@ describe("useTransactionBulkMutations reports cache invalidation (audit v2 B2)",
     expect(toast.success).not.toHaveBeenCalled();
     expect(invalidateSpy.mock.calls).toContainEqual([{ queryKey: ["transactions"] }]);
     expect(invalidatedReports(invalidateSpy)).toBe(true);
-    expect(clearSelection).toHaveBeenCalledOnce();
+    expect(clearSelectionIfCurrent).toHaveBeenCalledExactlyOnceWith(submittedSelection);
+    expect(clearSelection).not.toHaveBeenCalled();
+  });
+
+  it.each(["unchanged", "replaced", "reselected"] as const)("settles a delete with a %s selection", async (change) => {
+    const { Wrapper } = createSpiedWrapper();
+    let finishDelete!: (response: { successCount: number; totalCount: number }) => void;
+    mockTransactionsApi.bulkDelete.mockReturnValue(new Promise((resolve) => { finishDelete = resolve; }));
+    const { result } = renderHook(() => {
+      const selection = useTransactionSelection([]);
+      const { bulkDeleteMutation } = useTransactionBulkMutations(selection.clearSelection, selection.clearSelectionIfCurrent);
+      return { selection, bulkDeleteMutation };
+    }, { wrapper: Wrapper });
+
+    act(() => result.current.selection.toggleSelection("original"));
+    const submittedSelection = result.current.selection.selectedIds;
+    act(() => result.current.bulkDeleteMutation.mutate(submittedSelection));
+    await waitFor(() => expect(mockTransactionsApi.bulkDelete).toHaveBeenCalledExactlyOnceWith(["original"]));
+    if (change !== "unchanged") {
+      act(() => {
+        result.current.selection.clearSelection();
+        result.current.selection.toggleSelection(change === "reselected" ? "original" : "newer");
+      });
+    }
+    const currentSelection = result.current.selection.selectedIds;
+
+    await act(async () => finishDelete({ successCount: 1, totalCount: 1 }));
+    await waitFor(() => expect(result.current.bulkDeleteMutation.isSuccess).toBe(true));
+
+    if (change === "unchanged") {
+      expect(result.current.selection.selectedCount).toBe(0);
+    } else {
+      expect(currentSelection).not.toBe(submittedSelection);
+      expect(result.current.selection.selectedIds).toBe(currentSelection);
+    }
   });
 
   it("invalidates reports caches after bulk categorize", async () => {
     mockTransactionsApi.bulkUpdateCategory.mockResolvedValue({ successCount: 2 });
     const { Wrapper, invalidateSpy } = createSpiedWrapper();
     const { result } = renderHook(
-      () => useTransactionBulkMutations(vi.fn()),
+      () => useTransactionBulkMutations(vi.fn(), vi.fn()),
       { wrapper: Wrapper },
     );
 
@@ -153,7 +217,7 @@ describe("useTransactionBulkMutations reports cache invalidation (audit v2 B2)",
     mockTransactionsApi.bulkAddTags.mockResolvedValue({ successCount: 2 });
     const { Wrapper, invalidateSpy } = createSpiedWrapper();
     const { result } = renderHook(
-      () => useTransactionBulkMutations(vi.fn()),
+      () => useTransactionBulkMutations(vi.fn(), vi.fn()),
       { wrapper: Wrapper },
     );
 

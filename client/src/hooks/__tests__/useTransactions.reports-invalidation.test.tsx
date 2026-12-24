@@ -122,7 +122,7 @@ describe("useTransactions reports cache invalidation (audit v2 B2)", () => {
     const { result } = renderHook(() => ({
       report: useReportsNetWorth({ from: "2026-01-01", to: "2026-01-31" }),
       create: useCreateTransaction(), update: useUpdateTransaction(), remove: useDeleteTransaction(),
-      transfer: useCreateTransfer(), bulk: useTransactionBulkMutations(() => {}),
+      transfer: useCreateTransfer(), bulk: useTransactionBulkMutations(() => {}, () => {}),
     }), { wrapper: Wrapper });
     async function expectFresh(amount: string, reads: number) {
       await waitFor(() => {
@@ -144,7 +144,7 @@ describe("useTransactions reports cache invalidation (audit v2 B2)", () => {
     await act(async () => { await result.current.remove.mutateAsync("p1"); });
     await expectFresh("4500.00", 4);
     nextReport("4510.00");
-    await act(async () => { await result.current.bulk.bulkDeleteMutation.mutateAsync(["other-expense"]); });
+    await act(async () => { await result.current.bulk.bulkDeleteMutation.mutateAsync(new Set(["other-expense"])); });
     await expectFresh("4510.00", 5);
     nextReport("4510.00");
     await act(async () => {
