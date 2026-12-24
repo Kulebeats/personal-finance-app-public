@@ -223,12 +223,8 @@ export function useCategoriesState() {
     }
   };
 
-  const handleReorderCategories = (groupId: string, orderedIds: string[]) => {
-    const orders = orderedIds.map((id, index) => ({
-      id,
-      displayOrder: index + 1,
-    }));
-    reorderCategories.mutate(orders);
+  const handleReorderCategories = (groupId: string, categoryIds: string[]) => {
+    reorderCategories.mutate({ groupId, categoryIds });
   };
 
   const hasCategories = categories.length > 0;

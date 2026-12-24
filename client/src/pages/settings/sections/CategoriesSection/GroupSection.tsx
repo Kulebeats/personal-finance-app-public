@@ -45,24 +45,19 @@ export const GroupSection: React.FC<GroupSectionProps> = ({
     }),
   );
 
-  const filteredCategories = categories.filter(
-    (c) => showArchived || !c.isArchived,
-  );
-
-  // We only sort the filtered categories for display, but reorder logic should handle indices correctly.
-  // Actually, standard practice: if we reorder visible items, we might need to be careful if hidden items exist.
-  // For now, let's assume reorder only affects what's visible or simple reorder.
-  // Better approach: Reorder updates displayOrder.
+  const visibleCategories = categories
+    .filter(category => showArchived || !category.isArchived)
+    .sort((a, b) => a.displayOrder - b.displayOrder || a.id.localeCompare(b.id));
 
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
 
     if (over && active.id !== over.id) {
-      const oldIndex = categories.findIndex((c) => c.id === active.id);
-      const newIndex = categories.findIndex((c) => c.id === over.id);
+      const oldIndex = visibleCategories.findIndex(category => category.id === active.id);
+      const newIndex = visibleCategories.findIndex(category => category.id === over.id);
 
       if (oldIndex !== -1 && newIndex !== -1) {
-        const newOrder = arrayMove(categories, oldIndex, newIndex);
+        const newOrder = arrayMove(visibleCategories, oldIndex, newIndex);
         onReorderCategories(newOrder.map((c) => c.id));
       }
     }
@@ -95,10 +90,10 @@ export const GroupSection: React.FC<GroupSectionProps> = ({
       >
         <div className="bg-muted/30 rounded-lg p-1 min-h-[50px] border border-transparent transition-colors hover:border-border">
           <SortableContext
-            items={filteredCategories.map((c) => c.id)}
+            items={visibleCategories.map(category => category.id)}
             strategy={verticalListSortingStrategy}
           >
-            {filteredCategories.map((category) => (
+            {visibleCategories.map((category) => (
               <DraggableCategoryItem
                 key={category.id}
                 category={category}

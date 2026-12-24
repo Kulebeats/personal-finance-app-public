@@ -879,12 +879,10 @@ async function deleteCategory(id: string): Promise<void> {
   await apiCall<Envelope<unknown>>(`/categories/${id}`, { method: "DELETE" });
 }
 
-async function reorderCategories(
-  categories: Array<{ id: string; displayOrder: number }>,
-): Promise<void> {
-  await apiCall<Envelope<unknown>>("/categories/reorder", {
+async function reorderCategories(order: { groupId: string; categoryIds: string[] }): Promise<void> {
+  await apiCall<void>("/categories/reorder", {
     method: "PUT",
-    body: JSON.stringify({ categories }),
+    body: JSON.stringify(order),
   });
 }
 
@@ -952,7 +950,13 @@ export function useReorderCategories() {
       queryClient.invalidateQueries({ queryKey: ["categories"] });
       toast.success("Categories reordered successfully");
     },
-    onError: (error: Error) => {
+    onError: (error: import("@/lib/api").ApiError) => {
+      if (error.code === "CATEGORY_ORDER_TIE") {
+        toast.error("Failed to reorder categories", {
+          description: "Two categories share the same position. Try another move that leaves that position in place.",
+        });
+        return;
+      }
       toastActionError("Failed to reorder categories", error);
     },
   });

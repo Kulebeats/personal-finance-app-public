@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { db } from "../db";
 import {
   categoryGroups,
@@ -75,27 +75,30 @@ export class CategoryGroupRepository {
    * transaction (rolls back on any error) and scopes each write by householdId
    * so a caller cannot reorder another household's groups.
    */
-  async reorder(householdId: string, orderedIds: string[]): Promise<void> {
-    await withTransaction(async (tx) => {
-      for (let i = 0; i < orderedIds.length; i++) {
-        const result = await tx
-          .update(categoryGroups)
-          .set({ displayOrder: i, updatedAt: new Date() })
-          .where(
-            and(
-              eq(categoryGroups.id, orderedIds[i]),
-              eq(categoryGroups.householdId, householdId)
-            )
-          )
-          .returning();
+  async reorder(householdId: string, orderedIds: string[], externalTx?: TransactionType) {
+    const operation = async (tx: TransactionType) => {
+      const finalOrder = new Map(orderedIds.map((id, index) => [id.toLowerCase(), index]));
+      if (finalOrder.size === 0) return [];
 
-        if (result.length === 0) {
-          throw new NotFoundError(
-            `Category group not found: ${orderedIds[i]}`
-          );
-        }
+      const previous = await tx.select({ id: categoryGroups.id, displayOrder: categoryGroups.displayOrder })
+        .from(categoryGroups)
+        .where(and(eq(categoryGroups.householdId, householdId), inArray(categoryGroups.id, [...finalOrder.keys()])))
+        .orderBy(asc(categoryGroups.id))
+        .for("no key update");
+
+      for (const [displayOrder, id] of orderedIds.entries()) {
+        const [updated] = await tx.update(categoryGroups).set({ displayOrder, updatedAt: new Date() })
+          .where(and(eq(categoryGroups.id, id), eq(categoryGroups.householdId, householdId)))
+          .returning({ id: categoryGroups.id });
+        if (!updated) throw new NotFoundError(`Category group not found: ${id}`);
       }
-    });
+
+      return previous.flatMap(({ id, displayOrder: before }) => {
+        const after = finalOrder.get(id)!;
+        return before === after ? [] : [{ id, before, after }];
+      });
+    };
+    return externalTx ? operation(externalTx) : withTransaction(operation);
   }
 }
 
