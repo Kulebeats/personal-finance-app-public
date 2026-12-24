@@ -14,6 +14,7 @@ import type { HouseholdContext } from "../../middleware/householdGuard";
 import { decodeCapturedWorth, projectCapturedWorth } from "../../repositories/CapturedWorthProof";
 import { buildDatedFlowFxRateExpr } from "../../repositories/reports/fxRateExpr";
 import { effectiveRecapEmail } from "../../repositories/UserNotificationPreferences";
+import { logger } from "../../utils/logger";
 import { getPostgresError } from "../../utils/postgresError";
 import type { TransactionType } from "../../utils/withTransaction";
 import {
@@ -169,8 +170,10 @@ export async function captureRecapPeriod(householdId: string, userId: string, we
       if (error instanceof ForbiddenError) throw error;
       const code = getPostgresError(error)?.code;
       if (error instanceof ReportExportVisibilityConflict || code === "40001" || code === "40P01") continue;
-      // Query errors can contain the insert parameters, including the private facts and source IDs.
-      throw new Error(code ? `Could not store weekly recap capture (${code})` : "Could not store weekly recap capture");
+      const message = "Could not store weekly recap capture";
+      logger.error(message, { error: { name: code ? "DatabaseError" : "Error", code }, attempt: attempt + 1 });
+      // A driver cause could make the HTTP middleware classify this write fault as invalid input.
+      throw new Error(message);
     }
   }
   throw new ConflictError("Weekly recap sources changed. Retry generation.");
