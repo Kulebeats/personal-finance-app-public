@@ -46,7 +46,8 @@ export function BalanceCsvFormatInfo() {
         Date (YYYY-MM-DD), Amount
       </p>
       <p className="text-xs text-muted-foreground mt-1">
-        Use negative amounts (-500.00) for liability accounts
+        For credit cards and loans, enter the amount owed as a positive number
+        (500.00). Use a negative number only when the account is in credit.
       </p>
     </div>
   );

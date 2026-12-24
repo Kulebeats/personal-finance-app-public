@@ -60,7 +60,7 @@ export function GoalListItem({ goal, onClick }: GoalListItemProps) {
     : 0;
 
   const progress = isPayDown
-    ? goal.originalBalance
+    ? originalBalance > 0
       ? Math.round(
           ((originalBalance - currentAmount) / originalBalance) * 100
         )

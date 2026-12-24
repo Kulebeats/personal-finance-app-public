@@ -3,6 +3,7 @@ import { render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { NetWorthSummary } from "../components/NetWorthSummary";
 import { NetWorthChart } from "../components/NetWorthChart";
+import type { Account } from "@/lib/api";
 
 vi.mock("recharts", () => ({ ResponsiveContainer: () => <div aria-label="Net worth plot" />,
   AreaChart: () => null, Area: () => null, XAxis: () => null, YAxis: () => null, Tooltip: () => null }));
@@ -31,4 +32,15 @@ it("labels supported summary amounts using their actual base currency", () => {
   render(<NetWorthSummary {...props} data={data} />);
   expect(screen.getByText(/USD.*100\.00/)).toBeInTheDocument();
   expect(screen.queryByText("K100.00")).not.toBeInTheDocument();
+});
+it.each([
+  [-50, /^ZMW.50\.00 credit$/],
+  [-30, /^ZMW.30\.00 credit$/],
+  [50, /^ZMW.50\.00$/],
+])("shows a card balance of %s in the liabilities total and breakdown", (balance, shown) => {
+  const card = { id: "card", type: "credit", currency: "ZMW", balance: String(balance), isAsset: false } as Account;
+  const data = { totalAssets: 100, totalLiabilities: balance, netWorthValue: 100 - balance, currency: "ZMW" };
+  render(<NetWorthSummary {...props} data={data} groupedAccounts={{ "Credit Cards": [card] }}
+    liabilityGroups={["Credit Cards"]} getGroupTotal={() => balance} />);
+  expect(screen.getAllByText(shown)).toHaveLength(2);
 });

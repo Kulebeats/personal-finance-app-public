@@ -63,6 +63,28 @@ describe("AccountDetailHeader", () => {
       screen.getByText((content) => content.includes("1,234.56"))
     ).toBeInTheDocument();
   });
+
+  it.each([
+    ["an overpaid card", false, "-50.00", "$50.00 credit"],
+    ["the same card after a purchase of 20", false, "-30.00", "$30.00 credit"],
+    ["an owed card", false, "50.00", "$50.00"],
+    ["an overdrawn bank account", true, "-50.00", "-$50.00"],
+  ])("shows the balance of %s", (_name, isAsset, balance, shown) => {
+    render(
+      <AccountDetailHeader
+        account={{ ...mockAccount, type: isAsset ? "checking" : "credit", isAsset, balance }}
+        dateRange="1m"
+        setDateRange={vi.fn()}
+        onEdit={vi.fn()}
+        onImportTransactions={vi.fn()}
+        onImportBalanceHistory={vi.fn()}
+        hasHistory={true}
+      />,
+      { wrapper: TestWrapper }
+    );
+
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(shown);
+  });
 });
 
 describe("AccountTransactions", () => {

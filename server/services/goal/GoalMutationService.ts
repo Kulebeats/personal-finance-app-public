@@ -1,5 +1,6 @@
 import { accounts, goals, householdMembers, households, type Account, type Goal, type InsertGoal } from "@shared/schema";
 import { Money } from "../../core/money";
+import { owedDebt } from "../../core/money/wealth-totals";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
 import { goalRepository } from "../../repositories/GoalRepository";
@@ -230,7 +231,8 @@ export class GoalMutationService extends GoalQueryService {
             { field: "currency", message: `Goal currency must match debt account currency (${account.currency})` },
           ]);
         }
-        const debt = new Money(account.balance).abs().toString();
+        // NEW-05: an overpaid card is owed nothing; its credit is not debt to pay down.
+        const debt = owedDebt(new Money(account.balance)).toString();
         const goal: InsertGoal = {
           ...data, householdId, createdBy: userId, startDate,
           targetAmount: Money.zero(account.currency).toString(), originalBalance: debt, currentAmount: debt,

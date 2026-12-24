@@ -131,6 +131,11 @@ describe("GoalCard", () => {
 });
 
 describe("GoalListItem", () => {
+  it("shows 0% for a pay-down goal whose card owed nothing when it was created", () => {
+    render(<GoalListItem goal={{ ...mockPayDownGoal, targetAmount: "0.00", originalBalance: "0.00", currentAmount: "0.00" }} />);
+    expect(screen.getByText("0%")).toBeInTheDocument();
+  });
+
   it("keeps the target and only shows status when zero progress is available", () => {
     const goal = { ...mockSaveUpGoal, currentAmount: "0.00", progressAvailability: "available" as const };
     const { rerender } = render(<GoalListItem goal={goal} />);

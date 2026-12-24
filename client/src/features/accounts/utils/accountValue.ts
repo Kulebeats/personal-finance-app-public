@@ -19,3 +19,11 @@ export const getAccountDisplayValue = (account: Account): string => {
 
 export const getAccountDisplayNumber = (account: Account): number =>
   toMoneyNumber(getAccountDisplayValue(account));
+
+const HALF_CENT = 0.005;
+
+/**
+ * NEW-05: a liability's balance is the debt owed, so a negative one is a credit
+ * in the holder's favour. Group totals are float sums, hence the half cent.
+ */
+export const isLiabilityCredit = (balance: number): boolean => balance <= -HALF_CENT;
