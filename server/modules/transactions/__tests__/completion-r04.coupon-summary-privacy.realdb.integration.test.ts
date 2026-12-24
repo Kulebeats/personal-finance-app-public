@@ -2,16 +2,18 @@
  * remains reportable even when the source custody and its descriptive fields
  * are private. All financial postings below use the real HTTP writers. */
 import { randomUUID } from "node:crypto";
+import { parse } from "csv-parse/sync";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import {
   accounts, auditLogs, grzBondPayments, grzBonds, householdMembers, households,
-  merchants, outboxEvents, securityAuditLogs, session, transactions, transactionSplits, users,
+  merchants, outboxEvents, securityAuditLogs, session, transactionCreateOwnerIntents, transactions, transactionSplits, users,
 } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
+import { createSignedHousehold, insertAccount, type SignedHousehold } from "../../../__tests__/signed-household-fixture";
 import { resolvedDatedFlowFxRate } from "../../../repositories/fx/resolvedFxRate";
 
 const householdId = randomUUID(), cashAccountId = randomUUID(), custodyId = randomUUID();
@@ -26,7 +28,7 @@ const actors: Record<Role, { id: string; cookie: string }> = {
   owner: { id: randomUUID(), cookie: "" }, member: { id: randomUUID(), cookie: "" },
 };
 let app: Awaited<ReturnType<typeof getTestApp>>;
-let date: string, privacyDate: string, purchaseDate: string;
+let date: string, privacyDate: string;
 let couponCashId: string, ordinaryIncomeId: string, ordinaryExpenseId: string;
 const headers = (role: Role) => ({ Cookie: actors[role].cookie,
   "X-Capital-Subject": actors[role].id, "X-Capital-Household": householdId });
@@ -43,13 +45,53 @@ function expectAmounts(data: unknown, count: number, income: string, expense: st
     totalIncome: money(income), totalExpenses: money(expense), netFlow: money(net) });
 }
 
+async function couponCalendar() {
+  const { rows: [clock] } = await pool.query<{ date: string; privacy_date: string; purchase_date: string }>(
+    "SELECT to_char(transaction_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD') AS date, to_char((transaction_timestamp() AT TIME ZONE 'UTC')::date-1,'YYYY-MM-DD') AS privacy_date, to_char((transaction_timestamp() AT TIME ZONE 'UTC')::date-interval '1 year','YYYY-MM-DD') AS purchase_date",
+  );
+  return { date: clock.date, privacyDate: clock.privacy_date, purchaseDate: clock.purchase_date };
+}
+
+async function postPaidCoupon(
+  actor: Pick<SignedHousehold, "app" | "headers" | "userId">,
+  input: { custodyId: string; cashAccountId: string; merchantId: string; date: string; purchaseDate: string },
+) {
+  const { custodyId, cashAccountId, merchantId, date, purchaseDate } = input;
+  const bond = await request(actor.app).post("/api/grz/bonds").set(actor.headers).send({ accountId: custodyId,
+    bondName: privateMarker, tenorYears: 1, faceValue: "1000.00", purchasePrice: "950.00",
+    couponRate: "0.0800", couponFrequency: 2, purchaseDate, firstCouponDate: date, maturityDate: date }).expect(201);
+  const bondId: string = bond.body.data.id;
+  const coupons = await db.select().from(grzBondPayments).where(and(
+    eq(grzBondPayments.bondId, bondId), eq(grzBondPayments.paymentType, "coupon"),
+  ));
+  expect(coupons).toHaveLength(1);
+  expect(coupons[0]).toMatchObject({ grossAmount: "40.00", withholdingTax: "6.00", netAmount: "34.00", status: "scheduled" });
+  await request(actor.app).post("/api/grz/payments/" + coupons[0].id + "/pay").set(actor.headers)
+    .send({ accountId: cashAccountId, date }).expect(200);
+  const [paid] = await db.select().from(grzBondPayments).where(eq(grzBondPayments.id, coupons[0].id));
+  expect(paid).toMatchObject({ status: "paid", actualPaymentDate: date });
+  if (!paid.incomeTransactionId) throw new Error("The signed coupon payment omitted its cash receipt");
+  const receiptId = paid.incomeTransactionId;
+
+  // The public pay route has no merchant field. Attach only current descriptive metadata.
+  await db.update(transactions).set({ merchantId }).where(eq(transactions.id, receiptId));
+  const [cash] = await db.select().from(transactions).where(eq(transactions.id, receiptId));
+  expect(cash).toMatchObject({ accountId: cashAccountId, ownerUserId: actor.userId, type: "income", amount: "34.00",
+    currency: "ZMW", isPrivate: false, merchantId, postingMode: "posted", postedBalanceDelta: "34.00" });
+  expect(cash.name).toContain(privateMarker);
+  const proof = await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, receiptId),
+    eq(auditLogs.entityType, "transaction"), eq(auditLogs.action, "CREATE")));
+  expect(proof).toHaveLength(1);
+  expect(proof[0].details).toMatchObject({ grzCoupon: { paymentId: paid.id, bondId,
+    grossAmount: "40.00", withholdingTax: "6.00", netAmount: "34.00", currency: "ZMW" } });
+  return cash;
+}
+
 describe("R04 signed summary composes projected coupon metadata with ordinary cash", () => {
   beforeAll(async () => {
     app = await getTestApp();
-    const clock = (await pool.query<{ date: string; privacy_date: string; purchase_date: string }>(
-      "SELECT to_char(transaction_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD') AS date, to_char((transaction_timestamp() AT TIME ZONE 'UTC')::date-1,'YYYY-MM-DD') AS privacy_date, to_char((transaction_timestamp() AT TIME ZONE 'UTC')::date-interval '1 year','YYYY-MM-DD') AS purchase_date",
-    )).rows[0];
-    date = clock.date; privacyDate = clock.privacy_date; purchaseDate = clock.purchase_date;
+    const clock = await couponCalendar();
+    ({ date, privacyDate } = clock);
     await db.insert(households).values({ id: householdId, name: "Synthetic R04 summary composition", currency: "ZMW" });
     const passwordHash = await hashPassword(password);
     for (const role of ["owner", "member"] as const) {
@@ -70,32 +112,9 @@ describe("R04 signed summary composes projected coupon metadata with ordinary ca
       { id: couponMerchantId, householdId, name: couponMerchantName },
       { id: ordinaryMerchantId, householdId, name: ordinaryMerchantName },
     ]);
-    const bond = await request(app).post("/api/grz/bonds").set(headers("owner")).send({ accountId: custodyId,
-      bondName: privateMarker, tenorYears: 1, faceValue: "1000.00", purchasePrice: "950.00",
-      couponRate: "0.0800", couponFrequency: 2, purchaseDate, firstCouponDate: date, maturityDate: date }).expect(201);
-    const coupons = await db.select().from(grzBondPayments).where(and(
-      eq(grzBondPayments.bondId, bond.body.data.id), eq(grzBondPayments.paymentType, "coupon"),
-    ));
-    expect(coupons).toHaveLength(1);
-    expect(coupons[0]).toMatchObject({ grossAmount: "40.00", withholdingTax: "6.00", netAmount: "34.00", status: "scheduled" });
-    await request(app).post(`/api/grz/payments/${coupons[0].id}/pay`).set(headers("owner"))
-      .send({ accountId: cashAccountId, date }).expect(200);
-    const [paid] = await db.select().from(grzBondPayments).where(eq(grzBondPayments.id, coupons[0].id));
-    expect(paid).toMatchObject({ status: "paid", actualPaymentDate: date });
-    expect(paid.incomeTransactionId).toBeTruthy();
-    couponCashId = paid.incomeTransactionId!;
-    // The public pay route has no merchant field. Add only its descriptive
-    // metadata after the genuine ledger posting; never manufacture source proof.
-    await db.update(transactions).set({ merchantId: couponMerchantId }).where(eq(transactions.id, couponCashId));
-    const [cash] = await db.select().from(transactions).where(eq(transactions.id, couponCashId));
-    expect(cash).toMatchObject({ accountId: cashAccountId, ownerUserId: actors.owner.id, type: "income", amount: "34.00",
-      currency: "ZMW", isPrivate: false, merchantId: couponMerchantId, postingMode: "posted", postedBalanceDelta: "34.00" });
-    expect(cash.name).toContain(privateMarker);
-    const proof = await db.select().from(auditLogs).where(and(eq(auditLogs.entityId, couponCashId),
-      eq(auditLogs.entityType, "transaction"), eq(auditLogs.action, "CREATE")));
-    expect(proof).toHaveLength(1);
-    expect(proof[0].details).toMatchObject({ grzCoupon: { paymentId: paid.id, bondId: bond.body.data.id,
-      grossAmount: "40.00", withholdingTax: "6.00", netAmount: "34.00", currency: "ZMW" } });
+    couponCashId = (await postPaidCoupon({ app, headers: headers("owner"), userId: actors.owner.id }, {
+      date, purchaseDate: clock.purchaseDate, custodyId, cashAccountId, merchantId: couponMerchantId,
+    })).id;
     // A genuinely shared origin leaves rich historical fields on the receipt.
     // Once custody is private, the shared cash projection hides those fields
     // even for its owner. The stored receipt and its original audit survive.
@@ -266,4 +285,128 @@ describe("R04 signed summary composes projected coupon metadata with ordinary ca
     const owner = await summary("owner", {}, id, privacyDate).expect(200);
     expectAmounts(owner.body.data, 1, "23.00", "0.00", "23.00");
   });
+});
+
+const parentCategory = "Coupon parent class";
+const splitMerchantName = "Withheld coupon split merchant";
+const splitCategory = "Withheld coupon split class";
+
+async function seedReportCoupon(actor: SignedHousehold) {
+  const { date, purchaseDate } = await couponCalendar();
+  const cashAccountId = await insertAccount(actor, { initialBalance: "1000.00", balance: "1000.00" });
+  const custodyId = await insertAccount(actor, { type: "investment", initialBalance: "0.00", balance: "0.00" });
+  const parentMerchantId = randomUUID(), ordinaryMerchantId = randomUUID(), splitMerchantId = randomUUID();
+  await db.insert(merchants).values([
+    { id: parentMerchantId, householdId: actor.householdId, name: couponMerchantName, category: parentCategory },
+    { id: ordinaryMerchantId, householdId: actor.householdId, name: ordinaryMerchantName },
+    { id: splitMerchantId, householdId: actor.householdId, name: splitMerchantName, category: splitCategory },
+  ]);
+  const cash = await postPaidCoupon(actor, { date, purchaseDate, custodyId, cashAccountId, merchantId: parentMerchantId });
+  await request(actor.app).post("/api/transactions").set(actor.headers).send({
+    accountId: cashAccountId, date, type: "income", name: ordinaryMerchantName, merchantId: ordinaryMerchantId,
+    amount: money("7.25"), idempotencyKey: randomUUID(),
+  }).expect(201);
+  await request(actor.app).post("/api/transactions").set(actor.headers).send({
+    accountId: cashAccountId, date, type: "expense", name: "Visible ordinary cash expense",
+    amount: money("2.00"), idempotencyKey: randomUUID(),
+  }).expect(201);
+  return { date, cash, custodyId, parentMerchantId, ordinaryMerchantId, splitMerchantId };
+}
+
+async function withReportCoupon(check: (actor: SignedHousehold, fixture: Awaited<ReturnType<typeof seedReportCoupon>>) => Promise<void>) {
+  const actor = await createSignedHousehold("r04-report-coupon", "ZMW");
+  try {
+    await check(actor, await seedReportCoupon(actor));
+  } finally {
+    await actor.cleanup(async () => {
+      await db.transaction(async tx => {
+        const bonds = await tx.select({ id: grzBonds.id }).from(grzBonds)
+          .where(eq(grzBonds.householdId, actor.householdId));
+        if (bonds.length) await tx.delete(grzBondPayments).where(inArray(grzBondPayments.bondId, bonds.map(row => row.id)));
+        await tx.delete(grzBonds).where(eq(grzBonds.householdId, actor.householdId));
+      });
+    });
+  }
+}
+
+async function expectCouponSplits(receiptId: string, splitMerchantId: string) {
+  const splits = await db.select({ merchantId: transactionSplits.merchantId, amount: transactionSplits.amount })
+    .from(transactionSplits).where(eq(transactionSplits.transactionId, receiptId)).orderBy(transactionSplits.displayOrder);
+  expect(splits).toEqual([{ merchantId: splitMerchantId, amount: "20.00" }, { merchantId: null, amount: "14.00" }]);
+}
+
+describe("R04 signed coupon merchant reports", () => {
+  it("uses current coupon custody for the merchant and merchant category groups", async () => {
+    await withReportCoupon(async (actor, { date, cash, custodyId, parentMerchantId, ordinaryMerchantId, splitMerchantId }) => {
+      const groupings = [
+        { groupBy: "merchant", named: couponMerchantName, anonymous: "No merchant" },
+        { groupBy: "merchantCategory", named: parentCategory, anonymous: "Uncategorized" },
+      ];
+      const report = (groupBy: string) => request(actor.app).get("/api/reports/spending/breakdown").set(actor.headers)
+        .query({ from: date, to: date, scope: "household", groupBy, type: "income" }).expect(200);
+      for (const { groupBy, named } of groupings) {
+        expect((await report(groupBy)).body.data).toMatchObject({
+          total: money("41.25"),
+          items: expect.arrayContaining([expect.objectContaining({ label: named, value: money("34.00") })]),
+        });
+      }
+
+      await request(actor.app).put("/api/accounts/" + custodyId).set(actor.headers).send({ isPrivate: true }).expect(200);
+      await request(actor.app).put("/api/transactions/" + cash.id).set(actor.headers).send({
+        updatedAt: cash.updatedAt.toISOString(),
+        splits: [{ merchantId: splitMerchantId, amount: money("20.00") }, { amount: money("14.00") }],
+      }).expect(200);
+      await expectCouponSplits(cash.id, splitMerchantId);
+      const [stored] = await db.select().from(transactions).where(eq(transactions.id, cash.id));
+      expect(stored).toMatchObject({ type: "income", merchantId: parentMerchantId });
+
+      for (const { groupBy, named, anonymous } of groupings) {
+        const { body: { data } } = await report(groupBy);
+        expect(data.total).toEqual(money("41.25"));
+        expect(data.items).toEqual(groupBy === "merchant" ? [
+          expect.objectContaining({ entityId: "no-merchant", label: anonymous, value: money("34.00") }),
+          expect.objectContaining({ entityId: ordinaryMerchantId, label: ordinaryMerchantName, value: money("7.25") }),
+        ] : [expect.objectContaining({ label: anonymous, value: money("41.25") })]);
+        for (const withheld of [parentMerchantId, named, splitMerchantId, splitMerchantName, splitCategory]) {
+          expect(JSON.stringify(data)).not.toContain(withheld);
+        }
+      }
+    });
+  }, 30_000);
+
+  it("excludes coupon income from expense CSV and keeps a reclassified receipt anonymous", async () => {
+    await withReportCoupon(async (actor, { date, cash, custodyId, parentMerchantId, ordinaryMerchantId, splitMerchantId }) => {
+      await request(actor.app).put("/api/accounts/" + custodyId).set(actor.headers).send({ isPrivate: true }).expect(200);
+      const selectedCsv = async () => {
+        const created = await request(actor.app).post("/api/reports/exports").set(actor.headers).send({
+          reportType: "spending", format: "csv", scope: "household", groupBy: "merchant", type: "income",
+          startDate: date, endDate: date, limit: 10, merchantViewIds: [parentMerchantId, splitMerchantId, ordinaryMerchantId, "no-merchant"],
+        }).expect(200);
+        expect(created.body.data).toMatchObject({ status: "completed", recordCount: 1 });
+        const downloaded = await request(actor.app).get("/api/reports/exports/" + created.body.data.id + "?download=true")
+          .set(actor.headers).expect(200).expect("Content-Type", /text\/csv/);
+        return parse(downloaded.text, { columns: true });
+      };
+      const expectedRow = (amount: string) => [{ groupBy: "merchant", label: "No merchant", amount, currency: "ZMW", percent: "100" }];
+      expect(await selectedCsv()).toEqual(expectedRow("2.00"));
+
+      const [payment] = await db.select().from(grzBondPayments).where(eq(grzBondPayments.incomeTransactionId, cash.id));
+      expect(payment).toMatchObject({ status: "paid", actualPaymentDate: date, incomeTransactionId: cash.id });
+      const origin = () => db.select().from(transactionCreateOwnerIntents)
+        .where(eq(transactionCreateOwnerIntents.transactionId, cash.id));
+      const sealedOrigin = await origin();
+      expect(sealedOrigin).toEqual([expect.objectContaining({ operation: "grz_coupon", postingConfirmed: true })]);
+      const changed = await request(actor.app).put("/api/transactions/" + cash.id).set(actor.headers).send({
+        type: "expense", updatedAt: cash.updatedAt.toISOString(),
+        splits: [{ merchantId: splitMerchantId, amount: money("20.00") }, { amount: money("14.00") }],
+      }).expect(200);
+      expect(changed.body.data).toMatchObject({ id: cash.id, type: "expense" });
+      const [after] = await db.select().from(transactions).where(eq(transactions.id, cash.id));
+      expect(after).toMatchObject({ type: "expense", merchantId: parentMerchantId, idempotencyKey: cash.idempotencyKey, source: cash.source });
+      expect(await db.select().from(grzBondPayments).where(eq(grzBondPayments.id, payment.id))).toEqual([payment]);
+      expect(await origin()).toEqual(sealedOrigin);
+      await expectCouponSplits(cash.id, splitMerchantId);
+      expect(await selectedCsv()).toEqual(expectedRow("36.00"));
+    });
+  }, 30_000);
 });
