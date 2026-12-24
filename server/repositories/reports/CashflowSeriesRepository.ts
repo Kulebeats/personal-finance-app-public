@@ -40,6 +40,9 @@ const flowCols = {
   accountId: sql`t.account_id`, transferAccountId: sql`t.transfer_account_id`,
 };
 
+export const bookedCashflowCurrency = sql`CASE WHEN t.currency COLLATE "C" ~ '^[A-Za-z]{3}$'
+  THEN upper(t.currency COLLATE "C") END`;
+
 export class CashflowDenominationUnavailable extends HttpError {
   readonly statusCode = 422;
   readonly code = "FINANCIAL_DATA_UNAVAILABLE";
@@ -62,7 +65,18 @@ export class CashflowSeriesRepository extends BaseReportRepository {
       { isolationLevel: "repeatable read", accessMode: "read only" });
   }
 
-  private async readCashflow(
+  protected async readCashflowUnits(tx: TransactionType, currency: string, rateSources: ReturnType<typeof sql>) {
+    const { rows: [units] } = await tx.execute<{ has_unknown_unit: boolean; has_foreign_currency: boolean }>(sql`
+      SELECT COALESCE(bool_or(currency IS NULL), false) AS has_unknown_unit,
+        COALESCE(bool_or(currency <> ${currency}::text), false) AS has_foreign_currency
+      FROM (${rateSources}) contributing
+    `);
+    if (!units) throw new Error("Cash flow report could not verify contributing currencies");
+    if (units.has_unknown_unit) throw new CashflowDenominationUnavailable();
+    return units;
+  }
+
+  protected async readCashflow(
     tx: TransactionType, householdId: string, query: QueryWithUser<ReportsCashflowQuery>,
   ): Promise<ReportsCashflowResponse> {
     const {
@@ -93,8 +107,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
     // session zone and moved every day east of UTC back by one).
     const periodExpr = sql`date_trunc(${truncInterval}::text, t.date::timestamp)::date`;
 
-    const currencyExpr = sql`CASE WHEN t.currency COLLATE "C" ~ '^[A-Za-z]{3}$'
-      THEN upper(t.currency COLLATE "C") END`;
+    const currencyExpr = bookedCashflowCurrency;
     const incomeFlow = flowIncome(flowCols, includeTransfers);
     const expenseFlow = flowExpense(flowCols, includeTransfers);
     const debtFlow = flowDebtRepayment(flowCols);
@@ -159,13 +172,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
       AND (${incomeFlow} OR ${expenseFlow} OR ${debtFlow})
       ${orphanRateSources}
     `;
-    const { rows: [units] } = await tx.execute<{ has_unknown_unit: boolean; has_foreign_currency: boolean }>(sql`
-      SELECT COALESCE(bool_or(currency IS NULL), false) AS has_unknown_unit,
-        COALESCE(bool_or(currency <> ${currency}::text), false) AS has_foreign_currency
-      FROM (${rateSources}) contributing
-    `);
-    if (!units) throw new Error("Cash flow report could not verify contributing currencies");
-    if (units.has_unknown_unit) throw new CashflowDenominationUnavailable();
+    const units = await this.readCashflowUnits(tx, currency, rateSources);
     await this.assertFxRatesAvailable(householdId, currency, { from, to, rateSources }, tx);
 
     const result = await tx.execute<{
