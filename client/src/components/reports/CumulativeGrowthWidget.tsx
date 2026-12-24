@@ -1,6 +1,7 @@
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid } from "recharts";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Loader2 } from "lucide-react";
+import { WidgetErrorState } from "@/components/dashboard/WidgetErrorState";
 import { useReportsAnnual, useCurrentYearRange } from "@/hooks/use-reports";
 import { formatCurrency, toMoneyNumber } from "@/lib/money";
 import {
@@ -20,7 +21,9 @@ const monthFormatter = new Intl.DateTimeFormat("en-US", {
 
 export default function CumulativeGrowthWidget() {
   const { year } = useCurrentYearRange();
-  const { data, isLoading } = useReportsAnnual({ year });
+  const annual = useReportsAnnual({ year });
+  const isWaiting = annual.fetchStatus !== "idle" || annual.isPending;
+  const data = isWaiting || annual.isError ? undefined : annual.data;
 
   const months = [...(data?.monthly ?? [])].sort((a, b) => a.periodStart.localeCompare(b.periodStart));
   const monthStartsByLabel = new Map(months.map(({ month, periodStart }) => [month, periodStart]));
@@ -56,10 +59,20 @@ export default function CumulativeGrowthWidget() {
         </CardTitle>
       </CardHeader>
       <CardContent className="h-[340px]">
-        {isLoading ? (
-          <div className="flex items-center justify-center h-full">
-            <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
+        {isWaiting ? (
+          <div
+            role="status"
+            aria-label="Loading cumulative growth"
+            className="flex items-center justify-center h-full"
+          >
+            <Loader2 aria-hidden="true" className="w-6 h-6 animate-spin text-muted-foreground" />
           </div>
+        ) : annual.isError ? (
+          <WidgetErrorState
+            title="Unable to load cumulative growth"
+            onRetry={() => { void annual.refetch(); }}
+            className="h-full"
+          />
         ) : cumulativeData.length === 0 ? (
           <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
             No data for this year. Add transactions or change the year.
