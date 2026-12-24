@@ -44,6 +44,7 @@ export class ReceiptMatchingService {
     linkCallback?: (receiptId: string, transactionId: string, householdId: string, userId: string) => Promise<boolean>,
     actorUserId?: string,
     origin: MatchOrigin = "request",
+    requestIpAddress?: string,
   ): Promise<{ matched: boolean; transactionId?: string }> {
     const receipt = actorUserId
       ? await receiptRepository.findForSignedMatch(receiptId, householdId, actorUserId)
@@ -58,13 +59,16 @@ export class ReceiptMatchingService {
     }
 
     const ocrData = receipt.ocrData as OcrExtractedData;
+    const explicitRetry = origin === "request" && actorUserId
+      ? { observed: receipt, ipAddress: requestIpAddress }
+      : undefined;
 
     // Need at least amount or date to match
     if (!ocrData.amount && !ocrData.date) {
       await receiptRepository.updateUnmatchedReceipt(receiptId, householdId, {
         matchStatus: "no_match",
         ocrErrorMessage: "Insufficient data for matching (need amount or date)",
-      }, actorUserId);
+      }, actorUserId, explicitRetry);
       return { matched: false };
     }
 
@@ -115,13 +119,13 @@ export class ReceiptMatchingService {
         matchAttempts: attempts,
         lastMatchAttempt: new Date(),
         nextMatchAt,
-      }, actorUserId);
+      }, actorUserId, explicitRetry);
     } else {
       await receiptRepository.updateUnmatchedReceipt(receiptId, householdId, {
         matchStatus: "no_match",
         matchAttempts: attempts,
         lastMatchAttempt: new Date(),
-      }, actorUserId);
+      }, actorUserId, explicitRetry);
     }
 
     return { matched: false };
