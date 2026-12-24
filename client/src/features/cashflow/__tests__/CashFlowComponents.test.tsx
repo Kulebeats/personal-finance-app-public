@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi } from "vitest";
 import { CashFlowSummary } from "../components/CashFlowSummary";
 import { CashFlowTable } from "../components/CashFlowTable";
@@ -37,6 +38,26 @@ describe("CashFlowSummary", () => {
     expect(screen.getByText("$4000")).toBeInTheDocument();
     expect(screen.getByText("$6000")).toBeInTheDocument(); // Net Savings
     expect(screen.getByText("$3000")).toBeInTheDocument(); // Avg Savings (6000/2)
+  });
+
+  it("distinguishes an unavailable average from zero", () => {
+    const props = { totals: mockTotals, periodLabel: "Monthly", formatCurrency };
+    const { rerender } = render(<CashFlowSummary {...props} averageSavings={null} />);
+    const averageLabel = screen.getByText("Avg. Monthly Savings");
+
+    expect(averageLabel.parentElement).toHaveTextContent("—");
+    rerender(<CashFlowSummary {...props} averageSavings={0} />);
+    expect(averageLabel.parentElement).toHaveTextContent("$0");
+  });
+
+  it("explains the savings calculation through its keyboard-accessible tooltip", async () => {
+    const user = userEvent.setup();
+    render(<CashFlowSummary totals={mockTotals} averageSavings={0} periodLabel="Monthly" formatCurrency={formatCurrency} />);
+
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Information about Net Savings calculation" })).toHaveFocus();
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Net savings equals income minus expenses. Debt repayments are tracked separately.");
   });
 });
 
