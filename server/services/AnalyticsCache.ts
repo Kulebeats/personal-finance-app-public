@@ -88,7 +88,8 @@ export class AnalyticsCache {
       || endpoint === "debtAnalysis" || endpoint === "budgetComparison" || endpoint === "goalsProgress"
       || endpoint === "spendingBreakdown" || endpoint === "cashflow" || endpoint === "transactions"
       || endpoint === "sankey" || endpoint === "annual"
-      || endpoint === "customChart" || endpoint === "spendingTrend";
+      || endpoint === "customChart" || endpoint === "spendingTrend"
+      || endpoint === "subcategoryBreakdown" || endpoint === "expenseClassification";
     if (!backend || liveRead) {
       const result = await compute();
       backend?.assertCurrent();
