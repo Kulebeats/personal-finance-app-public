@@ -69,7 +69,7 @@ export const SECTION_COLUMNS: Readonly<Record<PersonalExportCsvSection, SectionC
     numerics: decimalKeys(getTableColumns(goals), GOAL_AMOUNTS),
   },
   budgets: {
-    columns: keysOf(getTableColumns(budgets), ["householdId"]), amounts: ["amount", "rolloverAmount"],
+    columns: keysOf(getTableColumns(budgets), ["householdId", "createdMonth", "limitSinceMonth"]), amounts: ["amount", "rolloverAmount"],
     numerics: decimalKeys(getTableColumns(budgets), ["amount", "rolloverAmount"]),
   },
   recurringRules: {

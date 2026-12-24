@@ -2,7 +2,8 @@
  * Budgets the server could not report for a month (C3-10).
  *
  * `GET /budgets/progress` lists, in `meta.unavailableBudgets`, any budget
- * whose limit is held in a currency other than the household's. Those
+ * whose limit is held in a currency other than the household's, or whose
+ * rollover needs an earlier limit that cannot be proved (NEW-16). Those
  * budgets are not in the progress rows, so their category looks unbudgeted.
  * The progress hook stores the list here; the budget page reads it so it
  * never creates a second budget over one it cannot show.
@@ -16,7 +17,12 @@ export interface UnavailableBudget {
   categoryGroupId: string | null;
   currency: string;
   reason: { code: string; message: string };
+  /** The budget's own flag, sent only with BUDGET_ROLLOVER_HISTORY_UNAVAILABLE. */
+  rolloverEnabled?: boolean;
 }
+
+/** Rollover is why the budget is set aside; turning it off can bring the budget back. */
+export const BUDGET_ROLLOVER_HISTORY_UNAVAILABLE = "BUDGET_ROLLOVER_HISTORY_UNAVAILABLE";
 
 const EMPTY: UnavailableBudget[] = [];
 

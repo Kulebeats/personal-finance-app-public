@@ -12,7 +12,7 @@ function coherentRolloverInputs(): BudgetProgressInputs {
     preferences: { autoRolloverBudget: true, rolloverPercentage: 100, warningThreshold: 75, alertThreshold: 90 },
     budgets: [{ id: "budget-1", householdId: "house-1", name: "Groceries", categoryId: "cat-1", categoryGroupId: null,
       amount: "100.00", period: "monthly", rolloverEnabled: false, rolloverAmount: "0.00", warningThreshold: 80, alertThreshold: 100,
-      isActive: true, isFlexBucket: false, currency: "ZMW", createdAt: "2025-05-01T00:00:00Z", updatedAt: "2025-05-01T00:00:00Z" }],
+      isActive: true, isFlexBucket: false, currency: "ZMW", createdMonth: "2025-05-01", limitSinceMonth: "2025-05-01", createdAt: "2025-05-01T00:00:00Z", updatedAt: "2025-05-01T00:00:00Z" }],
     categorySettings: [{ id: "cat-1", groupId: "group-1", rolloverEnabled: true, rolloverStartBalance: "25.00" }],
     groupSettings: [{ id: "group-1", type: "expenses", rolloverEnabled: false }],
     periods: [{ id: "period-current", budgetId: "budget-1", from: "2025-06-01", to: "2025-06-30", amount: "120.00", currency: "ZMW", rolloverIn: null, version: 1 },

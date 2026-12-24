@@ -15,13 +15,21 @@ import { getMonthStart, getMonthEnd } from "../../utils/dateUtils";
 import { householdCalendarDate } from "@shared/household-calendar";
 import { db } from "../../db";
 import { calendarClock, householdCalendarZone } from "../householdCalendarToday";
+import { newLimitEvidence, saveEarlierLimits } from "../../repositories/budgets/BudgetLimitHistory";
 import { insertAuditedBudget, type BudgetCreateActor, type BudgetMonth } from "./budgetCreate";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
 import { businessAuditService } from "../BusinessAuditService";
 import { lockAccountHousehold } from "../../repositories/AccountCreationGrant";
 
+/** NEW-16: with one of these changed, the same amount limits something else, or
+ * stands again after a pause. Earlier months then say nothing about it, so the
+ * limit counts as new. A rename, a threshold, the rollover flag or the rollover
+ * starting amount does not change the limit. */
+const LIMIT_SCOPE_FIELDS = ["isActive", "categoryId", "categoryGroupId"] as const;
+
 const auditedBudget = (row: Budget) => ({
   name: row.name, amount: row.amount, period: row.period, categoryId: row.categoryId, isActive: row.isActive,
+  rolloverEnabled: row.rolloverEnabled,
 });
 
 type BudgetAlert = {
@@ -117,7 +125,7 @@ export class BudgetCoreService {
     );
   }
 
-  /** Progress plus the budgets that cannot be reported in household currency. */
+  /** Progress plus the budgets that cannot be reported, each with its reason. */
   async getBudgetProgressReport(
     householdId: string,
     year: number,
@@ -275,11 +283,13 @@ export class BudgetCoreService {
       if (!existing) {
         throw new NotFoundError("Budget not found");
       }
-      const updated = await this.writeBudgetUpdate(existing, data, tx);
+      const { updated, earlierMonths } = await this.writeBudgetUpdate(existing, data, tx);
       if (actor) {
         await businessAuditService.logUpdate({
           tx, userId: actor.userId, householdId, entityId: id, entityType: "budget",
           oldValue: auditedBudget(existing), newValue: auditedBudget(updated), ipAddress: actor.ipAddress,
+          // The months whose old limit this edit saved, in its one audit row.
+          ...(earlierMonths.length ? { metadata: { savedEarlierLimits: { amount: existing.amount, currency: existing.currency, months: earlierMonths } } } : {}),
         });
       }
       return updated;
@@ -301,8 +311,9 @@ export class BudgetCoreService {
     return budget;
   }
 
-  /** Validates a budget patch against the locked row, then writes it in tx. */
-  private async writeBudgetUpdate(existing: Budget, data: Partial<Budget>, tx: TransactionType): Promise<Budget> {
+  /** Validates a budget patch against the locked row, then writes it in tx. When
+   * the recurring limit changes, the old one is first saved for earlier months. */
+  private async writeBudgetUpdate(existing: Budget, data: Partial<Budget>, tx: TransactionType): Promise<{ updated: Budget; earlierMonths: string[] }> {
     validateSupportedBudgetPeriod(data.period);
 
     // A money DTO changes the value in the existing denomination. It never
@@ -314,6 +325,7 @@ export class BudgetCoreService {
     }
 
     // BUDGET-VAL-001: Validate amount if provided - must be positive (defense in depth)
+    let isSameLimit = false;
     if (data.amount !== undefined) {
       if (data.amount === null) throw new ValidationError("A recurring budget amount is required");
       const amountMoney = readPersistableBudgetMoney(data.amount, existing.currency);
@@ -322,18 +334,32 @@ export class BudgetCoreService {
           { field: "amount", message: "Must be a positive number (greater than zero)" },
         ]);
       }
+      isSameLimit = existing.amount !== null && amountMoney.equals(existing.amount);
     }
 
     if (data.rolloverAmount !== undefined && data.rolloverAmount !== null) {
       readPersistableBudgetMoney(data.rolloverAmount, existing.currency);
     }
 
-    const budget = await budgetRepository.update(existing.id, existing.householdId, data, tx);
+    // NEW-16: re-saving the same limit is not an edit of it, so it is not written.
+    const { amount: _amount, currency: _currency, ...others } = data;
+    if (isSameLimit && Object.keys(others).length === 0) return { updated: existing, earlierMonths: [] };
+    const isNewScope = LIMIT_SCOPE_FIELDS.some(field => data[field] !== undefined && data[field] !== existing[field]);
+    const isNewLimit = data.amount !== undefined && !isSameLimit;
+    let written: Partial<Budget> = isSameLimit ? others : data, earlierMonths: string[] = [];
+    if (isNewLimit || (isNewScope && existing.amount !== null)) {
+      // One instant decides the month of the edit and stamps the row.
+      const editedAt = calendarClock.now(), zone = await householdCalendarZone(tx, existing.householdId);
+      if (!isNewScope) earlierMonths = await saveEarlierLimits(tx, existing, editedAt, zone);
+      written = { ...written, ...newLimitEvidence(editedAt, zone) };
+    }
 
-    if (!budget) {
+    const updated = await budgetRepository.update(existing.id, existing.householdId, written, tx);
+
+    if (!updated) {
       throw new NotFoundError("Budget not found");
     }
-    return budget;
+    return { updated, earlierMonths };
   }
 
   /**
@@ -394,7 +420,7 @@ export class BudgetCoreService {
     return (await this.getBudgetAlertsReport(householdId, year, month, context)).alerts;
   }
 
-  /** Alerts plus the budgets that cannot be evaluated in household currency. */
+  /** Alerts plus the budgets that cannot be evaluated, each with its reason. */
   async getBudgetAlertsReport(
     householdId: string,
     year: number,

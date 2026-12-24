@@ -75,7 +75,8 @@ export async function seed() {
     { id: groupBudget, name: "FIN-06 group", categoryGroupId: group },
     { id: flexBudget, name: "FIN-06 flex", isFlexBucket: true },
   ].map(budget => ({ ...budget, householdId: a, amount: "1000", currency: "ZMW", period: "monthly" as const,
-    createdAt: new Date("2026-09-01T00:00:00Z"), updatedAt: new Date("2026-09-01T00:00:00Z") })));
+    createdAt: new Date("2026-09-01T00:00:00Z"), updatedAt: new Date("2026-09-01T00:00:00Z"),
+    createdMonth: "2026-09-01", limitSinceMonth: "2026-09-01" })));
   await db.insert(householdFxRateOverrides).values([
     { effectiveDate: "2026-09-01", validThrough: "2026-09-30", rate: SEPTEMBER_RATE },
     { effectiveDate: "2026-10-01", validThrough: "2026-10-31", rate: OCTOBER_RATE },

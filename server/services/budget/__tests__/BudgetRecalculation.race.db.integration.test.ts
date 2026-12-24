@@ -207,6 +207,9 @@ describe("BudgetRecalculationService — concurrent recalc race", () => {
 
     expect(categoryBudgets).toHaveLength(1);
     expect(categoryBudgets[0].amount).toBe("450.00");
+    // NEW-16: a legacy household's months are UTC.
+    const month = `${categoryBudgets[0].createdAt.toISOString().slice(0, 7)}-01`;
+    expect(categoryBudgets[0]).toMatchObject({ createdMonth: month, limitSinceMonth: month });
 
     // And the household holds no other stray budget rows.
     const allBudgets = await db

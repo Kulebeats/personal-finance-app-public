@@ -269,6 +269,10 @@ describe("A-27 personal export: full visible inventory as JSON plus CSV", () => 
     expect(byId("goals", goal.privateSource)).toMatchObject({ currentAmount: { amount: null, currency: "ZMW" },
       progressAvailability: "unavailable", linkedAccountId: null });
     expect(byId("budgets", budget.shared)).toMatchObject({ amount: { amount: "300.00", currency: "ZMW" }, categoryId: category.shared });
+    for (const row of [byId("budgets", budget.shared), csvRows(entries, "budgets")[0]]) {
+      expect(row).not.toHaveProperty("createdMonth");
+      expect(row).not.toHaveProperty("limitSinceMonth");
+    }
     expect(byId("recurringRules", rule.shared)).toMatchObject({ amount: { amount: "12.35", currency: "ZMW" } });
     expect(byId("recurringRules", rule.memberUsd)).toMatchObject({ amount: { amount: "45.00", currency: null } });
     expect(byId("holdings", holding.shared)).toMatchObject({ securityName: SECURITY_FORMULA, quantity: "3.00000000",

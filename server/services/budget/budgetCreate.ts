@@ -1,8 +1,11 @@
 import type { Budget, InsertBudget } from "@shared/schema";
 import { budgetRepository } from "../../repositories/BudgetRepository";
+import { lockAccountHousehold } from "../../repositories/AccountCreationGrant";
+import { newBudgetEvidence } from "../../repositories/budgets/BudgetLimitHistory";
 import { getMonthEnd, getMonthStart } from "../../utils/dateUtils";
 import { withTransaction } from "../../utils/withTransaction";
 import { businessAuditService } from "../BusinessAuditService";
+import { calendarClock, householdCalendarZone } from "../householdCalendarToday";
 
 export interface BudgetCreateActor {
   readonly userId: string;
@@ -26,7 +29,11 @@ export interface BudgetMonth {
 export function insertAuditedBudget(data: InsertBudget & { amount: string }, actor: BudgetCreateActor,
   onlyFor?: BudgetMonth): Promise<Budget> {
   return withTransaction(async (tx) => {
-    const budget = await budgetRepository.create(onlyFor ? { ...data, amount: null } : data, tx);
+    // Household first, as every budget writer locks it: a calendar change in
+    // progress finishes before the zone and the instant are taken.
+    await lockAccountHousehold(tx, data.householdId);
+    const amount = onlyFor ? null : data.amount, zone = await householdCalendarZone(tx, data.householdId);
+    const budget = await budgetRepository.create({ ...data, amount, ...newBudgetEvidence(amount, calendarClock.now(), zone) }, tx);
     const month = onlyFor
       ? { startDate: getMonthStart(onlyFor.year, onlyFor.month), endDate: getMonthEnd(onlyFor.year, onlyFor.month) }
       : undefined;

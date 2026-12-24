@@ -10,6 +10,7 @@ vi.mock("../../householdCalendarToday", async (importOriginal) => ({
 }));
 // createBudget writes the budget and its audit row in one transaction (A-23).
 vi.mock("../../../utils/withTransaction", () => ({ withTransaction: (fn: (tx: object) => unknown) => fn({}) }));
+vi.mock("../../../repositories/AccountCreationGrant", () => ({ lockAccountHousehold: vi.fn(async () => {}) }));
 vi.mock("../../../services/BusinessAuditService", () => ({ businessAuditService: { logCreate: vi.fn(async () => {}) } }));
 vi.mock("../../../repositories/BudgetRepository", () => ({
   budgetRepository: {
@@ -148,7 +149,7 @@ describe("BudgetCoreService Edge Cases", () => {
       const budgetData = { name: "Big Budget", amount: "9999999999999.99", currency: "USD", period: "monthly" };
       const stored: Budget = { ...budgetData, id: "new-budget", householdId: "house-1", categoryId: null, categoryGroupId: null,
         rolloverEnabled: false, rolloverAmount: "0.00", warningThreshold: 80, alertThreshold: 100, isActive: true, isFlexBucket: false,
-        createdAt: new Date("2026-11-02T00:00:00Z"), updatedAt: new Date("2026-11-02T00:00:00Z") };
+        createdMonth: "2026-11-01", limitSinceMonth: "2026-11-01", createdAt: new Date("2026-11-02T00:00:00Z"), updatedAt: new Date("2026-11-02T00:00:00Z") };
       vi.mocked(budgetRepository.create).mockResolvedValue(stored);
       expect(await service.createBudget(budgetData, "house-1", actor)).toBe(stored);
       expect(budgetRepository.create).toHaveBeenCalledWith(expect.objectContaining({ amount: "9999999999999.99", currency: "USD" }), {});

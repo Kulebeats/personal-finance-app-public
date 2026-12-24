@@ -10,14 +10,12 @@
 import { useLocation } from "wouter";
 import {
   X,
-  RotateCcw,
   CreditCard,
   Palette,
   Smile,
   Receipt,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
-import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -31,6 +29,7 @@ import { buildTransactionsUrl } from "@/features/transactions";
 import { useBudgetCategoryHistory } from "../hooks/useBudgetCategoryHistory";
 import { useBudgetAmountCommit } from "../hooks/useBudgetAmountCommit";
 import { BudgetHistoryChart } from "./BudgetHistoryChart";
+import { BudgetRolloverRow } from "./BudgetRolloverRow";
 import type { SelectedItem, BudgetCategory, BudgetGroup } from "../types";
 
 interface BudgetDetailModalProps {
@@ -49,6 +48,10 @@ interface BudgetDetailModalProps {
     value: BudgetCategory[keyof BudgetCategory],
   ) => void;
   onCommitBudget?: (item: BudgetCategory, group: BudgetGroup, value: number) => Promise<boolean>;
+  /** Saves the budget's own rollover flag; resolves true once it was saved. */
+  onSaveRollover?: (budgetId: string, enabled: boolean) => Promise<boolean>;
+  /** The household rollover setting; undefined while it is not known. */
+  isHouseholdRolloverOn?: boolean;
 }
 
 /** First and last calendar day of the given 1-indexed month, as local dates. */
@@ -67,6 +70,8 @@ export function BudgetDetailModal({
   onClose,
   onUpdate,
   onCommitBudget,
+  onSaveRollover,
+  isHouseholdRolloverOn,
 }: BudgetDetailModalProps) {
   const [, navigate] = useLocation();
   const history = useBudgetCategoryHistory(snapshot?.itemId, year, month);
@@ -216,22 +221,12 @@ export function BudgetDetailModal({
 
           {/* Settings Section */}
           <div className="space-y-6 mb-8">
-            <div className="flex items-center justify-between py-3 border-b border-border/50">
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-full bg-blue-50 dark:bg-blue-950/50 flex items-center justify-center text-blue-600 dark:text-blue-400">
-                  <RotateCcw className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="font-medium text-sm">
-                    Rollover unused budget
-                  </div>
-                  <div className="text-xs text-muted-foreground">
-                    Carry forward positive balances
-                  </div>
-                </div>
-              </div>
-              <Switch />
-            </div>
+            <BudgetRolloverRow
+              key={selected.item.rolloverBudgetId ?? selected.itemId}
+              item={selected.item}
+              isHouseholdRolloverOn={isHouseholdRolloverOn}
+              onSave={onSaveRollover}
+            />
 
             <div className="flex items-center justify-between py-3 border-b border-border/50">
               <div className="flex items-center gap-3">

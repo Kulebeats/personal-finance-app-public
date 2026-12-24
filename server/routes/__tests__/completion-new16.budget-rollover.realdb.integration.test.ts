@@ -153,6 +153,7 @@ it("NEW-16 carries the signed owner's rollover through the mounted cron door onc
       await tx.insert(budgets).values({
         id: budgetId, householdId, categoryId, name: "NEW-16 mounted monthly budget", amount: "1000.00",
         currency: "ZMW", period: "monthly", rolloverEnabled: true, createdAt: basis, updatedAt: basis,
+        createdMonth: `${year}-01-01`, limitSinceMonth: `${year}-01-01`,
       });
       await tx.insert(accounts).values({
         id: accountId, householdId, name: "NEW-16 mounted checking", type: "checking", currency: "ZMW",
