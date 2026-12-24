@@ -12,9 +12,9 @@ router.use(analyticsLimiter);
 
 /**
  * POST /api/investments/market/refresh
- * Manually trigger a refresh of security prices and FX rates.
- * NEW-13: curated reference prices are global, so only an operator may refresh
- * them, and the operator needs no household: the audit rows name none.
+ * Refresh the global FX rate as a system operator.
+ * NEW-13: provider share prices are held pending quote validation. The
+ * operator needs no household for the global FX refresh.
  */
 router.post(
   "/refresh",
@@ -24,12 +24,17 @@ router.post(
     try {
       const actor = { userId: req.session.userId! };
       const fxResult = await marketDataService.updateFXRates(actor);
-      const priceResult = await marketDataService.updateSecurityPrices(actor);
 
       res.json({
         success: true,
         fx: fxResult,
-        prices: priceResult,
+        prices: {
+          status: "held",
+          reason: "PROVIDER_QUOTE_VALIDATION_PENDING",
+          updated: 0,
+          failed: 0,
+          message: "Share price refresh is on hold pending provider quote validation.",
+        },
         timestamp: new Date().toISOString(),
       });
     } catch (err) {
