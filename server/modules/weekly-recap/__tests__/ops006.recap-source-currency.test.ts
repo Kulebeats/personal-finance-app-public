@@ -72,7 +72,10 @@ function readExecutor(tables: Map<unknown, readonly object[]>, spending: readonl
     const { params, sql } = dialect.sqlToQuery(statement);
     // Report rows have been priced successfully in these synthetic periods.
     if (/\bFROM\s+distinct_needs\b/i.test(sql)) return { rows: [] };
-    if (!/\bAS\s+grand_total\b/i.test(sql)) throw new Error("Unexpected SQL in the recap currency fixture");
+    if (!/\bAS\s+grand_total\b/i.test(sql)) {
+      if (/\bread_report_export_visibility_revision\s*\(/i.test(sql)) return { rows: [{ revision: "0" }] };
+      throw new Error("Unexpected SQL in the recap currency fixture");
+    }
 
     breakdowns.push(params);
     const period = spending.find(period => params.includes(period.from) && params.includes(period.to));
