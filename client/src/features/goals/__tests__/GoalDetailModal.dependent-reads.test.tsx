@@ -588,7 +588,10 @@ it.each([
     expect(await panel.findByText(old)).toBeVisible();
 
     if (section === "Assignments") {
-      await user.click(panel.getByText("Select account"));
+      // The placeholder ignores the pointer, so click the control around it.
+      const accountPicker = panel.getAllByRole("combobox").find(control => control.textContent === "Select account");
+      if (!accountPicker) throw new Error("Expected the assignment account picker");
+      await user.click(accountPicker);
       await user.click(await screen.findByRole("option", { name: "Available cash" }));
       expect(panel.getByRole("button", { name: "Assign" })).toBeEnabled();
       expect(panel.getByRole("button", { name: "Remove" })).toBeEnabled();

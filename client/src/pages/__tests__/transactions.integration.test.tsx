@@ -12,6 +12,8 @@ import React from "react";
 
 // Mock the hooks and APIs
 vi.mock("@/hooks/useTransactions", async importOriginal => ({
+  // The refund section builds its query keys from the real ones.
+  transactionKeys: (await importOriginal<typeof import("@/hooks/useTransactions")>()).transactionKeys,
   useTransactionSummary: (await importOriginal<typeof import("@/hooks/useTransactions")>()).useTransactionSummary,
   useInfiniteTransactions: vi.fn(() => ({
     data: {

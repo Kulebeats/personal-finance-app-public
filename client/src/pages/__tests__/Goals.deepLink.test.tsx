@@ -26,6 +26,7 @@ vi.mock("@/components/Layout", () => ({
 const mockUseGoalsData = vi.fn();
 vi.mock("@/features/goals/hooks/useGoalsData", () => ({
   useGoalsData: () => mockUseGoalsData(),
+  useGoalListSummary: () => ({ data: summary, checking: false, failed: false, retry: vi.fn() }),
 }));
 
 const hiddenDebt: Goal = {
