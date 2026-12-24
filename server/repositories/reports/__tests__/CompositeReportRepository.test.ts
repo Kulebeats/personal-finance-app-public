@@ -133,6 +133,40 @@ describe("CompositeReportRepository", () => {
       expect(mockNetWorth.getNetWorth).toHaveBeenCalled();
     });
 
+    it.each(["UTC", "America/Los_Angeles"])("uses 12 months for a completed year on a %s host", async (hostZone) => {
+      const range = { from: "2025-01-01", to: "2025-12-31", interval: "month" as const, baseCurrency: "ZMW" };
+      const zero = money(0, "ZMW");
+      const change = money(1200, "ZMW");
+      vi.spyOn(repository, "getHouseholdCurrency" as any).mockResolvedValue("ZMW");
+      vi.spyOn(mockCashflow, "getCashflow").mockResolvedValue({
+        range: { ...range, elapsedPeriods: 12 },
+        series: [],
+        totals: { income: zero, expenses: zero, debt: zero, savings: zero, savingsRate: 0 },
+      });
+      vi.spyOn(mockNetWorth, "getNetWorth").mockResolvedValue({
+        range,
+        series: [{ id: "Net Worth", data: [{ x: range.from, y: zero }, { x: range.to, y: change }] }],
+        latest: { date: range.to, assets: change, liabilities: zero, netWorth: change },
+      });
+      vi.spyOn(mockSpending, "getSpendingBreakdown").mockResolvedValue({
+        range, groupBy: "category", total: zero, items: [],
+      });
+
+      vi.stubEnv("TZ", hostZone);
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(new Date("2026-01-15T12:00:00Z"));
+        expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(hostZone);
+        const result = await repository.getAnnualReport("household-1", { year: 2025 });
+        expect(result.monthsInRange).toBe(12);
+        expect(result.totals.totalNetWorthChange).toEqual(change);
+        expect(result.totals.avgMonthlyNetWorthChange).toEqual(money(100, "ZMW"));
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+      }
+    });
+
     it("calculates year-over-year comparison", async () => {
       vi.spyOn(repository, "getHouseholdCurrency" as any).mockResolvedValue(
         "USD"
