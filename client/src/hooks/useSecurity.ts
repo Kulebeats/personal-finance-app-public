@@ -41,6 +41,8 @@ export interface Session {
   ipAddress: string | null;
   location: string | null;
   isTrusted: boolean;
+  /** Older responses omit the current-device marker. */
+  isCurrent?: boolean;
   lastActiveAt: string;
   createdAt: string;
 }
@@ -235,8 +237,8 @@ async function fetchSessions(): Promise<Session[]> {
 
   await throwIfResNotOk(response);
 
-  const data = await response.json();
-  return data.data.sessions;
+  const body: { data: { sessions: Session[] } } = await response.json();
+  return body.data.sessions;
 }
 
 export function useSessions() {

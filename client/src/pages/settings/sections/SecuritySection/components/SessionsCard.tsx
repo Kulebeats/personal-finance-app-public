@@ -138,6 +138,7 @@ export function SessionsCard() {
                   <span>{formatDate(session.lastActiveAt)}</span>
                 </div>
               </div>
+              {session.isCurrent === true && <Badge variant="outline">Current</Badge>}
               {session.isTrusted && (
                 <Badge
                   variant="secondary"
@@ -146,7 +147,7 @@ export function SessionsCard() {
                   Trusted
                 </Badge>
               )}
-              {!session.isTrusted && (
+              {session.isCurrent === false && (
                 <Button
                   variant="ghost"
                   size="sm"

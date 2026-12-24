@@ -9,7 +9,8 @@
 import { Router, Request, Response } from "express";
 import { db } from "../db";
 import { userSessions, userLoginHistory } from "@shared/schema";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, sql } from "drizzle-orm";
+import { success } from "../core/http/responses";
 import { requireAuth } from "../auth";
 import { requireStepUp } from "../middleware/requireStepUp";
 import { logger } from "../utils/logger";
@@ -37,6 +38,7 @@ router.get("/", async (req: Request, res: Response) => {
         ipAddress: userSessions.ipAddress,
         location: userSessions.location,
         isTrusted: userSessions.isTrusted,
+        isCurrent: sql<boolean>`${userSessions.sessionToken} = ${req.sessionID}`,
         lastActiveAt: userSessions.lastActiveAt,
         createdAt: userSessions.createdAt,
       })
@@ -44,7 +46,7 @@ router.get("/", async (req: Request, res: Response) => {
       .where(eq(userSessions.userId, userId))
       .orderBy(desc(userSessions.lastActiveAt));
 
-    res.json({ data: { sessions } });
+    success(res, { sessions });
   } catch (error) {
     logger.error(
       "Error fetching sessions",
@@ -153,7 +155,7 @@ router.get("/login-history", async (req: Request, res: Response) => {
       .orderBy(desc(userLoginHistory.loginTime))
       .limit(20);
 
-    res.json({ data: { history } });
+    success(res, { history });
   } catch (error) {
     logger.error(
       "Error fetching login history",
