@@ -531,6 +531,24 @@ it("saves a March-only budget without taking its currency from unavailable April
   expectForecastWrite("525.00", "ZMW");
 });
 
+it("writes nothing for all future months when a same-category budget became unavailable before Save", async () => {
+  mountMarch();
+  const chooser = openBudgetChooser();
+  await act(async () => {
+    client.setQueryData(periodUnavailableKey(2026, 3), [{
+      id: "other-dining-budget", name: "Dining", categoryId: "dining", categoryGroupId: null, currency: "USD",
+      reason: { code: "BUDGET_CURRENCY_MISMATCH", message: "A different March budget is denominated in USD." },
+    }]);
+  });
+  fireEvent.click(chooser.getByRole("radio", { name: "This and all future months" }));
+  fireEvent.click(chooser.getByRole("button", { name: "Save" }));
+
+  expect(mocks.create).not.toHaveBeenCalled();
+  expect(mocks.update).not.toHaveBeenCalled();
+  expect(mocks.forecast).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "Edit Budget" })).toBeInTheDocument();
+});
+
 it.each(["available", "withheld", "pending"] as const)(
   "refuses a March create when April's same-category progress is %s",
   async (state) => {
