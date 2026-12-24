@@ -272,7 +272,8 @@ describe("BudgetDetailModal", () => {
       expect(input).toHaveValue("750");
       expect(onCommitBudget).not.toHaveBeenCalled();
 
-      await user.click(screen.getByRole("button", { name: "Done", exact: true }));
+      expect(screen.queryByRole("button", { name: /delete category/i })).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Done" }));
       expect(calls).toEqual(["commit", "close"]);
       expect(onCommitBudget).toHaveBeenCalledWith(
         expect.objectContaining({ id: "cat-1", budgetId: "b1" }),
