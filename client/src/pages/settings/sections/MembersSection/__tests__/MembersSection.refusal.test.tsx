@@ -150,9 +150,9 @@ it("withdraws the roster and open invite during a delayed session check and reco
 
   expectRosterWithheld();
   expect(fixture.rosterRequests).toHaveLength(2);
-  await user.click(screen.getByRole("button", { name: "Retry", exact: true }));
+  await user.click(screen.getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(fixture.rosterRequests).toHaveLength(3));
-  expect(screen.getByRole("button", { name: "Retry", exact: true })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled();
   expectRosterWithheld();
   await act(async () => fixture.retryRead.resolve(success({ members: [ownerRow, currentPeer] })));
 
@@ -193,10 +193,10 @@ it("latches a malformed 404 through a late rollback and a transient Retry until 
   expect(client.getQueryState(membersKey)?.status).toBe("error");
   expectRosterWithheld();
 
-  await user.click(screen.getByRole("button", { name: "Retry", exact: true }));
+  await user.click(screen.getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(fixture.rosterRequests).toHaveLength(3));
   await act(async () => fixture.retryRead.resolve(failure(503, "UNAVAILABLE")));
-  const retry = screen.getByRole("button", { name: "Retry", exact: true });
+  const retry = screen.getByRole("button", { name: "Retry" });
   await waitFor(() => expect(retry).toBeEnabled());
   expectRosterWithheld();
   await user.click(retry);
@@ -226,7 +226,7 @@ it.each(["network", "503"] as const)("keeps the open invite and roster after a w
     if (transient === "network") fixture.warmRead.reject(new TypeError("Failed to fetch"));
     else fixture.warmRead.resolve(failure(503, "UNAVAILABLE"));
   });
-  const retry = await within(modal).findByRole("button", { name: "Retry", exact: true });
+  const retry = await within(modal).findByRole("button", { name: "Retry" });
   expect(screen.getByRole("dialog", { name: "Invite a household member" })).toBe(modal);
   expect(screen.getByText(previousPeer.email)).toBeInTheDocument();
   expect(within(modal).getByLabelText("Email address")).toHaveValue("keep-draft@example.test");
@@ -242,7 +242,7 @@ it.each(["network", "503"] as const)("keeps the open invite and roster after a w
   expect(screen.getByRole("dialog", { name: "Invite a household member" })).toBe(modal);
   expect(within(modal).getByLabelText("Email address")).toHaveValue("keep-draft@example.test");
   expect(within(modal).getByRole("combobox")).toHaveTextContent("View Only");
-  expect(within(modal).queryByRole("button", { name: "Retry", exact: true })).not.toBeInTheDocument();
+  expect(within(modal).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   expect(fixture.writes).toEqual([]);
 });
 
@@ -325,7 +325,7 @@ it("withdraws warm invitation actions on roster refusal and restores only the re
   await waitFor(() => expect(fixture.rosterRequests).toHaveLength(2));
   await act(async () => fixture.warmRead.resolve(failure(404, "NOT_FOUND")));
 
-  const retry = await screen.findByRole("button", { name: "Retry", exact: true });
+  const retry = await screen.findByRole("button", { name: "Retry" });
   expect(screen.queryByRole("heading", { name: "Pending invitations" })).not.toBeInTheDocument();
   for (const { email } of pendingInvitations) {
     expect(screen.queryByRole("button", { name: resendName(email) })).not.toBeInTheDocument();
