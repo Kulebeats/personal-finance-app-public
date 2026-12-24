@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parse } from "csv-parse/sync";
-import { inArray, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { holdings, householdMembers, investmentTransactions, securities, transactions } from "@shared/schema";
@@ -127,6 +127,90 @@ describe("C3 cashflow uses household-scoped sources and their actual rate needs"
     expectMissingRate(missing.body, merchantDay);
     const failed = await post(reader, "/api/reports/exports", { ...input, merchantId: unpriced }).expect(422);
     expect(failed.body).toEqual(missing.body);
+  });
+
+  it("requires booked units only on cash and debt contributions in signed JSON and CSV", async () => {
+    const date = "2026-10-24";
+    const hidden = await insertAccount(reader, { hideTransactions: true });
+    const credit = await insertAccount(reader, { type: "credit", isAsset: false });
+    const visibleUnknown = randomUUID();
+    const baseRow = { householdId: reader.householdId, ownerUserId: reader.userId, date, name: "Synthetic legacy cashflow" };
+    await db.insert(transactions).values([
+      { ...baseRow, accountId: localAccount, amount: "7.50", currency: "zmw", type: "expense" },
+      { ...baseRow, accountId: hidden, amount: "600.00", currency: null, type: "expense" },
+      { ...baseRow, accountId: localAccount, transferAccountId: credit, isTransferIn: false,
+        amount: "300.00", currency: null, type: "transfer" },
+    ]);
+
+    const filters = { includePending: "false", includeTransfers: "true" };
+    const input = { reportType: "cashflow", format: "csv", scope: "household", interval: "day", startDate: date,
+      endDate: date, includePending: false, includeTransfers: true };
+    const control = await cashflow(reader, date, filters).expect(200);
+    expect(control.body.data).toMatchObject({
+      totals: { expenses: money("7.50"), debt: money("0.00") },
+      metadata: { currencyMode: "household" },
+    });
+
+    await db.insert(transactions).values({ ...baseRow, id: visibleUnknown, accountId: localAccount,
+      amount: "20.00", currency: null, type: "expense" });
+    const unavailable = { success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } };
+    for (const response of [
+      await cashflow(reader, date, filters).expect(422),
+      await post(reader, "/api/reports/exports", input).expect(422),
+    ]) {
+      expect(response.body).toMatchObject(unavailable);
+      expect(response.body).not.toHaveProperty("data");
+      expect(response.body.error).not.toHaveProperty("details");
+    }
+
+    await post(reader, "/api/investments/fx-rates", {
+      fromCurrency: "USD", toCurrency: "ZMW", rate: "2.50", date, validThrough: date,
+    }).expect(201);
+    await db.update(transactions).set({ currency: "USD" }).where(eq(transactions.id, visibleUnknown));
+    const priced = await cashflow(reader, date, filters).expect(200);
+    expect(priced.body.data).toMatchObject({
+      totals: { expenses: money("57.50"), debt: money("0.00") },
+      metadata: { currencyMode: "mixed" },
+    });
+    const exported = await post(reader, "/api/reports/exports", input).expect(200);
+    const csv = await request(reader.app).get(`/api/reports/exports/${exported.body.data.id}?download=true`)
+      .set(reader.headers).expect(200);
+    expect(parse(csv.text, { columns: true })).toMatchObject([
+      { expenses: "57.50", debt: "0.00", currency: "ZMW", dataType: "actual" },
+    ]);
+
+    await db.insert(transactions).values({ ...baseRow, accountId: credit, transferAccountId: localAccount,
+      isTransferIn: true, amount: "30.00", currency: null, type: "transfer" });
+    const debtRefusal = await cashflow(reader, date, { includeTransfers: "false" }).expect(422);
+    expect(debtRefusal.body).toMatchObject(unavailable);
+  });
+
+  it("requires a booked unit on visible standalone income and ignores linked or inaccessible rows", async () => {
+    const date = "2026-10-25";
+    const custody = await insertAccount(reader, { type: "investment", hideTransactions: true });
+    const cash = await income(reader, localAccount, date, "12.00");
+    const visible = randomUUID();
+    const standalone = { householdId: reader.householdId, accountId: custody, transactionDate: date, type: "interest" as const };
+    await post(reader, "/api/investments/fx-rates", {
+      fromCurrency: "USD", toCurrency: "ZMW", rate: "2.50", date, validThrough: date,
+    }).expect(201);
+    await db.insert(investmentTransactions).values([
+      { ...standalone, id: visible, amount: "3.20", currency: "usd" },
+      { ...standalone, amount: "750.00", currency: "U1D", linkedTransactionId: cash },
+      { ...standalone, accountId: peerAccount, amount: "900.00", currency: "U1D" },
+    ]);
+
+    const report = await cashflow(reader, date).expect(200);
+    expect(report.body.data).toMatchObject({
+      totals: { income: money("20.00") },
+      metadata: { currencyMode: "mixed" },
+    });
+
+    await db.update(investmentTransactions).set({ currency: "U1D" }).where(eq(investmentTransactions.id, visible));
+    const response = await cashflow(reader, date).expect(422);
+    expect(response.body).toMatchObject({ success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } });
+    expect(response.body).not.toHaveProperty("data");
+    expect(response.body.error).not.toHaveProperty("details");
   });
 
   it("counts ordinary cash and standalone income only on their own custody and keeps flow exclusions", async () => {

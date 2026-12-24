@@ -12,6 +12,7 @@ import { logger } from "../../utils/logger";
 import { householdRepository } from "../../repositories/HouseholdRepository";
 import { BudgetDenominationUnavailable } from "../../core/money/budget-denomination";
 import { SpendingDenominationUnavailable } from "../../repositories/reports/spendingBreakdownInputs";
+import { CashflowDenominationUnavailable } from "../../repositories/reports/CashflowSeriesRepository";
 import { ForbiddenError } from "../../core/errors";
 import { HouseholdCalendarUnavailable } from "../../services/householdCalendarToday";
 import type { ReportScope } from "./reports.types";
@@ -108,7 +109,8 @@ export function handleReportError(
   context: string
 ): Response {
   if (error instanceof ForbiddenError) return res.status(error.statusCode).json(error.toJSON());
-  if (error instanceof BudgetDenominationUnavailable || error instanceof SpendingDenominationUnavailable) {
+  if (error instanceof BudgetDenominationUnavailable || error instanceof SpendingDenominationUnavailable
+    || error instanceof CashflowDenominationUnavailable) {
     return res.status(error.statusCode).json(error.toJSON());
   }
   if (error instanceof HouseholdCalendarUnavailable) return res.status(error.statusCode).json(error.toJSON());

@@ -6,7 +6,7 @@ import { reportsCashflowQuerySchema } from "../../../modules/reports/reports.val
 import { calendarClock } from "../../../services/householdCalendarToday";
 import { CashflowReportRepository } from "../CashflowReportRepository";
 
-const database = vi.hoisted(() => ({ execute: vi.fn(), select: vi.fn() }));
+const database = vi.hoisted(() => ({ execute: vi.fn(), select: vi.fn(), transaction: vi.fn() }));
 vi.mock("../../../db", () => ({ db: database }));
 
 const HOUSEHOLD = "00000000-0000-4000-8000-000000000034";
@@ -90,7 +90,9 @@ function execute(statement: SQL, activity: readonly Activity[], reads: CashRead[
     readActivity(kind, sql, params, activity, reads);
     return { rows: [] };
   }
-  if (normalized.includes("as has_foreign_currency")) return { rows: [{ has_foreign_currency: false }] };
+  if (normalized.includes("as has_foreign_currency")) {
+    return { rows: [{ has_foreign_currency: false, has_unknown_unit: false }] };
+  }
   if (normalized.includes("as category_id") && normalized.includes("as total")) {
     const selected = readActivity("forecast category totals", sql, params, activity, reads);
     const totals = selected.reduce((sum, row) => ({
@@ -147,6 +149,7 @@ describe("NEW-34 cash-flow forecast history cutoff", () => {
     // September's missing activity is an elapsed zero.
     vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2026-10-19T22:30:00Z"));
     database.select.mockImplementation(() => ({ from: selectFrom }));
+    database.transaction.mockImplementation((read: (tx: typeof database) => Promise<unknown>) => read(database));
   });
 
   afterEach(() => {
