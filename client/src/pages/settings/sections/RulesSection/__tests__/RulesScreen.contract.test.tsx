@@ -270,7 +270,7 @@ describe("add_tags can never submit an empty or foreign id list", () => {
     expect(mutate).not.toHaveBeenCalled();
   });
 
-  it("full editor: saving an Add tags action with no tag shows an error and sends nothing", async () => {
+  it.each([true, false])("full editor: an empty Add tags action blocks Save (enabled=%s)", async (enabled) => {
     const user = userEvent.setup();
     const onSave = vi.fn();
     const rule: Rule = {
@@ -279,7 +279,10 @@ describe("add_tags can never submit an empty or foreign id list", () => {
       name: "Tag it",
       conditions: [{ type: "merchant_name", operator: "contains", value: "Shoprite", enabled: true }],
       conditionLogic: "all",
-      actions: [{ type: "add_tags", value: [], enabled: true }],
+      actions: [
+        { type: "set_owner", value: "shared", enabled: true },
+        { type: "add_tags", value: [], enabled },
+      ],
       enabled: true,
       applyToPast: false,
       priority: 0,
@@ -305,7 +308,10 @@ describe("add_tags can never submit an empty or foreign id list", () => {
       { wrapper },
     );
 
-    await user.click(screen.getByRole("button", { name: "Save Changes" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Save Changes" });
+    expect(save).toBeEnabled();
+    await user.click(save);
 
     expect(onSave).not.toHaveBeenCalled();
     expect(screen.getByRole("alert")).toHaveTextContent(/choose at least one tag/i);

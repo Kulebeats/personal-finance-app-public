@@ -115,6 +115,7 @@ function triggerFor(element: HTMLElement) {
 
 it("retries a refused roster inside the standalone full Rules editor without resetting its draft", async () => {
   const user = userEvent.setup();
+  globalThis.expectConsoleMessage?.("warn", /Missing `Description`/);
   const { client, retry, rosterRequests, writes } = mountRules();
   await user.click(await screen.findByRole("button", { name: "Edit rule", exact: true }));
   const dialog = within(await screen.findByRole("dialog", { name: "Edit Rule" }));
@@ -161,6 +162,7 @@ it("retries a refused roster inside the standalone full Rules editor without res
 it("keeps an existing legacy blank owner action Shared and sends its original value on rename", async () => {
   const user = userEvent.setup();
   const legacyRule = { ...rule, actions: [{ type: "set_owner", value: "", enabled: true }] } satisfies Rule;
+  globalThis.expectConsoleMessage?.("warn", /Missing `Description`/, 2);
   const { writes } = mountRules({ initialRule: legacyRule, allowWrites: true });
 
   await user.click(await screen.findByRole("button", { name: "Edit rule", exact: true }));
@@ -186,6 +188,7 @@ it("keeps an existing legacy blank owner action Shared and sends its original va
 
 it("requires a choice for a new Full owner action after roster refusal even while the action is disabled", async () => {
   const user = userEvent.setup();
+  globalThis.expectConsoleMessage?.("warn", /Missing `Description`/);
   const { client, writes } = mountRules({ allowWrites: true });
   await user.click(await screen.findByRole("button", { name: "Edit rule", exact: true }));
   const dialog = within(await screen.findByRole("dialog", { name: "Edit Rule" }));
@@ -200,6 +203,7 @@ it("requires a choice for a new Full owner action after roster refusal even whil
   await user.click(triggerFor(dialog.getByText("Add action", { exact: true })));
   await user.click(await screen.findByRole("option", { name: /Set owner/ }));
   expect(dialog.getByText("Select member")).toBeInTheDocument();
+  expect(dialog.queryByText(ownerChoiceError)).not.toBeInTheDocument();
   const newActionToolbar = dialog.getAllByRole("button", { name: "Remove action" })[1]?.parentElement;
   if (!newActionToolbar) throw new Error("Missing new rule action");
   const enabled = within(newActionToolbar).getByRole("switch");
