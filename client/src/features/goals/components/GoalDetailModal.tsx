@@ -4,6 +4,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
 import { useFormatters } from "@/contexts/SettingsContext";
 
 import { GoalEditModal } from "./GoalEditModal";
@@ -34,7 +35,19 @@ export function GoalDetailModal({
           <DialogTitle>Goal details</DialogTitle>
         </DialogHeader>
 
-        {data.isLoading || !data.goal ? (
+        {data.isError ? (
+          <div className="space-y-3">
+            <p role="alert" className="text-sm text-muted-foreground">Unable to load goal details.</p>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={data.isFetching}
+              onClick={() => { void data.refetchGoal(); }}
+            >
+              Try again
+            </Button>
+          </div>
+        ) : data.isLoading || !data.goal ? (
           <div className="text-sm text-muted-foreground" role="status" aria-live="polite">Loading goal...</div>
         ) : (
           <GoalDetailTabs
@@ -101,31 +114,33 @@ export function GoalDetailModal({
         )}
       </DialogContent>
 
-      <GoalTransferModal
-        open={state.transferOpen}
-        onClose={() => state.setTransferOpen(false)}
-        sourceGoal={data.goal ?? undefined}
-      />
-
-      <GoalEditModal
-        goal={data.goal ?? null}
-        open={state.editOpen}
-        onClose={() => state.setEditOpen(false)}
-      />
-
-      <GoalTransactionLinkModal
-        open={state.linkModalOpen}
-        onClose={() => state.setLinkModalOpen(false)}
-        goal={data.goal ?? null}
-        linkedIds={data.linkedTransactionIds}
-      />
-
       {data.goal && (
-        <GoalContributionModal
-          goal={data.goal}
-          open={state.contributionModalOpen}
-          onClose={() => state.setContributionModalOpen(false)}
-        />
+        <>
+          <GoalTransferModal
+            open={state.transferOpen}
+            onClose={() => state.setTransferOpen(false)}
+            sourceGoal={data.goal}
+          />
+
+          <GoalEditModal
+            goal={data.goal}
+            open={state.editOpen}
+            onClose={() => state.setEditOpen(false)}
+          />
+
+          <GoalTransactionLinkModal
+            open={state.linkModalOpen}
+            onClose={() => state.setLinkModalOpen(false)}
+            goal={data.goal}
+            linkedIds={data.linkedTransactionIds}
+          />
+
+          <GoalContributionModal
+            goal={data.goal}
+            open={state.contributionModalOpen}
+            onClose={() => state.setContributionModalOpen(false)}
+          />
+        </>
       )}
     </Dialog>
   );
