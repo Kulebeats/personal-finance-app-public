@@ -13,6 +13,7 @@ import {
   type InsertBudgetPeriod,
 } from "./budgets/BudgetPeriodRepository";
 import { budgetRolloverRepository } from "./budgets/BudgetRolloverRepository";
+import type { NewBudgetEvidence } from "./budgets/BudgetLimitHistory";
 
 /**
  * Stable budget data-access facade.
@@ -38,7 +39,7 @@ export class BudgetRepository {
     return tx ? this.crudRepository.findById(id, householdId, tx, forUpdate) : this.crudRepository.findById(id, householdId);
   }
 
-  async create(data: InsertBudget, tx?: TransactionType): Promise<Budget> {
+  async create(data: InsertBudget & NewBudgetEvidence, tx?: TransactionType): Promise<Budget> {
     return this.crudRepository.create(data, tx);
   }
 

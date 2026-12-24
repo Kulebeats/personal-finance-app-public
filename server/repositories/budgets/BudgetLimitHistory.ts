@@ -1,5 +1,5 @@
 import { and, eq, lt } from "drizzle-orm";
-import { householdCalendarDate } from "@shared/household-calendar";
+import { householdCalendarDate, householdMonthRange } from "@shared/household-calendar";
 import { budgetPeriods, type Budget } from "@shared/schema";
 import type { TransactionType } from "../../utils/withTransaction";
 
@@ -9,12 +9,27 @@ import type { TransactionType } from "../../utils/withTransaction";
  * edit never destroys the proof of an earlier month. Every month here is a
  * month of the household's calendar, never the UTC month of a stamp.
  */
-export type LimitEvidence = { amount: string | null; createdMonth: string; changedMonth: string };
+export type LimitEvidence = { amount: string | null; createdMonth: string; limitSinceMonth: string };
+type StoredEvidence = Pick<Budget, "amount" | "createdMonth" | "limitSinceMonth"> & { createdAt: Date | string; updatedAt: Date | string };
 
-/** What the row itself proves, in the household's zone. Work it out once per budget. */
-export function limitEvidence(budget: { amount: string | null; createdAt: Date | string; updatedAt: Date | string }, zone: string): LimitEvidence {
-  const monthOf = (instant: Date | string) => householdCalendarDate(new Date(instant), zone).slice(0, 7);
-  return { amount: budget.amount, createdMonth: monthOf(budget.createdAt), changedMonth: monthOf(budget.updatedAt) };
+/** What the row itself proves: the months stored with it, or for a row without
+ * them its timestamps in the household's current zone. Work it out once per budget. */
+export function limitEvidence(budget: StoredEvidence, zone: string): LimitEvidence {
+  const monthOf = (stored: string | null, instant: Date | string) => (stored ?? householdCalendarDate(new Date(instant), zone)).slice(0, 7);
+  return { amount: budget.amount, createdMonth: monthOf(budget.createdMonth, budget.createdAt),
+    limitSinceMonth: monthOf(budget.limitSinceMonth, budget.updatedAt) };
+}
+
+/** The timestamps and months of a budget created at `at` in a household on `zone`. */
+export function newBudgetEvidence(amount: string | null, at: Date, zone: string) {
+  const month = householdMonthRange(at, zone).from;
+  return { createdAt: at, updatedAt: at, createdMonth: month, limitSinceMonth: amount === null ? null : month };
+}
+export type NewBudgetEvidence = ReturnType<typeof newBudgetEvidence>;
+
+/** The timestamp and month of a limit that takes effect at `at`. */
+export function newLimitEvidence(at: Date, zone: string) {
+  return { updatedAt: at, limitSinceMonth: householdMonthRange(at, zone).from };
 }
 
 export function monthBounds(year: number, month: number) {
@@ -39,16 +54,16 @@ export function firstLimitMonth({ amount, createdMonth }: LimitEvidence, periodS
 
 /** Whether the recurring limit is known to have stood in `month` (YYYY-MM).
  * A later edit is not evidence of an earlier limit. */
-export function provesLimitFor({ amount, changedMonth }: LimitEvidence, month: string): boolean {
-  return amount !== null && changedMonth <= month;
+export function provesLimitFor({ amount, limitSinceMonth }: LimitEvidence, month: string): boolean {
+  return amount !== null && limitSinceMonth <= month;
 }
 
 /**
  * Saves the outgoing recurring limit for each month before the household month
  * of the edit (`editedAt` in `zone`) that the row still proves and that has no
  * saved period. Call it before the limit is replaced, in that transaction, with
- * the budget row locked, and stamp the row with the same `editedAt`. An existing
- * period is never changed. Returns the months it saved.
+ * the budget row locked, and write `newLimitEvidence` for the same `editedAt`.
+ * An existing period is never changed. Returns the months it saved.
  */
 export async function saveEarlierLimits(tx: TransactionType, budget: Budget, editedAt: Date, zone: string): Promise<string[]> {
   const { amount } = budget;

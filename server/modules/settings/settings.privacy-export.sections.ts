@@ -98,7 +98,8 @@ async function readGoals(tx: TransactionType, actor: HouseholdContext) {
 async function readBudgets(tx: TransactionType, actor: HouseholdContext) {
   const rows = await tx.select().from(budgets).where(eq(budgets.householdId, actor.householdId))
     .orderBy(asc(budgets.createdAt), asc(budgets.id));
-  return rows.map(({ householdId: _household, amount, rolloverAmount, ...rest }) => ({
+  // The rollover evidence months are internal bookkeeping (NEW-16); the timestamps are exported.
+  return rows.map(({ householdId: _household, createdMonth: _createdMonth, limitSinceMonth: _limitSinceMonth, amount, rolloverAmount, ...rest }) => ({
     // A budget with no default amount has none; it is not a missing figure.
     ...rest, amount: optionalAmount(amount, rest.currency), rolloverAmount: optionalAmount(rolloverAmount, rest.currency),
   }));

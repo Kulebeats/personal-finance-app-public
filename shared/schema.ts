@@ -1911,6 +1911,13 @@ export const budgets = pgTable("budgets", {
   // Multi-currency support (DB-002)
   currency: varchar("currency", { length: 3 }).notNull().default("ZMW"),
 
+  // NEW-16 rollover evidence: the first day of a month on the household's calendar
+  // as it stood then, so a later time zone change never moves it. Null on a row
+  // written without it; readers then use the timestamps in the current zone.
+  createdMonth: date("created_month"),
+  // The month the current recurring limit took effect; null without a recurring limit.
+  limitSinceMonth: date("limit_since_month"),
+
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 },

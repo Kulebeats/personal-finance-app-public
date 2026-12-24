@@ -4,6 +4,8 @@ import { isCurrencyCode } from "@shared/denomination";
 import { ConflictError } from "../../utils/errorHandler";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
 import { businessAuditService } from "../BusinessAuditService";
+import { newBudgetEvidence } from "../../repositories/budgets/BudgetLimitHistory";
+import { calendarClock, storedHouseholdCalendarZone } from "../householdCalendarToday";
 
 /**
  * The one way a household's flex budget is created.
@@ -40,12 +42,13 @@ export async function ensureFlexBudgetInTx(tx: TransactionType, actor: FlexBudge
   // (ZMW) would put a non-ZMW household's only flex budget out of progress,
   // and a budget's currency cannot be changed afterwards (A-13). A household
   // with no stored currency reads as ZMW everywhere, so it does here too.
-  const [household] = await tx.select({ currency: households.currency }).from(households)
+  const [household] = await tx.select({ currency: households.currency, timeZone: households.timeZone }).from(households)
     .where(eq(households.id, actor.householdId));
   const currency = household?.currency || "ZMW";
   if (!isCurrencyCode(currency)) throw new ConflictError("Household currency is unavailable");
   const [created] = await tx.insert(budgets).values({
     householdId: actor.householdId, name: "Flexible Budget", amount: "0", currency, period: "monthly", isActive: true, isFlexBucket: true,
+    ...newBudgetEvidence("0", calendarClock.now(), storedHouseholdCalendarZone(household?.timeZone)),
   }).returning();
   await businessAuditService.logCreate({
     tx, userId: actor.userId, householdId: actor.householdId, entityType: "budget", entityId: created.id,

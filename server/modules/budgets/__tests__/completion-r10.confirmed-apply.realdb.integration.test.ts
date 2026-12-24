@@ -247,7 +247,7 @@ describe("FIN-07 explicitly confirmed signed budget suggestion apply", () => {
       const prior = await durableState();
       const replayBudget = prior.budgets.find(row => row.categoryId === replayCategory);
       if (!replayBudget) throw new Error("Expected the confirmed February budget");
-      expect(replayBudget).toMatchObject({ amount: null, period: "monthly", currency: "ZMW" });
+      expect(replayBudget).toMatchObject({ amount: null, period: "monthly", currency: "ZMW", createdMonth: "2026-02-01", limitSinceMonth: null });
       const replayPeriods = prior.periods.filter(row => row.budgetId === replayBudget.id);
       expect(replayPeriods).toMatchObject([
         { startDate: "2026-02-01", endDate: "2026-02-28", budgetAmount: "30.33", currency: "ZMW" },

@@ -77,8 +77,11 @@ async function commitBudgetRecalculation(householdId: string, userId: string,
         for (const selected of input.suggestions) {
           let budget = lockedBudgets.find(row => row.isActive && !row.isFlexBucket && row.categoryId === selected.categoryId && row.categoryGroupId === selected.categoryGroupId);
           if (!budget) {
+            // The calendar this transaction read; there is no recurring limit, so no month for one.
+            const createdAt = new Date(calendar.observedAt);
             [budget] = await tx.insert(budgets).values({ householdId, categoryId: selected.categoryId, categoryGroupId: selected.categoryGroupId,
-              name: "Confirmed monthly limit", amount: null, currency: selected.amount.currency, period: "monthly" }).returning();
+              name: "Confirmed monthly limit", amount: null, currency: selected.amount.currency, period: "monthly",
+              createdAt, updatedAt: createdAt, createdMonth: calendar.monthStart }).returning();
           }
           if (selected.currentBudget?.periodId) {
             const changed = await tx.update(budgetPeriods).set({ budgetAmount: selected.amount.amount,

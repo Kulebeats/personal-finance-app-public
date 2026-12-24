@@ -15,11 +15,17 @@ import { getMonthStart, getMonthEnd } from "../../utils/dateUtils";
 import { householdCalendarDate } from "@shared/household-calendar";
 import { db } from "../../db";
 import { calendarClock, householdCalendarZone } from "../householdCalendarToday";
-import { saveEarlierLimits } from "../../repositories/budgets/BudgetLimitHistory";
+import { newLimitEvidence, saveEarlierLimits } from "../../repositories/budgets/BudgetLimitHistory";
 import { insertAuditedBudget, type BudgetCreateActor, type BudgetMonth } from "./budgetCreate";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
 import { businessAuditService } from "../BusinessAuditService";
 import { lockAccountHousehold } from "../../repositories/AccountCreationGrant";
+
+/** NEW-16: with one of these changed, the same amount limits something else, or
+ * stands again after a pause. Earlier months then say nothing about it, so the
+ * limit counts as new. A rename, a threshold, the rollover flag or the rollover
+ * starting amount does not change the limit. */
+const LIMIT_SCOPE_FIELDS = ["isActive", "categoryId", "categoryGroupId"] as const;
 
 const auditedBudget = (row: Budget) => ({
   name: row.name, amount: row.amount, period: row.period, categoryId: row.categoryId, isActive: row.isActive,
@@ -338,11 +344,15 @@ export class BudgetCoreService {
     // NEW-16: re-saving the same limit is not an edit of it, so it is not written.
     const { amount: _amount, currency: _currency, ...others } = data;
     if (isSameLimit && Object.keys(others).length === 0) return { updated: existing, earlierMonths: [] };
-    // One instant decides the month of the edit and stamps the row.
-    const editedAt = calendarClock.now(), isNewLimit = data.amount !== undefined && !isSameLimit;
-    const written = isSameLimit ? others : isNewLimit ? { ...data, updatedAt: editedAt } : data;
-    const earlierMonths = isNewLimit && existing.amount !== null
-      ? await saveEarlierLimits(tx, existing, editedAt, await householdCalendarZone(tx, existing.householdId)) : [];
+    const isNewScope = LIMIT_SCOPE_FIELDS.some(field => data[field] !== undefined && data[field] !== existing[field]);
+    const isNewLimit = data.amount !== undefined && !isSameLimit;
+    let written: Partial<Budget> = isSameLimit ? others : data, earlierMonths: string[] = [];
+    if (isNewLimit || (isNewScope && existing.amount !== null)) {
+      // One instant decides the month of the edit and stamps the row.
+      const editedAt = calendarClock.now(), zone = await householdCalendarZone(tx, existing.householdId);
+      if (!isNewScope) earlierMonths = await saveEarlierLimits(tx, existing, editedAt, zone);
+      written = { ...written, ...newLimitEvidence(editedAt, zone) };
+    }
 
     const updated = await budgetRepository.update(existing.id, existing.householdId, written, tx);
 

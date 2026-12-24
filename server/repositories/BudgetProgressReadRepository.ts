@@ -35,8 +35,9 @@ export interface BudgetProgressInputs extends BudgetSpendInputs, Record<string, 
 
 /** Limits, preferences, identity, both months, audience and provider evidence
  * are projected in one statement using the supplied date for this snapshot.
- * A budget starts in its creation month on the household's calendar, which is
- * less than a day behind UTC, so source_start allows a day to load that month. */
+ * A budget starts in its stored creation month. Without one it starts in the month
+ * of created_at on the household's calendar, which is less than a day behind UTC,
+ * so source_start allows a day to load that month. */
 export function budgetProgressInputsQuery(householdId: string, year: number, month: number,
   context: BudgetReadContext, recognitionDate: string) {
   assertBudgetReadContext(householdId, context);
@@ -72,7 +73,7 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
       inner join current_budgets b on b.id=p.budget_id cross join clock
     where p.start_date<((clock.target+interval '1 month')::date)
   ), source_start as (
-    select least(clock.target,coalesce((select min(date_trunc('month',created_at-interval '1 day')::date) from current_budgets),clock.target),
+    select least(clock.target,coalesce((select min(coalesce(created_month,date_trunc('month',created_at-interval '1 day')::date)) from current_budgets),clock.target),
       coalesce((select min(start_date) from relevant_periods),clock.target)) as first from clock
   ), visible_parents as (
     select ${transactions.id} as id,${transactions.accountId} as account_id,${transactions.categoryId} as category_id,${transactions.amount} as amount,
@@ -116,6 +117,7 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
     coalesce((select jsonb_agg(jsonb_build_object('id',id,'householdId',household_id,'name',name,'categoryId',category_id,'categoryGroupId',category_group_id,
       'amount',amount::text,'currency',currency,'period',period,'rolloverEnabled',rollover_enabled,'rolloverAmount',rollover_amount::text,
       'warningThreshold',warning_threshold,'alertThreshold',alert_threshold,'isActive',is_active,'isFlexBucket',is_flex_bucket,
+      'createdMonth',to_char(created_month,'YYYY-MM-DD'),'limitSinceMonth',to_char(limit_since_month,'YYYY-MM-DD'),
       'createdAt',to_char(created_at,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'updatedAt',to_char(updated_at,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) order by id) from current_budgets),'[]'::jsonb) as budgets,
     coalesce((select jsonb_agg(jsonb_build_object('id',id,'groupId',group_id,'rolloverEnabled',rollover_enabled,'rolloverStartBalance',rollover_start_balance::text)
       order by id) from eligible_categories),'[]'::jsonb) as "categorySettings",

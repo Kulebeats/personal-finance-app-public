@@ -5,6 +5,8 @@ const mocks = vi.hoisted(() => ({ create: vi.fn(), update: vi.fn(), findById: vi
 // createBudget writes the budget and its audit row in one transaction (A-23).
 vi.mock("../../../utils/withTransaction", () => ({ withTransaction: (fn: (tx: object) => unknown) => fn({}) }));
 vi.mock("../../../repositories/AccountCreationGrant", () => ({ lockAccountHousehold: vi.fn(async () => {}) }));
+vi.mock("../../householdCalendarToday", async (original) => ({
+  ...(await original<typeof import("../../householdCalendarToday")>()), householdCalendarZone: vi.fn(async () => "UTC") }));
 vi.mock("../../../services/BusinessAuditService", () => ({ businessAuditService: { logCreate: vi.fn(async () => {}) } }));
 vi.mock("../../../repositories/BudgetRepository", () => ({ budgetRepository: mocks }));
 vi.mock("../../../core/events", () => ({ EventTypes: { BUDGET_CREATED: "budget.created", BUDGET_UPDATED: "budget.updated" }, outboxEventService: { publish: vi.fn(async () => {}) } }));
@@ -12,7 +14,7 @@ import { BudgetCoreService } from "../BudgetCoreService";
 
 const row: Budget = { id: "budget", householdId: "household", name: "Captured USD", amount: "500.00", currency: "USD", period: "monthly",
   categoryId: null, categoryGroupId: null, rolloverAmount: "0.00", rolloverEnabled: false, isActive: true, isFlexBucket: false,
-  warningThreshold: 80, alertThreshold: 100, createdAt: new Date("2026-11-02T00:00:00Z"), updatedAt: new Date("2026-11-02T00:00:00Z") };
+  warningThreshold: 80, alertThreshold: 100, createdMonth: "2026-11-01", limitSinceMonth: "2026-11-01", createdAt: new Date("2026-11-02T00:00:00Z"), updatedAt: new Date("2026-11-02T00:00:00Z") };
 const service = new BudgetCoreService();
 beforeEach(() => { vi.clearAllMocks(); mocks.findById.mockResolvedValue(row); mocks.create.mockResolvedValue(row); mocks.update.mockResolvedValue(row); });
 function write(operation: "create" | "update", field: "amount" | "rolloverAmount", amount: string) {

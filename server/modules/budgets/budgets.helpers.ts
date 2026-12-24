@@ -9,8 +9,19 @@
 import { Money, toMoneyDto } from "../../core/money";
 import type { UnbudgetedSpend } from "../../repositories/BudgetUnbudgetedSpend";
 
+/** NEW-16: stored rollover evidence. It is internal and never part of a response. */
+interface LimitMonths {
+  createdMonth?: string | null;
+  limitSinceMonth?: string | null;
+}
+
+function withoutLimitMonths<T extends LimitMonths>(budget: T): Omit<T, keyof LimitMonths> {
+  const { createdMonth: _createdMonth, limitSinceMonth: _limitSinceMonth, ...rest } = budget;
+  return rest;
+}
+
 export const mapBudgetMoney = <
-  T extends {
+  T extends LimitMonths & {
     amount?: string | number | Money | null;
     rolloverAmount?: string | number | Money | null;
     spent?: string | number | Money;
@@ -20,8 +31,8 @@ export const mapBudgetMoney = <
 >(
   budget: T,
   currency: string = "ZMW"
-): T => ({
-  ...budget,
+): Omit<T, keyof LimitMonths> => ({
+  ...withoutLimitMonths(budget),
   amount:
     budget.amount !== undefined && budget.amount !== null
       ? toMoneyDto(budget.amount, budget.currency ?? currency)

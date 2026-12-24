@@ -3,13 +3,14 @@ import { budgets, type Budget, type InsertBudget } from "@shared/schema";
 import { db } from "../../db";
 import { filterBudgets, loadBudgetContext } from "../budgetQueryUtils";
 import type { TransactionType } from "../../utils/withTransaction";
+import type { NewBudgetEvidence } from "./BudgetLimitHistory";
 
 /**
- * NEW-16: `updatedAt` is the rollover projection's only evidence of when the
- * recurring limit may last have changed; it refuses an earlier month without a
- * saved period when the stamp is later. These fields say nothing about what the
- * limit was, so writing only them leaves the stamp alone. Any other field, a new
- * column included, moves it.
+ * NEW-16: for a row without `limitSinceMonth`, `updatedAt` is the rollover
+ * projection's only evidence of when the recurring limit may last have changed;
+ * it refuses an earlier month without a saved period when the stamp is later.
+ * These fields say nothing about what the limit was, so writing only them leaves
+ * the stamp alone. Any other field, a new column included, moves it.
  */
 const LIMIT_NEUTRAL_FIELDS: ReadonlySet<string> = new Set<keyof Budget>([
   "name", "rolloverEnabled", "warningThreshold", "alertThreshold",
@@ -51,7 +52,7 @@ export class BudgetCrudRepository {
     return budget;
   }
 
-  async create(data: InsertBudget, tx?: TransactionType): Promise<Budget> {
+  async create(data: InsertBudget & NewBudgetEvidence, tx?: TransactionType): Promise<Budget> {
     const [budget] = await (tx ?? db).insert(budgets).values(data).returning();
     return budget;
   }

@@ -14,7 +14,7 @@ import {
 import { BudgetForecastService } from "./BudgetForecastService";
 import { businessAuditService } from "../BusinessAuditService";
 import { lockAccountHousehold } from "../../repositories/AccountCreationGrant";
-import { saveEarlierLimits } from "../../repositories/budgets/BudgetLimitHistory";
+import { newBudgetEvidence, newLimitEvidence, saveEarlierLimits } from "../../repositories/budgets/BudgetLimitHistory";
 import { calendarClock, householdCalendarZone } from "../householdCalendarToday";
 // BUDGET-TIME-001: Import timezone-safe date utilities
 import { getMonthStart, getMonthEnd } from "../../utils/dateUtils";
@@ -355,7 +355,7 @@ export class BudgetRecalculationService extends BudgetForecastService {
           await saveEarlierLimits(tx, existing, editedAt, zone);
           await tx
             .update(budgets)
-            .set({ amount, updatedAt: editedAt })
+            .set({ amount, ...newLimitEvidence(editedAt, zone) })
             .where(
               and(
                 eq(budgets.id, existing.id),
@@ -370,6 +370,7 @@ export class BudgetRecalculationService extends BudgetForecastService {
             categoryId,
             amount,
             period: "monthly",
+            ...newBudgetEvidence(amount, editedAt, zone),
           });
           created += 1;
         }
@@ -385,7 +386,7 @@ export class BudgetRecalculationService extends BudgetForecastService {
           await saveEarlierLimits(tx, existing, editedAt, zone);
           await tx
             .update(budgets)
-            .set({ amount, updatedAt: editedAt })
+            .set({ amount, ...newLimitEvidence(editedAt, zone) })
             .where(
               and(
                 eq(budgets.id, existing.id),
@@ -400,6 +401,7 @@ export class BudgetRecalculationService extends BudgetForecastService {
             categoryGroupId: groupId,
             amount,
             period: "monthly",
+            ...newBudgetEvidence(amount, editedAt, zone),
           });
           created += 1;
         }

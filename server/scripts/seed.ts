@@ -16,6 +16,8 @@ import {
   type InsertAccount,
 } from "@shared/schema";
 import { and, eq, isNull } from "drizzle-orm";
+import { newBudgetEvidence } from "../repositories/budgets/BudgetLimitHistory";
+import { householdCalendarZone } from "../services/householdCalendarToday";
 import { SEED_CATEGORIES } from "./seed-data/categories";
 import { buildSeedTransactions, seedTransactionAccount } from "./seed-data/transactions";
 
@@ -286,6 +288,7 @@ async function seed() {
     },
   ];
 
+  const budgetsCreatedAt = new Date(), budgetZone = await householdCalendarZone(db, householdId);
   for (const budget of budgetData) {
     await db.insert(budgets).values({
       householdId,
@@ -296,6 +299,7 @@ async function seed() {
       warningThreshold: 80,
       alertThreshold: 100,
       isActive: true,
+      ...newBudgetEvidence(budget.amount, budgetsCreatedAt, budgetZone),
     });
   }
   console.log(`   ✅ Created ${budgetData.length} budgets\n`);
