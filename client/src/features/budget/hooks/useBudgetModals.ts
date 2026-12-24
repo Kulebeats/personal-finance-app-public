@@ -326,7 +326,8 @@ export function useBudgetModals({
         return byId?.reason.message ?? byCategory?.reason.message ?? budgetEdit.withheldReason;
       };
 
-      const reason = withheldReason(budgetId, true);
+      // An existing budget is judged by its own id; an unavailable sibling in the category does not block it.
+      const reason = withheldReason(budgetId);
       if (reason !== undefined) {
         refuse(reason);
         return;
