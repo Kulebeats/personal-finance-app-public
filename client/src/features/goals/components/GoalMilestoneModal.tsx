@@ -70,7 +70,8 @@ export function GoalMilestoneModal() {
   const { formatCurrency } = useFormatters();
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
 
-  const activeNotification = notifications.data?.find((notice) =>
+  const notices = Array.isArray(notifications.data) ? notifications.data : [];
+  const activeNotification = notices.find((notice) =>
     !notice.isRead && !dismissedIds.has(notice.id) && !!extractMilestone(notice) && !!extractGoalId(notice)
   );
   const goalId = activeNotification ? extractGoalId(activeNotification) : null;

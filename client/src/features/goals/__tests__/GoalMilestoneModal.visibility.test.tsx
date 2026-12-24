@@ -390,6 +390,24 @@ it("withdraws a cached milestone on ordinary detail refusal even when notificati
   }
 });
 
+it("clears a warm milestone when notification refresh returns an invalid list", async () => {
+  const view = mount();
+  try {
+    expect(await screen.findByRole("dialog", completedDialog)).toBeVisible();
+    const notices = view.holdNotices();
+    act(() => view.refreshNotices());
+    await waitFor(() => expect(view.reads.notices).toBe(2));
+    await act(async () => { notices.resolve(ok({ items: [savedNotice] })); });
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.queryByText(/321\.25|100%|Emergency fund/)).not.toBeInTheDocument();
+    expect(view.reads.goal).toBe(1);
+    expect(view.writes).toEqual([]);
+  } finally {
+    view.dispose();
+  }
+});
+
 it("retains permitted goal metadata when the ordinary detail now withholds progress", async () => {
   const view = mount({ primeDetail: true, observeDetail: true });
   try {
