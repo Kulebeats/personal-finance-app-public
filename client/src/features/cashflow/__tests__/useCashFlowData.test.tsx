@@ -2,6 +2,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { useCashFlowData } from "../hooks/useCashFlowData";
 import { useReportsCashflow, useReportsSankey } from "@/hooks/use-reports";
+import type { ReportsCashflowResponse } from "@shared/reports";
 
 const money = (value: number, currency: string = "USD") => ({
   amount: value.toFixed(2),
@@ -106,6 +107,7 @@ describe("useCashFlowData", () => {
       savings: 4000,
       savingsRate: 38.09,
     });
+    expect(result.current.averageSavings).toBeNull();
   });
 
   it("handles loading state for bar view", () => {
@@ -499,6 +501,76 @@ describe("useCashFlowData", () => {
     const { result } = renderHook(() => useCashFlowData(mockFilters, "bar"));
 
     expect(result.current.averageSavings).toBeNull();
+  });
+
+  describe("summary availability", () => {
+    const zero = money(0);
+    const emptyAmounts = { income: zero, expenses: zero, savings: zero };
+    const bookedAmounts = { ...emptyAmounts, income: money(100), savings: money(100) };
+    const report: ReportsCashflowResponse = {
+      range: { from: "2024-01-01", to: "2024-02-29", interval: "month", baseCurrency: "USD", elapsedPeriods: 2 },
+      series: [
+        { ...bookedAmounts, debt: zero, savingsRate: 100, label: "Jan 2024",
+          periodStart: "2024-01-01", periodEnd: "2024-01-01" },
+        { ...emptyAmounts, debt: zero, savingsRate: 0, label: "Feb 2024",
+          periodStart: "2024-02-01", periodEnd: "2024-02-01" },
+      ],
+      totals: { ...bookedAmounts, debt: zero, savingsRate: 100 },
+      elapsedTotals: bookedAmounts,
+    };
+
+    function readSummary(data: ReportsCashflowResponse | undefined, error: Error | null = null) {
+      vi.mocked(useReportsCashflow).mockReturnValue({
+        data, error, isLoading: false, refetch: vi.fn(),
+      } as ReturnType<typeof useReportsCashflow>);
+      vi.mocked(useReportsSankey).mockReturnValue({
+        data: undefined, error: null, isLoading: false,
+      } as ReturnType<typeof useReportsSankey>);
+      const filters = data ? { ...mockFilters, from: data.range.from, to: data.range.to } : mockFilters;
+      return renderHook(() => useCashFlowData(filters, "bar")).result.current;
+    }
+
+    it("keeps booked totals but has no average when the selected range has not started", () => {
+      const summary = readSummary({
+        ...report,
+        range: { ...report.range, from: "2024-01-05", to: "2024-01-31", elapsedPeriods: 0 },
+        series: [report.series[0]],
+        elapsedTotals: emptyAmounts,
+      });
+
+      expect(summary.actualPeriods).toBe(0);
+      expect(summary.averageSavings).toBeNull();
+      expect(summary.totals?.savings).toBe(100);
+    });
+
+    it("includes an empty elapsed month in the divisor", () => {
+      const summary = readSummary(report);
+
+      expect(summary.actualPeriods).toBe(2);
+      expect(summary.averageSavings).toBe(50);
+    });
+
+    it("keeps a genuine zero average for an elapsed month with no activity", () => {
+      const summary = readSummary({
+        range: { ...report.range, from: "2024-02-01", elapsedPeriods: 1 },
+        series: [report.series[1]],
+        totals: { ...emptyAmounts, debt: zero, savingsRate: 0 },
+        elapsedTotals: emptyAmounts,
+      });
+
+      expect(summary.actualPeriods).toBe(1);
+      expect(summary.averageSavings).toBe(0);
+      expect(summary.totals).toEqual({ income: 0, expenses: 0, savings: 0, savingsRate: 0 });
+    });
+
+    it.each([false, true])("withholds amounts after missing FX with cached data = %s", (hasCachedData) => {
+      const error = Object.assign(new Error("Rate unavailable"), { status: 422, code: "MISSING_FX_RATE" });
+      const summary = readSummary(hasCachedData ? report : undefined, error);
+
+      expect(summary.tableError).toBe(error);
+      expect(summary.totals).toBeNull();
+      expect(summary.averageSavings).toBeNull();
+    });
   });
 
   it("divides the savings average in decimal and rounds half up to the cent", () => {
