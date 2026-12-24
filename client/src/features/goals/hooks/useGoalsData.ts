@@ -6,7 +6,8 @@ import {
   type GoalsSummaryResponse,
 } from "@/hooks/useGoals";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo } from "react";
+import type { ApiError } from "@/lib/api";
+import { useId, useMemo, useState } from "react";
 
 export type { GoalsSummaryResponse };
 
@@ -24,27 +25,51 @@ function sortGoalsByPriority(list: Goal[]) {
 
 const goalListParams = { includeArchived: false, includeCompleted: true };
 
+const goalListSummaryRefusals = new WeakMap<object, number>();
+
 export function useGoalListSummary(list: ReturnType<typeof useGoals>) {
   const client = useQueryClient();
-  const listKey = goalKeys.list(goalListParams);
-  const acceptedUpdates = client.getQueryState(listKey)?.dataUpdateCount ?? 0;
-  const listConfirmed = list.isSuccess && list.fetchStatus === "idle";
-  // Each confirmed list has its own summary read. An older in-flight result can
-  // contain progress the new list withholds and must stay under its old key.
+  const instance = useId();
+  const [acceptedList, setAcceptedList] = useState({ data: list.data, revision: 0 });
+  // Query structural sharing keeps the reference for identical list content.
+  // A changed list must start its own read, even if the content changes back.
+  const listChanged = acceptedList.data !== list.data;
+  const revision = acceptedList.revision + Number(listChanged);
+  if (listChanged) setAcceptedList({ data: list.data, revision });
+
+  // A remount also needs its own key while an earlier transport may still finish.
+  const queryKey = [...goalKeys.summary(), "current-list", instance, revision];
   const summary = useQuery({
-    queryKey: [...goalKeys.summary(), "current-list", list.dataUpdatedAt, acceptedUpdates],
-    queryFn: fetchGoalsSummary,
-    enabled: listConfirmed,
+    queryKey,
+    queryFn: async ({ signal }) => {
+      const entry = client.getQueryCache().find({ queryKey, exact: true });
+      try {
+        return await fetchGoalsSummary();
+      } catch (error) {
+        const status = (error as ApiError | null)?.status;
+        if (entry && !signal.aborted && (status === 401 || status === 403 || status === 404)) {
+          goalListSummaryRefusals.set(entry, entry.state.dataUpdateCount);
+        }
+        throw error;
+      }
+    },
+    enabled: list.isSuccess,
     gcTime: 0,
   });
-  const checking = !listConfirmed || summary.isPending || summary.fetchStatus !== "idle";
+  const entry = client.getQueryCache().find({ queryKey, exact: true });
+  const refusedAt = entry && goalListSummaryRefusals.get(entry);
+  // A later transient error still holds the old data. Only an accepted success
+  // on this key can make it visible again.
+  const refused = !!entry && refusedAt !== undefined && entry.state.dataUpdateCount <= refusedAt;
+  const data = list.isSuccess && !refused ? summary.data : undefined;
+  const checking = !data && (!list.isSuccess || summary.isPending || summary.fetchStatus !== "idle");
 
   return {
-    data: !checking && summary.isSuccess ? summary.data : undefined,
+    data,
     checking,
-    failed: !checking && summary.isError,
+    failed: list.isSuccess && summary.fetchStatus === "idle" && (summary.isError || refused),
     retry: () => {
-      if (listConfirmed) void summary.refetch({ cancelRefetch: false });
+      if (list.isSuccess) void summary.refetch({ cancelRefetch: false });
     },
   };
 }

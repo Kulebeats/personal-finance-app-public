@@ -62,15 +62,17 @@ function GoalSummaryTotal({ amount, read, numberFormat }: {
   numberFormat: string;
 }) {
   if (read.checking) return <p role="status" className="text-sm">Checking total…</p>;
-  if (read.failed) {
-    return (
-      <div className="space-y-2 text-sm">
-        <p role="alert">Unable to load total.</p>
-        <Button type="button" variant="outline" size="sm" onClick={read.retry}>Try again</Button>
-      </div>
-    );
-  }
-  return amount ? <>{formatGoalMoney(amount, numberFormat)}</> : null;
+  return (
+    <>
+      {amount && formatGoalMoney(amount, numberFormat)}
+      {read.failed && (
+        <div className="space-y-2 text-sm">
+          <p role="alert">{amount ? "Unable to refresh total." : "Unable to load total."}</p>
+          <Button type="button" variant="outline" size="sm" onClick={read.retry}>Try again</Button>
+        </div>
+      )}
+    </>
+  );
 }
 
 export function GoalList({
