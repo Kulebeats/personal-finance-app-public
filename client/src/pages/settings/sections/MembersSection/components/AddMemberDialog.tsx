@@ -90,8 +90,7 @@ export function AddMemberDialog({ canInviteAdmin, children, open: controlledOpen
         <DialogHeader>
           <DialogTitle>Invite a household member</DialogTitle>
           <DialogDescription>
-            We'll email them an invitation. They join once they accept it while
-            signed in with that address.
+            The invitee can join by accepting the invitation while signed in with this email address.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4 pt-4">

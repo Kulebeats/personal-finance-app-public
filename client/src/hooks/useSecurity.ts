@@ -106,7 +106,30 @@ interface ChangeEmailData {
   password: string;
 }
 
-interface ChangeEmailResponse {
+interface VerificationRequestResponse {
+  data?: { delivery: "accepted" | "unavailable" | "unknown" | "not_required" };
+}
+
+function acknowledgeVerificationRequest(response?: VerificationRequestResponse) {
+  const delivery = response?.data?.delivery;
+  if (delivery === "accepted") {
+    toast.success("Verification email accepted for delivery.", {
+      description: "Check your inbox and spam folder.",
+    });
+    return;
+  }
+  if (delivery === "not_required") {
+    toast.success("Your email is already verified.", {
+      description: "Reload the page to refresh your verification status.",
+    });
+    return;
+  }
+  toast.success("Verification requested. Email delivery is not confirmed.", {
+    description: "If no link arrives, try resending.",
+  });
+}
+
+interface ChangeEmailResponse extends VerificationRequestResponse {
   success: boolean;
   message: string;
   devVerifyUrl?: string;
@@ -135,7 +158,7 @@ export function useChangeEmail() {
           { duration: 30000 }
         );
       } else {
-        toast.success("Verification email sent to new address");
+        acknowledgeVerificationRequest(data);
       }
       queryClient.invalidateQueries({ queryKey: ["security-status"] });
     },
@@ -170,16 +193,14 @@ export function useVerifyEmail() {
 }
 
 // Resend verification email
-async function resendVerification(): Promise<void> {
-  await apiCall("/settings/security/email/resend", { method: "POST" });
+async function resendVerification(): Promise<VerificationRequestResponse> {
+  return apiCall<VerificationRequestResponse>("/settings/security/email/resend", { method: "POST" });
 }
 
 export function useResendVerification() {
   return useMutation({
     mutationFn: resendVerification,
-    onSuccess: () => {
-      toast.success("Verification email sent");
-    },
+    onSuccess: acknowledgeVerificationRequest,
     onError: (error: Error) => {
       toastActionError("The verification email could not be sent.", error);
     },
