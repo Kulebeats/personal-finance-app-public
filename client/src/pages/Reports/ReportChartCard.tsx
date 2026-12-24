@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useState } from "react";
 import { Card } from "@/components/ui/card";
 import { Loader2 } from "lucide-react";
+import { userErrorMessage } from "@/lib/errorCopy";
 import { cn } from "@/lib/utils";
 import { WidgetErrorState } from "@/components/dashboard/WidgetErrorState";
 import type { useDrillDown } from "@/hooks/use-drilldown";
@@ -65,11 +66,7 @@ export function ReportChartCard({
         <div className="flex-1 flex items-center justify-center">
           <WidgetErrorState
             title="Failed to load report"
-            message={
-              activeTabError instanceof Error
-                ? activeTabError.message
-                : "Something went wrong loading this report."
-            }
+            message={userErrorMessage(activeTabError, "Something went wrong loading this report.")}
             onRetry={() => {
               void activeTabRefetch?.();
             }}

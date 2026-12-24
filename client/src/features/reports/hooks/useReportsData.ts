@@ -59,6 +59,8 @@ export function useReportsData({
   const {
     data: cashflowData,
     isLoading: cashflowLoading,
+    isFetching: cashflowFetching,
+    isPaused: cashflowPaused,
     error: cashflowError,
     refetch: refetchCashflow,
   } = useReportsCashflow(
@@ -130,9 +132,9 @@ export function useReportsData({
     return toSavingsRateBars(savingsData.series);
   }, [savingsData]);
 
-  // Totals and currency come only from the server. Until a report arrives
-  // neither is known (null): the page shows that, never a guessed currency.
-  const totals = cashflowData?.totals ?? null;
+  // A same-key refresh can retain old data while authority is rechecked.
+  const totalsLoading = cashflowLoading || cashflowFetching || cashflowPaused;
+  const totals = totalsLoading || cashflowError ? null : cashflowData?.totals ?? null;
   const currency =
     spendingData?.range?.baseCurrency ??
     cashflowData?.range?.baseCurrency ??
@@ -159,6 +161,7 @@ export function useReportsData({
       sankey: sankeyLoading,
       spending: spendingLoading,
       cashflow: cashflowLoading,
+      totals: totalsLoading,
       netWorth: netWorthLoading,
       savings: savingsLoading,
       exportHistory: exportHistoryLoading,

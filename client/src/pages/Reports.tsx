@@ -18,6 +18,8 @@ import {
 } from "@/hooks/use-reports";
 import { toast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
+import { WidgetErrorState } from "@/components/dashboard/WidgetErrorState";
+import { userErrorMessage } from "@/lib/errorCopy";
 
 // Feature module imports
 import {
@@ -87,6 +89,8 @@ export default function Reports() {
   // Last-updated timestamp plus the active tab's query error/refetch (P7b-1)
   const { lastUpdated, activeTabError, activeTabRefetch } =
     useActiveReportTabStatus(activeTab, reportsData);
+  const showCashflowTotals = activeTab !== "annual" && activeTab !== "merchants";
+  const cashflowTotalsError = reportsData.isLoading.totals ? null : reportsData.error.cashflow;
 
   // Handlers
   const handleYearChange = (newYear: string) => {
@@ -172,8 +176,16 @@ export default function Reports() {
           />
         )}
 
-        {activeTab !== "annual" && activeTab !== "merchants" && (
+        {showCashflowTotals && !cashflowTotalsError && (
           <SummaryCards totals={reportsData.totals} />
+        )}
+        {/* The Income chart already retries this same query. */}
+        {showCashflowTotals && cashflowTotalsError && activeTab !== "income" && (
+          <WidgetErrorState
+            title="Unable to load cash flow totals"
+            message={userErrorMessage(cashflowTotalsError, "The cash flow totals could not be loaded.")}
+            onRetry={() => { void reportsData.refetch.cashflow(); }}
+          />
         )}
 
         {activeTab === "annual" ? (
