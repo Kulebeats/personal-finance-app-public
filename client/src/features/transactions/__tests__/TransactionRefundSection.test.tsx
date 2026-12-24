@@ -1,15 +1,16 @@
 /** FIN-06: linking a refund to its original expense from the transaction panel. */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Transaction } from "@/lib/api";
+import type { Account, Transaction } from "@/lib/api";
 import { TransactionRefundSection } from "../components/TransactionRefundSection";
 
-const api = vi.hoisted(() => ({ call: vi.fn(), list: vi.fn() }));
+const api = vi.hoisted(() => ({ call: vi.fn(), list: vi.fn(), accounts: vi.fn() }));
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
-  return { ...actual, apiCall: api.call, transactionsApi: { ...actual.transactionsApi, list: api.list } };
+  return { ...actual, apiCall: api.call, transactionsApi: { ...actual.transactionsApi, list: api.list },
+    accountsApi: { ...actual.accountsApi, list: api.accounts } };
 });
 
 const zmw = (amount: string) => ({ amount, currency: "ZMW" });
@@ -24,25 +25,41 @@ const original = { id: "expense-1", name: "Kitchen shop", date: "2026-09-10", am
 const refund = { id: "refund-1", name: "Store refund", date: "2026-10-12", amount: zmw("25.00") };
 const failure = (code: string, status: number) => Object.assign(new Error("Server text that must stay hidden"), { code, status });
 
+const page = (...transactions: Transaction[]) => ({ transactions, pagination: {} });
+const REFUSALS = [[401, "UNAUTHORIZED"], [403, "FORBIDDEN"], [404, "NOT_FOUND"]] as const;
+const outage = () => failure("INTERNAL_ERROR", 503);
+
+type Links = { original: typeof original | null; refunds: Array<typeof refund> };
+const unlinked: Links = { original: null, refunds: [] };
 /** Answers GET with the current links, and lets each test decide what a write does to them. */
-let links: { original: typeof original | null; refunds: Array<typeof refund> };
-let write: (endpoint: string, options: RequestInit) => void;
+let links: Links;
+let readLinks: () => Promise<Links>;
+let write: () => void;
+/** A write answers with the refund's own links, which are not those of an open expense. */
+let writeReply: Links | undefined;
 let client: QueryClient;
 
 function show(row: Transaction) {
   return render(<QueryClientProvider client={client}><TransactionRefundSection transaction={row} /></QueryClientProvider>);
 }
+/** What a focus change or another screen's save does: every transaction read runs again. */
+const refetch = () => act(() => client.invalidateQueries({ queryKey: ["transactions"] }));
+const openPicker = async () => userEvent.click(await screen.findByRole("button", { name: "Link to an expense" }));
 const writes = () => api.call.mock.calls.filter(([, options]) => options?.method);
 
 beforeEach(() => {
-  links = { original: null, refunds: [] };
+  links = unlinked;
+  readLinks = async () => links;
   write = () => {};
+  writeReply = undefined;
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  api.call.mockReset().mockImplementation(async (endpoint: string, options?: RequestInit) => {
-    if (options?.method) write(endpoint, options);
-    return { success: true, data: links };
+  api.call.mockReset().mockImplementation(async (_endpoint: string, options?: RequestInit) => {
+    if (!options?.method) return { success: true, data: await readLinks() };
+    write();
+    return { success: true, data: writeReply ?? links };
   });
-  api.list.mockReset().mockResolvedValue({ transactions: [expense({})], pagination: {} });
+  api.list.mockReset().mockResolvedValue(page(expense({})));
+  api.accounts.mockReset().mockResolvedValue([]);
 });
 afterEach(cleanup);
 
@@ -66,11 +83,20 @@ describe("TransactionRefundSection", () => {
 
   it("unlinks a refund from the income row", async () => {
     links = { original, refunds: [] };
-    write = () => { links = { original: null, refunds: [] }; };
+    write = () => { links = unlinked; };
     show(transaction({}));
     await userEvent.click(await screen.findByRole("button", { name: "Unlink refund from Kitchen shop" }));
     expect(await screen.findByRole("button", { name: "Link to an expense" })).toBeInTheDocument();
-    expect(writes()).toEqual([["/transactions/refund-1/refund-of", { method: "DELETE" }]]);
+    expect(writes()).toEqual([["/transactions/refund-1/refund-of/expense-1", { method: "DELETE" }]]);
+  });
+
+  it("names the expense it showed when unlinking, and then shows a newer link that stayed", async () => {
+    links = { original, refunds: [] };
+    write = () => { links = { original: { ...original, id: "expense-2", name: "Newer shop" }, refunds: [] }; };
+    show(transaction({}));
+    await userEvent.click(await screen.findByRole("button", { name: "Unlink refund from Kitchen shop" }));
+    expect(await screen.findByRole("button", { name: "Unlink refund from Newer shop" })).toBeInTheDocument();
+    expect(writes()).toEqual([["/transactions/refund-1/refund-of/expense-1", { method: "DELETE" }]]);
   });
 
   it("lists an expense's refunds and unlinks the chosen one", async () => {
@@ -79,12 +105,23 @@ describe("TransactionRefundSection", () => {
     const list = await screen.findByRole("list", { name: "Linked refunds" });
     expect(within(list).getAllByRole("listitem")).toHaveLength(2);
     await userEvent.click(within(list).getByRole("button", { name: "Unlink refund Second refund" }));
-    await waitFor(() => expect(writes()).toEqual([["/transactions/refund-2/refund-of", { method: "DELETE" }]]));
+    await waitFor(() => expect(writes()).toEqual([["/transactions/refund-2/refund-of/expense-1", { method: "DELETE" }]]));
+  });
+
+  it("drops an unlinked refund even when the list cannot be read again", async () => {
+    links = { original: null, refunds: [refund, { ...refund, id: "refund-2", name: "Second refund" }] };
+    writeReply = unlinked;
+    write = () => { readLinks = async () => { throw outage(); }; };
+    show(expense({}));
+    await userEvent.click(await screen.findByRole("button", { name: "Unlink refund Second refund" }));
+    expect(await screen.findByText(/could not be refreshed/)).toBeInTheDocument();
+    expect(screen.getByText("Store refund")).toBeInTheDocument();
+    expect(screen.queryByText("Second refund")).not.toBeInTheDocument();
   });
 
   it("keeps keyboard focus in the section when an expense's last refund is unlinked", async () => {
     links = { original: null, refunds: [refund] };
-    write = () => { links = { original: null, refunds: [] }; };
+    write = () => { links = unlinked; };
     show(expense({}));
     await userEvent.click(await screen.findByRole("button", { name: "Unlink refund Store refund" }));
     expect(await screen.findByText("No refunds are linked.")).toBeInTheDocument();
@@ -95,7 +132,7 @@ describe("TransactionRefundSection", () => {
     api.list.mockResolvedValue({ transactions: [
       expense({}), expense({ id: "usd", name: "Other currency", amount: { amount: "100.00", currency: "USD" } }),
       expense({ id: "pending", name: "Pending expense", isPending: true }), expense({ id: "held", name: "Held expense", status: "pending" }),
-      expense({ id: "private", name: "Private expense", isPrivate: true }), expense({ id: "small", name: "Smaller expense", amount: zmw("24.99") }),
+      expense({ id: "small", name: "Smaller expense", amount: zmw("24.99") }),
       expense({ id: "exact", name: "Exact expense", amount: zmw("25.00") }),
     ], pagination: {} });
     show(transaction({}));
@@ -103,6 +140,27 @@ describe("TransactionRefundSection", () => {
     const list = await screen.findByRole("list", { name: "Matching expenses" });
     expect(within(list).getAllByRole("button").map(button => button.textContent)).toEqual([
       expect.stringContaining("Kitchen shop"), expect.stringContaining("Exact expense")]);
+  });
+
+  it.each<[string, Partial<Transaction>, string[]]>([
+    ["a private refund", { isPrivate: true }, ["Private row", "On a private account", "On an unknown account"]],
+    ["a refund on a private account", { accountId: "private-account" }, ["Private row", "On a private account", "On an unknown account"]],
+    ["a shared refund", {}, ["Shared expense", "On an unknown account"]],
+  ])("pairs %s with expenses the same members can see", async (_name, state, offered) => {
+    const accounts: Array<Pick<Account, "id" | "isPrivate">> = [
+      { id: "account-1", isPrivate: false }, { id: "private-account", isPrivate: true }];
+    api.accounts.mockResolvedValue(accounts);
+    api.list.mockResolvedValue(page(
+      expense({ id: "shared", name: "Shared expense" }), expense({ id: "row", name: "Private row", isPrivate: true }),
+      expense({ id: "account", name: "On a private account", accountId: "private-account" }),
+      // The server still decides; the picker must not hide what it cannot judge.
+      expense({ id: "unknown", name: "On an unknown account", accountId: "archived-account" }),
+    ));
+    show(transaction(state));
+    await openPicker();
+    const names = () => within(screen.getByRole("list", { name: "Matching expenses" })).getAllByRole("button")
+      .map(button => button.textContent);
+    await waitFor(() => expect(names()).toEqual(offered.map(name => expect.stringContaining(name))));
   });
 
   it("says so when no expense matches", async () => {
@@ -130,6 +188,101 @@ describe("TransactionRefundSection", () => {
     expect(screen.queryByRole("button", { name: "Link to an expense" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("button", { name: "Link to an expense" })).toBeInTheDocument();
+  });
+
+  it.each(REFUSALS)("withdraws the shown links at once on a %s, until a read succeeds again", async (status, code) => {
+    links = { original: null, refunds: [refund] };
+    show(expense({}));
+    expect(await screen.findByText("Store refund")).toBeInTheDocument();
+
+    readLinks = async () => { throw failure(code, status); };
+    await refetch();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Refund details aren't available");
+    expect(screen.queryByText("Store refund")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Unlink/ })).not.toBeInTheDocument();
+
+    // A network failure proves nothing about access, so it must not bring the rows back.
+    readLinks = async () => { throw outage(); };
+    const reads = api.call.mock.calls.length;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(api.call.mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.queryByText("Store refund")).not.toBeInTheDocument();
+
+    readLinks = async () => links;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Store refund")).toBeInTheDocument();
+  });
+
+  it("keeps the last links through a failed refresh, with a way to retry", async () => {
+    links = { original, refunds: [] };
+    show(transaction({}));
+    expect(await screen.findByText("Kitchen shop")).toBeInTheDocument();
+    readLinks = async () => { throw outage(); };
+    await refetch();
+    expect(await screen.findByText(/could not be refreshed/)).toBeInTheDocument();
+    expect(screen.getByText("Kitchen shop")).toBeInTheDocument();
+
+    readLinks = async () => links;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByText(/could not be refreshed/)).not.toBeInTheDocument());
+    expect(screen.getByText("Kitchen shop")).toBeInTheDocument();
+  });
+
+  it("starts no new link until the current one is confirmed", async () => {
+    show(transaction({}));
+    const start = await screen.findByRole("button", { name: "Link to an expense" });
+    await waitFor(() => expect(start).toBeEnabled());
+
+    let settle = (_answer: Links) => {};
+    readLinks = () => new Promise(resolve => { settle = resolve; });
+    act(() => { void client.invalidateQueries({ queryKey: ["transactions"] }); });
+    await waitFor(() => expect(start).toBeDisabled());
+    await act(async () => { settle(links); });
+    await waitFor(() => expect(start).toBeEnabled());
+
+    readLinks = async () => { throw outage(); };
+    await refetch();
+    expect(await screen.findByText(/could not be refreshed/)).toBeInTheDocument();
+    expect(start).toBeDisabled();
+  });
+
+  it("keeps an open picker through a failed refresh, but lets nothing be picked", async () => {
+    show(transaction({}));
+    await openPicker();
+    const match = await screen.findByRole("button", { name: /Kitchen shop/ });
+    await waitFor(() => expect(match).toBeEnabled());
+    readLinks = async () => { throw outage(); };
+    await refetch();
+    expect(await screen.findByText(/could not be refreshed/)).toBeInTheDocument();
+    expect(match).toBeInTheDocument();
+    expect(match).toBeDisabled();
+  });
+
+  it.each(REFUSALS)("withdraws the listed expenses at once on a %s, for every search already made", async (status, code) => {
+    show(transaction({}));
+    await openPicker();
+    expect(await screen.findByRole("button", { name: /Kitchen shop/ })).toBeInTheDocument();
+
+    api.list.mockRejectedValue(failure(code, status));
+    const search = screen.getByLabelText("Find the original expense");
+    await userEvent.type(search, "k");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Expenses aren't available");
+    await userEvent.clear(search);
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.queryByRole("button", { name: /Kitchen shop/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps the listed expenses through a failed refresh, but lets none be picked", async () => {
+    show(transaction({}));
+    await openPicker();
+    const match = await screen.findByRole("button", { name: /Kitchen shop/ });
+    api.list.mockRejectedValue(outage());
+    await refetch();
+    expect(await screen.findByText(/Expenses could not be refreshed/)).toBeInTheDocument();
+    expect(match).toBeInTheDocument();
+    expect(match).toBeDisabled();
   });
 
   it.each([
