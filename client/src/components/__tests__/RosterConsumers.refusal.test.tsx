@@ -72,7 +72,7 @@ const choices = ["Assignment", "Account filter", "Rule action"] as const;
 const rollover = () => region("Rollover").queryByRole("switch", { name: "Roll over unspent budget" });
 const enableAi = () => region("AI consent").queryByRole("button", { name: "Enable Thandi" });
 
-function mountConsumers() {
+async function mountConsumers() {
   window.history.replaceState({}, "", "/settings/household");
   const client = Promise.withResolvers<QueryClient>();
   const sessionRefresh = Promise.withResolvers<Response>();
@@ -108,7 +108,10 @@ function mountConsumers() {
         throw new Error(`Unexpected read: ${url}`);
     }
   }));
-  render(<SessionProvider><SignedConsumers onClient={client.resolve} /></SessionProvider>);
+  // Flush session bootstrap and its React effects before reading the client.
+  await act(async () => {
+    render(<SessionProvider><SignedConsumers onClient={client.resolve} /></SessionProvider>);
+  });
   return { client: client.promise, sessionRefresh, warmRead, retryRead, rosterRequests, writes, sessionRequests: () => sessionRequests };
 }
 
@@ -142,7 +145,7 @@ it.each([
   { name: "unreadable success", response: () => new Response("<html>unexpected roster body</html>") },
 ])("keeps the warm roster across a $name failure and retries without a write", async ({ response }) => {
   const user = userEvent.setup();
-  const fixture = mountConsumers();
+  const fixture = await mountConsumers();
   const client = await fixture.client;
 
   function expectLastRoster() {
@@ -190,7 +193,7 @@ it.each([
   status, code, recoveredRole, openMenu,
 }) => {
   const user = userEvent.setup();
-  const fixture = mountConsumers();
+  const fixture = await mountConsumers();
   const client = await fixture.client;
   await waitFor(() => {
     for (const name of choices) expect(select(name)).toHaveTextContent(previousPeer.name);
