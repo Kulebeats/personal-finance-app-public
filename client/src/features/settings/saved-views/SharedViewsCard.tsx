@@ -90,7 +90,7 @@ export function SharedViewsCard({ canManage }: SharedViewsCardProps) {
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium">{view.name}</div>
                 {view.restricted && (
-                  <div className="text-xs text-muted-foreground">Uses an account you can't see, so it can't be applied.</div>
+                  <div className="text-xs text-muted-foreground">This view can't be applied.</div>
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-1">
