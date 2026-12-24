@@ -7,7 +7,6 @@
  */
 
 import { and, eq, isNull } from "drizzle-orm";
-import { householdCalendarDate } from "@shared/household-calendar";
 import { db } from "../../db";
 import { analyticsService } from "../../services/AnalyticsService";
 import { recurringService } from "../../services/RecurringService";
@@ -29,7 +28,7 @@ import { projectRecipientWorth, readRecipientWorth } from "./recap-worth.reader"
 import {
   assertReportExportVisibility, readReportExportVisibilityRevision, ReportExportVisibilityConflict,
 } from "../reports/reportExportVisibility";
-import { addDays, daysBetween, readHouseholdToday, recapTimeZone, RECAP_WEEK_DAYS, type RecapWeek } from "./recap-week";
+import { addDays, daysBetween, readHouseholdToday, RECAP_WEEK_DAYS, type RecapWeek } from "./recap-week";
 import {
   readCapturedRecapHistory, unavailableHistorySpending, unavailableHistoryWorth,
 } from "./recap-period-capture.reader";
@@ -130,6 +129,36 @@ export async function requireRecapRecipient(householdId: string, userId: string)
   return { householdId, userId, role: membership.role };
 }
 
+type RecapHistoryEntry = WeeklyRecapHistoryData["history"][number];
+
+function assignCapturedWeeks(weeks: RecapWeek[], captures: RecapHistoryEntry[]) {
+  const assignments = new Map<RecapWeek, RecapHistoryEntry>();
+  const remaining = new Map(captures.map(capture => [capture.weekStart, capture]));
+  for (const week of weeks) {
+    const exact = remaining.get(week.from);
+    if (!exact || exact.weekEnd !== week.to) continue;
+    assignments.set(week, exact);
+    remaining.delete(week.from);
+  }
+
+  // Consider the remaining slots together so a range cannot take a weak
+  // overlap in a newer slot before its stronger overlap in an older one.
+  const overlaps = weeks.filter(week => !assignments.has(week)).flatMap(week =>
+    [...remaining.values()].flatMap(capture => {
+      const from = week.from > capture.weekStart ? week.from : capture.weekStart;
+      const to = week.to < capture.weekEnd ? week.to : capture.weekEnd;
+      return from <= to ? [{ week, capture, days: daysBetween(from, to) + 1 }] : [];
+    }));
+  overlaps.sort((left, right) => right.days - left.days || right.capture.weekEnd.localeCompare(left.capture.weekEnd));
+
+  for (const { week, capture } of overlaps) {
+    if (assignments.has(week) || !remaining.has(capture.weekStart)) continue;
+    assignments.set(week, capture);
+    remaining.delete(capture.weekStart);
+  }
+  return assignments;
+}
+
 class WeeklyRecapService {
   /**
    * Get complete weekly recap data
@@ -194,32 +223,30 @@ class WeeklyRecapService {
     };
   }
 
-  async getHistory(householdId: string, userId: string, weeks: RecapWeek[]): Promise<WeeklyRecapHistoryData> {
-    if (!weeks.length) return { history: [] };
+  async getHistory(householdId: string, userId: string, weeks: RecapWeek[], today: string): Promise<WeeklyRecapHistoryData> {
+    const [preview, ...completed] = weeks;
+    if (!preview) return { history: [] };
     for (let attempt = 0; ; attempt++) {
       try {
         const { actor, revision, history } = await db.transaction(async tx => {
           const actor = await this.readHistoryRecipient(tx, householdId, userId);
           const revision = await readReportExportVisibilityRevision(tx, householdId);
-          const [household] = await tx.select({ currency: households.currency, timeZone: households.timeZone })
+          const [household] = await tx.select({ currency: households.currency })
             .from(households).where(eq(households.id, householdId)).limit(1);
-          const today = householdCalendarDate(new Date(), recapTimeZone(household?.timeZone));
-          const history = await readCapturedRecapHistory(tx, actor, weeks.at(-1)!.from, today);
-          // A saved period keeps its own boundaries if the calendar grid has shifted.
-          const captured = [...history];
-          for (const week of weeks) {
-            if (week.to < today && captured.some(item => item.weekEnd >= week.from && item.weekEnd <= week.to)) continue;
-            const preview = week.from <= today && today <= week.to;
-            const currency = household?.currency?.trim().toUpperCase();
-            const spending = preview && currency && /^[A-Z]{3}$/.test(currency)
-              ? await this.readHistorySpending(householdId, userId, week, { tx, currency, activeAccountsOnly: true })
-              : unavailableHistorySpending;
-            const [netWorth] = preview
-              ? await projectRecipientWorth(tx, householdId, userId, [week])
-              : [unavailableHistoryWorth];
-            history.push({ weekStart: week.from, weekEnd: week.to, summary: { netWorth, ...spending } });
-          }
-          history.sort((left, right) => right.weekEnd.localeCompare(left.weekEnd));
+          const captured = await readCapturedRecapHistory(tx, actor, weeks.at(-1)!.from, today);
+          const assignments = assignCapturedWeeks(completed, captured);
+          const currency = household?.currency?.trim().toUpperCase();
+          const spending = currency && /^[A-Z]{3}$/.test(currency)
+            ? await this.readHistorySpending(householdId, userId, preview, { tx, currency, activeAccountsOnly: true })
+            : unavailableHistorySpending;
+          const [netWorth] = await projectRecipientWorth(tx, householdId, userId, [preview]);
+          const history = [
+            { weekStart: preview.from, weekEnd: preview.to, summary: { netWorth, ...spending } },
+            ...completed.map(week => assignments.get(week) ?? {
+              weekStart: week.from, weekEnd: week.to,
+              summary: { netWorth: unavailableHistoryWorth, ...unavailableHistorySpending },
+            }),
+          ];
           return { actor, revision, history };
         }, { isolationLevel: "repeatable read", accessMode: "read only" });
 

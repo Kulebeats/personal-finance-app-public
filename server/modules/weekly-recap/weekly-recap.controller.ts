@@ -170,8 +170,9 @@ export const weeklyRecapController = {
         });
       }
 
-      const weeks = recentWeeks(await readRecapCalendar(householdId, userId), HISTORY_WEEKS);
-      const history = await weeklyRecapService.getHistory(householdId, userId, weeks);
+      const calendar = await readRecapCalendar(householdId, userId);
+      const weeks = recentWeeks(calendar, HISTORY_WEEKS);
+      const history = await weeklyRecapService.getHistory(householdId, userId, weeks, calendar.today);
       return success(res, history);
     } catch (error) {
       next(error);
