@@ -72,8 +72,24 @@ describe("NEW-31 signed v1 recap history", () => {
 
     await db.update(transactions).set({ amount: "80.25" }).where(eq(transactions.id, posting.id));
     await seedLegacyCashCapture(reader.householdId, week.weekEnd, { accountId: worthAccount, balance: "300.00" });
-    await db.update(households).set({ currency: "ZAR" }).where(eq(households.id, reader.householdId));
+    const householdScope = eq(households.id, reader.householdId);
+    await db.update(households).set({ currency: null }).where(householdScope);
+    try {
+      const refused = await request(reader.app).get("/api/weekly-recap/history").set(reader.headers).expect(422);
+      expect(refused.body).toMatchObject({ success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } });
+      expect(refused.body).not.toHaveProperty("data");
+      expect(await readCaptures()).toEqual(baseline);
+    } finally {
+      await db.update(households).set({ currency: "ZAR" }).where(householdScope);
+    }
     const beforeCalendarChange = await history();
+    expect(beforeCalendarChange[0].summary).toMatchObject({
+      spending: 0, spendingMoney: { amount: "0.00", currency: "ZAR" },
+    });
+    expect(beforeCalendarChange.find(item => item.weekStart === week.weekStart)?.summary).toMatchObject({
+      spending: 12.5, spendingMoney: { amount: "12.50", currency: "ZMW" },
+      netWorth: { currentMoney: { amount: "100.00", currency: "ZMW" } },
+    });
     expect(beforeCalendarChange.find(item => item.weekStart === absent.weekStart)?.summary).toMatchObject(missing);
     expect(beforeCalendarChange.find(item => item.weekStart === empty.weekStart)?.summary)
       .toMatchObject({ spending: 0, spendingMoney: { amount: "0.00", currency: "ZMW" } });
