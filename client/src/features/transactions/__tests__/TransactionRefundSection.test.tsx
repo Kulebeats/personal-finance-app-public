@@ -47,7 +47,11 @@ function show(...rows: Transaction[]) {
 }
 /** What a focus change or another screen's save does: every transaction read runs again. */
 const refetch = () => act(() => client.invalidateQueries({ queryKey: ["transactions"] }));
-const openPicker = async () => userEvent.click(await screen.findByRole("button", { name: "Link to an expense" }));
+const openPicker = async () => {
+  const start = await screen.findByRole("button", { name: "Link to an expense" });
+  await waitFor(() => expect(start).toBeEnabled());
+  await userEvent.click(start);
+};
 /** Picks the offered expense; the write then waits until the returned function lets it succeed. */
 async function holdLink() {
   let succeed = () => {};
