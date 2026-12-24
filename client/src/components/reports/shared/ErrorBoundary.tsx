@@ -55,7 +55,7 @@ export class ErrorBoundary extends Component<
             Something went wrong
           </h3>
           <p className="text-xs text-muted-foreground mt-1">
-            {this.state.error?.message || "An unexpected error occurred"}
+            This part of the page could not be shown.
           </p>
           <button
             onClick={() => this.setState({ hasError: false, error: null })}

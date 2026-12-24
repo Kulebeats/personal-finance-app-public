@@ -12,6 +12,7 @@ import { TransactionCard } from "./TransactionCard";
 import { TransactionRowSkeleton } from "./TransactionRowSkeleton";
 import type { TransactionWithDetails, TransactionViewMode } from "../types";
 import { Loader2, Receipt } from "lucide-react";
+import { userErrorMessage } from "@/lib/errorCopy";
 import { EmptyState } from "@/components/ui/empty-state";
 
 interface TransactionListProps {
@@ -78,7 +79,7 @@ export function TransactionList({
         <div className="text-destructive text-lg font-medium mb-2">
           Error loading transactions
         </div>
-        <div className="text-sm text-muted-foreground">{error.message}</div>
+        <div className="text-sm text-muted-foreground">{userErrorMessage(error, "Try again in a moment.")}</div>
       </div>
     );
   }

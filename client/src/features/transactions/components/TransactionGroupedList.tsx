@@ -12,6 +12,7 @@ import { TransactionDateHeader } from "./TransactionDateHeader";
 import { TransactionRowSkeleton } from "./TransactionRowSkeleton";
 import type { TransactionWithDetails } from "../types";
 import { Loader2 } from "lucide-react";
+import { userErrorMessage } from "@/lib/errorCopy";
 
 interface TransactionGroupedListProps {
   transactions: TransactionWithDetails[];
@@ -68,7 +69,7 @@ export function TransactionGroupedList({
         <div className="text-destructive text-lg font-medium mb-2">
           Error loading transactions
         </div>
-        <div className="text-sm text-muted-foreground">{error.message}</div>
+        <div className="text-sm text-muted-foreground">{userErrorMessage(error, "Try again in a moment.")}</div>
       </div>
     );
   }

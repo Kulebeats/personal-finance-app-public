@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { useProfile } from "@/hooks/use-settings";
 import { apiCall, type ApiError } from "@/lib/api";
 import { buildLoginHref } from "@/lib/returnPath";
+import { userErrorMessage } from "@/lib/errorCopy";
 
 const HTTP_UNAUTHORIZED = 401;
 const INVALIDATED_QUERY_KEYS = [["household"], ["householdMembers"], ["profile"]];
@@ -179,7 +180,7 @@ export default function AcceptInvite() {
               {hasProfileLoadError && (
                 <ErrorAlert
                   title="Couldn't check your sign-in status"
-                  message={profileError.message}
+                  message={userErrorMessage(profileError, "Try again in a moment.")}
                 />
               )}
               <SignedOutActions returnPath={returnPath} />

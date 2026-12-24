@@ -20,6 +20,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { useAccounts } from "@/hooks/useAccounts";
 import { useSession } from "@/contexts/SessionContext";
 import { assertOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
+import { userErrorMessage } from "@/lib/errorCopy";
 
 const emptyPreview = (identity: string | null, epoch = 0) => ({ identity, epoch, rows: [] as DetectedPattern[], destinations: {} as Record<string, string> });
 
@@ -201,7 +202,7 @@ export function RecurringPatternsModal({
               {detectMutation.isError ? (
                 <div className="flex flex-col items-center gap-2 text-destructive">
                   <AlertCircle className="w-8 h-8" />
-                  <p>Failed to scan: {detectMutation.error.message}</p>
+                  <p>Failed to scan. {userErrorMessage(detectMutation.error, "Try again in a moment.")}</p>
                 </div>
               ) : (
                 <p>No recurring patterns found.</p>
@@ -217,7 +218,7 @@ export function RecurringPatternsModal({
           )}
         </div>
         {patterns.length > 0 && <Button variant="outline" onClick={scan} disabled={detectMutation.isPending}>Scan Again</Button>}
-        {confirmMutation.isError && <p role="alert" className="text-sm text-destructive">{confirmMutation.error.message} Scan again to refresh this selection.</p>}
+        {confirmMutation.isError && <p role="alert" className="text-sm text-destructive">{userErrorMessage(confirmMutation.error, "The selection could not be saved.")} Scan again to refresh this selection.</p>}
       </DialogContent>
     </Dialog>
   );

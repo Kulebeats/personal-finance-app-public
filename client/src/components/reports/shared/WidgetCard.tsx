@@ -23,6 +23,7 @@ import {
   Info,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { userErrorMessage } from "@/lib/errorCopy";
 import {
   Tooltip,
   TooltipContent,
@@ -89,7 +90,7 @@ function WidgetError({ error }: { error: Error }) {
       <p className="text-sm text-muted-foreground mb-2">
         Unable to load widget
       </p>
-      <p className="text-xs text-destructive">{error.message}</p>
+      <p className="text-xs text-destructive">{userErrorMessage(error, "Try again in a moment.")}</p>
     </div>
   );
 }

@@ -109,7 +109,8 @@ describe("Reports top-level query error state", () => {
     vi.mocked(useWidgetOnboarding).mockReturnValue({ hasCompletedSetup: undefined, completeOnboarding: vi.fn(), isLoading: false, error, refetch: retry } as unknown as ReturnType<typeof useWidgetOnboarding>);
     renderReports();
     expect(screen.queryByText("Onboarding open")).not.toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent(error?.message ?? "Setup status is unavailable");
+    expect(screen.getByRole("alert")).toHaveTextContent(error ? "Try again in a moment." : "Setup status is unavailable");
+    expect(screen.queryByText(/Preferences unavailable/)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Retry Loading Preferences" }));
     expect(retry).toHaveBeenCalledTimes(1);
   });
