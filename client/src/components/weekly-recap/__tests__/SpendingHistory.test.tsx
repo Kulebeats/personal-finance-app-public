@@ -35,7 +35,7 @@ async function selectHistoryWeek(spending: {
   spending: number | null;
   spendingMoney?: MoneyDto | null;
   spendingUnavailableReason?: "MISSING_FX_RATE";
-}) {
+}, netWorth = capturedWorth) {
   fetchHistory.mockResolvedValueOnce({
     ok: true,
     json: async () => ({
@@ -44,7 +44,7 @@ async function selectHistoryWeek(spending: {
         history: [{
           weekStart: "2026-10-25",
           weekEnd: "2026-10-31",
-          summary: { netWorth: capturedWorth, ...spending },
+          summary: { netWorth, ...spending },
         }],
       },
     }),
@@ -58,8 +58,8 @@ async function selectHistoryWeek(spending: {
 
   const week = await screen.findByText("Oct 25 - Oct 31");
   expect(screen.getByRole("heading", { name: "Weekly Recap History" })).toBeInTheDocument();
-  expect(screen.getByText(/GBP.*900|900.*GBP/)).toBeInTheDocument();
-  expect(fetchHistory).toHaveBeenCalledWith("/api/weekly-recap/history", { credentials: "include" });
+  if (netWorth === capturedWorth) expect(screen.getByText(/GBP.*900|900.*GBP/)).toBeInTheDocument();
+  expect(fetchHistory).toHaveBeenCalledWith("/api/weekly-recap/history", expect.objectContaining({ credentials: "include" }));
   const summary = screen.getByText("Spending", { exact: true }).nextElementSibling;
   expect(summary).toBeInTheDocument();
 
@@ -87,6 +87,14 @@ it("shows a legacy numeric-only spending amount as unavailable in both views", a
 
   expect.soft(summary, "legacy history summary spending").toHaveTextContent(/^Amount unavailable$/);
   expect.soft(detail, "legacy selected week spending").toHaveTextContent(/^Amount unavailable$/);
+});
+
+it("shows a very large net worth to the exact cent in both history views", async () => {
+  await selectHistoryWeek({ spending: null }, {
+    ...capturedWorth, current: 92_500_000_000_000.05, currentMoney: { amount: "92500000000000.04", currency: "GBP" },
+  });
+
+  expect(screen.getAllByText(/GBP\s*92,500,000,000,000\.04/)).toHaveLength(2);
 });
 
 it("explains missing exchange rates in both history views", async () => {

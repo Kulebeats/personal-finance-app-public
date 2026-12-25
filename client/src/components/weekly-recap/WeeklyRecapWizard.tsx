@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -17,7 +18,8 @@ import SpendingStep from "./steps/SpendingStep";
 import RecurringStep from "./steps/RecurringStep";
 import GoalsStep from "./steps/GoalsStep";
 import WrapUpStep from "./steps/WrapUpStep";
-import { Loader2, X, ChevronLeft } from "lucide-react";
+import WeeklyRecapHistory from "./WeeklyRecapHistory";
+import { History, Loader2, X, ChevronLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 interface WeeklyRecapWizardProps {
@@ -107,19 +109,55 @@ function WizardContent() {
   );
 }
 
+/**
+ * R16.3: this week's recap and the past weeks share one dialog. The live steps stay
+ * mounted, hidden, while the history shows, so a feedback draft survives the visit.
+ */
+function RecapViews({ showHistory, onShowHistory }: { showHistory: boolean; onShowHistory: (show: boolean) => void }) {
+  const { retry } = useWeeklyRecap();
+  const toggle = () => {
+    // Access may have changed meanwhile: check again before the live figures return.
+    if (showHistory) retry();
+    onShowHistory(!showHistory);
+  };
+
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-2">
+      <div hidden={showHistory} className="min-h-0 flex-1">
+        <WizardContent />
+      </div>
+      {showHistory && <div className="min-h-0 flex-1 overflow-y-auto px-1"><WeeklyRecapHistory /></div>}
+      <Button variant="ghost" size="sm" className="shrink-0 self-center" onClick={toggle}>
+        {showHistory ? <ChevronLeft className="mr-2 h-4 w-4" aria-hidden="true" /> : <History className="mr-2 h-4 w-4" aria-hidden="true" />}
+        {showHistory ? "Back to this week" : "Recap history"}
+      </Button>
+    </div>
+  );
+}
+
 export default function WeeklyRecapWizard({
   open,
   onOpenChange,
 }: WeeklyRecapWizardProps) {
+  // Held above the provider: returning re-renders it, so its recheck withholds the figures at once.
+  const [showHistory, setShowHistory] = useState(false);
+  // The dashboard opens this dialog without a Radix trigger; closing returns focus to the opener.
+  const [opener] = useState(() => document.activeElement);
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md h-[600px] p-6 overflow-hidden bg-background/95 backdrop-blur-xl border-primary/20">
+      <DialogContent className="sm:max-w-md h-[600px] p-6 overflow-hidden bg-background/95 backdrop-blur-xl border-primary/20"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          if (opener instanceof HTMLElement) opener.focus();
+        }}
+      >
         <VisuallyHidden.Root>
           <DialogTitle>Weekly Recap</DialogTitle>
           <DialogDescription>Your weekly financial check-in</DialogDescription>
         </VisuallyHidden.Root>
         <WeeklyRecapProvider onClose={() => onOpenChange(false)}>
-          <WizardContent />
+          <RecapViews showHistory={showHistory} onShowHistory={setShowHistory} />
         </WeeklyRecapProvider>
       </DialogContent>
     </Dialog>

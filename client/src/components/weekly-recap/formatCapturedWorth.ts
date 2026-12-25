@@ -2,12 +2,11 @@ import type { NetWorthData } from "@shared/weekly-recap";
 
 /** Preserve the snapshot denomination; preferences never convert captured values. */
 export function formatCapturedWorth(value: number | string, currency: string | null | undefined, fallback: (value: number) => string): string {
-  // Numeric conversion is confined to the existing display formatter. Financial
-  // arithmetic and the authoritative decimal-string DTO stay on the server.
-  const displayValue = typeof value === "string" ? Number(value) : value;
+  // Intl reads a decimal string exactly; a number would lose the cents of a very large amount.
+  const displayValue = value as number | `${number}`;
   return currency
     ? new Intl.NumberFormat(undefined, { style: "currency", currency, currencyDisplay: "code" }).format(displayValue)
-    : fallback(displayValue);
+    : fallback(Number(value));
 }
 
 export function formatPreviousWorth(worth: NetWorthData, fallback: (value: number) => string): string | null {
