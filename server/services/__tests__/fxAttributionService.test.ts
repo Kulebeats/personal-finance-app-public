@@ -81,17 +81,25 @@ describe("FXAttributionService", () => {
     expect(JSON.parse(JSON.stringify(result))).toMatchObject({ totalReturnPercent: 0, assetReturnPercent: 0, fxReturnPercent: 0 });
   });
 
-  it.each([
-    ["ZMW", new Map<string, number>()],
-    ["USD", new Map([["USD", 25]])],
-  ])("refuses a priced %s holding with no recorded cost instead of reporting its value as gain", async (currency, rates) => {
-    const { getLatestFxRates } = await import("../../core/calculations");
-    vi.mocked(getLatestFxRates).mockResolvedValue(rates);
-    rows.current = [row({ quantity: "2", costBasis: null, costBasisZmw: null }, { currency, currentPrice: "10.00" })];
+  // The two cost columns are independently nullable: a stored ZMW base alone
+  // still leaves the native cost, and so the asset/FX split, unknown.
+  it.each([["ZMW", null], ["ZMW", "15.00"], ["USD", null], ["USD", "400.00"]])(
+    "refuses a priced %s holding with no native cost (ZMW base %s), alone or beside a costed one", async (currency, costBasisZmw) => {
+      const { getLatestFxRates } = await import("../../core/calculations");
+      vi.mocked(getLatestFxRates).mockResolvedValue(new Map([["USD", 25]]));
+      const unknown = row({ id: "unknown", quantity: "2", costBasis: null, costBasisZmw }, { currency, currentPrice: "10.00" });
+      const costed = row({ id: "costed", quantity: "1", costBasis: "4.00", costBasisZmw: "80.00" }, { currency: "USD", currentPrice: "5.00" });
 
-    const { fxAttributionService } = await import("../FXAttributionService");
-    await expect(fxAttributionService.calculateAttribution(caller, session)).rejects.toMatchObject({ statusCode: 422 });
-  });
+      const { fxAttributionService } = await import("../FXAttributionService");
+      for (const visible of [[unknown], [costed, unknown]]) {
+        rows.current = visible;
+        await expect(fxAttributionService.calculateAttribution(caller, session)).rejects.toMatchObject({ statusCode: 422 });
+      }
+      // The costed holding's own lookup reads only that holding, so it still answers.
+      rows.current = [costed];
+      await expect(fxAttributionService.calculateAttributionForHolding(caller, session, "costed")).resolves
+        .toMatchObject({ holdingId: "costed", costBasis: zmw("80.00"), totalGain: zmw("45.00") });
+    });
 
   it("refuses a foreign cost with no ZMW base instead of reporting it as ZMW", async () => {
     const { getLatestFxRates } = await import("../../core/calculations");

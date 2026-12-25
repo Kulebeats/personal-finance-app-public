@@ -11,7 +11,9 @@ import { FX_ATTRIBUTION_CURRENCY } from "@/hooks/investments/types";
 import Decimal from "decimal.js";
 import { moneyValueToDecimal, sumMoneyValues, toMoneyNumber } from "@/lib/money";
 import { TrendingUp, TrendingDown, RefreshCcw, Info } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { userErrorMessage } from "@/lib/errorCopy";
 import {
   Tooltip,
   TooltipContent,
@@ -39,7 +41,7 @@ const COLORS = [
 ];
 
 export function FXImpactPanel() {
-  const { data: attribution, isLoading: attributionLoading } =
+  const { data: attribution, isLoading: attributionLoading, isError, error, isFetching, refetch } =
     useFXAttribution();
   const { data: fxHistory, isLoading: historyLoading } = useFXHistorical(
     "USD",
@@ -53,6 +55,29 @@ export function FXImpactPanel() {
 
   if (attributionLoading) {
     return <Skeleton className="w-full h-[400px]" />;
+  }
+
+  // A refused refetch keeps the last figures in the cache. They are no longer
+  // supported, so they are withheld, not shown as current (C3-23).
+  if (isError) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle>FX Impact Analysis</CardTitle>
+          <CardDescription>
+            This needs a recorded cost and a current exchange rate for every holding.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div role="alert" className="space-y-2 text-sm">
+            <p>{userErrorMessage(error, "Your FX impact could not be loaded.")}</p>
+            <Button type="button" variant="outline" size="sm" disabled={isFetching} onClick={() => { void refetch(); }}>
+              Try again
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+    );
   }
 
   if (!attribution || attribution.length === 0) {

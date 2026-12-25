@@ -37,12 +37,13 @@ export interface AttributionResult {
 /**
  * NEW-21 / INV-04: a foreign holding with a cost but no stored ZMW acquisition
  * base cannot be attributed. Its native cost is never reported as ZMW. Nor can a
- * holding with no recorded cost at all: its whole value is not a gain (C3-23).
+ * holding with no recorded native cost, even beside a stored ZMW base: a zero in
+ * its place would report value as gain, or invent the asset/FX split (C3-23).
  */
 export class AttributionBasisUnavailable extends HttpError {
   readonly statusCode = 422;
   readonly code = "FINANCIAL_DATA_UNAVAILABLE";
-  constructor() { super("FX attribution is unavailable because a holding has no recorded ZMW cost basis."); }
+  constructor() { super("FX attribution is unavailable because a holding has no recorded cost basis."); }
 }
 
 type VisibleRow = Parameters<Parameters<typeof valueVisibleHoldings>[3]>[0][number];
@@ -67,7 +68,6 @@ function currentRate(currency: string, rates: Map<string, number>): Decimal {
 
 /** The ZMW cost of the remaining position: the writers' stored base, never the native figure. */
 function baseCost(row: VisibleRow, costLocal: Money): Money {
-  if (row.holding.costBasis === null && row.holding.costBasisZmw === null) throw new AttributionBasisUnavailable();
   if (row.security.currency === BASE_CURRENCY) return new Money(costLocal.amount, BASE_CURRENCY);
   if (row.holding.costBasisZmw !== null) return new Money(row.holding.costBasisZmw, BASE_CURRENCY);
   if (costLocal.isZero()) return Money.zero(BASE_CURRENCY);
@@ -79,7 +79,8 @@ function attribute(row: VisibleRow, rates: Map<string, number>): AttributionResu
   const currency = security.currency;
   const quantity = new Decimal(holding.quantity);
   const fx = currentRate(currency, rates);
-  const costLocal = new Money(holding.costBasis ?? "0", currency);
+  if (holding.costBasis === null) throw new AttributionBasisUnavailable();
+  const costLocal = new Money(holding.costBasis, currency);
   const costBase = baseCost(row, costLocal);
   const valueLocal = new Money(security.currentPrice ?? "0", currency).multiply(quantity);
   const exactValue = valueLocal.amount.times(fx);
