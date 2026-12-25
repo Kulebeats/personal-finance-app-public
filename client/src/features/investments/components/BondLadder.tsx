@@ -95,7 +95,7 @@ export function BondLadder() {
                     </Badge>
                   </TableCell>
                   <TableCell className="text-right font-medium">
-                    {formatCurrency(toMoneyNumber(p.netAmount))}
+                    {formatCurrency(toMoneyNumber(p.netAmount), p.netAmount.currency)}
                   </TableCell>
                 </TableRow>
               ))}
