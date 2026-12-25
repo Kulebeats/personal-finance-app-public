@@ -213,6 +213,29 @@ describe("R04 goal transaction links respect the current actor's transaction and
     expect(after.audit).toHaveLength(before.audit.length + 1);
   });
 
+  it.each([
+    ["shared", "member", null],
+    ["private transaction", "member", "transaction"],
+    ["private account", "member", "account"],
+  ] as const)("audits a manual link and unlink of a %s source to the right audience", async (_label, viewer, hidden) => {
+    const actor = actors.get(viewer)!;
+    await db.delete(transactionGoalLinks).where(eq(transactionGoalLinks.transactionId, ids.sharedTx));
+    await db.update(transactions).set({ type: "income", currency: "ZMW", ownerUserId: actor.id, isPrivate: hidden === "transaction" })
+      .where(eq(transactions.id, ids.sharedTx));
+    await db.update(accounts).set({ ownerUserId: actor.id, isPrivate: hidden === "account" }).where(eq(accounts.id, ids.sharedAccount));
+    const path = `/api/goals/${sharedGoalId}/transactions`;
+
+    await request(app).post(path).set("Cookie", actor.cookie)
+      .send({ transactionId: ids.sharedTx, linkType: "contribution", confirmOverfund: true }).expect(201);
+    await request(app).delete(`${path}/${ids.sharedTx}`).set("Cookie", actor.cookie).expect(200);
+
+    const rows = (await persistedState()).audit.filter(row => row.action === "LINK" || row.action === "UNLINK");
+    expect(rows.map(row => row.action).sort()).toEqual(["LINK", "UNLINK"]);
+    for (const row of rows) {
+      expect(row).toMatchObject({ householdId: hidden ? null : a, userId: actor.id, entityId: sharedGoalId, details: { transactionId: ids.sharedTx } });
+    }
+  });
+
   it.each(roles)("%s sees the shared link and only their own private-account link", async (viewer) => {
     const before = await persistedState();
     const response = await getLinks(sharedGoalId, viewer).expect(200);

@@ -44,6 +44,13 @@ export interface LinkTransactionRequest {
   viewer?: HouseholdContext;
 }
 
+/**
+ * NEW-32: the link audit names its source and carries its amounts, so a private transaction, or one
+ * on a private account, is audited to the actor alone, as its other audits are. Both rows are locked.
+ */
+const auditHousehold = (householdId: string, source: { isPrivate: boolean }, account: { isPrivate: boolean }) =>
+  source.isPrivate || account.isPrivate ? null : householdId;
+
 const NOT_VISIBLE = "Transaction not found or not visible";
 
 class GoalLinkDenominationUnavailable extends HttpError {
@@ -86,7 +93,7 @@ export class TransactionGoalLinkService {
         or(eq(transactions.isPrivate, false), eq(transactions.ownerUserId, viewer)),
       )).for("no key update").limit(1);
       if (!transaction) throw new NotFoundError(NOT_VISIBLE);
-      const [account] = await tx.select({ id: accounts.id }).from(accounts).where(and(
+      const [account] = await tx.select({ id: accounts.id, isPrivate: accounts.isPrivate }).from(accounts).where(and(
         eq(accounts.id, transaction.accountId), eq(accounts.householdId, householdId), isNull(accounts.deletedAt),
         or(eq(accounts.isPrivate, false), eq(accounts.ownerUserId, viewer)),
       )).for("share").limit(1);
@@ -172,7 +179,7 @@ export class TransactionGoalLinkService {
 
       if (audit) {
         await businessAuditService.log({
-          tx, userId: audit.userId, householdId, action: "LINK", entityType: "goal", entityId: goalId,
+          tx, userId: audit.userId, householdId: auditHousehold(householdId, transaction, account), action: "LINK", entityType: "goal", entityId: goalId,
           details: { transactionId: data.transactionId, linkId: link.id, linkType: data.linkType, amount: link.amount,
             sourceAmount: link.sourceAmount, sourceCurrency, fxRate: link.fxRate, appliedDelta: link.appliedDelta },
           ipAddress: audit.ipAddress,
@@ -219,7 +226,7 @@ export class TransactionGoalLinkService {
 
       // A separate locking read rechecks account visibility after any wait;
       // the transaction query's account subquery is not a lock on that row.
-      const [account] = await tx.select({ id: accounts.id }).from(accounts).where(and(
+      const [account] = await tx.select({ id: accounts.id, isPrivate: accounts.isPrivate }).from(accounts).where(and(
         eq(accounts.id, transaction.accountId), visibleAccountPredicate(actor),
       )).for("share").limit(1);
       if (!account) throw new NotFoundError("Link");
@@ -264,7 +271,7 @@ export class TransactionGoalLinkService {
 
       if (audit) {
         await businessAuditService.log({
-          tx, userId, householdId, action: "UNLINK", entityType: "goal", entityId: goalId,
+          tx, userId, householdId: auditHousehold(householdId, transaction, account), action: "UNLINK", entityType: "goal", entityId: goalId,
           details: { transactionId, linkId: link.id, linkType: link.linkType, reversedDelta: reversed.toString(), rebalanced },
           ipAddress: audit.ipAddress,
         });
