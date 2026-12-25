@@ -9,8 +9,8 @@
  * writers cannot both claim one name:
  * - user-driven merchant create and rename, and alias add: 409 on a clash
  *   (assertMerchantNameFree);
- * - CSV import: links to the merchant that already claims the name
- *   (findOrCreateMerchantByName);
+ * - CSV import: links to the merchant that already claims the name, or to the
+ *   one it was merged into (findOrCreateMerchantByName);
  * - automatic alias learning and rule add_merchant_alias: skip a name another
  *   merchant claims (addMerchantAliasIfFree);
  * - default seeding: skips claimed names (lockAndListClaimedMerchantNames).
@@ -25,8 +25,8 @@
  * @module modules/merchants/name-guard
  */
 
-import { eq, sql } from "drizzle-orm";
-import { merchantAliases, merchants } from "@shared/schema";
+import { and, desc, eq, sql } from "drizzle-orm";
+import { merchantAliases, merchantMergeHistory, merchants } from "@shared/schema";
 import { ConflictError } from "../../core/errors";
 import type { TransactionType } from "../../utils/withTransaction";
 
@@ -113,8 +113,41 @@ export async function assertMerchantNameFree(
 }
 
 /**
- * The id of the merchant that claims `name` (by name or alias), creating a
- * merchant only when nobody does. Used by automatic writers (CSV import),
+ * The merchant that `merchantId` now stands for: itself, unless it was merged
+ * away, then the merchant it was merged into, however many merges that takes.
+ * An undone merge (canUndo false) no longer counts, and a merchant that was
+ * only archived stands for itself.
+ */
+async function followMerges(
+  tx: TransactionType,
+  householdId: string,
+  merchantId: string,
+): Promise<string> {
+  const followed = new Set<string>();
+  let currentId = merchantId;
+  while (!followed.has(currentId)) {
+    followed.add(currentId);
+    const [merge] = await tx
+      .select({ targetId: merchantMergeHistory.targetMerchantId })
+      .from(merchantMergeHistory)
+      .innerJoin(merchants, eq(merchants.id, merchantMergeHistory.sourceMerchantId))
+      .where(and(
+        eq(merchantMergeHistory.sourceMerchantId, currentId),
+        eq(merchantMergeHistory.canUndo, true),
+        eq(merchants.householdId, householdId),
+        eq(merchants.isActive, false),
+      ))
+      .orderBy(desc(merchantMergeHistory.mergedAt))
+      .limit(1);
+    if (!merge) return currentId;
+    currentId = merge.targetId;
+  }
+  return merchantId;
+}
+
+/**
+ * The id of the merchant that claims `name` (by name or alias), or that its
+ * claimant was merged into, creating a merchant only when nobody does. Used by automatic writers (CSV import),
  * which link to the existing merchant rather than failing.
  */
 export async function findOrCreateMerchantByName(
@@ -126,7 +159,7 @@ export async function findOrCreateMerchantByName(
   await lockMerchantNames(tx, householdId);
   const claim = await findNameClaim(tx, householdId, name);
   if (claim) {
-    return { merchantId: claim.merchantId, isCreated: false };
+    return { merchantId: await followMerges(tx, householdId, claim.merchantId), isCreated: false };
   }
   const [created] = await tx
     .insert(merchants)

@@ -87,6 +87,27 @@ describe("merchant name/alias writers share one namespace (real Postgres)", () =
       expect(await merchantsNamed("Synthetic Case Grocer")).toEqual([{ id: owner, name: "Synthetic Case Grocer" }]);
     });
 
+    it("links a merged merchant's old name and alias to the merchant it ended up in, until the merge is undone", async () => {
+      const old = await insertMerchant("Synthetic Merged Old", ["SYNTHETIC MERGED TILL"]);
+      const middle = await insertMerchant("Synthetic Merged Middle");
+      const kept = await insertMerchant("Synthetic Merged Kept");
+      const merge = (sourceId: string, targetMerchantId: string) =>
+        request(fx.app).post(`/api/merchants/${sourceId}/merge`).set(fx.headers).send({ targetMerchantId }).expect(200);
+      const first = await merge(old, middle);
+      await merge(middle, kept);
+      const importedAs = async (merchant: string) => {
+        const accountId = await insertAccount(fx);
+        await importRow(accountId, merchant).expect(200);
+        return merchantIdsOfAccount(accountId);
+      };
+
+      expect(await importedAs("Synthetic Merged Old")).toEqual([kept]);
+      expect(await importedAs("synthetic merged till")).toEqual([kept]);
+
+      await request(fx.app).post(`/api/merchants/merge/${first.body.data.mergeHistoryId}/undo`).set(fx.headers).send({}).expect(200);
+      expect(await importedAs("Synthetic Merged Old")).toEqual([old]);
+    });
+
     it("creates one merchant when two imports bring the same new name at once", async () => {
       const [first, second] = [await insertAccount(fx), await insertAccount(fx)];
 
