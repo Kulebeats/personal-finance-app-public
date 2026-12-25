@@ -1,8 +1,10 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, type RefObject } from "react";
 import { downloadProtectedResource, reportProtectedMediaError, useProtectedObjectUrl } from "@/lib/protected-media";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogTitle,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -24,6 +26,8 @@ interface AttachmentPreviewModalProps {
   initialIndex: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Gets focus back when the preview closes. */
+  openerRef: RefObject<HTMLElement | null>;
 }
 
 function FileIcon({ mimeType, className }: { mimeType: string; className?: string }) {
@@ -42,6 +46,7 @@ export function AttachmentPreviewModal({
   initialIndex,
   open,
   onOpenChange,
+  openerRef,
 }: AttachmentPreviewModalProps) {
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [imageLoading, setImageLoading] = useState(true);
@@ -109,21 +114,27 @@ export function AttachmentPreviewModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-[95vw] max-h-[95vh] w-full h-full p-0 gap-0">
+      <DialogContent
+        className="max-w-[95vw] max-h-[95vh] w-full h-full p-0 gap-0"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          openerRef.current?.focus();
+        }}
+      >
         {/* Header with controls */}
-        <div className="flex items-center justify-between p-4 border-b bg-background">
+        <div className="flex items-center justify-between p-4 pr-14 border-b bg-background">
           <div className="flex items-center gap-3 flex-1 min-w-0">
             <FileIcon
               mimeType={currentAttachment.mimeType}
               className="w-5 h-5 shrink-0"
             />
             <div className="flex flex-col min-w-0">
-              <span className="text-sm font-medium truncate">
+              <DialogTitle className="text-sm font-medium leading-normal truncate">
                 {currentAttachment.originalFilename}
-              </span>
-              <span className="text-xs text-muted-foreground">
+              </DialogTitle>
+              <DialogDescription className="text-xs">
                 {(currentAttachment.size / 1024).toFixed(1)} KB
-              </span>
+              </DialogDescription>
             </div>
           </div>
 
@@ -173,7 +184,7 @@ export function AttachmentPreviewModal({
           {previewError && <p role="alert">{userErrorMessage(previewError, "The attachment could not be loaded.")}</p>}
           {isImage && (
             <>
-              {imageLoading && (
+              {imageLoading && !previewError && (
                 <div className="absolute inset-0 flex items-center justify-center">
                   <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
                 </div>
