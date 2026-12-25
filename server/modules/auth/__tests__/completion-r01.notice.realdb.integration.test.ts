@@ -2,11 +2,23 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import pg from "pg";
 import { randomBytes, randomUUID, createHash } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { and, eq, sql } from "drizzle-orm";
 import { db, pool } from "../../../db";
-import { users } from "@shared/schema";
+import { auditLogs, outboxEvents, securityAuditLogs, userNotificationPreferences, userQuietHours, users } from "@shared/schema";
 import * as auth from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
+import { outboxEventService } from "../../../core/events/outbox";
+import { processEvents } from "../../../core/events/processor";
+import * as mail from "../../../services/emailService";
+
+vi.mock("../../../services/emailService", async (original) => ({
+  ...await original<typeof import("../../../services/emailService")>(),
+  isEmailServiceConfigured: vi.fn(() => false),
+  sendEmail: vi.fn(async () => true),
+}));
 
 const password = "SyntheticNotice123!", changed = "SyntheticNoticeChanged456!";
 const ids: string[] = [];
@@ -97,4 +109,99 @@ describe("R01 atomic sanitized security notices", () => {
       FROM outbox_events WHERE payload->>'userId' = $1`, [user.id])).rejects.toMatchObject({ code: "23505" });
     expect((await pool.query("SELECT id FROM outbox_events WHERE payload->>'userId' = $1", [user.id])).rows).toHaveLength(1);
   });
+
+  it.each([
+    { window: "saved zone only", windowOffsetHours: 9, defer: true },
+    { window: "profile zone only", windowOffsetHours: 2, defer: false },
+  ])("uses the signed saved quiet hours for a real password notice ($window)", async ({ windowOffsetHours, defer }) => {
+    const user = await fixture();
+    const journal = await mkdtemp(join(tmpdir(), "pfa-signed-notice-"));
+    const readNotices = () => db.select().from(outboxEvents).where(and(
+      eq(outboxEvents.eventType, "security.notice.requested"),
+      sql`${outboxEvents.payload}->>'userId' = ${user.id}`,
+    ));
+    vi.stubEnv("AUTHORITY_LOG_DIR", journal);
+    vi.mocked(mail.isEmailServiceConfigured).mockReturnValue(true);
+    vi.mocked(mail.sendEmail).mockClear();
+    try {
+      await db.insert(userNotificationPreferences).values({
+        userId: user.id, notificationType: "password_changed", inAppEnabled: true, emailEnabled: true,
+      });
+      expect(await readNotices()).toEqual([]);
+
+      // Use the DB clock the dispatcher observes. Tokyo (UTC+9) and Lusaka (UTC+2)
+      // have no DST, so the four-hour window covers exactly one zone with ample margin.
+      const { rows: [{ epoch }] } = await pool.query("SELECT extract(epoch FROM clock_timestamp()) AS epoch");
+      const center = Math.floor(Number(epoch) / 60) * 60_000;
+      const startsAt = center - 2 * 3_600_000;
+      const endsAt = center + 2 * 3_600_000;
+      const wallTime = (instant: number) => new Date(instant + windowOffsetHours * 3_600_000).toISOString().slice(11, 16);
+      const settings = { enabled: true, startTime: wallTime(startsAt), endTime: wallTime(endsAt), timezone: "Asia/Tokyo" };
+      const saved = await request(app).put("/api/notifications/quiet-hours").set("Cookie", user.cookie).send(settings).expect(200);
+      expect(saved.body.data).toEqual(settings);
+      const [quiet] = await db.select().from(userQuietHours).where(eq(userQuietHours.userId, user.id));
+      expect(quiet).toMatchObject({ ...settings, startTime: settings.startTime + ":00", endTime: settings.endTime + ":00" });
+      const [profile] = await db.select({ timezone: users.timezone }).from(users).where(eq(users.id, user.id));
+      expect(profile.timezone).toBe("Africa/Lusaka");
+
+      await change(user).expect(200);
+      const audits = await db.select().from(securityAuditLogs).where(and(
+        eq(securityAuditLogs.userId, user.id), eq(securityAuditLogs.eventType, "PASSWORD_CHANGE"),
+      ));
+      expect(audits).toHaveLength(1);
+      expect(audits[0].createdAt).toBeInstanceOf(Date);
+      const events = await readNotices();
+      expect(events).toHaveLength(1);
+      const [event] = events;
+      expect(event).toMatchObject({
+        aggregateType: "security_audit", aggregateId: audits[0].id, status: "pending",
+        retryCount: 0, lastError: null, nextRetryAt: null, dispatchStartedAt: null,
+      });
+      expect(event.payload).toEqual({
+        version: 1, userId: user.id, kind: "password_changed", channel: "email",
+        recipient: user.email, occurredAt: audits[0].createdAt?.toISOString(),
+      });
+      expect(mail.sendEmail).not.toHaveBeenCalled();
+
+      // Keep the actual queue predicate and avoid letting its batch limit mask
+      // eligibility. Only pass this fixture's event to the dispatcher.
+      const selectPending = outboxEventService.getPendingEvents.bind(outboxEventService);
+      const selectFixtureEvent = async () => {
+        const { rows: [{ count }] } = await pool.query("SELECT count(*) AS count FROM outbox_events");
+        return (await selectPending(Number(count) + 1)).filter(({ id }) => id === event.id);
+      };
+      const selector = vi.spyOn(outboxEventService, "getPendingEvents").mockImplementation(selectFixtureEvent);
+      try {
+        expect(await selectFixtureEvent()).toEqual([event]);
+        expect(await processEvents()).toBe(defer ? 0 : 1);
+        const outcome = await readNotices();
+        expect(outcome).toEqual([expect.objectContaining({
+          id: event.id, aggregateId: event.aggregateId, payload: event.payload, retryCount: 0,
+        })]);
+        const [persisted] = outcome;
+        if (defer) {
+          expect(persisted).toMatchObject({
+            status: "pending", lastError: "quiet_hours_deferred", nextRetryAt: new Date(endsAt),
+            processedAt: null, dispatchStartedAt: null, dispatchGeneration: 0,
+          });
+          expect(mail.sendEmail).not.toHaveBeenCalled();
+        } else {
+          expect(persisted).toMatchObject({ status: "completed", lastError: null, nextRetryAt: null, dispatchGeneration: 1 });
+          expect(mail.sendEmail).toHaveBeenCalledTimes(1);
+          expect(mail.sendEmail).toHaveBeenCalledWith(expect.objectContaining({ to: user.email, subject: "Password changed" }));
+        }
+        expect(await selectFixtureEvent()).toEqual([]);
+        expect(await processEvents()).toBe(0);
+        expect(await readNotices()).toEqual(outcome);
+        expect(mail.sendEmail).toHaveBeenCalledTimes(defer ? 0 : 1);
+      } finally {
+        selector.mockRestore();
+      }
+    } finally {
+      vi.mocked(mail.isEmailServiceConfigured).mockReturnValue(false);
+      vi.unstubAllEnvs();
+      await rm(journal, { recursive: true, force: true });
+      await db.delete(auditLogs).where(eq(auditLogs.userId, user.id));
+    }
+  }, 30_000);
 });
