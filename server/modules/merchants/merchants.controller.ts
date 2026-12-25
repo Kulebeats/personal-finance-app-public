@@ -12,7 +12,6 @@ import { merchantService } from "./MerchantService";
 import { logger } from "../../utils/logger";
 import { success, created } from "../../core/http";
 import { ValidationError } from "../../core/errors";
-import { businessAuditService } from "../../services/BusinessAuditService";
 import { merchantLifecycleService } from "./merchants.lifecycle.service";
 import { actorOf } from "./merchants.assets.controller";
 
@@ -97,8 +96,7 @@ export const merchantsController = {
 
   async seedDefaults(req: Request, res: Response, next: NextFunction) {
     try {
-      const { householdId } = req.householdContext!;
-      const result = await merchantService.seedDefaults(householdId);
+      const result = await merchantService.seedDefaults(actorOf(req));
       return success(res, result);
     } catch (error) {
       next(error);
@@ -116,19 +114,7 @@ export const merchantsController = {
         );
       }
 
-      const merchant = await merchantService.create(
-        householdId,
-        parseResult.data,
-      );
-
-      await businessAuditService.logCreate({
-        householdId,
-        userId: req.user!.id,
-        entityType: "merchant",
-        entityId: merchant.id,
-        newValue: { name: merchant.name },
-        ipAddress: businessAuditService.getIpAddress(req),
-      });
+      const merchant = await merchantService.create(actorOf(req), parseResult.data);
 
       logger.info("Created merchant", {
         householdId,
@@ -142,7 +128,6 @@ export const merchantsController = {
 
   async update(req: Request, res: Response, next: NextFunction) {
     try {
-      const { householdId } = req.householdContext!;
       const { id } = req.params;
       const parseResult = updateMerchantSchema.safeParse(req.body);
       if (!parseResult.success) {
@@ -152,20 +137,7 @@ export const merchantsController = {
         );
       }
 
-      const merchant = await merchantService.update(
-        id,
-        householdId,
-        parseResult.data,
-      );
-
-      await businessAuditService.logUpdate({
-        householdId,
-        userId: req.user!.id,
-        entityType: "merchant",
-        entityId: merchant.id,
-        newValue: parseResult.data,
-        ipAddress: businessAuditService.getIpAddress(req),
-      });
+      const merchant = await merchantService.update(id, actorOf(req), parseResult.data);
 
       return success(res, { merchant });
     } catch (error) {

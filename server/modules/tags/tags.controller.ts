@@ -15,7 +15,6 @@ import { businessAuditService } from "../../services/BusinessAuditService";
 import { createTagSchema, updateTagSchema, listTagsQuerySchema, tagTransactionsQuerySchema, analyticsQuerySchema, suggestQuerySchema, mergeTagsSchema } from "./tags.validation";
 import { tagService } from "./tags.service";
 import { tagReadService } from "./tags.read.service";
-import { normalizeTagName } from "./tags.name-guard";
 
 // Schema for adding tags to transaction (not in validation file since it's transaction-specific)
 import { z } from "zod";
@@ -68,20 +67,10 @@ export const tagsController = {
         );
       }
 
-      const tag = await tagService.createTag({
-        householdId,
-        ...parseResult.data,
-      });
-
-      // Audit logging
-      await businessAuditService.logCreate({
-        householdId,
-        userId,
-        entityType: "tag",
-        entityId: tag.id,
-        newValue: { name: tag.name, color: tag.color },
-        ipAddress: businessAuditService.getIpAddress(req),
-      });
+      const tag = await tagService.createTag(
+        { householdId, ...parseResult.data },
+        { userId, ipAddress: businessAuditService.getIpAddress(req) },
+      );
 
       created(res, await tagReadService.projectMutationTag(req.householdContext!, tag));
     } catch (error) {
@@ -104,26 +93,10 @@ export const tagsController = {
         );
       }
 
-      const { oldValue, newValue } = await tagService.updateTag(
-        id,
-        householdId,
-        parseResult.data
-      );
+      const tag = await tagService.updateTag(id, householdId, parseResult.data,
+        { userId, ipAddress: businessAuditService.getIpAddress(req) });
 
-      // Audit logging
-      await businessAuditService.logUpdate({
-        householdId,
-        userId,
-        entityType: "tag",
-        entityId: id,
-        oldValue: { name: oldValue.name, color: oldValue.color },
-        // A rename records the name as stored: trimmed and NFC-normalised (N5)
-        newValue: parseResult.data.name === undefined ? parseResult.data
-          : { ...parseResult.data, name: normalizeTagName(parseResult.data.name) },
-        ipAddress: businessAuditService.getIpAddress(req),
-      });
-
-      success(res, await tagReadService.projectMutationTag(req.householdContext!, newValue));
+      success(res, await tagReadService.projectMutationTag(req.householdContext!, tag));
     } catch (error) {
       next(error);
     }
@@ -134,17 +107,7 @@ export const tagsController = {
       const { householdId, userId } = req.householdContext!;
       const { id } = req.params;
 
-      const existingTag = await tagService.deleteTag(id, householdId);
-
-      // Audit logging
-      await businessAuditService.logDelete({
-        householdId,
-        userId,
-        entityType: "tag",
-        entityId: id,
-        oldValue: { name: existingTag.name, color: existingTag.color },
-        ipAddress: businessAuditService.getIpAddress(req),
-      });
+      await tagService.deleteTag(id, householdId, { userId, ipAddress: businessAuditService.getIpAddress(req) });
 
       noContent(res);
     } catch (error) {
@@ -327,19 +290,8 @@ export const tagsController = {
       const result = await tagService.archiveTag({
         tagId: id,
         householdId,
+        audit: { userId, ipAddress: businessAuditService.getIpAddress(req) },
       });
-
-      // Audit logging (result is guaranteed by service validation)
-      if (result) {
-        await businessAuditService.logDelete({
-          householdId,
-          userId,
-          entityType: "tag",
-          entityId: id,
-          oldValue: { name: result.name, archived: true },
-          ipAddress: businessAuditService.getIpAddress(req),
-        });
-      }
 
       success(res, { message: "Tag archived successfully", tag: await tagReadService.projectMutationTag(req.householdContext!, result) });
     } catch (error) {
@@ -389,25 +341,8 @@ export const tagsController = {
     try {
       const { householdId, userId } = req.householdContext!;
 
-      const result = await tagService.createDefaultTags(householdId);
-
-      // Audit logging for created tags
-      if (result.created > 0) {
-        await businessAuditService.log({
-          householdId,
-          userId,
-          action: "CREATE",
-          entityType: "tag",
-          entityId: "default-tags",
-          details: {
-            operation: "create_default_tags",
-            created: result.created,
-            skipped: result.skipped,
-            tagNames: result.tags.map((t) => t.name),
-          },
-          ipAddress: businessAuditService.getIpAddress(req),
-        });
-      }
+      const result = await tagService.createDefaultTags(householdId,
+        { userId, ipAddress: businessAuditService.getIpAddress(req) });
 
       logger.info("Created default tags", {
         householdId,

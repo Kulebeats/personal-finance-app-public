@@ -38,6 +38,7 @@ vi.mock("../../../repositories/TagWriteRepository", () => ({ tagWriteRepository:
 // repository is mocked here, so the transaction and its advisory lock are pass-throughs;
 // the real lock and case-insensitive check are in tags.name-case.realdb.integration.test.ts.
 vi.mock("../../../utils/withTransaction", () => ({ withTransaction: (work: (tx: object) => unknown) => work({}) }));
+vi.mock("../../../repositories/householdKeyShare", () => ({ holdHousehold: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("../tags.name-guard", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../tags.name-guard")>()), lockTagNames: vi.fn().mockResolvedValue(undefined),
 }));

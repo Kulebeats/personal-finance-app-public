@@ -65,4 +65,18 @@ describe("R16 push subscription endpoint allow-list (OPS-008)", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ endpoint, keys });
   });
+
+  it("keeps an audit row for switching push on and off, without the endpoint", async () => {
+    await db.delete(auditLogs).where(eq(auditLogs.userId, subject));
+    const endpoint = `https://fcm.googleapis.com/fcm/send/${randomUUID()}`;
+    await request(app).post("/api/notifications/push/subscribe").set("Cookie", cookie)
+      .send({ subscription: { endpoint, keys } }).expect(200);
+    await request(app).delete("/api/notifications/push/unsubscribe").set("Cookie", cookie).send({ endpoint }).expect(200);
+
+    const audits = await db.select().from(auditLogs).where(eq(auditLogs.userId, subject));
+    expect(audits.map((row) => [row.entityType, row.action, row.entityId]).sort()).toEqual([
+      ["push_subscription", "CREATE", subject], ["push_subscription", "DELETE", subject],
+    ]);
+    expect(JSON.stringify(audits)).not.toContain(endpoint);
+  });
 });

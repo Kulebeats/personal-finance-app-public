@@ -63,15 +63,18 @@ export class TagRepository {
     return await query;
   }
 
+  /** Pass the write transaction to lock the tag for that write. */
   async findById(
     id: string,
-    householdId: string
+    householdId: string,
+    lockIn?: TransactionType
   ): Promise<Tag | undefined> {
-    const result = await db
+    const query = (lockIn ?? db)
       .select()
       .from(tags)
       .where(and(eq(tags.id, id), eq(tags.householdId, householdId)))
       .limit(1);
+    const result = await (lockIn ? query.for("update") : query);
     return result[0];
   }
 
@@ -132,8 +135,8 @@ export class TagRepository {
     return result[0];
   }
 
-  async delete(id: string, householdId: string): Promise<Tag | undefined> {
-    const result = await db
+  async delete(id: string, householdId: string, executor: TagExecutor = db): Promise<Tag | undefined> {
+    const result = await executor
       .delete(tags)
       .where(and(eq(tags.id, id), eq(tags.householdId, householdId)))
       .returning();

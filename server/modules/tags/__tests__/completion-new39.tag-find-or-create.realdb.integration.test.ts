@@ -99,7 +99,7 @@ describe("NEW-39 find-or-create tag writers", () => {
 
   it("a create that loses the race to the unique index is a 409, not a raw database error", async () => {
     const { outcome } = await raceFirstWriter("Race Tag", false,
-      () => tagService.createTag({ householdId: a, name: "RACE TAG" }));
+      () => tagService.createTag({ householdId: a, name: "RACE TAG" }, { userId: actors.get("owner")!.id }));
 
     expect("error" in outcome && outcome.error).toBeInstanceOf(ConflictError);
     expect(await tagsNamed("Race Tag")).toHaveLength(1);
@@ -108,7 +108,7 @@ describe("NEW-39 find-or-create tag writers", () => {
   it("default tags skip a name the household has archived, in any case", async () => {
     await db.insert(tags).values({ householdId: a, name: "groceries", isArchived: true });
 
-    const result = await tagService.createDefaultTags(a);
+    const result = await tagService.createDefaultTags(a, { userId: actors.get("owner")!.id });
 
     expect(result.skipped).toBe(1);
     expect(await tagsNamed("Groceries")).toHaveLength(1);

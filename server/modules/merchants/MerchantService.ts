@@ -24,6 +24,9 @@ import { NotFoundError } from "../../core/errors";
 import type { HouseholdContext } from "../../middleware/householdGuard";
 import { merchantColumnsWithCount, visibleMerchantTransactionCount } from "./merchants.counts";
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
+import { businessAuditService } from "../../services/BusinessAuditService";
+import { holdHousehold } from "../../repositories/householdKeyShare";
+import type { WriteActor } from "./merchants.assets.service";
 import { lockMerchantLogoFolder, logoFolderHouseholdOf } from "./merchants.logo-paths";
 import {
   assertMerchantNameFree,
@@ -86,6 +89,15 @@ function normalizeMerchantName(name: string): string {
 async function lockLogoFolderOf(tx: TransactionType, logoUrl: string | null | undefined): Promise<void> {
   const folderHouseholdId = logoFolderHouseholdOf(logoUrl);
   if (folderHouseholdId) await lockMerchantLogoFolder(tx, folderHouseholdId);
+}
+
+/** The audit row of a new merchant, in the transaction that creates it (Rule 9). */
+function auditMerchantCreated(
+  tx: TransactionType, merchant: typeof merchants.$inferSelect, actor: WriteActor, metadata?: Record<string, unknown>,
+) {
+  return businessAuditService.logCreate({
+    tx, ...actor, entityType: "merchant", entityId: merchant.id, newValue: { name: merchant.name }, metadata,
+  });
 }
 
 class MerchantService {
@@ -177,10 +189,12 @@ class MerchantService {
       .limit(20);
   }
 
-  async seedDefaults(householdId: string) {
+  async seedDefaults(actor: WriteActor) {
+    const { householdId } = actor;
     // A default is skipped when any merchant name OR alias already claims it
     // (merchants.name-guard), compared normalised (case and punctuation).
     const created = await withTransaction(async (tx) => {
+      await holdHousehold(tx, householdId);
       const claimed = await lockAndListClaimedMerchantNames(tx, householdId);
       const claimedNames = new Set(claimed.map((name) => normalizeMerchantName(name)));
       const toCreate = DEFAULT_ZAMBIAN_MERCHANTS.filter(
@@ -189,7 +203,7 @@ class MerchantService {
       if (toCreate.length === 0) {
         return [];
       }
-      return tx
+      const seeded = await tx
         .insert(merchants)
         .values(
           toCreate.map((merchant) => ({
@@ -201,6 +215,10 @@ class MerchantService {
           })),
         )
         .returning();
+      for (const merchant of seeded) {
+        await auditMerchantCreated(tx, merchant, actor, { operation: "seed_default_merchants" });
+      }
+      return seeded;
     });
 
     return {
@@ -210,7 +228,8 @@ class MerchantService {
     };
   }
 
-  async create(householdId: string, data: CreateMerchantInput) {
+  async create(actor: WriteActor, data: CreateMerchantInput) {
+    const { householdId } = actor;
     // Validate defaultCategoryId belongs to household (if provided)
     if (data.defaultCategoryId) {
       const { categoryRepository } = await import("../../repositories/CategoryRepository");
@@ -225,6 +244,7 @@ class MerchantService {
 
     // Name and alias share one namespace; see merchants.name-guard.
     return withTransaction(async (tx) => {
+      await holdHousehold(tx, householdId);
       await lockMerchantNames(tx, householdId);
       await assertMerchantNameFree(tx, householdId, data.name);
       await lockLogoFolderOf(tx, data.logoUrl);
@@ -239,11 +259,13 @@ class MerchantService {
         iconType: data.iconType ?? "logo",
         customIcon: data.customIcon ?? null,
       }).returning();
+      await auditMerchantCreated(tx, created, actor);
       return created;
     });
   }
 
-  async update(id: string, householdId: string, data: UpdateMerchantInput) {
+  async update(id: string, actor: WriteActor, data: UpdateMerchantInput) {
+    const { householdId } = actor;
     // Validate defaultCategoryId belongs to household (if provided)
     if (data.defaultCategoryId) {
       const { categoryRepository } = await import("../../repositories/CategoryRepository");
@@ -257,6 +279,7 @@ class MerchantService {
     }
 
     return withTransaction(async (tx) => {
+      await holdHousehold(tx, householdId);
       // A rename joins the shared name/alias namespace; see merchants.name-guard.
       if (data.name) {
         await lockMerchantNames(tx, householdId);
@@ -271,6 +294,9 @@ class MerchantService {
       if (!updated) {
         throw new NotFoundError("Merchant not found");
       }
+      await businessAuditService.logUpdate({
+        tx, ...actor, entityType: "merchant", entityId: updated.id, newValue: { ...data },
+      });
       return updated;
     });
   }

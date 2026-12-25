@@ -577,9 +577,8 @@ describe("Notifications Integration Tests", () => {
         ipAddress: "127.0.0.1",
         metadata: { action: "push_subscription_saved" },
       });
-      expect(auditArg.entityId).toHaveLength(16);
-      expect(auditArg.entityId).not.toContain("raw-endpoint-token");
-      expect(auditArg.newValue).toEqual({ endpointHash: auditArg.entityId });
+      expect(auditArg.entityId).toBe(testUser1Id);
+      expect(auditArg.newValue).toEqual({ endpointHash: expect.stringMatching(/^[0-9a-f]{16}$/) });
     });
 
     it("should audit log push subscription removals without storing the raw endpoint", async () => {
@@ -603,9 +602,8 @@ describe("Notifications Integration Tests", () => {
         ipAddress: "127.0.0.1",
         metadata: { action: "push_subscription_removed" },
       });
-      expect(auditArg.entityId).toHaveLength(16);
-      expect(auditArg.entityId).not.toContain("raw-endpoint-token");
-      expect(auditArg.oldValue).toEqual({ endpointHash: auditArg.entityId });
+      expect(auditArg.entityId).toBe(testUser1Id);
+      expect(auditArg.oldValue).toEqual({ endpointHash: expect.stringMatching(/^[0-9a-f]{16}$/) });
     });
   });
 

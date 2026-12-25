@@ -345,7 +345,8 @@ export const notificationsController = {
             householdId: household.id,
             userId,
             entityType: "push_subscription",
-            entityId: endpointHash,
+            // The column is a uuid; the endpoint hash goes in the value below.
+            entityId: userId,
             newValue: { endpointHash },
             ipAddress: businessAuditService.getIpAddress(req),
             metadata: { action: "push_subscription_saved" },
@@ -387,7 +388,8 @@ export const notificationsController = {
             householdId: household.id,
             userId,
             entityType: "push_subscription",
-            entityId: endpointHash,
+            // The column is a uuid; the endpoint hash goes in the value below.
+            entityId: userId,
             oldValue: { endpointHash },
             ipAddress: businessAuditService.getIpAddress(req),
             metadata: { action: "push_subscription_removed" },
