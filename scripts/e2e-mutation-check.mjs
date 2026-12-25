@@ -211,6 +211,8 @@ const NOT_MUTATED = {
   'e2e/completion-c2-credentials.spec.ts': { reason: 'every write is a refusal by design (wrong step-up, wrong current password, wrong login), apart from its successful logins and step-up',
     writes: [LOGIN_FORM, STEP_UP] },
   'e2e/completion-new25-investment-tabs.spec.ts': { reason: 'read-only once the Reports onboarding is dismissed', writes: [LOGIN_FORM, REPORTS_SKIP] },
+  'e2e/completion-new31-recap-history.spec.ts': { reason: 'browsing past recaps writes nothing, which it asserts; its setup saves two finished weeks',
+    writes: [LOGIN_FORM, w('POST', '/api/weekly-recap/generate', { weekOf: 'picks which finished week is saved; the spec looks for its amount under that exact week' })] },
   'e2e/completion-new37-browser.spec.ts': { reason: 'read-only: data is seeded in the database; it reads the clipboard, the greeting, transfer labels and two CSV downloads, and its goal-wizard check asserts that nothing is sent',
     writes: [LOGIN_FORM] },
   'e2e/completion-r01.spec.ts': { reason: 'its device writes are a step-up password, refused if changed, and a revoke DELETE with no body; both go through ledgerRequest',
