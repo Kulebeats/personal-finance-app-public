@@ -1,5 +1,6 @@
 import { useImportWizard } from "../ImportWizardContext";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/hooks/use-toast";
 import {
   Select,
   SelectContent,
@@ -13,6 +14,7 @@ import { DateFormatSelect } from "../DateFormatSelect";
 export function ColumnAssignmentStep() {
   const { parsedData, mapping, updateMapping, setStep, dateFormat, setDateFormat } =
     useImportWizard();
+  const { toast } = useToast();
 
   // If we have parsed headers, let's use them
   const headers = parsedData?.headers || [];
@@ -38,7 +40,11 @@ export function ColumnAssignmentStep() {
   const handleNext = () => {
     // Basic validation
     if (!mapping.date || !(mapping.amount || mapping.debit || mapping.credit)) {
-      alert("Please map Date, and Amount or Debit/Credit");
+      toast({
+        title: "Columns missing",
+        description: "Map Date, and Amount or Debit/Credit, to continue.",
+        variant: "destructive",
+      });
       return;
     }
     setStep("category-mapping");

@@ -42,11 +42,7 @@ export function ReviewStep() {
   const accounts = accountsResponse?.data ?? [];
 
   const handleNext = () => {
-    if (preview.hasErrors || !preview.rows.length || isPreviewBlocked) return;
-    if (!targetAccountId) {
-      alert("Please select a target account");
-      return;
-    }
+    if (!targetAccountId || preview.hasErrors || !preview.rows.length || isPreviewBlocked) return;
     setStep("progress");
   };
 

@@ -8,8 +8,10 @@ import { useHouseholdAssetsAllowed } from "@/contexts/SessionContext";
 import { InitialsAvatar } from "./InitialsAvatar";
 import { ProfilePictureUploadTab } from "./ProfilePictureUploadTab";
 import { ProfilePictureCameraTab } from "./ProfilePictureCameraTab";
-import { Camera, X, Upload, Video } from "lucide-react";
+import { Camera, Upload, Video } from "lucide-react";
 import { ConfirmActionDialog } from "@/components/ConfirmActionDialog";
+import { PhotoDialog } from "./PhotoDialog";
+import { useToast } from "@/hooks/use-toast";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useFormContext } from "react-hook-form";
 import {
@@ -22,6 +24,7 @@ export function ProfilePictureUpload() {
   const householdAssetsAllowed = useHouseholdAssetsAllowed();
   const { setValue, watch } = useFormContext();
   const { data: profile } = useProfile();
+  const { toast } = useToast();
   const uploadPicture = useUploadProfilePicture();
   const deletePicture = useDeleteProfilePicture();
 
@@ -33,6 +36,7 @@ export function ProfilePictureUpload() {
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const openerRef = useRef<HTMLButtonElement>(null);
   const webcamRef = useRef<Webcam>(null);
 
   const formValue = watch("profilePicture");
@@ -59,7 +63,12 @@ export function ProfilePictureUpload() {
     const file = e.target.files?.[0];
     if (file) {
       if (file.size > 5 * 1024 * 1024) {
-        alert("File size must be less than 5MB");
+        toast({
+          title: "File too large",
+          description: "Profile picture must be less than 5MB",
+          variant: "destructive",
+        });
+        e.target.value = "";
         return;
       }
       uploadPicture.mutate(file, {
@@ -155,110 +164,92 @@ export function ProfilePictureUpload() {
             />
           )}
 
-          {/* Camera button overlay */}
-          <div className="absolute bottom-4 right-4 w-10 h-10 rounded-full bg-primary border-4 border-background flex items-center justify-center text-primary-foreground group-hover:bg-primary/90 transition-colors shadow-lg">
+          {/* Camera button overlay: the keyboard's way in; its click reaches the picture's own handler. */}
+          <button ref={openerRef} type="button" aria-label="Edit profile picture" className="max-md:h-11 max-md:w-11 absolute bottom-4 right-4 w-10 h-10 rounded-full bg-primary border-4 border-background flex items-center justify-center text-primary-foreground group-hover:bg-primary/90 transition-colors shadow-lg">
             <Camera className="w-5 h-5" />
-          </div>
+          </button>
         </div>
       </div>
 
-      {/* Profile Picture Modal */}
-      {showPictureModal && (
-        <div
-          className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 animate-in fade-in duration-200"
-          onClick={closeModal}
+      <PhotoDialog
+        open={showPictureModal}
+        onClose={closeModal}
+        title="Profile Picture"
+        description="Upload a photo, take one with your camera, or remove the current one."
+        openerRef={openerRef}
+      >
+        {/* Tabs for Upload / Camera */}
+        <Tabs
+          value={activeTab}
+          onValueChange={setActiveTab}
+          className="w-full"
         >
-          <div
-            className="bg-card rounded-xl shadow-xl max-w-md w-full mx-4 overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
+          <TabsList
+            className="grid w-full grid-cols-2 mx-4 mt-4"
+            style={{ width: "calc(100% - 2rem)" }}
           >
-            {/* Modal Header */}
-            <div className="p-4 text-center border-b relative">
-              <h3 className="font-semibold">Profile Picture</h3>
-              <button
-                type="button"
-                onClick={closeModal}
-                aria-label="Close"
-                className="absolute top-4 right-4 text-muted-foreground hover:text-foreground"
+            <TabsTrigger value="upload" className="flex items-center gap-2">
+              <Upload className="w-4 h-4" />
+              Upload
+            </TabsTrigger>
+            {hasCamera && (
+              <TabsTrigger
+                value="camera"
+                className="flex items-center gap-2"
               >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Tabs for Upload / Camera */}
-            <Tabs
-              value={activeTab}
-              onValueChange={setActiveTab}
-              className="w-full"
-            >
-              <TabsList
-                className="grid w-full grid-cols-2 mx-4 mt-4"
-                style={{ width: "calc(100% - 2rem)" }}
+                <Video className="w-4 h-4" />
+                Camera
+              </TabsTrigger>
+            )}
+            {!hasCamera && (
+              <TabsTrigger
+                value="camera"
+                disabled
+                className="flex items-center gap-2 opacity-50"
               >
-                <TabsTrigger value="upload" className="flex items-center gap-2">
-                  <Upload className="w-4 h-4" />
-                  Upload
-                </TabsTrigger>
-                {hasCamera && (
-                  <TabsTrigger
-                    value="camera"
-                    className="flex items-center gap-2"
-                  >
-                    <Video className="w-4 h-4" />
-                    Camera
-                  </TabsTrigger>
-                )}
-                {!hasCamera && (
-                  <TabsTrigger
-                    value="camera"
-                    disabled
-                    className="flex items-center gap-2 opacity-50"
-                  >
-                    <Video className="w-4 h-4" />
-                    No Camera
-                  </TabsTrigger>
-                )}
-              </TabsList>
+                <Video className="w-4 h-4" />
+                No Camera
+              </TabsTrigger>
+            )}
+          </TabsList>
 
-              <ProfilePictureUploadTab
-                profilePictureUrl={profilePictureUrl}
-                userName={userName}
-                isUploading={uploadPicture.isPending}
-                isDeleting={deletePicture.isPending}
-                onChooseFile={() => fileInputRef.current?.click()}
-                onRemove={() => setIsRemoveConfirmOpen(true)}
-              />
+          <ProfilePictureUploadTab
+            profilePictureUrl={profilePictureUrl}
+            userName={userName}
+            isUploading={uploadPicture.isPending}
+            isDeleting={deletePicture.isPending}
+            onChooseFile={() => fileInputRef.current?.click()}
+            onRemove={() => setIsRemoveConfirmOpen(true)}
+          />
 
-              <ProfilePictureCameraTab
-                webcamRef={webcamRef}
-                cameraError={cameraError}
-                capturedImage={capturedImage}
-                isUploading={uploadPicture.isPending}
-                onCameraError={handleCameraError}
-                onCapture={capturePhoto}
-                onUseCaptured={uploadCapturedPhoto}
-                onRetake={retakePhoto}
-              />
-            </Tabs>
-            {/* Inside the card, whose stopPropagation keeps dialog clicks from closing the modal. */}
-            <ConfirmActionDialog
-              open={isRemoveConfirmOpen}
-              onOpenChange={setIsRemoveConfirmOpen}
-              title="Remove profile picture?"
-              description="Your initials are shown instead. You can upload a new photo at any time."
-              confirmLabel="Remove photo"
-              onConfirm={() =>
-                deletePicture.mutate(undefined, {
-                  onSuccess: () => {
-                    setValue("profilePicture", null, { shouldDirty: true });
-                    setShowPictureModal(false);
-                  },
-                })
-              }
-            />
-          </div>
-        </div>
-      )}
+          <ProfilePictureCameraTab
+            webcamRef={webcamRef}
+            cameraError={cameraError}
+            capturedImage={capturedImage}
+            isUploading={uploadPicture.isPending}
+            onCameraError={handleCameraError}
+            onCapture={capturePhoto}
+            onUseCaptured={uploadCapturedPhoto}
+            onRetake={retakePhoto}
+          />
+        </Tabs>
+        {/* Inside the window, so a click in the question does not count as outside it. */}
+        <ConfirmActionDialog
+          open={isRemoveConfirmOpen}
+          onOpenChange={setIsRemoveConfirmOpen}
+          title="Remove profile picture?"
+          description="Your initials are shown instead. You can upload a new photo at any time."
+          confirmLabel="Remove photo"
+          onConfirm={() =>
+            deletePicture.mutate(undefined, {
+              onSuccess: () => {
+                setValue("profilePicture", null, { shouldDirty: true });
+                setShowPictureModal(false);
+              },
+            })
+          }
+        />
+      </PhotoDialog>
     </div>
   );
 }

@@ -2,9 +2,10 @@ import { userErrorMessage } from "@/lib/errorCopy";
 import React, { useState, useRef } from "react";
 import { isProtectedMediaSource } from "@/lib/protected-media";
 import { useHouseholdAssetsAllowed } from "@/contexts/SessionContext";
-import { ImagePlus, Trash2, X, Loader2 } from "lucide-react";
+import { ImagePlus, Trash2, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmActionDialog } from "@/components/ConfirmActionDialog";
+import { PhotoDialog } from "./PhotoDialog";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import { useFormContext } from "react-hook-form";
@@ -48,6 +49,7 @@ export function BannerUpload({
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const openerRef = useRef<HTMLButtonElement>(null);
   const [showModal, setShowModal] = useState(false);
   const [isRemoveConfirmOpen, setIsRemoveConfirmOpen] = useState(false);
 
@@ -105,6 +107,7 @@ export function BannerUpload({
           description: "Banner image must be less than 5MB",
           variant: "destructive",
         });
+        e.target.value = "";
         return;
       }
       uploadBanner.mutate(file);
@@ -168,112 +171,95 @@ export function BannerUpload({
         )}
 
         {/* Edit Button Overlay - Top Right */}
-        <div className="absolute top-4 right-4 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
-          <div className="bg-black/50 hover:bg-black/70 text-white px-3 py-1.5 rounded-full text-sm font-medium flex items-center gap-2 backdrop-blur-sm border border-white/20 shadow-lg">
+        {/* The keyboard's way in; its click reaches the banner's own handler. */}
+        <div className="absolute top-4 right-4 opacity-0 max-md:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200">
+          <button ref={openerRef} type="button" className="max-md:min-h-11 bg-black/50 hover:bg-black/70 text-white px-3 py-1.5 rounded-full text-sm font-medium flex items-center gap-2 backdrop-blur-sm border border-white/20 shadow-lg">
             <ImagePlus className="w-4 h-4" />
             <span>Edit Cover</span>
-          </div>
+          </button>
         </div>
       </div>
 
-      {/* Modal */}
-      {showModal && (
-        <div
-          className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 animate-in fade-in duration-200"
-          onClick={() => setShowModal(false)}
-        >
-          <div
-            className="bg-card rounded-xl shadow-xl max-w-lg w-full mx-4 overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Modal Header */}
-            <div className="p-4 text-center border-b relative">
-              <h3 className="font-semibold">Cover Photo</h3>
-              <button
-                type="button"
-                onClick={() => setShowModal(false)}
-                aria-label="Close"
-                className="absolute top-4 right-4 text-muted-foreground hover:text-foreground"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Preview */}
-            <div className="p-4">
-              <div className="w-full h-40 rounded-lg overflow-hidden">
-                {bannerUrl ? (
-                  <ProtectedImage
-                    src={bannerUrl}
-                    alt="Banner preview"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div
-                    className={`w-full h-full bg-linear-to-r ${getDefaultGradient(
-                      userName || ""
-                    )}`}
-                  />
-                )}
-              </div>
-              <p className="text-xs text-muted-foreground mt-2 text-center">
-                Recommended size: 1500 x 500 pixels
-              </p>
-            </div>
-
-            {/* Actions */}
-            <div className="p-4 flex flex-col gap-3 border-t">
-              <Button
-                className="w-full"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={uploadBanner.isPending}
-              >
-                {uploadBanner.isPending ? (
-                  <>
-                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                    Uploading...
-                  </>
-                ) : (
-                  <>
-                    <ImagePlus className="w-4 h-4 mr-2" />
-                    {bannerUrl ? "Change Photo" : "Upload Photo"}
-                  </>
-                )}
-              </Button>
-
-              {bannerUrl && (
-                <Button
-                  variant="outline"
-                  className="w-full text-destructive hover:text-destructive hover:bg-destructive/10"
-                  onClick={() => setIsRemoveConfirmOpen(true)}
-                  disabled={deleteBanner.isPending}
-                >
-                  {deleteBanner.isPending ? (
-                    <>
-                      <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                      Removing...
-                    </>
-                  ) : (
-                    <>
-                      <Trash2 className="w-4 h-4 mr-2" />
-                      Remove Photo
-                    </>
-                  )}
-                </Button>
-              )}
-            </div>
-            {/* Inside the card, whose stopPropagation keeps dialog clicks from closing the modal. */}
-            <ConfirmActionDialog
-              open={isRemoveConfirmOpen}
-              onOpenChange={setIsRemoveConfirmOpen}
-              title="Remove cover photo?"
-              description="Your profile goes back to the default cover. You can upload a new photo at any time."
-              confirmLabel="Remove photo"
-              onConfirm={() => deleteBanner.mutate()}
-            />
+      <PhotoDialog
+        open={showModal}
+        onClose={() => setShowModal(false)}
+        title="Cover Photo"
+        description="Upload, change or remove your cover photo."
+        openerRef={openerRef}
+      >
+        {/* Preview */}
+        <div className="p-4">
+          <div className="w-full h-40 rounded-lg overflow-hidden">
+            {bannerUrl ? (
+              <ProtectedImage
+                src={bannerUrl}
+                alt="Banner preview"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <div
+                className={`w-full h-full bg-linear-to-r ${getDefaultGradient(
+                  userName || ""
+                )}`}
+              />
+            )}
           </div>
+          <p className="text-xs text-muted-foreground mt-2 text-center">
+            Recommended size: 1500 x 500 pixels
+          </p>
         </div>
-      )}
+
+        {/* Actions */}
+        <div className="p-4 flex flex-col gap-3 border-t">
+          <Button
+            className="w-full"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={uploadBanner.isPending}
+          >
+            {uploadBanner.isPending ? (
+              <>
+                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                Uploading...
+              </>
+            ) : (
+              <>
+                <ImagePlus className="w-4 h-4 mr-2" />
+                {bannerUrl ? "Change Photo" : "Upload Photo"}
+              </>
+            )}
+          </Button>
+
+          {bannerUrl && (
+            <Button
+              variant="outline"
+              className="w-full text-destructive hover:text-destructive hover:bg-destructive/10"
+              onClick={() => setIsRemoveConfirmOpen(true)}
+              disabled={deleteBanner.isPending}
+            >
+              {deleteBanner.isPending ? (
+                <>
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  Removing...
+                </>
+              ) : (
+                <>
+                  <Trash2 className="w-4 h-4 mr-2" />
+                  Remove Photo
+                </>
+              )}
+            </Button>
+          )}
+        </div>
+        {/* Inside the window, so a click in the question does not count as outside it. */}
+        <ConfirmActionDialog
+          open={isRemoveConfirmOpen}
+          onOpenChange={setIsRemoveConfirmOpen}
+          title="Remove cover photo?"
+          description="Your profile goes back to the default cover. You can upload a new photo at any time."
+          confirmLabel="Remove photo"
+          onConfirm={() => deleteBanner.mutate()}
+        />
+      </PhotoDialog>
     </>
   );
 }

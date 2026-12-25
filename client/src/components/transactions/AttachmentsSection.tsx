@@ -3,6 +3,7 @@ import { downloadProtectedResource, reportProtectedMediaError } from "@/lib/prot
 import { ProtectedImage } from "@/components/session/ProtectedImage";
 import { Paperclip, Upload, Trash2, Download, File, FileText, ImageIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/hooks/use-toast";
 import {
   useAttachments,
   useUploadAttachment,
@@ -16,6 +17,7 @@ interface AttachmentsSectionProps {
 }
 
 export function AttachmentsSection({ transactionId }: AttachmentsSectionProps) {
+  const { toast } = useToast();
   const [isUploading, setIsUploading] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewIndex, setPreviewIndex] = useState(0);
@@ -27,7 +29,11 @@ export function AttachmentsSection({ transactionId }: AttachmentsSectionProps) {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Client-side validation
+    // Clear the choice on a refusal, so the same file can be picked again.
+    const refuse = (title: string, description: string) => {
+      e.target.value = "";
+      toast({ title, description, variant: "destructive" });
+    };
     const validTypes = [
       "image/jpeg",
       "image/png",
@@ -35,12 +41,12 @@ export function AttachmentsSection({ transactionId }: AttachmentsSectionProps) {
       "application/pdf",
     ];
     if (!validTypes.includes(file.type)) {
-      alert("Invalid file type. Only JPG, PNG, and PDF are allowed.");
+      refuse("File type not allowed", "Choose a JPG, PNG or PDF file.");
       return;
     }
 
     if (file.size > 5 * 1024 * 1024) {
-      alert("File too large. Maximum size is 5MB.");
+      refuse("File too large", "Attachments must be 5MB or smaller.");
       return;
     }
 

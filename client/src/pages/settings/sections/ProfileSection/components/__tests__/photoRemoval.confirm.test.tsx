@@ -115,3 +115,36 @@ describe("profile picture removal", () => {
     expect(nativeConfirm).not.toHaveBeenCalled();
   });
 });
+
+describe.each([
+  { title: "Cover Photo", openerName: "Edit Cover", Upload: () => <BannerUpload userName="Synthetic User" /> },
+  { title: "Profile Picture", openerName: "Edit profile picture", Upload: () => <ProfilePictureUpload /> },
+])("$title window", ({ title, openerName, Upload }) => {
+  it("opens from the keyboard, closes on Escape and returns focus", async () => {
+    const user = userEvent.setup();
+    render(<Form><Upload /></Form>);
+    const opener = screen.getByRole("button", { name: openerName });
+    opener.focus();
+    await user.keyboard("{Enter}");
+
+    const dialog = screen.getByRole("dialog", { name: title });
+    expect(dialog).toHaveAccessibleDescription(/remove/i);
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it("stays open when the removal question is cancelled", async () => {
+    const user = userEvent.setup();
+    render(<Form><Upload /></Form>);
+    await user.click(screen.getByRole("button", { name: openerName }));
+    await user.click(screen.getByRole("button", { name: /remove photo/i }));
+    await screen.findByRole("alertdialog");
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    expect(screen.getByRole("dialog", { name: title })).toBeInTheDocument();
+  });
+});
