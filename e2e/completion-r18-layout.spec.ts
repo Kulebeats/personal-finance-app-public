@@ -3,7 +3,7 @@
  *
  * Phone project (`phone`, tag @phone-only), at every R18.1 width: 320, 360, 375,
  * 390 and 768 px wide, 812 px tall, on Dashboard, Transactions, the Add
- * Transaction dialog, Accounts, Budget, Reports and Settings:
+ * Transaction dialog, the Filters panel, Accounts, Budget, Reports and Settings:
  * - the page never scrolls sideways (`scrollWidth <= innerWidth`);
  * - no visible control is clipped past the screen edge (the app shell hides
  *   overflow, so scrollWidth alone would miss a cut-off button);
@@ -167,6 +167,23 @@ for (const width of PHONE_WIDTHS) {
       await expect(dialog).toBeVisible();
       await settled(dialog);
       expectClean(`${width}px Add Transaction dialog`, await measure(page, { checkTargets, scope: "[role=dialog]" }));
+    });
+
+    test("the Filters panel fits in every category and applies a choice", async ({ page }) => {
+      await signInAs(page, await populatedHousehold());
+      await page.goto("/transactions");
+      await expect(page.getByRole("heading", { name: "Transactions", level: 1 })).toBeVisible({ timeout: 30_000 });
+      await page.getByRole("button", { name: /^Filters\b/ }).click();
+      const panel = page.getByRole("dialog", { name: "Transaction filters", exact: true });
+      await expect(panel).toBeVisible();
+      await settled(panel);
+      for (const category of ["Categories", "Accounts", "Tags", "Amount", "Status", "Type"]) {
+        await panel.getByRole("tab", { name: category, exact: true }).click();
+        expectClean(`${width}px Filters > ${category}`, await measure(page, { checkTargets, scope: "[role=dialog]" }));
+      }
+      await panel.getByRole("checkbox", { name: "Expense", exact: true }).check();
+      await panel.getByRole("button", { name: "Apply", exact: true }).click();
+      await expect(page).toHaveURL((url) => url.searchParams.get("type") === "expense");
     });
 
     if (isDrawerLayout) {

@@ -158,8 +158,9 @@ export function FilterCategoryContent({
       return (
         <div className="space-y-4 p-1">
           <div className="grid gap-2">
-            <Label>Min Amount</Label>
+            <Label htmlFor="filter-amount-min">Min Amount</Label>
             <Input
+              id="filter-amount-min"
               type="number"
               value={tempFilters.amountMin ?? ""}
               onChange={(e) =>
@@ -172,8 +173,9 @@ export function FilterCategoryContent({
             />
           </div>
           <div className="grid gap-2">
-            <Label>Max Amount</Label>
+            <Label htmlFor="filter-amount-max">Max Amount</Label>
             <Input
+              id="filter-amount-max"
               type="number"
               value={tempFilters.amountMax ?? ""}
               onChange={(e) =>

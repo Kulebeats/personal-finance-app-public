@@ -103,8 +103,8 @@ export function AdvancedFilterPopover({
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[600px] p-0" align="start">
-        <div className="flex flex-col h-[400px]">
+      <PopoverContent className="w-[600px] p-0" align="start" aria-label="Transaction filters">
+        <div className="flex flex-col h-[400px] max-h-[var(--radix-popover-content-available-height)]">
           <div className="flex items-center justify-between px-4 py-3 border-b">
             <h4 className="font-semibold">Filters</h4>
             <span className="text-xs text-muted-foreground">
@@ -112,10 +112,10 @@ export function AdvancedFilterPopover({
             </span>
           </div>
 
-          <div className="flex flex-1 overflow-hidden">
+          <div className="flex flex-1 min-h-0 overflow-hidden">
             {/* Sidebar */}
             <div
-              className="w-1/3 border-r bg-muted/30 p-2 space-y-1"
+              className="w-1/3 shrink-0 overflow-y-auto border-r bg-muted/30 p-2 space-y-1"
               role="tablist"
               aria-label="Filter categories"
             >
@@ -126,7 +126,7 @@ export function AdvancedFilterPopover({
                   aria-selected={selectedCategory === cat.id}
                   onClick={() => setSelectedCategory(cat.id)}
                   className={cn(
-                    "w-full text-left px-3 py-2 text-sm rounded-md transition-colors",
+                    "w-full text-left px-3 py-2 text-sm rounded-md transition-colors max-md:min-h-11",
                     selectedCategory === cat.id
                       ? "bg-card shadow-sm font-medium text-primary"
                       : "text-muted-foreground hover:bg-muted/50",
