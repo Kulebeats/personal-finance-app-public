@@ -12,6 +12,7 @@ import { Money } from "../core/money";
 import { NotFoundError, ValidationError } from "../core/errors";
 import { withTransaction, type TransactionType } from "../utils/withTransaction";
 import { businessAuditService } from "./BusinessAuditService";
+import { pensionCurrencySql } from "./pensionCurrency";
 import type { PensionContributionInput } from "../routes/investment-pension.validation";
 import type { HouseholdContext } from "../core/authz/implicit-household-context";
 import { readableMembershipPredicate, visibleAccountPredicate } from "../core/authz/transaction-visibility";
@@ -42,13 +43,15 @@ async function lockPensionCustody(tx: TransactionType, actor: HouseholdContext, 
 }
 
 export class PensionService {
-  async getHoldings(actor: HouseholdContext): Promise<PensionHolding[]> {
+  /** Each holding with the currency its balance is in: its account's, else the household's. */
+  async getHoldings(actor: HouseholdContext): Promise<Array<PensionHolding & { currency: string }>> {
     const rows = await db
-      .select({ holding: pensionHoldings })
+      .select({ holding: pensionHoldings, currency: pensionCurrencySql })
       .from(pensionHoldings)
+      .innerJoin(households, eq(households.id, pensionHoldings.householdId))
       .leftJoin(accounts, eq(accounts.id, pensionHoldings.accountId))
       .where(visiblePensionPredicate(actor));
-    return rows.map((row) => row.holding);
+    return rows.map((row) => ({ ...row.holding, currency: row.currency }));
   }
 
   // FIX AUTH-PENSION-001 + A-56: only a holding the actor can see; else 404.

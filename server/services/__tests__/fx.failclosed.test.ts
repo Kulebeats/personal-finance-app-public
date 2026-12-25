@@ -55,6 +55,7 @@ function createSelectQuery(result: SelectResult) {
     from: vi.fn(() => builder),
     where: vi.fn(() => builder),
     innerJoin: vi.fn(() => builder),
+    leftJoin: vi.fn(() => builder),
     orderBy: vi.fn(() => builder),
     limit: vi.fn(() => Promise.resolve(result)),
     then: (
@@ -82,7 +83,7 @@ describe("FX fail-closed (SCP-321 follow-up)", () => {
       const foreign = { id: "usd", householdId: "house", accountId: "account", securityId: "security",
         quantity: "5", costBasis: "10.00", costBasisZmw: null, acquisitionFxRate: null, acquiredDate: "2020-01-01" };
       const security = { id: "security", currency: "USD", type: "stock" as const, currentPrice: "3" };
-      const rates = new Map([["USD", "25"]]);
+      const rates = new Map([["USD", 25]]);
       const unknown = portfolioValuationService.computeHoldingMetrics(foreign, security, "ZMW", rates);
       expect(unknown.currentValueBase).toMatchObject({ currency: "ZMW" });
       expect(unknown.currentValueBase.toString()).toBe("375.00");
@@ -235,7 +236,7 @@ describe("FX fail-closed (SCP-321 follow-up)", () => {
       const { getLatestFxRates } = await import("../../core/calculations");
       vi.mocked(getLatestFxRates).mockResolvedValue(EMPTY_RATES);
       mockDb.select.mockReturnValueOnce(
-        createSelectQuery([{ balance: "1000" }]),
+        createSelectQuery([{ balance: "1000", currency: "ZMW" }]),
       );
 
       const { portfolioValuationService } = await import(
@@ -245,6 +246,22 @@ describe("FX fail-closed (SCP-321 follow-up)", () => {
       await expect(
         portfolioValuationService.getPensionValue("house-1", "USD"),
       ).rejects.toThrow(CalculationError);
+    });
+
+    it("getPensionValue converts each pension from its own currency", async () => {
+      const { getLatestFxRates } = await import("../../core/calculations");
+      vi.mocked(getLatestFxRates).mockResolvedValue(new Map([["USD", 25]]));
+      mockDb.select.mockReturnValueOnce(
+        createSelectQuery([{ balance: "1000", currency: "ZMW" }, { balance: "10", currency: "USD" }]),
+      );
+
+      const { portfolioValuationService } = await import(
+        "../PortfolioValuationService"
+      );
+
+      const value = await portfolioValuationService.getPensionValue("house-1", "ZMW");
+      expect(value.toString()).toBe("1250.00");
+      expect(getLatestFxRates).toHaveBeenCalledWith(["USD"], "ZMW", "house-1");
     });
   });
 

@@ -25,7 +25,7 @@ type PortfolioReadCut = {
   })[];
   /** faceValue is the bill's carrying value: face while active, face less withholding awaiting receipt (A-36). */
   bills: { id: string; householdId: string; accountId: string; status: "active" | "awaiting_receipt"; faceValue: string | null; account: Custody }[];
-  pensions: { id: string; householdId: string; accountId: string; balance: string | null; account: Custody }[];
+  pensions: { id: string; householdId: string; accountId: string; balance: string | null; currency: string; account: Custody }[];
 };
 
 /** One SQL statement supplies one source snapshot for all returned valuation legs. */
@@ -51,7 +51,7 @@ async function readPortfolioCut(caller: HouseholdContext, session: InvestmentRea
           where ${and(eq(grzTBills.householdId, actor.householdId), heldTBillPredicate(), visibleAccountPredicate(actor))})` : sql`null`;
         const pensions = includeAlternatives ? sql`(select jsonb_agg(jsonb_build_object(
           'id', ${pensionHoldings.id}, 'householdId', ${pensionHoldings.householdId}, 'accountId', ${pensionHoldings.accountId},
-          'balance', ${pensionHoldings.currentBalance}::text, 'account', ${custody}) order by ${pensionHoldings.id})
+          'balance', ${pensionHoldings.currentBalance}::text, 'currency', ${accounts.currency}, 'account', ${custody}) order by ${pensionHoldings.id})
           from ${pensionHoldings} inner join ${accounts} on ${accounts.id} = ${pensionHoldings.accountId}
           where ${and(eq(pensionHoldings.householdId, actor.householdId), visibleAccountPredicate(actor))})` : sql`null`;
         // Explicit text casts keep numeric money/quantity out of JSON number

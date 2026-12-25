@@ -44,12 +44,14 @@ async function readInputs(tx: SummaryTransaction, actor: Awaited<ReturnType<type
   }));
   const bills = await tx.select().from(grzTBills).where(and(eq(grzTBills.householdId, actor.householdId),
     heldTBillPredicate(), inArray(grzTBills.accountId, ids))).orderBy(grzTBills.id);
-  const pensions = await tx.select().from(pensionHoldings).where(and(eq(pensionHoldings.householdId, actor.householdId), inArray(pensionHoldings.accountId, ids))).orderBy(pensionHoldings.id);
+  const heldPensions = await tx.select().from(pensionHoldings).where(and(eq(pensionHoldings.householdId, actor.householdId), inArray(pensionHoldings.accountId, ids))).orderBy(pensionHoldings.id);
+  // A pension is held in its custody account's currency (PensionService).
+  const pensions = heldPensions.map(pension => ({ ...pension, currency: accounts.find(account => account.id === pension.accountId)?.currency }));
   const bonds = await tx.select({ bond: grzBonds, couponState: bondCouponStateSql(outerBondId),
     evidence: bondMarketEvidenceSql(outerBondId, asOf.toISOString().slice(0, 10)) }).from(grzBonds).where(and(eq(grzBonds.householdId, actor.householdId),
     eq(grzBonds.status, "active"), inArray(grzBonds.accountId, eligible.map(account => account.id)))).orderBy(grzBonds.id);
-  const currencies = [...eligible.map(account => account.currency), ...positions.map(row => row.security.currency),
-    ...(bills.length || pensions.length || bonds.length ? ["ZMW"] : [])].filter((value): value is string => typeof value === "string");
+  const currencies = [...eligible.map(account => account.currency), ...positions.map(row => row.security.currency), ...pensions.map(row => row.currency),
+    ...(bills.length || bonds.length ? ["ZMW"] : [])].filter((value): value is string => typeof value === "string");
   const quotes = await readAccountValuationQuotes(tx, currencies, household?.currency, asOf);
   return { currency: household?.currency, asOf, quotes, accounts, positions, bills, pensions, bonds };
 }
@@ -121,7 +123,7 @@ async function valueWealth(tx: SummaryTransaction, householdId: string, input: I
     valuationDate: input.asOf.toISOString().slice(0, 10),
     getLatestFxRates: async () => rates };
   if (eligible.some(account => !isCurrencyCode(account.currency)) || input.positions.some(row => !isCurrencyCode(row.security.currency) || row.security.currentPrice === null) ||
-      input.pensions.some(row => row.currentBalance === null)) throw new AccountFinancialDataUnavailable();
+      input.pensions.some(row => row.currentBalance === null || !isCurrencyCode(row.currency))) throw new AccountFinancialDataUnavailable();
   const requiredValues = [...input.positions.flatMap(row => [row.holding.quantity, row.security.currentPrice]),
     ...input.bills.map(row => tbillCarryingValue(row)), ...input.pensions.map(row => row.currentBalance)];
   try { if (requiredValues.some(value => value === null || !new Money(value).amount.isFinite())) throw new AccountFinancialDataUnavailable(); }
@@ -260,7 +262,7 @@ function netWorthSources(input: Inputs): Inputs {
 /** Every rate the full valuation converts with must exist; a missing one is the 422, never a partial total. */
 function assertRequiredRates(sources: Inputs, currency: string, rates: ReadonlyMap<string, string>) {
   const required = new Set([...sources.accounts.map(account => account.currency), ...sources.positions.map(row => row.security.currency),
-    ...(sources.bills.length || sources.pensions.length || sources.bonds.length ? ["ZMW"] : [])]);
+    ...sources.pensions.map(row => row.currency), ...(sources.bills.length || sources.bonds.length ? ["ZMW"] : [])]);
   for (const from of required) {
     if (isCurrencyCode(from) && from !== currency && !rates.has(from)) throw new CalculationError("MISSING_FX_RATE", { from, to: currency });
   }

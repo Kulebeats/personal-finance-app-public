@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, gte, inArray, or } from "drizzle-orm";
-import { fxRates, holdings, households, securities } from "@shared/schema";
+import { accounts, fxRates, holdings, households, pensionHoldings, securities } from "@shared/schema";
 import { db } from "../../db";
 import { createFXRateRepository, createFXRateService, setGlobalFXService } from "../../core/calculations";
 import { investmentService } from "../../modules/investments/investments.service";
@@ -12,6 +12,7 @@ import { a, actors, app, ids, reset, start, stop } from "../../modules/tags/__te
 // TEST-ONLY/UNVERIFIED: real signed routes and the initialized DB-backed FX
 // converter. No converter, rate repository or valuation result is stubbed.
 const zmwSecurity = randomUUID(), usdSecurity = randomUUID(), zmwHolding = randomUUID(), usdHolding = randomUUID();
+const pensionId = randomUUID();
 const quoteIds = [randomUUID(), randomUUID()];
 const paths = ["/holdings", "/portfolio", "/portfolio/summary"] as const;
 const valid = [
@@ -31,6 +32,7 @@ function get(path: string) {
     .set("X-Capital-Subject", actor.id).set("X-Capital-Household", a);
 }
 async function cleanPositions() {
+  await db.delete(pensionHoldings).where(eq(pensionHoldings.id, pensionId));
   await db.delete(holdings).where(inArray(holdings.id, [zmwHolding, usdHolding]));
   await db.delete(securities).where(inArray(securities.id, [zmwSecurity, usdSecurity]));
 }
@@ -106,6 +108,16 @@ describe("R12 candidate: holdings and both portfolio callers publish the actual 
       expect.objectContaining({ id: zmwHolding, costBasis: "80.00", costBasisZmw: "80.00", quantity: "10.00000000" }),
       expect.objectContaining({ id: usdHolding, costBasis: "8.00", costBasisZmw: "160.00", quantity: "2.00000000" }),
     ]));
+  });
+
+  it("converts a pension from its custody account's currency, not from kwacha", async () => {
+    await db.update(accounts).set({ currency: "USD" }).where(eq(accounts.id, ids.sharedAccount));
+    await db.insert(pensionHoldings).values({ id: pensionId, householdId: a, accountId: ids.sharedAccount,
+      providerName: "Synthetic USD pension", pensionType: "private", currentBalance: "10.00" });
+    const kwacha = (await get("/portfolio/summary?currency=ZMW").expect(200)).body.data;
+    expect(kwacha).toMatchObject({ pensionValue: m("200.00", "ZMW"), totalIncludingAlternatives: m("500.00", "ZMW") });
+    const dollars = (await get("/portfolio/summary?currency=USD").expect(200)).body.data;
+    expect(dollars).toMatchObject({ pensionValue: m("10.00", "USD"), totalIncludingAlternatives: m("25.00", "USD") });
   });
 
   it.each(paths)("rejects conflicting, repeated or malformed selectors before valuation through %s", async path => {

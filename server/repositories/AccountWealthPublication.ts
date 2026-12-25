@@ -49,7 +49,7 @@ export async function readAccountWealthPublication(
     from ${grzTBills} b inner join visible_accounts a on b.account_id=a.id
     where b.household_id=${householdId}::uuid and b.status in ('active','awaiting_receipt')
   ), visible_pensions as (
-    select p.id,p.household_id,p.account_id,p.current_balance::text as balance
+    select p.id,p.household_id,p.account_id,p.current_balance::text as balance,a.currency
     from ${pensionHoldings} p inner join visible_accounts a on p.account_id=a.id where p.household_id=${householdId}::uuid
   ), visible_bonds as (
     select b.id,b.household_id,b.account_id,b.status,b.isin,b.face_value::text as face_value,b.purchase_date::text as purchase_date,
@@ -59,7 +59,8 @@ export async function readAccountWealthPublication(
   ), required_currencies as (
     select currency from visible_accounts where is_hidden=false and is_archived=false and exclude_from_net_worth=false
     union select currency from visible_positions
-    union select 'ZMW' where exists(select 1 from visible_bills) or exists(select 1 from visible_pensions) or exists(select 1 from visible_bonds)
+    union select currency from visible_pensions
+    union select 'ZMW' where exists(select 1 from visible_bills) or exists(select 1 from visible_bonds)
   ), selected_quotes as (
     select distinct on(q.from_currency) q.* from ${providerFxQuotes} q cross join base
     where base.currency ~ '^[A-Z]{3}$' and q.to_currency=base.currency and q.from_currency<>base.currency

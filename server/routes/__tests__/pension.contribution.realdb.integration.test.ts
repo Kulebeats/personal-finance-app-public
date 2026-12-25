@@ -198,6 +198,17 @@ describe("Astra A-56: a pension in a member's private account is that member's (
     expect(idsOf(owner)).toEqual(expect.arrayContaining([holdingId, privateHoldingId]));
   });
 
+  it("lists each pension in its account's currency, or the household's when it has no account", async () => {
+    const unlinkedId = randomUUID();
+    await db.insert(pensionHoldings).values({ id: unlinkedId, householdId: a, providerName: "No account", pensionType: "private", currentBalance: "5.00" });
+    await pool.query("update accounts set currency='USD' where id=$1", [ids.sharedAccount]);
+
+    const res = await list("owner").expect(200);
+
+    const currencies = Object.fromEntries((res.body.data as Array<{ id: string; currency: string }>).map((row) => [row.id, row.currency]));
+    expect(currencies).toEqual({ [holdingId]: "USD", [privateHoldingId]: "ZMW", [unlinkedId]: "ZMW" });
+  });
+
   it("a household peer gets 404 for the private pension's contributions; the owner reads them", async () => {
     const peer = await contributionsOf(privateHoldingId, "member");
     expect(peer.status).toBe(404);

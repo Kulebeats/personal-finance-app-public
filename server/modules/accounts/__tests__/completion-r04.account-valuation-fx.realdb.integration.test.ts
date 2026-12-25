@@ -17,7 +17,8 @@ const securityId = randomUUID(), sourceId = randomUUID(), legacyId = randomUUID(
 const quoteIds: string[] = [];
 type Kind = "cash" | "holding" | "T-bill" | "pension";
 const kinds: Kind[] = ["cash", "holding", "T-bill", "pension"];
-function basis(kind: Kind) { return kind === "cash" || kind === "holding" ? { from: "USD", base: "ZMW" } : { from: "ZMW", base: "USD" }; }
+// A T-bill is always in ZMW; a pension is in its custody account's currency.
+function basis(kind: Kind) { return kind === "T-bill" ? { from: "ZMW", base: "USD" } : { from: "USD", base: "ZMW" }; }
 async function clean() {
   await db.delete(grzTBills).where(eq(grzTBills.id, sourceId));
   await db.delete(pensionHoldings).where(eq(pensionHoldings.id, sourceId));
@@ -37,6 +38,7 @@ async function prepare(kind: Kind) {
   }
   if (kind === "T-bill") await db.insert(grzTBills).values({ id: sourceId, householdId: a, accountId: ids.sharedAccount,
     tbillName: "Dated FX bill", faceValue: "100", purchasePrice: "100", purchaseDate: "1988-01-01", maturityDate: "1988-05-01", tenorDays: 121 });
+  if (kind === "pension") await db.update(accounts).set({ currency: from }).where(eq(accounts.id, ids.sharedAccount));
   if (kind === "pension") await db.insert(pensionHoldings).values({ id: sourceId, householdId: a, accountId: ids.sharedAccount,
     providerName: "Dated FX pension", pensionType: "private", currentBalance: "100" });
   // A future legacy row with a provider-shaped user string is never attestation.

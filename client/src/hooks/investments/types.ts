@@ -129,6 +129,8 @@ export interface PensionHolding {
   accountNumber: string | null;
   pensionType: string; // 'social_security' | 'private' | 'employer'
   currentBalance: string | null;
+  /** The custody account's currency, else the household's. */
+  currency: string;
   projectedRetirementDate: string | null;
   createdAt: string;
   updatedAt: string;

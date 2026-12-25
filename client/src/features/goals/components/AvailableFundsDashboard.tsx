@@ -1,24 +1,16 @@
 import { Card } from "@/components/ui/card";
-import { useAvailableFunds, type AvailableFundsResponse } from "@/hooks/useGoals";
+import { useAvailableFunds } from "@/hooks/useGoals";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { PiggyBank } from "lucide-react";
-import { sumMoneyValues, toMoneyNumber } from "@/lib/money";
-
-/** What is available in each currency, in the order the accounts are listed: amounts in different currencies are never added. */
-function availableByCurrency(rows: AvailableFundsResponse[]) {
-  const currencies = Array.from(new Set(rows.map((row) => row.currency)));
-  return currencies.map((currency) => ({
-    currency,
-    available: sumMoneyValues(
-      rows.filter((row) => row.currency === currency).map((row) => row.availableAmount),
-    ).toNumber(),
-  }));
-}
+import { totalsByCurrency } from "@/lib/currencyTotals";
+import { toMoneyNumber } from "@/lib/money";
 
 export function AvailableFundsDashboard() {
   const { formatCurrency } = useFormatters();
   const { data, isLoading, isError } = useAvailableFunds();
-  const totals = availableByCurrency(data ?? []);
+  const totals = totalsByCurrency(
+    (data ?? []).map((row) => ({ currency: row.currency, amount: row.availableAmount })),
+  );
 
   return (
     <Card className="p-5 space-y-4">
@@ -33,9 +25,9 @@ export function AvailableFundsDashboard() {
         </div>
         {totals.length > 0 && (
           <div className="mt-2">
-            {totals.map(({ currency, available }) => (
+            {totals.map(({ currency, total }) => (
               <div key={currency} className="text-3xl font-bold tracking-tight text-foreground">
-                {formatCurrency(available, currency)}
+                {formatCurrency(total, currency)}
               </div>
             ))}
             <div className="flex items-center gap-1 text-xs text-muted-foreground mt-1">

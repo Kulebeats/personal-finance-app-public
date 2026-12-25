@@ -10,16 +10,8 @@ import {
   usePensionHoldings,
   usePensionContributions,
 } from "@/hooks/useInvestments";
-import { useFormat } from "@/hooks/use-format";
-import {
-  Wallet,
-  TrendingUp,
-  History,
-  Info,
-  Building2,
-  Calendar,
-  PiggyBank,
-} from "lucide-react";
+import { useFormatters } from "@/contexts/SettingsContext";
+import { Wallet, History, Building2, PiggyBank } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   BarChart,
@@ -31,26 +23,20 @@ import {
   ResponsiveContainer,
   Legend,
 } from "recharts";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { sumMoneyValues, toMoneyNumber } from "@/lib/money";
+import { calendarDateAsLocalDate } from "@/lib/calendarZone";
+import { totalsByCurrency } from "@/lib/currencyTotals";
+import { toMoneyNumber } from "@/lib/money";
+import type { PensionHolding } from "@/hooks/investments";
 
 export function PensionDashboard() {
-  const { data: holdings, isLoading } = usePensionHoldings();
-  const { formatCurrency } = useFormat();
+  const { data: holdings, isLoading, isError } = usePensionHoldings();
+  const { formatCurrency, formatDate } = useFormatters();
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   if (isLoading) {
     return (
       <div className="space-y-6">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <Skeleton className="h-32" />
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <Skeleton className="h-32" />
           <Skeleton className="h-32" />
         </div>
@@ -59,14 +45,31 @@ export function PensionDashboard() {
     );
   }
 
-  const totalBalance = sumMoneyValues(
-    (holdings || []).map((holding) => holding.currentBalance)
-  ).toNumber();
+  if (!holdings) {
+    return (
+      <p role="alert" className="text-sm text-muted-foreground">
+        Your pensions could not be loaded. Reload the page to try again.
+      </p>
+    );
+  }
+
+  const totals = totalsByCurrency(
+    holdings
+      .filter((holding) => holding.currentBalance !== null)
+      .map((holding) => ({ currency: holding.currency, amount: holding.currentBalance }))
+  );
+  const providers = new Set(holdings.map((holding) => holding.providerName)).size;
+  const selected = holdings.find((holding) => holding.id === selectedId) ?? holdings[0];
 
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-700">
+      {isError && (
+        <p role="alert" className="text-sm text-muted-foreground">
+          Your pensions could not be refreshed. These figures may be out of date.
+        </p>
+      )}
       {/* Overview Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <Card className="glass-card border-l-4 border-l-primary overflow-hidden relative">
           <div className="absolute top-0 right-0 p-4 opacity-10">
             <PiggyBank className="h-16 w-16" />
@@ -78,11 +81,15 @@ export function PensionDashboard() {
             </CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="text-3xl font-black tracking-tighter">
-              {formatCurrency(totalBalance)}
-            </div>
+            {totals.map(({ currency, total }) => (
+              <div key={currency} className="text-3xl font-black tracking-tighter">
+                {formatCurrency(total, currency)}
+              </div>
+            ))}
             <p className="text-[10px] font-bold text-muted-foreground/60 mt-1 uppercase">
-              Aggregated retirement wealth
+              {totals.length === 0
+                ? "No balances recorded"
+                : totals.length > 1 ? "Total in each currency" : "Recorded balances"}
             </p>
           </CardContent>
         </Card>
@@ -93,34 +100,15 @@ export function PensionDashboard() {
           </div>
           <CardHeader className="pb-2">
             <CardTitle className="text-[10px] font-black uppercase tracking-[0.2em] text-muted-foreground flex items-center gap-2">
-              <Building2 className="h-4 w-4 text-slate-500" /> Active Providers
+              <Building2 className="h-4 w-4 text-slate-500" /> Providers
             </CardTitle>
           </CardHeader>
           <CardContent>
             <div className="text-3xl font-black tracking-tighter">
-              {holdings?.length || 0}
+              {providers}
             </div>
             <p className="text-[10px] font-bold text-muted-foreground/60 mt-1 uppercase">
-              Diversified pension schemes
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card className="glass-card border-l-4 border-l-emerald-500 overflow-hidden relative">
-          <div className="absolute top-0 right-0 p-4 opacity-10">
-            <Calendar className="h-16 w-16" />
-          </div>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-[10px] font-black uppercase tracking-[0.2em] text-muted-foreground flex items-center gap-2">
-              <Calendar className="h-4 w-4 text-emerald-500" /> Retirement Path
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-3xl font-black tracking-tighter flex items-center gap-2 text-emerald-600">
-              On Track
-            </div>
-            <p className="text-[10px] font-bold text-muted-foreground/60 mt-1 uppercase">
-              Based on contribution velocity
+              With a recorded pension
             </p>
           </CardContent>
         </Card>
@@ -135,11 +123,13 @@ export function PensionDashboard() {
           </CardHeader>
           <CardContent>
             <div className="space-y-4">
-              {holdings?.map((h) => (
-                <div
+              {holdings.map((h) => (
+                <button
                   key={h.id}
-                  className={`p-3 rounded-lg border cursor-pointer transition-colors ${
-                    selectedId === h.id
+                  type="button"
+                  aria-pressed={selected?.id === h.id}
+                  className={`block w-full text-left p-3 rounded-lg border transition-colors ${
+                    selected?.id === h.id
                       ? "bg-primary/5 border-primary/50"
                       : "hover:bg-muted"
                   }`}
@@ -152,17 +142,24 @@ export function PensionDashboard() {
                     </span>
                   </div>
                   <div className="text-lg font-bold">
-                    {formatCurrency(toMoneyNumber(h.currentBalance ?? 0))}
+                    {h.currentBalance === null
+                      ? "Balance not recorded"
+                      : formatCurrency(toMoneyNumber(h.currentBalance), h.currency)}
                   </div>
                   {h.accountNumber && (
                     <div className="text-[10px] text-muted-foreground mt-1">
                       Acc: {h.accountNumber}
                     </div>
                   )}
-                </div>
+                  {h.projectedRetirementDate && (
+                    <div className="text-[10px] text-muted-foreground mt-1">
+                      Expected retirement: {formatDate(calendarDateAsLocalDate(h.projectedRetirementDate))}
+                    </div>
+                  )}
+                </button>
               ))}
 
-              {(!holdings || holdings.length === 0) && (
+              {holdings.length === 0 && (
                 <p className="text-center text-muted-foreground text-sm py-8">
                   No pension holdings added yet.
                 </p>
@@ -173,38 +170,23 @@ export function PensionDashboard() {
 
         {/* Details & Charts */}
         <div className="lg:col-span-2 space-y-6">
-          <ContributionChart holdingId={selectedId || holdings?.[0]?.id} />
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Retirement Projection</CardTitle>
-              <CardDescription>Estimated value at age 55</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="flex items-center gap-4 bg-muted/30 p-4 rounded-lg">
-                <Info className="h-5 w-5 text-blue-500 shrink-0" />
-                <p className="text-xs text-muted-foreground leading-relaxed">
-                  This is a simple projection based on your current balance and
-                  an assumed 8% annual return. It does not account for inflation
-                  or future contribution changes. Consult a financial advisor
-                  for detailed planning.
-                </p>
-              </div>
-            </CardContent>
-          </Card>
+          {selected && <ContributionChart holding={selected} />}
         </div>
       </div>
     </div>
   );
 }
 
-function ContributionChart({ holdingId }: { holdingId?: string }) {
-  const { data: contributions, isLoading } = usePensionContributions(
-    holdingId || ""
-  );
-  const { formatCurrency } = useFormat();
+const axisAmount = new Intl.NumberFormat("en-GB", { notation: "compact" });
 
-  if (!holdingId) return null;
+function ContributionChart({ holding }: { holding: PensionHolding }) {
+  const { data, isLoading } = usePensionContributions(holding.id);
+  const { formatCurrency } = useFormatters();
+  const contributions = data?.map((row) => ({
+    date: row.date,
+    employee: toMoneyNumber(row.employeeContribution),
+    employer: toMoneyNumber(row.employerContribution),
+  }));
 
   return (
     <Card>
@@ -212,7 +194,7 @@ function ContributionChart({ holdingId }: { holdingId?: string }) {
         <div className="flex justify-between items-center">
           <div>
             <CardTitle className="text-base">Contribution History</CardTitle>
-            <CardDescription>Employer vs Employee splits</CardDescription>
+            <CardDescription>{holding.providerName}, in {holding.currency}</CardDescription>
           </div>
           <History className="h-4 w-4 text-muted-foreground" />
         </div>
@@ -220,7 +202,11 @@ function ContributionChart({ holdingId }: { holdingId?: string }) {
       <CardContent className="h-[250px] pt-4">
         {isLoading ? (
           <Skeleton className="w-full h-full" />
-        ) : !contributions || contributions.length === 0 ? (
+        ) : !contributions ? (
+          <p role="alert" className="text-sm text-muted-foreground">
+            Contributions could not be loaded.
+          </p>
+        ) : contributions.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-muted-foreground gap-2">
             <Wallet className="h-8 w-8 opacity-20" />
             <p className="text-xs">No contribution history available</p>
@@ -238,7 +224,7 @@ function ContributionChart({ holdingId }: { holdingId?: string }) {
                 axisLine={false}
                 tickLine={false}
                 tickFormatter={(val) =>
-                  new Date(val).toLocaleDateString("en-GB", {
+                  calendarDateAsLocalDate(val).toLocaleDateString("en-GB", {
                     month: "short",
                     year: "2-digit",
                   })
@@ -248,7 +234,7 @@ function ContributionChart({ holdingId }: { holdingId?: string }) {
               <YAxis
                 axisLine={false}
                 tickLine={false}
-                tickFormatter={(val) => `K${val / 1000}k`}
+                tickFormatter={(val: number) => axisAmount.format(val)}
                 tick={{ fontSize: 10, fill: "hsl(var(--muted-foreground))" }}
               />
               <Tooltip
@@ -257,17 +243,17 @@ function ContributionChart({ holdingId }: { holdingId?: string }) {
                   border: "1px solid hsl(var(--border))",
                   borderRadius: "8px",
                 }}
-                formatter={(value: number) => formatCurrency(value)}
+                formatter={(value: number) => formatCurrency(value, holding.currency)}
               />
               <Legend />
               <Bar
-                dataKey="employeeContribution"
+                dataKey="employee"
                 name="Employee"
                 fill="#3b82f6"
                 radius={[2, 2, 0, 0]}
               />
               <Bar
-                dataKey="employerContribution"
+                dataKey="employer"
                 name="Employer"
                 fill="#10b981"
                 radius={[2, 2, 0, 0]}

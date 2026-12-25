@@ -5,6 +5,7 @@ import {
   holdings,
   accounts,
   grzTBills,
+  households,
   pensionHoldings,
   type Holding,
   type Security,
@@ -14,6 +15,7 @@ import { getLatestFxRates } from "../core/calculations";
 import { CalculationError } from "../core/calculations/errors";
 import { Money } from "../core/money";
 import { heldTBillPredicate, tbillCarryingValueSql } from "./grz/tbillCarryingValue";
+import { pensionCurrencySql } from "./pensionCurrency";
 import {
   assertHouseholdSecurityPriceAvailable,
   householdSecurityPriceProjection,
@@ -54,7 +56,8 @@ export interface PortfolioValuationSource {
     priceEvidence?: HouseholdSecurityPriceSelection;
   }[];
   bills: readonly { faceValue: string | null }[];
-  pensions: readonly { balance: string | null }[];
+  /** currency is the custody account's. */
+  pensions: readonly { balance: string | null; currency: string }[];
 }
 
 /** Capture callers supply one snapshot; ordinary callers retain the live DB. */
@@ -330,25 +333,27 @@ export class PortfolioValuationService {
     const pensions = context?.source?.pensions ?? await (context?.database ?? db)
       .select({
         balance: pensionHoldings.currentBalance,
-        // currency: pensionHoldings.currency, // Not in schema, assuming ZMW
+        currency: pensionCurrencySql,
       })
       .from(pensionHoldings)
+      .innerJoin(households, eq(households.id, pensionHoldings.householdId))
+      .leftJoin(accounts, eq(accounts.id, pensionHoldings.accountId))
       .where(and(eq(pensionHoldings.householdId, householdId),
         context?.currentValueOnly ? ne(pensionHoldings.currentBalance, "0") : undefined,
         context?.accountIds !== undefined ? inArray(pensionHoldings.accountId, context.accountIds) : undefined));
 
-    if (pensions.length === 0) return Money.zero(baseCurrency);
+    const foreignCurrencies = Array.from(new Set(pensions.map(pension => pension.currency)))
+      .filter(currency => currency !== baseCurrency);
+    const rates: ReadonlyMap<string, number | string> = foreignCurrencies.length > 0
+      ? await (context?.getLatestFxRates ?? getLatestFxRates)(foreignCurrencies, baseCurrency, householdId)
+      : new Map();
 
-    // Assume ZMW for Pensions
-    const currency = "ZMW";
-    // SCP-321 follow-up: a missing rate FAILS CLOSED (never silently 1, which
-    // corrupts the pension base-currency total). Self-currency stays at 1.
-    let fxRate: number | string = 1;
-    if (currency !== baseCurrency) {
-      const resolved = (await (context?.getLatestFxRates ?? getLatestFxRates)([currency], baseCurrency, householdId)).get(
-        currency,
-      );
-      if (resolved === undefined) {
+    let total = Money.zero(baseCurrency);
+    for (const { balance, currency } of pensions) {
+      // SCP-321 follow-up: a missing rate FAILS CLOSED (never silently 1, which
+      // corrupts the pension base-currency total). Self-currency stays at 1.
+      const fxRate = currency === baseCurrency ? 1 : rates.get(currency);
+      if (fxRate === undefined) {
         logger.error("Missing FX rate for pension valuation", {
           householdId,
           fromCurrency: currency,
@@ -360,12 +365,7 @@ export class PortfolioValuationService {
           `Exchange rate unavailable for ${currency} -> ${baseCurrency}`,
         );
       }
-      fxRate = resolved;
-    }
-
-    let total = Money.zero(baseCurrency);
-    for (const pension of pensions) {
-      total = total.add(new Money(pension.balance ?? 0, baseCurrency).multiply(fxRate));
+      total = total.add(new Money(balance ?? 0, baseCurrency).multiply(fxRate));
     }
     return total;
   }
