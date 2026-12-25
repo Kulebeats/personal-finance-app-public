@@ -201,7 +201,7 @@ export function GoalTransferForm({
                   Include this in your monthly budget
                 </div>
               </div>
-              <Switch checked={isBudget} onCheckedChange={onBudgetChange} />
+              <Switch aria-label="Track as Budget" checked={isBudget} onCheckedChange={onBudgetChange} />
             </div>
             {isBudget ? (
               budgetCategory ? (

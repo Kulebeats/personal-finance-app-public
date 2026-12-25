@@ -57,6 +57,7 @@ export function InvestmentIncomeForm({
         <Input
           type="number"
           placeholder="1000.00"
+          aria-label="Gross Amount"
           value={grossAmount}
           onChange={(event) => onGrossAmountChange(event.target.value)}
           min="0"
@@ -111,6 +112,7 @@ export function InvestmentIncomeForm({
         <Label>Payment Date</Label>
         <Input
           type="date"
+          aria-label="Payment Date"
           value={transactionDate}
           onChange={(event) => onTransactionDateChange(event.target.value)}
         />

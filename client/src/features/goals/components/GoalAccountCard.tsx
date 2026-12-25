@@ -126,6 +126,7 @@ export function GoalAccountCard({
           </div>
         </div>
         <Switch
+          aria-label={`Use ${account.name} for goals`}
           checked={setting.enabled}
           onCheckedChange={(checked) =>
             onUpdateSetting({
@@ -233,6 +234,7 @@ export function GoalAccountCard({
                 <Input
                   type="number"
                   inputMode="decimal"
+                  aria-label={`Partial amount from ${account.name}`}
                   value={setting.partialAmount}
                   onChange={(event) =>
                     onUpdateSetting({

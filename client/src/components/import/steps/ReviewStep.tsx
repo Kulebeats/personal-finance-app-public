@@ -90,6 +90,7 @@ export function ReviewStep() {
         </div>
 
         <RadioGroup
+          aria-label="How to handle matching transactions"
           value={importStrategy}
           onValueChange={(val) => setStrategy(val as "prioritize_coppercoin" | "prioritize_csv")}
           className="space-y-4"

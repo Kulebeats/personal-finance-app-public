@@ -144,6 +144,7 @@ export function MerchantFormFields({ state, updateForm }: MerchantFormFieldsProp
       <div className="space-y-2">
         <Label>Notes</Label>
         <Input
+          aria-label="Notes"
           value={viewState.merchantForm.notes}
           onChange={(event) => updateForm({ notes: event.target.value })}
           placeholder="Optional notes"
@@ -153,10 +154,11 @@ export function MerchantFormFields({ state, updateForm }: MerchantFormFieldsProp
       <div className="flex items-center gap-2">
         <input
           type="checkbox"
+          id="merchant-active"
           checked={viewState.merchantForm.isActive}
           onChange={(event) => updateForm({ isActive: event.target.checked })}
         />
-        <Label>Active</Label>
+        <Label htmlFor="merchant-active">Active</Label>
       </div>
 
       {viewState.editingMerchant && (
@@ -164,6 +166,7 @@ export function MerchantFormFields({ state, updateForm }: MerchantFormFieldsProp
           <Label>Aliases</Label>
           <div className="flex gap-2">
             <Input
+              aria-label="New alias"
               value={viewState.aliasInput}
               placeholder="Add alias"
               onChange={(event) => actions.setAliasInput(event.target.value)}

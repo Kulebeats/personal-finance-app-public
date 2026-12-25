@@ -81,6 +81,7 @@ export function BulkTagPickerModal({
 
         <div className="space-y-4 py-4">
           <Input
+            aria-label="Search tags"
             placeholder="Search tags..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -114,6 +115,7 @@ export function BulkTagPickerModal({
 
           <div className="flex gap-2">
             <Input
+              aria-label="New tag name"
               placeholder="Create new tag..."
               value={newTagName}
               onChange={(e) => setNewTagName(e.target.value)}

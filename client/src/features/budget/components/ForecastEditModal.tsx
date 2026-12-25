@@ -155,6 +155,7 @@ export function ForecastEditModal({
                 Apply changes to
               </Label>
               <RadioGroup
+                aria-label="Apply changes to"
                 value={applyScope}
                 onValueChange={(v) => setApplyScope(v as ApplyScope)}
               >

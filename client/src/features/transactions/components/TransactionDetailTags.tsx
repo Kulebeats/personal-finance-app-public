@@ -36,6 +36,7 @@ export function TransactionDetailTags({ editor }: TransactionDetailTagsProps) {
           </div>
         ))}
         <Input
+          aria-label="Add tag"
           value={editor.newTag}
           onChange={(e) => editor.setNewTag(e.target.value)}
           onKeyDown={editor.handleAddTag}

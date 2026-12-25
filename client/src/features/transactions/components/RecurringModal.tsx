@@ -127,6 +127,7 @@ export function RecurringModal({
             <Label>End date (optional)</Label>
             <Input
               type="date"
+              aria-label="End date (optional)"
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
             />

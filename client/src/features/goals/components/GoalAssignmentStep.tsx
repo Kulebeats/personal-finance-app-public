@@ -169,6 +169,7 @@ export function GoalAssignmentStep({
                   <Input
                     type="number"
                     inputMode="decimal"
+                    aria-label={`Partial amount for account ${index + 1}: ${account.name}`}
                     value={assignment.partialAmount}
                     onChange={(event) =>
                       onAssignmentChange(account.id, {

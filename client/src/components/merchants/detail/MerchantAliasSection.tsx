@@ -41,6 +41,7 @@ export function MerchantAliasSection({
       </div>
       <div className="flex gap-2">
         <Input
+          aria-label="New alias"
           value={aliasInput}
           placeholder="Add alias"
           onChange={(event) => setAliasInput(event.target.value)}

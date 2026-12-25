@@ -30,6 +30,7 @@ export function CustomizeDashboardCoreTab({
               </p>
             </div>
             <Checkbox
+              aria-label={meta.label}
               checked={enabled}
               disabled={meta.isLocked}
               onCheckedChange={(checked) => toggleCore(meta.id, !!checked)}

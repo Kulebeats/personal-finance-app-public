@@ -53,6 +53,7 @@ export function AddHoldingNewSecurityStep({
         <div className="space-y-2">
           <Label>Symbol *</Label>
           <Input
+            aria-label="Symbol"
             placeholder="e.g. ZCCM"
             value={newSymbol}
             onChange={(event) => onNewSymbolChange(event.target.value)}
@@ -79,6 +80,7 @@ export function AddHoldingNewSecurityStep({
       <div className="space-y-2">
         <Label>Name *</Label>
         <Input
+          aria-label="Name"
           placeholder="e.g. ZCCM Investments Holdings"
           value={newName}
           onChange={(event) => onNewNameChange(event.target.value)}

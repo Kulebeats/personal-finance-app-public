@@ -185,6 +185,7 @@ function SplitEditor({ transaction: current, onOpenChange, onSubmit, isLoading }
                     type="number"
                     step="0.01"
                     min="0"
+                    aria-label={`Amount for split ${index + 1}`}
                     value={split.amount}
                     onChange={(e) =>
                       updateSplit(split.id, "amount", e.target.value)
@@ -226,6 +227,7 @@ function SplitEditor({ transaction: current, onOpenChange, onSubmit, isLoading }
               <div className="space-y-1">
                 <Label className="text-xs">Notes (optional)</Label>
                 <Input
+                  aria-label={`Notes for split ${index + 1}`}
                   value={split.notes}
                   onChange={(e) =>
                     updateSplit(split.id, "notes", e.target.value)

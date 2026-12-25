@@ -76,6 +76,7 @@ export function GoalProjectionCalculator() {
             <Label>Current Savings</Label>
             <Input
               type="number"
+              aria-label="Current Savings"
               value={currentAmount}
               onChange={(e) => setCurrentAmount(Number(e.target.value))}
               min={0}
@@ -86,6 +87,7 @@ export function GoalProjectionCalculator() {
             <Label>Monthly Contribution</Label>
             <Input
               type="number"
+              aria-label="Monthly Contribution"
               value={monthlyContribution}
               onChange={(e) => setMonthlyContribution(Number(e.target.value))}
               min={0}
@@ -96,6 +98,7 @@ export function GoalProjectionCalculator() {
             <Label>Expected Annual Return (%)</Label>
             <div className="flex items-center gap-4">
               <Slider
+                aria-label="Expected Annual Return (%)"
                 value={[returnRate]}
                 onValueChange={(vals) => setReturnRate(vals[0])}
                 max={30}
@@ -110,6 +113,7 @@ export function GoalProjectionCalculator() {
             <Label>Inflation Rate (%)</Label>
             <div className="flex items-center gap-4">
               <Slider
+                aria-label="Inflation Rate (%)"
                 value={[inflationRate]}
                 onValueChange={(vals) => setInflationRate(vals[0])}
                 max={30}
@@ -124,6 +128,7 @@ export function GoalProjectionCalculator() {
             <Label>Time Horizon (Years)</Label>
             <Input
               type="number"
+              aria-label="Time Horizon (Years)"
               value={years}
               onChange={(e) => setYears(Number(e.target.value))}
               min={1}

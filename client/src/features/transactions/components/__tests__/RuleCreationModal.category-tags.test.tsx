@@ -117,4 +117,20 @@ describe("RuleCreationModal category and tag values", () => {
     expect(onSubmit).toHaveBeenCalledTimes(2);
     expect(onOpenChange).not.toHaveBeenCalled();
   });
+
+  it("offers only controls that reach the saved rule, and names the merchant field", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(<RuleCreationModal open onOpenChange={vi.fn()} initialMerchant="Shoprite" initialCategory="Groceries"
+      initialCategoryId={categoryId} onSubmit={onSubmit} />);
+
+    expect(screen.queryByRole("button", { name: "Preview changes" })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("switch")).toEqual([
+      screen.getByRole("switch", { name: "Add tags" }),
+      screen.getByRole("switch", { name: "Apply to existing transactions" }),
+    ]);
+    fireEvent.change(screen.getByLabelText("Merchant"), { target: { value: "Pick n Pay" } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save" })); });
+
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ merchant: "Pick n Pay" }));
+  });
 });

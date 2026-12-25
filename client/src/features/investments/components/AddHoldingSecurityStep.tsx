@@ -46,6 +46,7 @@ export function AddHoldingSecurityStep({
       <div className="relative">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
         <Input
+          aria-label="Search securities"
           placeholder="Search securities (e.g. ZCCM, ZANACO, GRZ Bond)"
           value={searchQuery}
           onChange={(event) => onSearchQueryChange(event.target.value)}

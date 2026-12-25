@@ -178,6 +178,7 @@ export function MoveMoneyModal({
           <div className="space-y-3">
             <Label>Apply change to</Label>
             <RadioGroup
+              aria-label="Apply change to"
               value={applyScope}
               onValueChange={(value) => setApplyScope(value as ApplyScope)}
               disabled={Boolean(disabledReason)}

@@ -53,6 +53,7 @@ export function MerchantDetailFilters({
         <p className="text-xs text-muted-foreground">From</p>
         <Input
           type="date"
+          aria-label="From"
           value={startDate}
           onChange={(event) => onStartDateChange(event.target.value)}
         />
@@ -61,6 +62,7 @@ export function MerchantDetailFilters({
         <p className="text-xs text-muted-foreground">To</p>
         <Input
           type="date"
+          aria-label="To"
           value={endDate}
           onChange={(event) => onEndDateChange(event.target.value)}
         />
@@ -68,6 +70,7 @@ export function MerchantDetailFilters({
       <div>
         <p className="text-xs text-muted-foreground">Group by</p>
         <select
+          aria-label="Group by"
           className="h-9 rounded border border-input bg-background px-3 text-sm"
           value={groupBy}
           onChange={(event) =>
@@ -99,6 +102,7 @@ export function MerchantDetailFilters({
         <Input
           type="number"
           min="0"
+          aria-label="Min amount"
           value={minAmount}
           onChange={(event) => onMinAmountChange(event.target.value)}
           placeholder="0"
@@ -110,6 +114,7 @@ export function MerchantDetailFilters({
         <Input
           type="number"
           min="0"
+          aria-label="Max amount"
           value={maxAmount}
           onChange={(event) => onMaxAmountChange(event.target.value)}
           placeholder="Any"

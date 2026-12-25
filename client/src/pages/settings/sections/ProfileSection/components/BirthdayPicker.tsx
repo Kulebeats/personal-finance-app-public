@@ -181,6 +181,7 @@ export function BirthdayPicker({
         <div className="relative">
           <input
             type="text"
+            aria-label="Birth year"
             inputMode="numeric"
             value={year}
             onChange={(e) => {

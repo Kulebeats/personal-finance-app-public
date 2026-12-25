@@ -116,6 +116,7 @@ export function QuickRuleConditionBuilder({
             {condition.value === "Other" && (
               <Input
                 className="flex-1 min-w-[150px]"
+                aria-label="Other merchant category"
                 placeholder="Please specify..."
                 value={condition.value2 || ""}
                 onChange={(event) =>
@@ -180,6 +181,7 @@ export function QuickRuleConditionBuilder({
           <div className="flex flex-1 min-w-[180px] gap-2">
             <Input
               className="flex-1"
+              aria-label="Minimum amount"
               placeholder="Min"
               value={condition.value}
               onChange={(event) =>
@@ -188,6 +190,7 @@ export function QuickRuleConditionBuilder({
             />
             <Input
               className="flex-1"
+              aria-label="Maximum amount"
               placeholder="Max"
               value={condition.value2 || ""}
               onChange={(event) =>
@@ -198,6 +201,7 @@ export function QuickRuleConditionBuilder({
         ) : (
           <Input
             className="flex-1 min-w-[150px]"
+            aria-label="Value"
             placeholder="Value..."
             value={condition.value}
             onChange={(event) =>

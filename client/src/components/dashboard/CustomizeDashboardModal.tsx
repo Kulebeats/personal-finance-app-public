@@ -34,6 +34,7 @@ export function CustomizeDashboardModal({ open, onOpenChange, widgets, onToggleW
                 <span className="font-medium text-sm">{widget.label}</span>
               </div>
               <Switch 
+                aria-label={widget.label}
                 checked={widget.enabled} 
                 onCheckedChange={() => onToggleWidget(widget.id)} 
               />

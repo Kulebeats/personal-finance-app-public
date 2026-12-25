@@ -82,6 +82,7 @@ export function ActionCard({
         </div>
         <div className="flex items-center gap-2">
           <Switch
+            aria-label={pickerName("Action enabled")}
             checked={action.enabled}
             onCheckedChange={(enabled) => onUpdate({ enabled })}
           />
@@ -125,6 +126,7 @@ export function ActionCard({
                         type="number"
                         placeholder="%"
                         className="h-8 text-xs pr-6"
+                        aria-label={pickerName(`Split ${i + 1} percentage`)}
                         value={split.percentage}
                         onChange={(e) =>
                           updateSplit(i, {
@@ -141,6 +143,7 @@ export function ActionCard({
                       variant="ghost"
                       size="icon"
                       className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                      aria-label={pickerName(`Remove split ${i + 1}`)}
                       onClick={() => removeSplit(i)}
                       disabled={action.splitConfig!.length <= 2}
                     >
@@ -171,6 +174,7 @@ export function ActionCard({
             </div>
           ) : action.type === "rename_merchant" ? (
             <Input
+              aria-label={pickerName("New merchant name")}
               placeholder="New merchant name..."
               className="h-8 text-xs"
               value={action.value as string}

@@ -26,7 +26,6 @@ import {
   SelectGroup,
   SelectLabel,
 } from "@/components/ui/select";
-import { cn } from "@/lib/utils";
 import { useCategories, type Category } from "@/hooks/useCategories";
 import { useTags } from "@/hooks/useTags";
 import { RuleTagSelector } from "./RuleTagSelector";
@@ -61,7 +60,6 @@ export function RuleCreationModal({
   const categories = categoriesData?.categories || [];
   const { data: availableTags = [] } = useTags();
 
-  const [isAmountExpanded, setIsAmountExpanded] = useState(false);
   const [isTagsExpanded, setIsTagsExpanded] = useState(false);
   const [tagIds, setTagIds] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState("");
@@ -81,7 +79,6 @@ export function RuleCreationModal({
     setTagInput("");
     setTagError("");
     setIsTagsExpanded(false);
-    setIsAmountExpanded(false);
     setMatchType("exact");
     setApplyToExisting(false);
   }, [open, initialMerchant, initialCategoryId]);
@@ -146,14 +143,6 @@ export function RuleCreationModal({
           <DialogDescription>
             Choose the merchant condition and category or existing tags for this rule.
           </DialogDescription>
-          <div className="flex gap-4 text-sm font-medium mt-2 border-b">
-            <button className="pb-2 border-b-2 border-primary text-foreground px-1">
-              Settings
-            </button>
-            <button className="pb-2 text-muted-foreground px-1">
-              Preview changes
-            </button>
-          </div>
         </DialogHeader>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8 py-4">
@@ -166,10 +155,7 @@ export function RuleCreationModal({
             <div className="space-y-4">
               {/* Merchant Rule */}
               <div className="border rounded-lg p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <Label className="font-medium">Merchants</Label>
-                  <Switch defaultChecked disabled={isSubmitting} />
-                </div>
+                <Label htmlFor="rule-merchant" className="font-medium">Merchant</Label>
                 <div className="space-y-2">
                   <Select value={matchType} onValueChange={(value) => setMatchType(value as "exact" | "contains")} disabled={isSubmitting}>
                     <SelectTrigger aria-label="Merchant match type" className="h-9 text-sm">
@@ -181,36 +167,13 @@ export function RuleCreationModal({
                     </SelectContent>
                   </Select>
                   <Input
+                    id="rule-merchant"
                     value={merchant}
                     onChange={(event) => setMerchant(event.target.value)}
                     disabled={isSubmitting}
                     className="h-9 text-sm"
                   />
                 </div>
-              </div>
-
-              {/* Amount Rule */}
-              <div
-                className={cn(
-                  "border rounded-lg p-4",
-                  isAmountExpanded
-                    ? "space-y-3"
-                    : "flex items-center justify-between",
-                )}
-              >
-                <Label
-                  className={cn(
-                    "font-medium",
-                    !isAmountExpanded && "text-muted-foreground",
-                  )}
-                >
-                  Amount
-                </Label>
-                <Switch
-                  checked={isAmountExpanded}
-                  onCheckedChange={setIsAmountExpanded}
-                    disabled={isSubmitting}
-                />
               </div>
             </div>
           </div>

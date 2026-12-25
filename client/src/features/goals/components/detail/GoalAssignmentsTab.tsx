@@ -140,6 +140,7 @@ export function GoalAssignmentsTab({
                 type="number"
                 inputMode="decimal"
                 disabled={assignmentType !== "partial_balance"}
+                aria-label="Partial amount"
                 value={partialAmount}
                 onChange={(event) => setPartialAmount(event.target.value)}
               />

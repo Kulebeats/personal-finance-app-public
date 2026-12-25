@@ -205,6 +205,7 @@ export function TransactionDetailModal({
             <div className="space-y-2">
               <Label>Notes</Label>
               <Input
+                aria-label="Notes"
                 defaultValue={transaction.notes || ""}
                 placeholder="Add a note..."
                 onBlur={(e) =>

@@ -12,6 +12,7 @@ export function MerchantsFilters({ filters }: { filters: MerchantFilters }) {
   return (
     <div className="flex items-center gap-3 flex-wrap">
       <Input
+        aria-label="Filter merchants"
         value={filters.search}
         onChange={(e) => filters.onSearchChange(e.target.value)}
         placeholder="Filter merchants..."
@@ -20,6 +21,7 @@ export function MerchantsFilters({ filters }: { filters: MerchantFilters }) {
       <Input
         type="number"
         min="0"
+        aria-label="Min spend"
         value={filters.minSpend}
         onChange={(e) => filters.onMinSpendChange(e.target.value)}
         placeholder="Min spend"
@@ -28,6 +30,7 @@ export function MerchantsFilters({ filters }: { filters: MerchantFilters }) {
       <Input
         type="number"
         min="0"
+        aria-label="Max spend"
         value={filters.maxSpend}
         onChange={(e) => filters.onMaxSpendChange(e.target.value)}
         placeholder="Max spend"
@@ -60,12 +63,14 @@ export function MerchantsFilters({ filters }: { filters: MerchantFilters }) {
         <>
           <Input
             type="date"
+            aria-label="From date"
             value={filters.customFrom}
             onChange={(e) => filters.onCustomFromChange(e.target.value)}
             className="w-[160px]"
           />
           <Input
             type="date"
+            aria-label="To date"
             value={filters.customTo}
             onChange={(e) => filters.onCustomToChange(e.target.value)}
             className="w-[160px]"

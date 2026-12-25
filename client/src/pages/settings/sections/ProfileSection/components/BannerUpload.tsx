@@ -192,6 +192,7 @@ export function BannerUpload({
               <button
                 type="button"
                 onClick={() => setShowModal(false)}
+                aria-label="Close"
                 className="absolute top-4 right-4 text-muted-foreground hover:text-foreground"
               >
                 <X className="w-4 h-4" />

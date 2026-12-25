@@ -155,6 +155,7 @@ export function QuickRuleActionBuilder({
           </p>
         ) : (
           <Input
+            aria-label={currentActionType === "add_merchant_alias" ? "Alias name" : "Value"}
             className="flex-1"
             placeholder={
               currentActionType === "add_merchant_alias"

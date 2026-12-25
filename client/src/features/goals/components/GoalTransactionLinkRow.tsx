@@ -59,7 +59,11 @@ export function GoalTransactionLinkRow({
     <div className="border rounded-lg p-3 space-y-2">
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-3">
-          <Checkbox checked={selected} onCheckedChange={onToggleSelected} />
+          <Checkbox
+            aria-label={`Select transaction ${position}: ${transaction.name}, ${formatDate(transaction.date)}`}
+            checked={selected}
+            onCheckedChange={onToggleSelected}
+          />
           <div>
             <div className="text-sm font-medium">{transaction.name}</div>
             <div className="text-xs text-muted-foreground">
@@ -99,6 +103,7 @@ export function GoalTransactionLinkRow({
           <Input
             type="number"
             inputMode="decimal"
+            aria-label={`Amount for transaction ${position}: ${transaction.name}, ${formatDate(transaction.date)}`}
             value={draft.amount}
             onChange={(event) =>
               onUpdateDraft({
