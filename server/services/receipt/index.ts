@@ -89,6 +89,7 @@ export class ReceiptService {
       (rId, tId, hId, uId) => this.linkReceiptToTransaction(rId, tId, hId, uId, { origin, ipAddress }),
       actorUserId,
       origin,
+      origin === "request" && actorUserId ? ipAddress : undefined,
     );
   }
 

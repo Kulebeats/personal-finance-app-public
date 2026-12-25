@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   and,
   asc,
@@ -17,6 +18,7 @@ import { db } from "../db";
 import { withTransaction, type TransactionType } from "../utils/withTransaction";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../utils/errorHandler";
 import { visibleReceiptPredicate } from "../core/authz/receipt-visibility";
+import { businessAuditService } from "../services/BusinessAuditService";
 import { lockTransactionCreateGrant } from "./TransactionCreateBoundary";
 import type { HouseholdContext } from "../middleware/householdGuard";
 import {
@@ -58,6 +60,17 @@ type UpdatePendingReceiptInput = Partial<{
   lastMatchAttempt: Date;
   nextMatchAt: Date;
 }>;
+
+const unmatchedReceiptFields = [
+  "matchStatus", "ocrErrorMessage", "matchAttempts", "lastMatchAttempt", "nextMatchAt",
+] as const;
+
+type UnmatchedReceiptField = typeof unmatchedReceiptFields[number];
+type UnmatchedReceiptUpdate = Pick<UpdatePendingReceiptInput, UnmatchedReceiptField>;
+type ExplicitRetryAudit = {
+  observed: Pick<PendingReceipt, UnmatchedReceiptField | "ocrData">;
+  ipAddress?: string;
+};
 
 /** Audit FK order. Ownership transfer locks the household before membership. */
 export async function lockReceiptHousehold(tx: TransactionType, householdId: string): Promise<void> {
@@ -112,8 +125,9 @@ export class ReceiptRepository {
 
   async updateUnmatchedReceipt(
     id: string, householdId: string,
-    data: Pick<UpdatePendingReceiptInput, "matchStatus" | "ocrErrorMessage" | "matchAttempts" | "lastMatchAttempt" | "nextMatchAt">,
+    data: UnmatchedReceiptUpdate,
     actorUserId?: string,
+    explicitRetry?: ExplicitRetryAudit,
   ): Promise<void> {
     const write = (executor: typeof db | TransactionType) => executor.update(pendingReceipts).set({ ...data, updatedAt: new Date() }).where(and(
       eq(pendingReceipts.id, id), eq(pendingReceipts.householdId, householdId),
@@ -126,7 +140,39 @@ export class ReceiptRepository {
       return;
     }
     await withTransaction(async tx => {
-      if (await lockReceiptWriter(tx, householdId, actorUserId)) await write(tx);
+      const actor = await lockReceiptWriter(tx, householdId, actorUserId);
+      if (!actor) return;
+      if (!explicitRetry) {
+        await write(tx);
+        return;
+      }
+
+      const before = await this.lockVisibleReceiptForWrite(tx, actor, id);
+      if (!before || before.matchStatus === "matched" || before.matchedTransactionId) return;
+
+      // Scoring took place before the lock. A newer OCR result or attempt must
+      // keep its state if this request finishes late.
+      const { observed } = explicitRetry;
+      if (!isDeepStrictEqual(before.ocrData, observed.ocrData) ||
+        unmatchedReceiptFields.some(field => !isDeepStrictEqual(before[field], observed[field]))) return;
+
+      const changed = unmatchedReceiptFields.some(field =>
+        data[field] !== undefined && !isDeepStrictEqual(before[field], data[field]));
+      if (!changed) return;
+
+      const [after] = await write(tx).returning({
+        matchStatus: pendingReceipts.matchStatus,
+        matchAttempts: pendingReceipts.matchAttempts,
+      });
+      if (!after) return;
+
+      await businessAuditService.logUpdate({
+        tx, householdId: actor.householdId, userId: actor.userId, entityType: "receipt",
+        entityId: id, ipAddress: explicitRetry.ipAddress,
+        oldValue: { matchStatus: before.matchStatus, matchAttempts: before.matchAttempts },
+        newValue: after,
+        metadata: { operation: "retryMatch" },
+      });
     });
   }
 
