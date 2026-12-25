@@ -4,6 +4,7 @@ import { eq, and, sql } from "drizzle-orm";
 import { logger } from "../../utils/logger";
 import { businessAuditService } from "../BusinessAuditService";
 import { withTransaction } from "../../utils/withTransaction";
+import { holdHousehold } from "../../repositories/householdKeyShare";
 import { calendarClock, householdToday } from "../householdCalendarToday";
 import { HttpError } from "../../core/errors";
 import { assertJobRunCurrent, isRunFenced } from "../../core/scheduling/jobRunFence";
@@ -58,6 +59,7 @@ export async function processTBillMaturities(): Promise<TBillMaturityResults> {
   for (const bill of maturingBills) {
     try {
       const outcome = await withTransaction<MaturityOutcome>(async (tx) => {
+        await holdHousehold(tx, bill.householdId);
         const [locked] = await tx.select().from(grzTBills).where(eq(grzTBills.id, bill.id)).for("update").limit(1);
         if (!locked || locked.status !== "active") return { status: "skipped" };
         const today = await householdToday(tx, locked.householdId);

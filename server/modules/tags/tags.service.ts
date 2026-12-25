@@ -190,6 +190,7 @@ export class TagService {
 
     // Perform merge in transaction
     const mergedTagNames = await withTransaction(async (tx) => {
+      await holdHousehold(tx, householdId);
       // NEW-19: lock the target and every source (household-scoped, id order)
       // before checking them, so a concurrent merge, rename or delete of the
       // same tags waits instead of racing this one.

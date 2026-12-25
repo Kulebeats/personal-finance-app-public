@@ -6,6 +6,8 @@ import { withTransaction } from "../utils/withTransaction";
 import { Money } from "../core/money";
 import { buildGoalBalanceUpdate, calculatePercentComplete } from "../services/goalCalculations";
 import { goalActivityLogService } from "../services/GoalActivityLogService";
+import { businessAuditService } from "../services/BusinessAuditService";
+import { holdHousehold } from "../repositories/householdKeyShare";
 import { HouseholdCalendarUnavailable, householdToday } from "../services/householdCalendarToday";
 
 /**
@@ -77,8 +79,9 @@ function hasGoalUpdate(goal: typeof goals.$inferSelect, update: ReturnType<typeo
  * Recomputes one goal under its row lock, so a contribution, completion or
  * reopening committed since the batch was listed is never overwritten.
  */
-async function recalculateGoal(goalId: string, today: string) {
+async function recalculateGoal(goalId: string, householdId: string, today: string) {
   return withTransaction(async (tx) => {
+    await holdHousehold(tx, householdId);
     const [goal] = await tx.select().from(goals)
       .where(and(eq(goals.id, goalId), eq(goals.isArchived, false)))
       .for("update").limit(1);
@@ -110,6 +113,19 @@ async function recalculateGoal(goalId: string, today: string) {
         tx,
       });
     }
+    const changed = [
+      ...(statusChanged ? ["status"] : []),
+      ...(update.isCompleted !== goal.isCompleted ? ["isCompleted"] : []),
+    ];
+    // Rule 9. A forecast alone moves daily and is not recorded. Field names only:
+    // progress can come from a member's private account (R10).
+    if (changed.length > 0) {
+      await businessAuditService.log({
+        userId: null, householdId: goal.householdId, action: "UPDATE", entityType: "goal", entityId: goal.id,
+        details: { actor: "system", trigger: "goal_status", changed },
+        tx,
+      });
+    }
     return { updated: true, statusChanged };
   });
 }
@@ -128,7 +144,7 @@ export async function runGoalStatusRecalculation() {
     // The household's calendar date, never the host's or UTC's (NEW-15).
     const today = await todayFor(goal.householdId);
     if (today === null) continue;
-    const result = await recalculateGoal(goal.id, today);
+    const result = await recalculateGoal(goal.id, goal.householdId, today);
     if (result.updated) updatedCount += 1;
     if (result.statusChanged) statusChanges += 1;
   }
