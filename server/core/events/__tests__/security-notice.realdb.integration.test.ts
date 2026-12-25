@@ -145,7 +145,8 @@ describe("security notice dispatcher uses persisted outcomes", () => {
     vi.mocked(outboxEventService.getPendingEvents).mockRestore();
     expect((await outboxEventService.getPendingEvents(1000)).some((event) => event.id === item.eventId)).toBe(false);
 
-    // The window has passed and the retry is due.
+    // Synthetic fast-forward: the window is switched off and the retry time moved into the past.
+    // It shows the same notice sends once when due, not that the stored release time passes the real poller.
     vi.spyOn(outboxEventService, "getPendingEvents").mockImplementation(selector);
     await pool.query("UPDATE user_quiet_hours SET enabled = false WHERE user_id = $1", [item.id]);
     await pool.query("UPDATE outbox_events SET next_retry_at = now() - interval '1 second' WHERE id = $1", [item.eventId]);
