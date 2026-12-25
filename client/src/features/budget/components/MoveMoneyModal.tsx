@@ -1,12 +1,11 @@
 /**
  * MoveMoneyModal Component
  *
- * Modal for transferring budget amounts between categories.
+ * Modal for transferring budget amounts between categories. A real dialog
+ * (BudgetDialogShell).
  */
 
 import { useState, useEffect } from "react";
-import { X } from "lucide-react";
-import { Card } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
@@ -16,12 +15,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { getCurrencySymbol } from "@/lib/format";
 import { parseMoneyInputDecimal } from "@/lib/money";
 import type { ApplyScope, MoveMoneyPayload } from "../types";
+import { BudgetDialogShell } from "./BudgetDialogShell";
 
 interface BudgetOption {
   id: string;
   name: string;
+  currency?: string;
 }
 
 interface MoveMoneyModalProps {
@@ -69,8 +71,6 @@ export function MoveMoneyModal({
     }
   }, [fromId, toId]);
 
-  if (!isOpen) return null;
-
   const amountValue = parseMoneyInputDecimal(amount);
   const hasValidAmount =
     amountValue !== null && amountValue.greaterThan(0);
@@ -85,27 +85,46 @@ export function MoveMoneyModal({
 
   const toOptions = options.filter((option) => option.id !== fromId);
 
-  return (
-    <div className="fixed inset-0 bg-black/30 z-50 flex items-center justify-center">
-      <Card className="w-full max-w-md bg-card shadow-lg overflow-hidden flex flex-col max-h-[90vh]">
-        {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b border-border">
-          <div>
-            <h2 className="text-lg font-bold text-foreground">Move money</h2>
-            <p className="text-xs text-muted-foreground">
-              Transfer budget amounts between categories.
-            </p>
-          </div>
-          <button
-            onClick={onClose}
-            aria-label="Close dialog"
-            className="p-1 hover:bg-muted rounded"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+  // The amount is in the source budget's own currency, never a fixed one.
+  const currency = options.find((option) => option.id === fromId)?.currency;
 
-        {/* Content */}
+  return (
+    <BudgetDialogShell
+      isOpen={isOpen}
+      onClose={onClose}
+      title="Move money"
+      description="Transfer budget amounts between categories."
+      isLocked={isSaving}
+      className="max-w-md"
+      footer={
+        <>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isSaving}
+            className="px-4 py-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors disabled:opacity-60"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!canSubmit) return;
+              onMove({
+                fromBudgetId: fromId,
+                toBudgetId: toId,
+                amount: amountValue.toString(),
+                applyScope,
+              });
+            }}
+            disabled={!canSubmit}
+            className="px-6 py-2 text-sm font-bold bg-orange-500 text-white rounded-md hover:bg-orange-600 transition-colors disabled:opacity-60"
+          >
+            {isSaving ? "Moving..." : "Move"}
+          </button>
+        </>
+      }
+    >
         <div className="p-6 space-y-5">
           {/* Warning */}
           {warning && (
@@ -160,9 +179,11 @@ export function MoveMoneyModal({
           <div className="space-y-2">
             <Label htmlFor="move-amount">Amount</Label>
             <div className="relative">
-              <span className="absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground/60 text-xs">
-                $
-              </span>
+              {currency && (
+                <span className="absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground/60 text-xs">
+                  {getCurrencySymbol(currency)}
+                </span>
+              )}
               <input
                 id="move-amount"
                 type="text"
@@ -212,33 +233,6 @@ export function MoveMoneyModal({
             </RadioGroup>
           </div>
         </div>
-
-        {/* Footer */}
-        <div className="p-4 border-t border-border flex justify-end gap-3 bg-muted/10">
-          <button
-            onClick={onClose}
-            disabled={isSaving}
-            className="px-4 py-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors disabled:opacity-60"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={() => {
-              if (!canSubmit) return;
-              onMove({
-                fromBudgetId: fromId,
-                toBudgetId: toId,
-                amount: amountValue.toString(),
-                applyScope,
-              });
-            }}
-            disabled={!canSubmit}
-            className="px-6 py-2 text-sm font-bold bg-orange-500 text-white rounded-md hover:bg-orange-600 transition-colors disabled:opacity-60"
-          >
-            {isSaving ? "Moving..." : "Move"}
-          </button>
-        </div>
-      </Card>
-    </div>
+    </BudgetDialogShell>
   );
 }

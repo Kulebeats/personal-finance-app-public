@@ -35,6 +35,8 @@ interface BudgetDialogShellProps {
   onOpenAutoFocus?: (event: Event) => void;
   /** Wraps body and footer in a form submitted by Enter or a submit button. */
   onSubmit?: (event: FormEvent<HTMLFormElement>) => void;
+  /** The form shows its own messages instead of the browser's. */
+  noValidate?: boolean;
   /**
    * The control that opened the dialog, from a useDialogOpener the parent
    * owns. Needed when the parent mounts this dialog already open: its own
@@ -50,7 +52,7 @@ interface BudgetDialogShellProps {
 const FRAME_CLASS = "flex min-h-0 flex-1 flex-col";
 
 /** The scrolling body and the fixed footer, as a form when it submits. */
-function DialogFrame({ onSubmit, footer, children }: Pick<BudgetDialogShellProps, "onSubmit" | "footer" | "children">) {
+function DialogFrame({ onSubmit, noValidate, footer, children }: Pick<BudgetDialogShellProps, "onSubmit" | "noValidate" | "footer" | "children">) {
   const content = (
     <>
       <div data-testid="budget-dialog-body" className="min-h-0 flex-1 overflow-y-auto">{children}</div>
@@ -58,7 +60,7 @@ function DialogFrame({ onSubmit, footer, children }: Pick<BudgetDialogShellProps
     </>
   );
   return onSubmit
-    ? <form onSubmit={onSubmit} className={FRAME_CLASS}>{content}</form>
+    ? <form onSubmit={onSubmit} noValidate={noValidate} className={FRAME_CLASS}>{content}</form>
     : <div className={FRAME_CLASS}>{content}</div>;
 }
 
@@ -71,6 +73,7 @@ export function BudgetDialogShell({
   className,
   onOpenAutoFocus,
   onSubmit,
+  noValidate,
   opener: parentOpener,
   footer,
   children,
@@ -120,7 +123,7 @@ export function BudgetDialogShell({
             </DialogPrimitive.Close>
           </div>
           <DialogPrimitive.Description className="sr-only">{description}</DialogPrimitive.Description>
-          <DialogFrame onSubmit={onSubmit} footer={footer}>{children}</DialogFrame>
+          <DialogFrame onSubmit={onSubmit} noValidate={noValidate} footer={footer}>{children}</DialogFrame>
         </DialogPrimitive.Content>
       </DialogPortal>
     </DialogPrimitive.Root>

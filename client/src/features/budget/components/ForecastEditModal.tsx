@@ -1,16 +1,17 @@
 /**
  * ForecastEditModal Component
  *
- * Modal for editing a forecast cell in the budget forecast table.
+ * Modal for editing a forecast cell in the budget forecast table. A real
+ * dialog (BudgetDialogShell); it opens with focus in the amount field.
  */
 
 import { useEffect, useRef, useState } from "react";
 import { isCurrencyCode } from "@shared/denomination";
-import { X } from "lucide-react";
-import { Card } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import type { ForecastEditData, ApplyScope } from "../types";
+import { useDialogOpener } from "../hooks/useDialogOpener";
+import { BudgetDialogShell } from "./BudgetDialogShell";
 
 interface ForecastEditModalProps {
   isOpen: boolean;
@@ -42,6 +43,8 @@ export function ForecastEditModal({
   const [validationAttempted, setValidationAttempted] = useState(false);
   const amountRef = useRef<HTMLInputElement>(null);
   const currencyRef = useRef<HTMLInputElement>(null);
+  // The frame below mounts already open, so the opening press is recorded here.
+  const opener = useDialogOpener(isOpen);
 
   useEffect(() => {
     if (!isOpen || !data) return;
@@ -87,22 +90,37 @@ export function ForecastEditModal({
   );
 
   return (
-    <div className="fixed inset-0 bg-black/30 z-50 flex items-center justify-center">
-      <Card className="w-full max-w-md bg-card shadow-lg overflow-hidden">
-        {/* Header */}
-        <div className="flex items-center justify-between p-4 border-b border-border">
-          <h2 className="text-lg font-bold text-foreground">Edit Forecast</h2>
+    <BudgetDialogShell
+      isOpen
+      onClose={onClose}
+      title="Edit Forecast"
+      description={`Set the ${data.budgetName} budget for ${periodLabel} and choose which months it applies to.`}
+      isLocked={isSaving}
+      className="max-w-md"
+      onOpenAutoFocus={(event) => { event.preventDefault(); amountRef.current?.focus(); }}
+      onSubmit={handleSubmit}
+      noValidate
+      opener={opener}
+      footer={
+        <>
           <button
+            type="button"
             onClick={onClose}
-            aria-label="Close dialog"
-            className="p-1 hover:bg-muted rounded"
+            disabled={isSaving}
+            className="px-4 py-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors disabled:opacity-60"
           >
-            <X className="w-5 h-5" />
+            Cancel
           </button>
-        </div>
-
-        {/* Form */}
-        <form noValidate onSubmit={handleSubmit}>
+          <button
+            type="submit"
+            disabled={isSaving}
+            className="px-6 py-2 text-sm font-bold bg-orange-500 text-white rounded-md hover:bg-orange-600 transition-colors disabled:opacity-60"
+          >
+            {isSaving ? "Saving..." : "Save"}
+          </button>
+        </>
+      }
+    >
           <div className="p-6 space-y-6">
             {/* Budget Info */}
             <div>
@@ -132,7 +150,6 @@ export function ForecastEditModal({
                 onChange={(e) => setAmount(e.target.value)}
                 className="mt-2 w-full px-3 py-2 rounded-md border border-border bg-background dark:bg-card focus:border-primary focus:ring-1 focus:ring-primary outline-none text-sm"
                 placeholder="0.00"
-                autoFocus
               />
               {amountError && <p id="forecast-amount-error" role="alert" className="mt-1 text-sm text-destructive">{amountError}</p>}
             </div>
@@ -180,27 +197,6 @@ export function ForecastEditModal({
               </RadioGroup>
             </div>
           </div>
-
-          {/* Footer */}
-          <div className="p-4 border-t border-border flex justify-end gap-3 bg-muted/10">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={isSaving}
-              className="px-4 py-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors disabled:opacity-60"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isSaving}
-              className="px-6 py-2 text-sm font-bold bg-orange-500 text-white rounded-md hover:bg-orange-600 transition-colors disabled:opacity-60"
-            >
-              {isSaving ? "Saving..." : "Save"}
-            </button>
-          </div>
-        </form>
-      </Card>
-    </div>
+    </BudgetDialogShell>
   );
 }

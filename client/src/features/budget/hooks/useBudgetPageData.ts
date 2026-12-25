@@ -28,7 +28,7 @@ import { useBudgetGroups } from "./useBudgetGroups";
 import { useUnavailableBudgets } from "@/hooks/useUnavailableBudgets";
 import { useUnbudgetedSpend } from "@/hooks/useUnbudgetedSpend";
 import { commonBudgetCurrency } from "../budgetMoneyDisplay";
-import { validCurrency } from "./budgetWriteCurrency";
+import { budgetCurrency, validCurrency } from "./budgetWriteCurrency";
 import type { SelectedItem, ApplyScope } from "../types";
 
 const noCategories: Category[] = [];
@@ -211,6 +211,7 @@ export function useBudgetPageData() {
         id: budget.id,
         name: budget.name,
         isFlexBucket: budget.isFlexBucket,
+        currency: budgetCurrency(editorBudgets, budget.id),
       }))
     : [];
 

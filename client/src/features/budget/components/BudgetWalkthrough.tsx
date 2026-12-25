@@ -1,13 +1,13 @@
 /**
  * BudgetWalkthrough Component
  *
- * Step-by-step onboarding walkthrough for budget setup.
+ * Step-by-step onboarding walkthrough for budget setup. A real dialog
+ * (BudgetDialogShell), so Escape leaves it.
  */
 
 import { useState } from "react";
-import { X } from "lucide-react";
-import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
+import { BudgetDialogShell } from "./BudgetDialogShell";
 
 interface WalkthroughStep {
   title: string;
@@ -19,7 +19,7 @@ const steps: WalkthroughStep[] = [
   {
     title: "Welcome to Budgeting",
     description:
-      "Let's set up your budget plan. We'll guide you through Income, Expenses, Savings, and Debts to ensure every dollar is accounted for.",
+      "Let's set up your budget plan. We'll guide you through Income, Expenses, Savings, and Debts to make sure all your money is accounted for.",
     target: "body",
   },
   {
@@ -49,7 +49,7 @@ const steps: WalkthroughStep[] = [
   {
     title: "Summary",
     description:
-      "Keep an eye on your 'Left to Budget' amount. The goal is to give every dollar a job until this number is zero.",
+      "Keep an eye on your 'Left to Budget' amount. The goal is to give all your money a job until this number is zero.",
     target: "Summary",
   },
 ];
@@ -71,55 +71,39 @@ export function BudgetWalkthrough({ onClose }: BudgetWalkthroughProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-100 flex items-center justify-center bg-black/50 backdrop-blur-sm">
-      <Card className="w-full max-w-md bg-card shadow-xl p-0 overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-        {/* Header */}
-        <div className="bg-primary/5 p-6 border-b border-border/50">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-xs font-bold uppercase tracking-widest text-primary">
-              Step {step + 1} of {steps.length}
-            </span>
-            <button
-              onClick={onClose}
-              aria-label="Close dialog"
-              className="text-muted-foreground hover:text-foreground"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <h2 className="text-xl font-bold text-foreground">
-            {currentStep.title}
-          </h2>
+    <BudgetDialogShell
+      isOpen
+      onClose={onClose}
+      title={currentStep.title}
+      description={`Step ${step + 1} of ${steps.length} of the budget walkthrough.`}
+      className="max-w-md"
+      footer={
+        <button
+          type="button"
+          onClick={handleNext}
+          className="px-6 py-2 bg-orange-500 text-white font-bold rounded-md hover:bg-orange-600 transition-colors shadow-sm"
+        >
+          {step === steps.length - 1 ? "Finish Setup" : "Next Step"}
+        </button>
+      }
+    >
+      <div className="space-y-4 p-6" aria-live="polite">
+        <span className="text-xs font-bold uppercase tracking-widest text-primary">
+          Step {step + 1} of {steps.length}
+        </span>
+        <p className="text-muted-foreground leading-relaxed">{currentStep.description}</p>
+        <div className="flex gap-1" aria-hidden="true">
+          {steps.map((_, i) => (
+            <div
+              key={i}
+              className={cn(
+                "w-2 h-2 rounded-full transition-colors",
+                i === step ? "bg-primary" : "bg-muted",
+              )}
+            />
+          ))}
         </div>
-
-        {/* Content */}
-        <div className="p-6">
-          <p className="text-muted-foreground leading-relaxed mb-8">
-            {currentStep.description}
-          </p>
-
-          <div className="flex items-center justify-between">
-            {/* Progress dots */}
-            <div className="flex gap-1">
-              {steps.map((_, i) => (
-                <div
-                  key={i}
-                  className={cn(
-                    "w-2 h-2 rounded-full transition-colors",
-                    i === step ? "bg-primary" : "bg-muted",
-                  )}
-                />
-              ))}
-            </div>
-            <button
-              onClick={handleNext}
-              className="px-6 py-2 bg-orange-500 text-white font-bold rounded-md hover:bg-orange-600 transition-colors shadow-sm"
-            >
-              {step === steps.length - 1 ? "Finish Setup" : "Next Step"}
-            </button>
-          </div>
-        </div>
-      </Card>
-    </div>
+      </div>
+    </BudgetDialogShell>
   );
 }
