@@ -154,7 +154,7 @@ export default function Transactions() {
   const bulkDelete = useBulkDeleteConfirm(selection.selectedIds, (submitted) => bulkMutations.bulkDeleteMutation.mutate(submitted));
   const handleBulkDelete = bulkDelete.request;
 
-  const handleExportCSV = useTransactionExport(listFilters, ownerReady);
+  const handleExportCSV = useTransactionExport(listFilters, { isReady: ownerReady && !isLoading, isEmpty: !isError && transactions.length === 0 });
 
   const handleFocusSearch = useCallback(() => {
     const searchInput = document.querySelector("[data-search-input]") as HTMLInputElement | null;

@@ -882,6 +882,16 @@ export const transactionsApi = {
   },
 
   /**
+   * Every transaction the filters match, as CSV
+   */
+  async exportCsv(params: Omit<ListTransactionsParams, "limit" | "offset">, operation = captureOperationLifetime()): Promise<Blob> {
+    const response = await protectedFetch(`/api/transactions/export?${transactionQueryParams(params).toString()}`, {
+      credentials: "include",
+    }, operation);
+    return readAccountExportBlob(response, operation);
+  },
+
+  /**
    * Get transaction summary for a date range
    * R-09: Extended to accept ownerUserId, type, and accountId filters
    */

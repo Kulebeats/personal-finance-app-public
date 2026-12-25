@@ -227,9 +227,9 @@ test("Transactions Export downloads a CSV holding the household's transactions",
   const [header, ...rows] = csvLines(csv);
   expect(header).toBe("Date,Name,Amount,Currency,Type,Category,Account,Notes,Reviewed");
   expect([...rows].sort()).toEqual([
-    `${date},"${EXPENSE_NAME}",${EXPENSE_AMOUNT},ZMW,expense,"${EXPENSE_CATEGORY}","${MAIN_ACCOUNT}","",No`,
-    `${date},"${TRANSFER_NAME}",${TRANSFER_AMOUNT},ZMW,transfer,"","${MAIN_ACCOUNT}","",No`,
-    `${date},"${TRANSFER_NAME}",${TRANSFER_AMOUNT},ZMW,transfer,"","${SAVINGS_ACCOUNT}","",No`,
+    `${date},${EXPENSE_NAME},${EXPENSE_AMOUNT},ZMW,expense,${EXPENSE_CATEGORY},${MAIN_ACCOUNT},,No`,
+    `${date},${TRANSFER_NAME},${TRANSFER_AMOUNT},ZMW,transfer,,${MAIN_ACCOUNT},,No`,
+    `${date},${TRANSFER_NAME},${TRANSFER_AMOUNT},ZMW,transfer,,${SAVINGS_ACCOUNT},,No`,
   ].sort());
   expectNoHiddenRows(csv);
 });

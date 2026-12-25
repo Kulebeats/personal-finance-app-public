@@ -2,7 +2,7 @@
  * Transactions Routes — Express router glue only (Rule 15).
  * Handlers live in the controllers; the attachment upload config and the
  * upload error handler live in transactions.route-middleware.ts.
- * Route order matters: literal paths (/summary, /transfer, /bulk-*) are
+ * Route order matters: literal paths (/export, /summary, /transfer, /bulk-*) are
  * registered before the /:id routes they would otherwise match.
  *
  * @module modules/transactions/transactions.routes
@@ -14,6 +14,7 @@ import { requireRole, validateEntity } from "../../middleware/validateEntity";
 import { asyncHandler } from "../../utils/errorHandler";
 import { transactionsController as tx } from "./transactions.controller";
 import { transactionsBulkController as bulk } from "./transactions.bulk.controller";
+import exportRoutes from "./transactions.export.routes";
 import refundRoutes from "./transactions.refunds.routes";
 import { requireStepUp } from "../../middleware/requireStepUp";
 import { attachmentUpload, handleUploadErrors } from "./transactions.route-middleware";
@@ -29,6 +30,7 @@ router.get(
   validateEntity({ accountId: true, categoryId: true }),
   asyncHandler(tx.list),
 );
+router.use(exportRoutes);
 router.get("/summary", asyncHandler(tx.getSummary));
 router.get("/:id", asyncHandler(tx.getById));
 router.get("/:id/goals", asyncHandler(tx.getGoalLinks));

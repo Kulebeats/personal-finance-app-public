@@ -1003,6 +1003,25 @@ paths:
           $ref: "#/components/responses/TransactionCreateBadRequest"
         default:
           $ref: "#/components/responses/Error"
+  /api/transactions/export:
+    get:
+      tags: [Transactions]
+      summary: Export transactions as CSV
+      operationId: exportTransactionList
+      description: >-
+        Every transaction the caller can see that matches the transaction list's
+        filters, in one file. limit and offset are ignored. Needs the household's
+        financial export permission, and records one export audit entry. Returns
+        HTTP 409 when a matching transaction changes while the file is prepared.
+      responses:
+        "200":
+          description: CSV export
+          content:
+            text/csv:
+              schema:
+                type: string
+        default:
+          $ref: "#/components/responses/Error"
   /api/transactions/summary:
     get:
       tags: [Transactions]
