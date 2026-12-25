@@ -4,7 +4,9 @@
  *
  * Replay, with the app held by RESTORE_PENDING=true and SESSION_SECRET already rotated:
  *   node dist/restore-replay.js --since <dump start, ISO with zone> --confirm-session-secret-rotated
- *     [--dry-run] [--allow-missing-log] [--erase-unconfirmed <userId>]...
+ *     --log-source <bytes>:<sha256 of the authority log at its source>
+ *     [--dry-run] [--erase-unconfirmed <userId>]...
+ *   (--allow-missing-log replaces --log-source only when no security change was ever logged)
  * Release one held account after checking trusted evidence:
  *   node dist/restore-replay.js --release-user <userId> --mailbox-verified-by <check reference>
  *     [--email <address the user uses now>] [--keep-erasure <recordId>]... [--erasure-evidence <reference>]
@@ -31,7 +33,7 @@ async function main(args: readonly string[]): Promise<number> {
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return { complete: 0, unresolved: 2, failed: 1 }[report.outcome];
   } catch (error) {
-    const refused = error instanceof ReplayRefusedError || /damaged|Unknown argument|--since|needs a value|on its own/.test(String((error as Error).message));
+    const refused = error instanceof ReplayRefusedError || /damaged|Unknown argument|--since|--log-source|needs a value|on its own/.test(String((error as Error).message));
     process.stderr.write(`${refused ? "Replay refused" : "Replay failed"}: ${(error as Error).message}\n`);
     return 1;
   } finally {

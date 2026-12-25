@@ -24,6 +24,7 @@ import { z } from "zod";
 import { logger } from "../../utils/logger";
 import { ServiceUnavailableError } from "../errors/ServiceUnavailableError";
 import { resolveObjectStoreConfiguration } from "../storage/runtime";
+import { isRestorePending } from "./restorePending";
 
 export const AUTHORITY_LOG_FILE = "authority-log.jsonl";
 /** Records this long before the backup time still count: host clocks and the backup's own cut drift. */
@@ -40,7 +41,7 @@ const authorityRecordSchema = z.object({
 
 export type AuthorityRecord = z.infer<typeof authorityRecordSchema>;
 export type AuthorityKind = AuthorityRecord["kind"];
-export type AuthorityEnv = { readonly AUTHORITY_LOG_DIR?: string; readonly [key: string]: unknown };
+export type AuthorityEnv = { readonly AUTHORITY_LOG_DIR?: string; readonly RESTORE_PENDING?: string; readonly [key: string]: unknown };
 
 export function authorityLogPath(env: AuthorityEnv = process.env): string | null {
   const dir = env.AUTHORITY_LOG_DIR;
@@ -215,6 +216,9 @@ export function planAuthorityReplay(records: readonly AuthorityRecord[], since: 
  * Why the configured log cannot be used, or null. Shared by the boot check and readiness, so a
  * deploy whose log volume is missing never turns ready. The directory must already exist and be
  * absolute, and must not sit inside uploads or the object store, which an object restore rewinds.
+ *
+ * On a restored database awaiting the operator (RESTORE_PENDING) the check never creates the file:
+ * an empty log made here would stand in for the captured one the replay needs.
  */
 export async function authorityLogProblem(env: AuthorityEnv = process.env): Promise<string | null> {
   const file = authorityLogPath(env);
@@ -225,11 +229,13 @@ export async function authorityLogProblem(env: AuthorityEnv = process.env): Prom
   if (inside(path.join(process.cwd(), "uploads"))) return "AUTHORITY_LOG_DIR must not be inside uploads/";
   const store = resolveObjectStoreConfiguration(process.env);
   if (store.driver === "local" && inside(store.root)) return "AUTHORITY_LOG_DIR must not be inside the object store";
+  const pending = isRestorePending(env);
   try {
-    const handle = await fs.open(file, "a", 0o600);
+    const handle = await fs.open(file, pending ? "r+" : "a", 0o600);
     await handle.close();
     return null;
   } catch (error) {
+    if (pending && (error as NodeJS.ErrnoException).code === "ENOENT") return "The authority log is missing; put its captured copy in AUTHORITY_LOG_DIR before the replay";
     return `AUTHORITY_LOG_DIR is not writable (${(error as NodeJS.ErrnoException).code ?? "error"})`;
   }
 }

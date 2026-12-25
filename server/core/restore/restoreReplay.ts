@@ -20,9 +20,15 @@
  *   the decision its kind needs (an ACCOUNT_UNLOCKED restore_release audit row), never by the
  *   account's lock value: a hold replaces an older reset or failed-login lock.
  *
+ * A log on this host proves nothing about what it is a copy of: it may be missing, empty, cut short
+ * or stale. So the operator names the source's size and SHA-256, measured at the source, and the
+ * replay refuses before any change unless the log begins with exactly those bytes. A log that never
+ * had an entry is said so explicitly instead.
+ *
  * Every write applies only to state not yet applied, so a second run changes nothing: no lock,
  * timestamp or audit row is written again. Never run it after admission: sessions would be lost.
  */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import { z } from "zod";
 import { and, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
@@ -35,12 +41,17 @@ import { isRestorePending } from "./restorePending";
 import { DECISION_FOR, settlementSchema } from "./restoreSettlement";
 import { isRestoreHold, isRestoreLock, RESTORE_HOLD_UNTIL, RESTORE_LOCK_UNTIL, RESTORE_RELEASE_REASON } from "./restoreLock";
 
+/** Size and SHA-256 of the authority log, measured at its source once nothing writes there any more. */
+export interface AuthorityLogSource { bytes: number; sha256: string }
+
 export interface ReplayOptions {
   /** When the restored backup's dump STARTED (from its manifest). */
   since: Date;
   /** The operator confirms SESSION_SECRET was rotated before this run (O5). */
   sessionSecretRotated: boolean;
-  /** A log file that does not exist is refused unless the operator says no events were ever logged. */
+  /** Required unless allowMissingLog: what the log here must begin with. */
+  logSource?: AuthorityLogSource;
+  /** An absent or empty log is refused unless the operator says no events were ever logged. */
   allowMissingLog?: boolean;
   /** Unconfirmed erasures the operator decided, on trusted evidence, to apply. */
   eraseUnconfirmed?: readonly string[];
@@ -57,6 +68,8 @@ export interface ReplayReport {
   outcome: ReplayOutcome;
   dryRun: boolean;
   since: string;
+  /** The source the log was checked against, and what was appended here since; null when declared never written. */
+  logSource: (AuthorityLogSource & { appendedBytes: number }) | null;
   records: number;
   tornLines: number[];
   sessionsDeleted: number;
@@ -79,14 +92,40 @@ export interface ReplayReport {
 
 export class ReplayRefusedError extends Error {}
 
-export async function readLog(file: string | null, allowMissing: boolean): Promise<string> {
+async function readLogBytes(file: string | null, allowMissing: boolean): Promise<Buffer> {
   if (!file) throw new ReplayRefusedError("AUTHORITY_LOG_DIR is not set; replay needs the authority log");
   try {
-    return await fs.readFile(file, "utf8");
+    return await fs.readFile(file);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT" && allowMissing) return "";
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" && allowMissing) return Buffer.alloc(0);
     throw new ReplayRefusedError(`Authority log unreadable (${(error as NodeJS.ErrnoException).code ?? "error"}); replay refused`);
   }
+}
+
+export async function readLog(file: string | null): Promise<string> {
+  return (await readLogBytes(file, false)).toString("utf8");
+}
+
+/**
+ * The log, once shown to be the one the operator measured. Only its beginning is compared: a replay
+ * or a release appends here, and a rerun after either must still match.
+ */
+async function readCheckedLog(options: ReplayOptions, env: AuthorityEnv): Promise<{ text: string; source: ReplayReport["logSource"] }> {
+  const { logSource, allowMissingLog = false } = options;
+  if (logSource && allowMissingLog) throw new ReplayRefusedError("Give --log-source or --allow-missing-log, not both");
+  const bytes = await readLogBytes(authorityLogPath(env), allowMissingLog);
+  if (allowMissingLog) {
+    if (bytes.length > 0) throw new ReplayRefusedError("The authority log has entries, so --allow-missing-log does not apply; give --log-source");
+    return { text: "", source: null };
+  }
+  if (bytes.length === 0) throw new ReplayRefusedError("The authority log is empty; restore its captured copy, or give --allow-missing-log if nothing was ever logged");
+  if (!logSource) throw new ReplayRefusedError("--log-source <bytes>:<sha256>, measured at the log's source, is required");
+  if (bytes.length < logSource.bytes) {
+    throw new ReplayRefusedError(`The authority log has ${bytes.length} bytes and its source had ${logSource.bytes}: this copy is stale or cut short`);
+  }
+  const digest = createHash("sha256").update(bytes.subarray(0, logSource.bytes)).digest("hex");
+  if (logSource.bytes < 1 || digest !== logSource.sha256.toLowerCase()) throw new ReplayRefusedError("The authority log does not match its source's SHA-256");
+  return { text: bytes.toString("utf8"), source: { ...logSource, appendedBytes: bytes.length - logSource.bytes } };
 }
 
 function refuseUnlessReady(options: ReplayOptions, env: NonNullable<ReplayOptions["env"]>): void {
@@ -110,7 +149,8 @@ export async function replayAuthorityLog(options: ReplayOptions): Promise<Replay
   const env = options.env ?? process.env;
   refuseUnlessReady(options, env);
 
-  const { records, tornLines } = parseAuthorityLog(await readLog(authorityLogPath(env), options.allowMissingLog === true));
+  const log = await readCheckedLog(options, env);
+  const { records, tornLines } = parseAuthorityLog(log.text);
   const plan = planAuthorityReplay(records, options.since);
   const decided = [...new Set(options.eraseUnconfirmed ?? [])];
   const stray = decided.filter((id) => !plan.unconfirmedErasureUserIds.includes(id));
@@ -118,7 +158,7 @@ export async function replayAuthorityLog(options: ReplayOptions): Promise<Replay
   const toErase = [...new Set([...plan.eraseUserIds, ...decided])];
   const dryRun = options.dryRun === true;
   const report: ReplayReport = {
-    outcome: "complete", dryRun, since: options.since.toISOString(), records: records.length, tornLines, sessionsDeleted: 0, pushSubscriptionsRemoved: 0,
+    outcome: "complete", dryRun, since: options.since.toISOString(), logSource: log.source, records: records.length, tornLines, sessionsDeleted: 0, pushSubscriptionsRemoved: 0,
     challengesVoided: { pendingEmailChanges: 0, mfaCodes: 0, passwordResetLinks: 0 },
     locked: [], held: [], erased: [], alreadyErased: [], erasureFailures: [], erasurePreview: [], missingUsers: [],
     unconfirmedErasureUserIds: plan.unconfirmedErasureUserIds, unresolvedErasureUserIds: [],

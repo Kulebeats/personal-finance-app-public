@@ -24,7 +24,7 @@ import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
 import { createSignedHousehold, type SignedHousehold } from "../../../__tests__/signed-household-fixture";
 import { AUTHORITY_LOG_FILE, parseAuthorityLog, recordAuthorityCommitted, recordAuthorityIntent } from "../authorityLog";
-import { replayAuthorityLog } from "../restoreReplay";
+import { replayAuthorityLog, type AuthorityLogSource } from "../restoreReplay";
 import { RESTORE_HOLD_MESSAGE, RESTORE_HOLD_UNTIL, RESTORE_LOCK_MESSAGE, RESTORE_LOCK_UNTIL } from "../restoreLock";
 import { releaseRestoreHold } from "../restoreRelease";
 
@@ -49,7 +49,12 @@ const logFile = () => path.join(scratch, AUTHORITY_LOG_FILE);
 const readRecords = async () => parseAuthorityLog(await fs.readFile(logFile(), "utf8")).records;
 const userRow = async (id: string) => (await db.select().from(users).where(eq(users.id, id)))[0];
 const sessionCount = async () => Number((await pool.query('SELECT count(*)::int AS n FROM "session"')).rows[0].n);
-const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+/** What the operator measures at the log's source, once, before any replay. */
+async function measureLog(file: string): Promise<AuthorityLogSource> {
+  const bytes = await fs.readFile(file);
+  return { bytes: bytes.length, sha256: sha256(bytes) };
+}
 /** Stage a pending e-mail change with a known link token, as a restore could bring one back. */
 async function stagePendingEmailChange(userId: string, token: string): Promise<void> {
   await pool.query("UPDATE users SET pending_email = $2, email_verification_token = $3, email_verification_expiry = now() + interval '1 hour' WHERE id = $1",
@@ -151,6 +156,7 @@ describe("recording", () => {
 
 describe("replay on the restored database", () => {
   let since: Date;
+  let logSource: AuthorityLogSource;
 
   beforeAll(async () => {
     // The backup was taken before the change above; the leaver's erasure after it was lost with the restore.
@@ -164,6 +170,7 @@ describe("replay on the restored database", () => {
     const mixedMove = await recordAuthorityIntent("email_changed", mixed.id);
     await recordAuthorityCommitted(mixedMove, "email_changed", mixed.id);
     mixedErasureId = (await recordAuthorityIntent("account_erased", mixed.id))!;
+    logSource = await measureLog(logFile());
     vi.unstubAllEnvs();
     // An older reset lock must not stand in for the hold the address change needs.
     await db.update(users).set({ lockedUntil: RESTORE_LOCK_UNTIL }).where(eq(users.id, mover.id));
@@ -177,6 +184,37 @@ describe("replay on the restored database", () => {
     vi.stubEnv("RESTORE_PENDING", "true");
     await expect(replayAuthorityLog({ since, sessionSecretRotated: false })).rejects.toThrow(/SESSION_SECRET/);
   });
+
+  it("refuses a log that is missing, empty, undeclared, stale or altered, and changes nothing", async () => {
+    const copy = path.join(scratch, "copied-log");
+    await fs.mkdir(copy, { recursive: true });
+    const file = path.join(copy, AUTHORITY_LOG_FILE);
+    vi.stubEnv("AUTHORITY_LOG_DIR", copy);
+    vi.stubEnv("RESTORE_PENDING", "true");
+    const run = { since, sessionSecretRotated: true };
+    const captured = await fs.readFile(logFile());
+    const sessions = await sessionCount();
+    expect(sessions).toBeGreaterThan(0);
+
+    await expect(replayAuthorityLog({ ...run, logSource })).rejects.toThrow(/unreadable \(ENOENT\)/);
+    await expect(fs.access(file)).rejects.toThrow();
+    await fs.writeFile(file, "");
+    await expect(replayAuthorityLog({ ...run, logSource })).rejects.toThrow(/is empty/);
+    await fs.writeFile(file, captured);
+    await expect(replayAuthorityLog(run)).rejects.toThrow(/--log-source/);
+    await expect(replayAuthorityLog({ ...run, allowMissingLog: true })).rejects.toThrow(/has entries/);
+    await expect(replayAuthorityLog({ ...run, logSource, allowMissingLog: true })).rejects.toThrow(/not both/);
+    // Stale: an earlier copy, whole lines only, so nothing in it looks damaged.
+    const lines = captured.toString("utf8").trimEnd().split("\n");
+    await fs.writeFile(file, `${lines.slice(0, -1).join("\n")}\n`);
+    await expect(replayAuthorityLog({ ...run, logSource })).rejects.toThrow(/stale or cut short/);
+    await fs.writeFile(file, captured.toString("utf8").replace(leaver.id, randomUUID()));
+    await expect(replayAuthorityLog({ ...run, logSource })).rejects.toThrow(/SHA-256/);
+
+    expect(await sessionCount()).toBe(sessions);
+    expect((await userRow(changer.id)).lockedUntil).toBeNull();
+    expect((await userRow(leaver.id)).erasedAt).toBeNull();
+  }, 30_000);
 
   it("signs everyone out, voids restored links, locks or holds the changed users, erases again, and ends unresolved", async () => {
     vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
@@ -192,7 +230,7 @@ describe("replay on the restored database", () => {
       { userId: mover.id, ...legacyDevice, sessionIdHash: null },
     ]);
 
-    const report = await replayAuthorityLog({ since, sessionSecretRotated: true });
+    const report = await replayAuthorityLog({ since, sessionSecretRotated: true, logSource });
 
     // The leaver changed e-mail before erasing: held first, then erased.
     expect(report.locked).toEqual([changer.id]);
@@ -235,9 +273,11 @@ describe("replay on the restored database", () => {
       .where(inArray(securityAuditLogs.targetUserId, ids))).length;
     const [stampsBefore, auditsBefore] = [await stamps(), await audits()];
 
-    const report = await replayAuthorityLog({ since, sessionSecretRotated: true });
+    const report = await replayAuthorityLog({ since, sessionSecretRotated: true, logSource });
 
     expect(report).toMatchObject({
+      // The first run's own erasure was appended here; the source still matches.
+      logSource: { ...logSource, appendedBytes: expect.any(Number) },
       outcome: "unresolved", sessionsDeleted: 0, pushSubscriptionsRemoved: 0, locked: [], held: [], erased: [], alreadyErased: [leaver.id],
     });
     expect(await stamps()).toEqual(stampsBefore);
@@ -248,10 +288,10 @@ describe("replay on the restored database", () => {
   it("erases only the unconfirmed erasures the operator names", async () => {
     vi.stubEnv("AUTHORITY_LOG_DIR", scratch);
     vi.stubEnv("RESTORE_PENDING", "true");
-    await expect(replayAuthorityLog({ since, sessionSecretRotated: true, eraseUnconfirmed: [changer.id] }))
+    await expect(replayAuthorityLog({ since, sessionSecretRotated: true, logSource, eraseUnconfirmed: [changer.id] }))
       .rejects.toThrow(/no unconfirmed erasure/);
 
-    const report = await replayAuthorityLog({ since, sessionSecretRotated: true, eraseUnconfirmed: [doubter.id] });
+    const report = await replayAuthorityLog({ since, sessionSecretRotated: true, logSource, eraseUnconfirmed: [doubter.id] });
 
     expect(report).toMatchObject({ outcome: "unresolved", erased: [doubter.id], unresolvedErasureUserIds: [mixed.id], erasureFailures: [] });
     expect((await userRow(doubter.id)).erasedAt).not.toBeNull();
@@ -292,7 +332,7 @@ describe("replay on the restored database", () => {
     // The release binds to the log entries it resolved: a rerun does not hold the user again,
     // not even for the address change the release itself logged.
     vi.stubEnv("RESTORE_PENDING", "true");
-    const rerun = await replayAuthorityLog({ since, sessionSecretRotated: true });
+    const rerun = await replayAuthorityLog({ since, sessionSecretRotated: true, logSource });
     expect(rerun).toMatchObject({ outcome: "unresolved", unresolvedErasureUserIds: [mixed.id], held: [], locked: [] });
     expect((await userRow(mover.id)).lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
   }, 60_000);
@@ -323,7 +363,7 @@ describe("replay on the restored database", () => {
       .toEqual({ released: mixed.id, addressChanged: false, settled: 2 });
 
     vi.stubEnv("RESTORE_PENDING", "true");
-    const rerun = await replayAuthorityLog({ since, sessionSecretRotated: true });
+    const rerun = await replayAuthorityLog({ since, sessionSecretRotated: true, logSource });
     expect(rerun).toMatchObject({ outcome: "complete", unresolvedErasureUserIds: [], held: [], locked: [] });
     expect((await userRow(mixed.id)).lockedUntil?.getTime()).toBe(RESTORE_LOCK_UNTIL.getTime());
   }, 60_000);
@@ -378,12 +418,13 @@ describe("replay on the restored database", () => {
     expect(event).not.toBeNull();
     await recordAuthorityCommitted(event, "account_erased", erasedMember.id);
 
-    const replay = await replayAuthorityLog({ since, sessionSecretRotated: true });
+    const logSource = await measureLog(path.join(recapLog, AUTHORITY_LOG_FILE));
+    const replay = await replayAuthorityLog({ since, sessionSecretRotated: true, logSource });
     expect(replay).toMatchObject({ outcome: "complete", erased: [erasedMember.id], erasureFailures: [] });
     expect((await userRow(erasedMember.id))?.erasedAt).toBeInstanceOf(Date);
     expect(await captures(erasedMember.id)).toEqual([]);
     expect(await captures(survivor.id)).toEqual(survivorBefore);
-    const repeat = await replayAuthorityLog({ since, sessionSecretRotated: true });
+    const repeat = await replayAuthorityLog({ since, sessionSecretRotated: true, logSource });
     expect(repeat).toMatchObject({ outcome: "complete", erased: [], alreadyErased: [erasedMember.id], erasureFailures: [] });
     expect(await captures(erasedMember.id)).toEqual([]);
     expect(await captures(survivor.id)).toEqual(survivorBefore);
@@ -532,7 +573,8 @@ it("replays one erasure and serves the surviving recipient's original signed rec
     }
     expect(await readSessions()).toEqual(beforeHold);
 
-    const replay = () => replayAuthorityLog({ since, sessionSecretRotated: true });
+    const logSource = await measureLog(path.join(recapLog, AUTHORITY_LOG_FILE));
+    const replay = () => replayAuthorityLog({ since, sessionSecretRotated: true, logSource });
     expect(await replay()).toMatchObject({
       outcome: "complete", dryRun: false, erased: [member.id], alreadyErased: [],
       locked: [], held: [], erasureFailures: [], missingUsers: [], unresolvedErasureUserIds: [],

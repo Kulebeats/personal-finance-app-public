@@ -359,9 +359,22 @@ record is refused with 503.
 
 On the restored database, with the app held by `RESTORE_PENDING=true`, **before admission**:
 
+0. Establish the log. Stop the old application first, so nothing writes to its log any more. At the
+   log's source (the old host's folder, or the off-site copy if that host is lost), record its size
+   and digest: `stat -c %s authority-log.jsonl` and `sha256sum authority-log.jsonl`. Keep them apart
+   from the copy. Confirm that the source covers the whole time from the dump's start until the old
+   application stopped; an off-site copy taken before then does not. If you cannot confirm it, stay
+   quarantined. Put the copy in `$AUTHORITY_LOG_DIR` before the pending start. While
+   `RESTORE_PENDING=true` the app never creates the file, and readiness is `unhealthy` until it is there.
 1. Rotate `SESSION_SECRET` in the environment first. Every old cookie then fails, whatever the
    database holds.
-2. Dry run: `node dist/restore-replay.js --since <dump START time> --confirm-session-secret-rotated --dry-run`.
+2. Dry run: `node dist/restore-replay.js --since <dump START time> --confirm-session-secret-rotated --log-source <bytes>:<sha256> --dry-run`.
+   - `--log-source` is what step 0 recorded. A log that is missing, empty, shorter than its source or
+     different from it is refused, and nothing changes. Use the same value for every rerun: only the
+     log's beginning is compared, because the replay itself appends to it. The report's `logSource`
+     shows how many bytes were appended.
+   - `--allow-missing-log` replaces it only when no security change was ever logged. A log with
+     entries refuses that flag. The check proves which file this is, not that the source was complete.
    - `--since` is when the backup's dump **started**, with a zone, for example
      `2026-12-10T07:20:21Z`. `backup.sh` stamps the file name at the start. Records from up to
      10 minutes before it also count.

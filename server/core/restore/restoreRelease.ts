@@ -56,7 +56,7 @@ function parseOptions(options: ReleaseOptions) {
 
 /** Settle every held entry for this user from the log, or refuse. Nothing is inferred. */
 async function settle(userId: string, keep: string[], mailbox: string, erasureEvidence: string | undefined, env: AuthorityEnv) {
-  const { records } = parseAuthorityLog(await readLog(authorityLogPath(env), false));
+  const { records } = parseAuthorityLog(await readLog(authorityLogPath(env)));
   const holds = planAuthorityReplay(records, new Date(0)).holds.filter((hold) => hold.userId === userId);
   if (holds.length === 0) throw new ReplayRefusedError("The authority log holds no entry that holds this account");
   const erasureIds = holds.filter((hold) => hold.reason === "unconfirmed_erasure").map((hold) => hold.recordId);

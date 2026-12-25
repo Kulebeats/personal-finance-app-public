@@ -104,9 +104,27 @@ describe("where the log may live", () => {
   it("accepts an existing writable absolute directory", async () => {
     expect(await authorityLogProblem(env())).toBeNull();
   });
+
+  it("on a restored database reports a missing log and never creates one", async () => {
+    const pending = { ...env(), RESTORE_PENDING: "true" };
+    expect(await authorityLogProblem(pending)).toMatch(/log is missing/);
+    expect(await fs.readdir(dir)).toEqual([]);
+
+    await fs.writeFile(path.join(dir, AUTHORITY_LOG_FILE), "captured\n");
+    expect(await authorityLogProblem(pending)).toBeNull();
+    expect(await readLog()).toBe("captured\n");
+  });
 });
 
 describe("replay arguments", () => {
+  it("reads --log-source as bytes and SHA-256, and refuses anything else", () => {
+    const digest = "ab".repeat(32);
+    const parse = (value: string) => parseReplayArgs(["--since", "2026-12-10T07:20:21Z", "--log-source", value]);
+    expect(parse(`412:${digest.toUpperCase()}`)).toMatchObject({ logSource: { bytes: 412, sha256: digest } });
+    for (const bad of [digest, `0:${digest}`, `412:${digest.slice(1)}`, `412 ${digest}`]) expect(() => parse(bad)).toThrow(/--log-source/);
+    expect(() => parseReplayArgs(["--release-user", "u-1", "--mailbox-verified-by", "ref 1", "--log-source", `412:${digest}`])).toThrow(/on its own/);
+  });
+
   it("refuses an unknown flag, so a typo never turns a dry run live", () => {
     expect(() => parseReplayArgs(["--since", "2026-12-10T07:20:21Z", "--dryrun"])).toThrow(/Unknown argument/);
   });
