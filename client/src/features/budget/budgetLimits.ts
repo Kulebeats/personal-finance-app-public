@@ -14,8 +14,28 @@ export function groupBudgetLimit(group: BudgetGroup): number | null {
   return sumBudgetLimits(group.items.map(item => item.budget));
 }
 
-export function remainingBudget(limit: number | null, actual: number | null): number | null {
-  return limit === null || actual === null ? null : subtractMoneyValues(limit, actual).toNumber();
+/** What a group brought in from earlier months, from the same budgets `groupBudgetLimit` counts. */
+export function groupCarried(group: BudgetGroup): number {
+  if (group.budget !== undefined || group.isFlexible || group.isGroupBudget) {
+    return group.carried ?? 0;
+  }
+  return sumMoneyValues(group.items.map(item => item.carried)).toNumber();
+}
+
+export function sumCarried(groups: readonly BudgetGroup[]): number {
+  return sumMoneyValues(groups.map(groupCarried)).toNumber();
+}
+
+/** The limit plus what was carried over, less spending. */
+export function remainingBudget(limit: number | null, actual: number | null, carried = 0): number | null {
+  return limit === null || actual === null
+    ? null : subtractMoneyValues(sumMoneyValues([limit, carried]).toNumber(), actual).toNumber();
+}
+
+/** Says why `remaining` differs from the limit less spending; null when nothing was carried. */
+export function carriedLabel(carried: number | undefined, format: (amount: number) => string): string | null {
+  if (!carried) return null;
+  return carried > 0 ? `Includes ${format(carried)} carried over` : `Less ${format(Math.abs(carried))} overspent earlier`;
 }
 
 export function groupActual(group: BudgetGroup): number {

@@ -74,7 +74,7 @@ function mergeBudgetDrafts(fresh: BudgetGroup[], previous: { base: BudgetGroup[]
       return {
         ...item, name, budget,
         budgetDraft: keepsDraft ? draftItem.budgetDraft : undefined,
-        remaining: budget === item.budget ? item.remaining : remainingBudget(budget, item.actual),
+        remaining: budget === item.budget ? item.remaining : remainingBudget(budget, item.actual, item.carried),
       };
     });
     return { ...group, expanded: draft.expanded, budget: groupBudget, items };
@@ -134,6 +134,7 @@ export function useBudgetGroups({
   const flexBudgetAmount = flexBudget
     ? parseMoney(flexBudget.amount)
     : undefined;
+  const flexBudgetCarried = flexBudget ? parseMoney(flexBudget.rolloverIn) : undefined;
   const operation = captureOperationLifetime();
   const flexTargetId = flexBudget?.id;
   const flexTargetHousehold = flexBudget?.householdId;
@@ -212,7 +213,7 @@ export function useBudgetGroups({
               const updatedItem = { ...item, [field]: value };
               if (field === "budget") updatedItem.budgetDraft = Symbol();
               if (field === "budget" || field === "actual") {
-                updatedItem.remaining = remainingBudget(updatedItem.budget, updatedItem.actual);
+                updatedItem.remaining = remainingBudget(updatedItem.budget, updatedItem.actual, updatedItem.carried);
               }
               return updatedItem;
             }
@@ -237,7 +238,7 @@ export function useBudgetGroups({
         ...group,
         items: group.items.map(row => row.id === item.id && row.budgetDraft === item.budgetDraft && row.budget === value ? {
           ...row, budget: baseItem.budget, budgetDraft: undefined,
-          remaining: remainingBudget(baseItem.budget, row.actual),
+          remaining: remainingBudget(baseItem.budget, row.actual, row.carried),
         } : row),
       } : group);
       return { ...current, groups };
@@ -394,6 +395,7 @@ export function useBudgetGroups({
       groups,
       flexBudgetDraft,
       flexBudgetAmount,
+      flexBudgetCarried,
       flexBudgetId: flexBudget?.id,
       hasWithheldFlexLimit: Boolean(withheldFlex),
       flexBudgetEditCurrency: canUseFlexScope && confirmedHouseholdCurrency ? flexBudgetEditCurrency ?? null : null,
@@ -401,7 +403,7 @@ export function useBudgetGroups({
       currency: reportingCurrency,
       collapsedGroupIds: collapsedDisplayGroups,
     });
-  }, [groups, isFlexEnabled, flexBudgetDraft, flexBudgetAmount, flexBudget?.id, withheldFlex, flexBudgetEditCurrency,
+  }, [groups, isFlexEnabled, flexBudgetDraft, flexBudgetAmount, flexBudgetCarried, flexBudget?.id, withheldFlex, flexBudgetEditCurrency,
     canUseFlexScope, confirmedHouseholdCurrency, isSavingFlexBudget, reportingCurrency, collapsedDisplayGroups]);
 
   const totals = useMemo(() => calculateBudgetTotals(displayGroups, unbudgetedSpend, reportingCurrency),

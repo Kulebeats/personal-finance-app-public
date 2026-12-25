@@ -26,6 +26,8 @@ export const mapBudgetMoney = <
     rolloverAmount?: string | number | Money | null;
     spent?: string | number | Money;
     remaining?: string | number | Money;
+    /** Unspent (or, below zero, overspent) money brought in from earlier months. */
+    rolloverIn?: string | number | Money;
     currency?: string;
   }
 >(
@@ -49,6 +51,10 @@ export const mapBudgetMoney = <
     budget.remaining !== undefined
       ? toMoneyDto(budget.remaining, currency)
       : budget.remaining,
+  rolloverIn:
+    budget.rolloverIn !== undefined
+      ? toMoneyDto(budget.rolloverIn, currency)
+      : budget.rolloverIn,
 });
 
 export const mapBudgetPeriodMoney = <T extends { amount?: string | number | null; currency?: string }>(

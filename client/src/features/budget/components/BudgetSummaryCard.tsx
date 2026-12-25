@@ -9,7 +9,7 @@ import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { useBudgetMoneyDisplay } from "../budgetMoneyDisplay";
 import type { BudgetGroup } from "../types";
-import { groupActual, groupBudgetLimit, remainingBudget } from "../budgetLimits";
+import { carriedLabel, groupActual, groupBudgetLimit, groupCarried, remainingBudget, sumCarried } from "../budgetLimits";
 import { subtractMoneyValues } from "@/lib/money";
 
 interface BudgetSummaryCardProps {
@@ -115,6 +115,7 @@ export function BudgetSummaryCard({
                 budget={totalIncomeBudget}
                 actual={totalIncomeActual}
                 remaining={incomeRemaining}
+                carried={sumCarried(incomeGroups)}
                 isIncome
                 isActualIncomplete={isIncomeActualIncomplete || incomeGroups.some(group => group.actualIncomplete)}
                 unbudgetedUnavailable={isIncomeActualIncomplete}
@@ -127,6 +128,7 @@ export function BudgetSummaryCard({
                 budget={totalExpenseBudget}
                 actual={totalExpenseActual}
                 remaining={expenseRemaining}
+                carried={sumCarried(expenseGroups)}
                 isIncome={false}
                 isActualIncomplete={isExpenseActualIncomplete || expenseGroups.some(group => group.actualIncomplete)}
                 unbudgetedUnavailable={isExpenseActualIncomplete}
@@ -141,7 +143,7 @@ export function BudgetSummaryCard({
               {incomeGroups.map((group) => {
                 const gBudget = groupBudgetLimit(group);
                 const gActual = groupActual(group);
-                const gRemaining = remainingBudget(gBudget, gActual);
+                const gRemaining = remainingBudget(gBudget, gActual, groupCarried(group));
                 return (
                   <SummaryRow
                     key={group.id}
@@ -149,6 +151,7 @@ export function BudgetSummaryCard({
                     budget={gBudget}
                     actual={gActual}
                     remaining={gRemaining}
+                    carried={groupCarried(group)}
                     isIncome
                     isActualIncomplete={group.actualIncomplete}
                     hasWithheldLimit={group.hasWithheldLimit}
@@ -164,7 +167,7 @@ export function BudgetSummaryCard({
               {expenseGroups.map((group) => {
                 const gBudget = groupBudgetLimit(group);
                 const gActual = groupActual(group);
-                const gRemaining = remainingBudget(gBudget, gActual);
+                const gRemaining = remainingBudget(gBudget, gActual, groupCarried(group));
                 const isFlexible = group.id === "flexible-expenses";
                 return (
                   <SummaryRow
@@ -173,6 +176,7 @@ export function BudgetSummaryCard({
                     budget={gBudget}
                     actual={gActual}
                     remaining={gRemaining}
+                    carried={groupCarried(group)}
                     isIncome={false}
                     isActualIncomplete={group.actualIncomplete}
                     hasWithheldLimit={group.hasWithheldLimit}
@@ -194,6 +198,7 @@ function SummaryRow({
   budget,
   actual,
   remaining,
+  carried = 0,
   isIncome,
   isFlexible = false,
   isActualIncomplete = false,
@@ -205,6 +210,7 @@ function SummaryRow({
   budget: number | null;
   actual: number;
   remaining: number | null;
+  carried?: number;
   isIncome: boolean;
   isFlexible?: boolean;
   isActualIncomplete?: boolean;
@@ -214,7 +220,9 @@ function SummaryRow({
 }) {
   const { formatCurrency, formatLimit } = useBudgetMoneyDisplay(currency);
   const comparisonIncomplete = currency === null || isActualIncomplete || hasWithheldLimit;
-  const progress = !comparisonIncomplete && budget !== null && budget > 0 ? (actual / budget) * 100 : null;
+  const available = budget === null ? 0 : budget + carried;
+  const progress = !comparisonIncomplete && available > 0 ? (actual / available) * 100 : null;
+  const carriedNote = comparisonIncomplete || remaining === null ? null : carriedLabel(carried, formatCurrency);
   const budgetLabel = currency === null ? "Unavailable" : `${formatLimit(budget, hasWithheldLimit)}${budget === null ? "" : " budget"}`;
   const actualLabel = currency === null ? "Unavailable" :
     `${isActualIncomplete ? "At least " : ""}${formatCurrency(actual)} ${isIncome ? "earned" : "spent"}`;
@@ -263,6 +271,7 @@ function SummaryRow({
           {comparisonIncomplete ? "Incomplete" : remaining === null ? "Unbudgeted" : `${formatCurrency(Math.abs(remaining))} ${remaining >= 0 ? "remaining" : isIncome ? "extra" : "over"}`}
         </span>
       </div>
+      {carriedNote && <p className="text-xs text-right text-muted-foreground">{carriedNote}</p>}
     </div>
   );
 }

@@ -284,3 +284,21 @@ it("uses one authoritative flex limit in the page plan and counts only detailed 
   expect(result.current).toMatchObject({ totalIncomeBudget: 1800, totalIncomeActual: 1000,
     totalExpenseBudget: 1000, totalExpenseActual: 262.5, expenseRemaining: 737.5 });
 });
+
+it("keeps the money carried over in what remains while a limit is edited and after the edit is dropped", () => {
+  const { result } = setup({
+    budgetSystem: "category",
+    apiBudgets: [progress({ categoryId: "food", spent: money("100.00"), rolloverIn: money("50.00"), remaining: money("450.00") })],
+    categories: [{ id: "food", householdId: "h-1", groupId: "group", name: "Food", icon: null, color: null, displayOrder: 0,
+      includeInBudget: true, isArchived: false, createdAt: "", updatedAt: "" }],
+    categoryGroups: [{ id: "group", householdId: "h-1", name: "Everyday", type: "expenses", budgetMode: "by_category",
+      isArchived: false, displayOrder: 0, rolloverEnabled: false, createdAt: "", updatedAt: "" }],
+  });
+  const item = () => result.current.groups[0].items[0];
+
+  act(() => result.current.updateItem("group", "food", "budget", 600));
+  expect(item()).toMatchObject({ budget: 600, remaining: 550 });
+
+  act(() => result.current.restoreItemBudget(item(), 600));
+  expect(item()).toMatchObject({ budget: 500, remaining: 450 });
+});

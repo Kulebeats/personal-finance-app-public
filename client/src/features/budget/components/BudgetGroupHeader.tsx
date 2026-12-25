@@ -8,7 +8,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { cn, parseMoney } from "@/lib/utils";
 import { useBudgetMoneyDisplay } from "../budgetMoneyDisplay";
 import type { BudgetGroup } from "../types";
-import { groupActual, groupBudgetLimit, remainingBudget } from "../budgetLimits";
+import { carriedLabel, groupActual, groupBudgetLimit, groupCarried, remainingBudget } from "../budgetLimits";
 
 interface BudgetGroupHeaderProps {
   group: BudgetGroup;
@@ -32,7 +32,8 @@ export function BudgetGroupHeader({
   const totalBudget = groupBudgetLimit(group);
   const totalActual = groupActual(group);
   const incomplete = group.actualIncomplete || group.currency === null || group.hasWithheldLimit;
-  const totalRemaining = remainingBudget(totalBudget, incomplete ? null : totalActual);
+  const totalRemaining = remainingBudget(totalBudget, incomplete ? null : totalActual, groupCarried(group));
+  const carriedNote = totalRemaining === null ? null : carriedLabel(groupCarried(group), formatCurrency);
   const editBudget = editCurrency !== null && (group.isFlexible || (group.isGroupBudget && !group.hasWithheldLimit))
     ? onUpdateBudget : undefined;
 
@@ -132,6 +133,7 @@ export function BudgetGroupHeader({
           >
             {incomplete ? "Incomplete" : totalRemaining === null ? "Unbudgeted" : formatCurrency(totalRemaining)}
           </span>
+          {carriedNote && <span className="block text-xs font-normal text-muted-foreground">{carriedNote}</span>}
         </div>
       </div>
     </div>

@@ -6,7 +6,7 @@ import { type BudgetWithProgress } from "@/hooks/useBudgets";
 import { isUnbudgetedUnavailable, type UnbudgetedSpend } from "@/hooks/useUnbudgetedSpend";
 import { BUDGET_ROLLOVER_HISTORY_UNAVAILABLE, unavailableBudgetFor, type UnavailableBudget } from "@/hooks/useUnavailableBudgets";
 import type { BudgetGroup, BudgetCategory } from "../types";
-import { groupActual, groupBudgetLimit, remainingBudget, sumBudgetLimits } from "../budgetLimits";
+import { groupActual, groupBudgetLimit, remainingBudget, sumBudgetLimits, sumCarried } from "../budgetLimits";
 import { commonBudgetCurrency } from "../budgetMoneyDisplay";
 
 export function buildBudgetGroupsFromApi(
@@ -67,6 +67,7 @@ export function buildBudgetGroupsFromApi(
         budget: budgetEntry ? parseMoney(budgetEntry.amount) : null,
         actual: budgetEntry ? parseMoney(budgetEntry.spent) : null,
         remaining: budgetEntry ? parseMoney(budgetEntry.remaining) : null,
+        carried: budgetEntry ? parseMoney(budgetEntry.rolloverIn) : undefined,
         budgetId: budgetEntry?.id,
         rolloverEnabled: (budgetEntry ?? rolloverWithheld)?.rolloverEnabled,
         rolloverBudgetId: (budgetEntry ?? rolloverWithheld)?.id,
@@ -89,6 +90,7 @@ export function buildBudgetGroupsFromApi(
       hasWithheldLimit,
       budgetId: isGroupBudget ? groupBudgetEntry?.id : undefined,
       actual: groupBudgetEntry ? parseMoney(groupBudgetEntry.spent) : undefined,
+      carried: groupBudgetEntry ? parseMoney(groupBudgetEntry.rolloverIn) : undefined,
       actualIncomplete: hasWithheldLimit,
       currency: groupBudgetEntry ? commonBudgetCurrency([groupBudgetEntry.amount, groupBudgetEntry.spent, groupBudgetEntry.remaining]) : currency,
       budgetMode: group.budgetMode as "by_category" | "by_group",
@@ -101,6 +103,8 @@ export function buildFlexDisplayGroups(options: {
   groups: BudgetGroup[];
   flexBudgetDraft?: number;
   flexBudgetAmount?: number;
+  /** What the flexible budget brought in from earlier months. */
+  flexBudgetCarried?: number;
   flexBudgetId?: string;
   hasWithheldFlexLimit?: boolean;
   flexBudgetEditCurrency?: string | null;
@@ -109,7 +113,7 @@ export function buildFlexDisplayGroups(options: {
   /** Display groups (Fixed, Flexible, Non-Monthly) the user has collapsed. */
   collapsedGroupIds?: ReadonlySet<string>;
 }): BudgetGroup[] {
-  const { groups, flexBudgetDraft, flexBudgetAmount, flexBudgetId, hasWithheldFlexLimit, flexBudgetEditCurrency, flexBudgetEditPending, currency } = options;
+  const { groups, flexBudgetDraft, flexBudgetAmount, flexBudgetCarried, flexBudgetId, hasWithheldFlexLimit, flexBudgetEditCurrency, flexBudgetEditPending, currency } = options;
   const isExpanded = (id: string) => !options.collapsedGroupIds?.has(id);
   const expenseGroups = groups.filter((g) => g.type === "expense");
   const otherGroups = groups.filter((g) => g.type !== "expense");
@@ -141,6 +145,7 @@ export function buildFlexDisplayGroups(options: {
   const bucket = (source: BudgetGroup[]) => ({
     items: source.flatMap(group => group.items),
     budget: sumBudgetLimits(source.map(groupBudgetLimit)),
+    carried: sumCarried(source),
     hasWithheldLimit: source.some(group => group.hasWithheldLimit),
     actual: sumMoneyValues(source.map(groupActual)).toNumber(),
     actualIncomplete: source.some(group => group.actualIncomplete),
@@ -172,6 +177,7 @@ export function buildFlexDisplayGroups(options: {
     expanded: isExpanded("flexible-expenses"),
     isFlexible: true,
     budget: flexibleBudgetValue,
+    carried: hasFlex ? flexBudgetCarried : flexible.carried,
     hasWithheldLimit: flexibleLimitWithheld,
     budgetDraft: flexBudgetDraft,
     budgetEditCurrency: hasWithheldFlexLimit ? null : flexBudgetEditCurrency,
@@ -208,7 +214,7 @@ export function calculateBudgetTotals(groups: BudgetGroup[], unbudgeted?: Unbudg
     const actual = sumMoneyValues([...section.map(groupActual), unbudgetedActual(unbudgeted, type)]).toNumber();
     const incomplete = currency === null || isUnbudgetedUnavailable(unbudgeted?.[type]) ||
       section.some(group => group.hasWithheldLimit || group.actualIncomplete || group.currency === null);
-    return { limit, actual, remaining: incomplete ? null : remainingBudget(limit, actual) };
+    return { limit, actual, remaining: incomplete ? null : remainingBudget(limit, actual, sumCarried(section)) };
   };
   const income = totalsFor("income"), expense = totalsFor("expense");
   return {

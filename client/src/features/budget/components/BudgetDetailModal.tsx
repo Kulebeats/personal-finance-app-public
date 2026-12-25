@@ -30,6 +30,7 @@ import { useBudgetCategoryHistory } from "../hooks/useBudgetCategoryHistory";
 import { useBudgetAmountCommit } from "../hooks/useBudgetAmountCommit";
 import { BudgetHistoryChart } from "./BudgetHistoryChart";
 import { BudgetRolloverRow } from "./BudgetRolloverRow";
+import { carriedLabel } from "../budgetLimits";
 import type { SelectedItem, BudgetCategory, BudgetGroup } from "../types";
 
 interface BudgetDetailModalProps {
@@ -82,6 +83,7 @@ export function BudgetDetailModal({
   const liveItem = group?.items.find((i) => i.id === snapshot?.itemId);
   const item = liveItem ?? snapshot?.item;
   const { formatCurrency, prefix } = useBudgetMoneyDisplay(item?.currency);
+  const carriedNote = item?.remaining == null ? null : carriedLabel(item.carried, formatCurrency);
   const { formatCurrency: formatHistory } = useBudgetMoneyDisplay(history.currency === undefined ? item?.currency : history.currency);
   if (!snapshot) return null;
   const selected = liveItem ? { ...snapshot, item: liveItem } : snapshot;
@@ -203,6 +205,7 @@ export function BudgetDetailModal({
                   ? selected.item.coverage === "group" ? "Included in group" : selected.item.coverage === "unavailable" ? "Unavailable" : "Unbudgeted"
                   : formatCurrency(Math.abs(selected.item.remaining))}
               </div>
+              {carriedNote && <p className="text-xs text-center text-muted-foreground">{carriedNote}</p>}
             </div>
           </div>
 

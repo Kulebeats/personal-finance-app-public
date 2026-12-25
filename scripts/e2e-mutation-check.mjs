@@ -100,6 +100,9 @@ const SPECS = [
   { spec: 'e2e/completion-j07-organisation.spec.ts', config: COMPLETION, mutants: [
     m('a merchant merge is undone after an edit, and an archived merchant is restored', 'merchant-merge', 'POST', /^\/api\/merchants\/[0-9a-f-]+\/merge$/, 'targetMerchantId'),
     m('a rule is previewed without changes, then applied only to the past transactions it matches', 'rule-apply-to-past', 'POST', '/api/rules', 'actions.0.value')] },
+  { spec: 'e2e/completion-j08-budget-rollover.spec.ts', config: COMPLETION, mutants: [
+    m('last month\'s unspent budget is carried once, after both rollover switches are on', 'budget-rollover-switch', 'PUT', /^\/api\/budgets\/[0-9a-f-]+$/, 'rolloverEnabled'),
+    m('last month\'s unspent budget is carried once, after both rollover switches are on', 'household-rollover-switch', 'PUT', '/api/settings/preferences', 'autoRolloverBudget')] },
   { spec: 'e2e/completion-j09-goal-lifecycle.spec.ts', config: COMPLETION, mutants: [
     m('a goal contribution is reversed and the goal is completed, reopened, archived and restored', 'goal-contribution', 'POST', /^\/api\/goals\/[0-9a-f-]+\/contribute$/, 'amount')] },
   { spec: 'e2e/completion-fin17-summary-refresh.spec.ts', config: COMPLETION, mutants: [

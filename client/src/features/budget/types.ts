@@ -24,6 +24,8 @@ export interface BudgetCategory {
   budgetDraft?: symbol;
   actual: number | null;
   remaining: number | null;
+  /** Unspent (or, below zero, overspent) money brought in from earlier months. */
+  carried?: number;
   budgetId?: string;
   coverage?: "group" | "unavailable";
   currency?: string | null;
@@ -60,6 +62,8 @@ export interface BudgetGroup {
   /** Reported group spending, independent of any category rows. */
   actual?: number;
   actualIncomplete?: boolean;
+  /** What the group's own budget brought in from earlier months; category carries stay on the items. */
+  carried?: number;
   currency?: string | null;
 }
 

@@ -11,6 +11,7 @@ import { Link } from "wouter";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { useCurrentMonthBudgets } from "@/hooks/useBudgets";
 import { sumMoneyValues } from "@/lib/money";
+import { carriedLabel } from "@/features/budget/budgetLimits";
 import { commonBudgetCurrency } from "@/features/budget/budgetMoneyDisplay";
 import { isUnavailableFlexBudget } from "@/hooks/useUnavailableBudgets";
 import { WidgetErrorState } from "./WidgetErrorState";
@@ -59,7 +60,10 @@ export default function BudgetStatusWidget() {
 
   // Aggregate the confirmed same-unit amounts. The scalar-only legacy payload
   // keeps the prior display path.
-  const totalBudgetDecimal = sumMoneyValues(scopedBudgets.map(budget => budget.amount));
+  // Money carried over from earlier months can be spent, so it counts here as it does on the Budget page.
+  const totalCarried = sumMoneyValues(scopedBudgets.map(budget => budget.rolloverIn)).toNumber();
+  const carriedNote = carriedLabel(totalCarried, (amount) => formatCurrency(amount, currency ?? undefined));
+  const totalBudgetDecimal = sumMoneyValues([...scopedBudgets.map(budget => budget.amount), totalCarried]);
   const totalSpentDecimal = sumMoneyValues(scopedBudgets.map(budget => budget.spent));
   const totalBudget = totalBudgetDecimal.toNumber();
   const totalSpent = totalSpentDecimal.toNumber();
@@ -68,14 +72,14 @@ export default function BudgetStatusWidget() {
   const percentage =
     totalBudget > 0
       ? Math.min(Math.round((totalSpent / totalBudget) * 100), 100)
-      : totalSpent > 0
+      : totalSpent > 0 || totalBudget < 0
       ? 100
       : 0;
 
   // Logic from PDF:
   // Green: Under budget (0-70%)
   // Yellow: Approaching limit (70-90%)
-  // Red: Over budget (90%+)
+  // Red: Nearly used or over budget (90%+)
 
   let statusColor = "bg-emerald-500";
   let statusTextColor = "text-emerald-600 dark:text-emerald-400";
@@ -87,7 +91,7 @@ export default function BudgetStatusWidget() {
     statusColor = "bg-rose-500";
     statusTextColor = "text-rose-600 dark:text-rose-400";
     statusBgColor = "bg-rose-50 dark:bg-rose-900/30";
-    statusMessage = "You are over budget.";
+    statusMessage = totalSpent > totalBudget ? "You are over budget." : "You have almost used your budget.";
     Icon = AlertCircle;
   } else if (percentage >= 70) {
     statusColor = "bg-amber-500";
@@ -125,6 +129,7 @@ export default function BudgetStatusWidget() {
           </span>{" "}
           {showFlex ? "flex budget." : "monthly budget."}
         </p>
+        {carriedNote && <p className="text-xs text-muted-foreground mt-1">{carriedNote}</p>}
         <p className={cn("text-sm font-medium mt-1", statusTextColor)}>
           {statusMessage}
         </p>

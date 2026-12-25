@@ -11,7 +11,7 @@ import { useBudgetMoneyDisplay } from "../budgetMoneyDisplay";
 import { BudgetGroupHeader } from "./BudgetGroupHeader";
 import { BudgetRow } from "./BudgetRow";
 import type { BudgetGroup, BudgetCategory, SelectedItem } from "../types";
-import { groupActual, groupBudgetLimit, isBudgetedCategory, remainingBudget, sumBudgetLimits } from "../budgetLimits";
+import { groupActual, groupBudgetLimit, isBudgetedCategory, remainingBudget, sumBudgetLimits, sumCarried } from "../budgetLimits";
 import { sumMoneyValues } from "@/lib/money";
 import { parseMoney } from "@/lib/utils";
 import { isUnbudgetedUnavailable, type UnbudgetedSection } from "@/hooks/useUnbudgetedSpend";
@@ -74,7 +74,7 @@ export function BudgetSection({
     ...groups.map(groupActual), unbudgetedActual,
   ]).toNumber();
   const isRemainingIncomplete = isIncomplete || hasWithheldLimit;
-  const totalRemaining = remainingBudget(totalBudget, isRemainingIncomplete ? null : totalActual);
+  const totalRemaining = remainingBudget(totalBudget, isRemainingIncomplete ? null : totalActual, sumCarried(groups));
 
   const isIncome = title.toLowerCase().includes("income");
   const incompleteReason = unbudgetedIncomplete
@@ -135,10 +135,10 @@ export function BudgetSection({
             isRemainingIncomplete
               ? "text-muted-foreground"
               : isIncome
-              ? totalBudget !== null && totalActual >= totalBudget
+              ? totalRemaining !== null && totalRemaining <= 0
                 ? "text-emerald-600"
                 : "text-foreground"
-              : totalBudget !== null && totalActual > totalBudget
+              : totalRemaining !== null && totalRemaining < 0
               ? "text-rose-600"
               : "text-foreground"
           )}

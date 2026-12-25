@@ -7,6 +7,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { cn, parseMoney } from "@/lib/utils";
 import { useBudgetMoneyDisplay } from "../budgetMoneyDisplay";
+import { carriedLabel } from "../budgetLimits";
 import type { BudgetCategory, SelectedItem } from "../types";
 
 interface BudgetRowProps {
@@ -36,9 +37,12 @@ export function BudgetRow({
   isBudgetEditable = true,
   onCommitBudget,
 }: BudgetRowProps) {
-  const utilization = item.actual !== null && item.budget !== null && item.budget > 0 ? (item.actual / item.budget) * 100 : 0;
+  // Money carried over is available to spend, so the bar measures against it too.
+  const available = item.actual !== null && item.remaining !== null ? item.actual + item.remaining : 0;
+  const utilization = item.actual !== null && available > 0 ? (item.actual / available) * 100 : 0;
   const { formatCurrency, prefix } = useBudgetMoneyDisplay(item.currency);
   const limitLabel = item.coverage === "group" ? "Included in group" : item.coverage === "unavailable" ? "Unavailable" : "Unbudgeted";
+  const carriedNote = item.remaining === null ? null : carriedLabel(item.carried, formatCurrency);
   const actualLabel = item.actual === null ? "Unavailable" : formatCurrency(item.actual);
   // Clearing the input does not clear the budget on the server, so leaving
   // an empty input restores the value it had when editing began.
@@ -62,7 +66,7 @@ export function BudgetRow({
     <div
       role="button"
       tabIndex={0}
-      aria-label={`${item.name} budget category, ${item.budget === null ? limitLabel.toLowerCase() : `${formatCurrency(item.budget)} budgeted`}, ${item.actual === null ? "spending unavailable" : `${actualLabel} spent`}, ${item.remaining === null ? limitLabel.toLowerCase() : `${formatCurrency(item.remaining)} remaining`}`}
+      aria-label={`${item.name} budget category, ${item.budget === null ? limitLabel.toLowerCase() : `${formatCurrency(item.budget)} budgeted`}, ${item.actual === null ? "spending unavailable" : `${actualLabel} spent`}, ${carriedNote ? `${carriedNote.toLowerCase()}, ` : ""}${item.remaining === null ? limitLabel.toLowerCase() : `${formatCurrency(item.remaining)} remaining`}`}
       className="grid grid-cols-12 gap-4 py-3 px-4 border-b border-border/30 hover:bg-muted/20 items-center group text-sm relative cursor-pointer"
       onClick={() =>
         onSelect &&
@@ -161,7 +165,7 @@ export function BudgetRow({
       </div>
 
       {/* Remaining Column */}
-      <div className="col-span-2 flex justify-end">
+      <div className="col-span-2 flex flex-col items-end gap-1">
         <button
           type="button"
           onClick={(event) => {
@@ -184,6 +188,7 @@ export function BudgetRow({
         >
           {item.remaining === null ? limitLabel : formatCurrency(item.remaining)}
         </button>
+        {carriedNote && <span className="text-xs text-right text-muted-foreground">{carriedNote}</span>}
       </div>
     </div>
   );

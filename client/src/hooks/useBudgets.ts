@@ -39,7 +39,10 @@ export interface BudgetWithProgress extends Budget {
   // Progress omits months without an effective limit.
   amount: MoneyDto;
   spent: MoneyDto;
+  /** The limit plus what was carried over, less spending. */
   remaining: MoneyDto;
+  /** Unspent (or, below zero, overspent) money brought in from earlier months. */
+  rolloverIn?: MoneyDto;
   percentUsed: number;
 }
 

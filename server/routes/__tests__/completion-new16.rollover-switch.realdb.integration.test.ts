@@ -76,7 +76,7 @@ describe("NEW-16 budget rollover switch", () => {
 
     const result = await progress().expect(200);
     expect(result.body.data).toEqual([expect.objectContaining({ id: budgetId, amount: zmw("1000.00"),
-      spent: zmw("0.00"), remaining: zmw("1450.00") })]);
+      spent: zmw("0.00"), rolloverIn: zmw("450.00"), remaining: zmw("1450.00") })]);
   });
 
   it("keeps the carry after a rename and a threshold change", async () => {
