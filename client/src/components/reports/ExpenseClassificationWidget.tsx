@@ -87,15 +87,7 @@ export function ExpenseClassificationWidget({
 }) {
   const yearRange = useCurrentYearRange();
   const { data, isLoading, error } = useReportsExpenseClassification(yearRange);
-  const { currency } = useFormatters();
-
-  const formatCurrency = (amount: number) =>
-    new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency,
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(amount);
+  const { formatCurrency } = useFormatters();
 
   const chartData = data
     ? [

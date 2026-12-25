@@ -62,15 +62,7 @@ export function DebtAnalysisWidget({
 }) {
   const yearRange = useCurrentYearRange();
   const { data, isLoading, error } = useReportsDebt(yearRange);
-  const { currency } = useFormatters();
-
-  const formatCurrency = (amount: number) =>
-    new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency,
-      notation: "compact",
-      maximumFractionDigits: 1,
-    }).format(amount);
+  const { formatCurrency } = useFormatters();
 
   const pieData =
     data?.debtByType.map((item, i) => ({

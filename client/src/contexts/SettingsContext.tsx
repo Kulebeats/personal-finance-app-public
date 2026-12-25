@@ -7,6 +7,7 @@ import {
 } from "react";
 import { useDisplaySettings } from "@/hooks/use-settings";
 import { setCalendarTimeZone } from "@/lib/calendarZone";
+import { useHouseholdCurrency } from "./HouseholdCurrencyContext";
 
 interface SettingsContextType {
   theme: string;
@@ -92,12 +93,18 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   );
 }
 
+/**
+ * In a household session `currency` is the household's, which the server works
+ * every total out in: a member's own setting converts nothing, so using it
+ * would only put the wrong currency on the amount.
+ */
 export function useSettings() {
   const context = useContext(SettingsContext);
+  const householdCurrency = useHouseholdCurrency();
   if (context === undefined) {
     throw new Error("useSettings must be used within a SettingsProvider");
   }
-  return context;
+  return householdCurrency === undefined ? context : { ...context, currency: householdCurrency };
 }
 
 // Import format utilities

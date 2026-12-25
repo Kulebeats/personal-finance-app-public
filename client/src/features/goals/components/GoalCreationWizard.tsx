@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import {
   Dialog,
   DialogContent,
@@ -58,13 +59,12 @@ export function GoalCreationWizard({
 }) {
   const createGoal = useCreateGoal();
   const assignAccount = useAssignAccountForGoal();
-  const { formatCurrency, currency: defaultCurrency } = useFormatters();
+  const { formatCurrency, currency: goalCurrency } = useFormatters();
   const { data: accounts = [], isLoading: accountsLoading } = useAccounts({
     includeArchived: false,
     includeHidden: false,
   });
   const { data: availableFunds = [] } = useAvailableFunds();
-  const goalCurrency = defaultCurrency || "ZMW";
 
   const [goalType, setGoalType] = useState<GoalType>(initialType ?? "save_up");
   const [saveUpDraft, setSaveUpDraft] =
@@ -156,6 +156,7 @@ export function GoalCreationWizard({
 
   const handleSubmit = async () => {
     if (!validation.validateForSubmit()) return;
+    if (!goalCurrency) return void toast.error("Your household currency could not be loaded. Reload the page and try again.");
 
     if (goalType === "save_up") {
       if (saveUpStep === "details") {

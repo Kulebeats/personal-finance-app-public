@@ -11,7 +11,7 @@ import {
 
 /**
  * DisplayAppearanceFields - Extracted from DisplayForm (Rule 2 LOC)
- * Theme, currency, currency position and locale selects.
+ * Theme and locale selects. Money follows the household's currency, set under Household.
  */
 interface DisplayAppearanceFieldsProps {
   form: UseFormReturn<DisplayFormData>;
@@ -45,63 +45,6 @@ export function DisplayAppearanceFields({ form }: DisplayAppearanceFieldsProps) 
                 <SelectItem value="system">
                   System (follows OS preference)
                 </SelectItem>
-              </SelectContent>
-            </Select>
-          </FormField>
-        )}
-      />
-
-      {/* Currency */}
-      <Controller
-        name="currency"
-        control={form.control}
-        render={({ field }) => (
-          <FormField
-            label="Currency"
-            error={form.formState.errors.currency?.message}
-          >
-            <Select value={field.value} onValueChange={field.onChange}>
-              <SelectTrigger
-                className="bg-card dark:bg-slate-800"
-                aria-label="Select currency"
-              >
-                <SelectValue placeholder="Select currency..." />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ZMW">ZMW - Zambian Kwacha</SelectItem>
-                <SelectItem value="USD">USD - US Dollar</SelectItem>
-                <SelectItem value="EUR">EUR - Euro</SelectItem>
-                <SelectItem value="GBP">GBP - British Pound</SelectItem>
-                <SelectItem value="ZAR">
-                  ZAR - South African Rand
-                </SelectItem>
-                <SelectItem value="KES">KES - Kenyan Shilling</SelectItem>
-                <SelectItem value="NGN">NGN - Nigerian Naira</SelectItem>
-              </SelectContent>
-            </Select>
-          </FormField>
-        )}
-      />
-
-      {/* Currency Position */}
-      <Controller
-        name="currencyPosition"
-        control={form.control}
-        render={({ field }) => (
-          <FormField
-            label="Currency Position"
-            error={form.formState.errors.currencyPosition?.message}
-          >
-            <Select value={field.value} onValueChange={field.onChange}>
-              <SelectTrigger
-                className="bg-card dark:bg-slate-800"
-                aria-label="Select currency position"
-              >
-                <SelectValue placeholder="Select position..." />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="before">Before amount ($100)</SelectItem>
-                <SelectItem value="after">After amount (100$)</SelectItem>
               </SelectContent>
             </Select>
           </FormField>

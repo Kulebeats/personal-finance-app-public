@@ -22,8 +22,6 @@ export function DisplayForm() {
     resolver: zodResolver(displaySchema),
     defaultValues: {
       theme: "light-gray",
-      currency: "ZMW",
-      currencyPosition: "before",
       locale: "en-US",
       timezone: "Africa/Lusaka",
       numberFormat: "US",
@@ -45,9 +43,6 @@ export function DisplayForm() {
             | "dark"
             | "light-gray"
             | "system") || "light-gray",
-        currency: displaySettings.currency || "ZMW",
-        currencyPosition:
-          (displaySettings.currencyPosition as "before" | "after") || "before",
         locale: displaySettings.locale || "en-US",
         timezone: displaySettings.timezone || "Africa/Lusaka",
         numberFormat: (displaySettings.numberFormat as "US" | "EU") || "US",

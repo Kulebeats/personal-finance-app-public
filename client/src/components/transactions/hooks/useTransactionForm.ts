@@ -262,7 +262,7 @@ export function useTransactionForm({
     const accountCurrency = accounts?.find(
       (account) => account.id === accountId
     )?.currency;
-    return accountCurrency || settings.currency || "ZMW";
+    return accountCurrency || settings.currency;
   };
 
   // Submission Logic

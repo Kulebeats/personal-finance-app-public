@@ -46,7 +46,7 @@ import {
 
 export default function Recurring() {
   const settings = useSettings();
-  const currency = settings.currency || "ZMW";
+  const currency = settings.currency;
 
   const data = useRecurringPageData();
 

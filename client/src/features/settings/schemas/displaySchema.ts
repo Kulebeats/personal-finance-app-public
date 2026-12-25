@@ -4,8 +4,6 @@ export const displaySchema = z.object({
   theme: z
     .enum(["light", "dark", "light-gray", "system"])
     .default("light-gray"),
-  currency: z.string().length(3).default("ZMW"),
-  currencyPosition: z.enum(["before", "after"]).default("before"),
   locale: z.string().default("en-US"),
   timezone: z.string().default("Africa/Lusaka"),
   numberFormat: z.enum(["US", "EU"]).default("US"),
