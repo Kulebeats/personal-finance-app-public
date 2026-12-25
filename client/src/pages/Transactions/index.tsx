@@ -14,7 +14,6 @@ import { addDays } from "date-fns";
 import Decimal from "decimal.js";
 import { isParsableMoneyString } from "@/lib/money";
 import type { ApiError, MoneyDto } from "@/lib/api";
-import { toast } from "sonner";
 
 import {
   TransactionList,
@@ -23,7 +22,7 @@ import {
   useTransactionFiltersWithPresets,
   useTransactionSelection,
   useKeyboardShortcuts,
-  exportTransactionsToCSV,
+  useTransactionExport,
   type TransactionWithDetails,
 } from "@/features/transactions";
 
@@ -102,13 +101,14 @@ export default function Transactions() {
     tagIds: filters.tagIds.length > 0 ? filters.tagIds : undefined,
   };
 
+  const listFilters = {
+    startDate: formatDateParam(dateRangeValue.startDate),
+    endDate: formatDateParam(dateRangeValue.endDate),
+    ...summaryFilters,
+  };
+
   const { data: infiniteData, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading, isError, error } =
-    useInfiniteTransactions({
-      startDate: formatDateParam(dateRangeValue.startDate),
-      endDate: formatDateParam(dateRangeValue.endDate),
-      limit: 50,
-      ...summaryFilters,
-    }, ownerReady);
+    useInfiniteTransactions({ limit: 50, ...listFilters }, ownerReady);
 
   const transactions = useMemo(() => {
     if (!ownerReady || !infiniteData?.pages) return [];
@@ -154,11 +154,7 @@ export default function Transactions() {
   const bulkDelete = useBulkDeleteConfirm(selection.selectedIds, (submitted) => bulkMutations.bulkDeleteMutation.mutate(submitted));
   const handleBulkDelete = bulkDelete.request;
 
-  const handleExportCSV = useCallback(() => {
-    if (transactions.length === 0) { toast.info("No transactions to export"); return; }
-    exportTransactionsToCSV(transactions);
-    toast.success(`Exported ${transactions.length} transactions`);
-  }, [transactions]);
+  const handleExportCSV = useTransactionExport(listFilters, ownerReady);
 
   const handleFocusSearch = useCallback(() => {
     const searchInput = document.querySelector("[data-search-input]") as HTMLInputElement | null;

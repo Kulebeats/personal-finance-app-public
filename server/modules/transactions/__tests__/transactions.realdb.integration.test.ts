@@ -680,6 +680,28 @@ describe("Transactions REAL-DB Integration (SCP-316)", () => {
       expect(res.body.pagination.total).toBe(1);
       expect(res.body.pagination.hasNext).toBe(false);
     });
+
+    it("shows every row once across pages when rows share a date and a creation time", async () => {
+      const createdAt = new Date("2027-02-10T08:00:00Z");
+      const imported = Array.from({ length: 25 }, (_, index) => ({
+        id: randomUUID(), householdId, accountId, ownerUserId: userId, date: "2027-02-10", name: `Imported ${index}`,
+        amount: "1.00", currency: "ZMW", type: "expense" as const, isPrivate: false, createdAt,
+      }));
+      await db.insert(transactions).values(imported);
+
+      const shown: string[] = [];
+      for (let offset = 0; offset < imported.length; offset += 4) {
+        const res = await request(app)
+          .get(`/api/transactions?limit=4&offset=${offset}&startDate=2027-02-10&endDate=2027-02-10`)
+          .set("Cookie", authCookie)
+          .expect(200);
+        shown.push(...res.body.data.map((row: { id: string }) => row.id));
+      }
+      await db.delete(transactions).where(inArray(transactions.id, imported.map(row => row.id)));
+
+      // The id decides between tied rows, so no page can repeat or skip one.
+      expect(shown).toEqual(imported.map(row => row.id).sort().reverse());
+    });
   });
 
   describe("POST /api/transactions (create)", () => {

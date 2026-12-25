@@ -52,7 +52,8 @@ export {
 // Utils
 export * from "./utils/formatters";
 export * from "./utils/filters";
-export { exportTransactionsToCSV, duplicateTransaction } from "./utils/export";
+export { useTransactionExport } from "./hooks/useTransactionExport";
+export { duplicateTransaction } from "./utils/export";
 
 // URL filter contract (R8) - use these to deep-link into a filtered
 // Transactions view instead of hand-building query strings.

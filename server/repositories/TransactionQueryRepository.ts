@@ -206,7 +206,8 @@ export class TransactionQueryRepository {
           : cashDescription.name;
 
     // Query transactions with dynamic sorting
-    // Secondary sort by createdAt for stable ordering when primary sort values are equal
+    // Then createdAt, then id: rows written together share a createdAt, and without
+    // a unique last key a page could repeat one of them and never show another.
     // Read the displayed allocations with the parent's version and visibility in
     // one statement. Keep decimal amounts as strings through JSON decoding.
     const executor = tx ?? db;
@@ -226,7 +227,7 @@ export class TransactionQueryRepository {
       } : {}) })
       .from(transactions)
       .where(and(...conditions))
-      .orderBy(orderFn(sortColumn), desc(transactions.createdAt));
+      .orderBy(orderFn(sortColumn), desc(transactions.createdAt), desc(transactions.id));
 
     const queryWithLimit = options?.limit
       ? baseQuery.limit(options.limit)

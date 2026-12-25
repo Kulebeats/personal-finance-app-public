@@ -55,7 +55,7 @@ router.get("/zra-export", asyncHandler(async (req: Request, res: Response) => {
   }));
   const data = await investmentTaxService.getZraExport(actor, year);
   if (format === "json") return res.json(data);
-  const parser = new Parser({ fields: ["date", "type", "security", "grossAmount", "whtPaid", "netAmount", "institution"] });
+  const parser = new Parser({ fields: ["date", "type", "security", "grossAmount", "whtPaid", "netAmount", "institution", "currency"] });
   // A-29: a security name is user-entered and `securities` is not household-scoped,
   // so every text cell is neutralized before a spreadsheet opens it. Amounts stay numeric.
   const rows = data.map(row => ({ ...row, date: neutralizeCsvFormula(row.date), type: neutralizeCsvFormula(row.type),

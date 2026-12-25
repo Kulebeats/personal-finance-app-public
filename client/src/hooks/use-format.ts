@@ -8,11 +8,11 @@ export function useFormat() {
   const householdCurrency = useHouseholdCurrency();
 
   const formatCurrency = useCallback(
-    (amount: number, currencyOverride?: string) => {
+    (amount: number, currencyOverride?: string, maximumFractionDigits?: number) => {
       // A household total is in the household's currency (SettingsContext).
       const currency = currencyOverride || (householdCurrency ?? (settings?.currency || "ZMW"));
       const numberFormat = settings?.numberFormat || "US";
-      return formatCurrencyLib(amount, currency, numberFormat);
+      return formatCurrencyLib(amount, currency, numberFormat, maximumFractionDigits);
     },
     [settings, householdCurrency]
   );

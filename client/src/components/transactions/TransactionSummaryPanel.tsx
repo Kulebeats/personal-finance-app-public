@@ -22,7 +22,7 @@ interface TransactionSummaryPanelProps {
   lastTransactionDate?: string | null;
   isCollapsed: boolean;
   onToggle: () => void;
-  /** Downloads the listed transactions, as the page's Export button does. */
+  /** Downloads every transaction the filters match, as the page's Export button does. */
   onDownload: () => void;
   className?: string;
 }

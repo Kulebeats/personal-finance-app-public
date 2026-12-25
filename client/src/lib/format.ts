@@ -10,6 +10,9 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
   BWP: "P",    // Botswana Pula
 };
 
+/** Decimal places a stored security price can have. */
+export const UNIT_PRICE_DIGITS = 4;
+
 /**
  * Get the display symbol for a currency code
  */
@@ -19,12 +22,14 @@ export function getCurrencySymbol(currency: string): string {
 
 /**
  * Format currency using the viewer's number settings. Accept decimal strings
- * so the caller can keep every digit from an exact MoneyDto.
+ * so the caller can keep every digit from an exact MoneyDto. A unit price can
+ * be finer than a cent: pass UNIT_PRICE_DIGITS so K0.0450 is not shown as K0.05.
  */
 export function formatCurrency(
   amount: number | `${number}`,
   currency: string = "ZMW",
-  numberFormat: string = "US"
+  numberFormat: string = "US",
+  maximumFractionDigits = 2,
 ): string {
   const symbol = getCurrencySymbol(currency);
   const negative = typeof amount === "number" ? amount < 0 : amount.startsWith("-");
@@ -33,7 +38,7 @@ export function formatCurrency(
 
   const formatted = new Intl.NumberFormat(numberFormat === "EU" ? "de-DE" : "en-US", {
     minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    maximumFractionDigits,
   }).format(absAmount);
 
   // Add currency symbol

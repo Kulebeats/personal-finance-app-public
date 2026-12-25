@@ -59,6 +59,9 @@ describe("R13.3 signed income producers preserve declared money and refuse unpro
     expect.soft(exported.body).toEqual([expect.objectContaining({ type, security: marker, grossAmount: "40.00", whtPaid: "6.00", netAmount: "34.00" })]);
     const csv = await get(exportPath("csv")).expect(200);
     expect.soft(csv.text).toContain('"40.00","6.00","34.00"');
+    // Each row says which currency its amounts are in.
+    const [header, row] = csv.text.split(/\r?\n/);
+    expect.soft(header.endsWith(',"currency"')).toBe(true); expect.soft(row.endsWith(',"ZMW"')).toBe(true);
   });
   // A-29: `securities` has no household_id, so a name another household entered can reach this CSV.
   it.each(["=1+1", " @SUM(A1)"])("writes the security name %j as text in the ZRA CSV, not as a formula", async name => {

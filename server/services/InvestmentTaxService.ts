@@ -98,6 +98,7 @@ export interface ZraExportRow {
   whtPaid: string;
   netAmount: string;
   institution: string;
+  currency: string;
 }
 
 export class InvestmentTaxService {
@@ -179,6 +180,7 @@ export class InvestmentTaxService {
         whtPaid: wht.toString(),
         netAmount: net.toString(),
         institution: "Various", // Could fetch from account?
+        currency: REPORTING_CURRENCY,
       };
     });
   }

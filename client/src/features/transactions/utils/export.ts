@@ -6,28 +6,32 @@
  * @module features/transactions/utils/export
  */
 
+import { needsCsvFormulaPrefix } from "@shared/csv-formula";
 import type { Transaction } from "@/lib/api";
 import { format, parseISO } from "date-fns";
 // Relative, not "@/": server suites import this file and alias only @shared.
 import { householdCalendarToday } from "../../../lib/calendarZone";
 
 /**
- * Escape a string for CSV (handle quotes)
+ * A quoted CSV text cell. Text a spreadsheet would run as a formula gets the
+ * same leading apostrophe as the server's exports (server/core/csv.ts).
  */
 function escapeCSV(value: string | undefined | null): string {
-  const str = value ?? "";
+  const text = value ?? "";
+  const str = needsCsvFormulaPrefix(text) ? `'${text}` : text;
   return `"${str.replaceAll('"', '""')}"`;
 }
 
 /**
- * Export transactions to CSV format
+ * The transactions as CSV text, each amount beside the currency it is in
  */
-export function exportTransactionsToCSV(transactions: Transaction[]): void {
+export function transactionsToCsv(transactions: Transaction[]): string {
   // CSV headers
   const headers = [
     "Date",
     "Name",
     "Amount",
+    "Currency",
     "Type",
     "Category",
     "Account",
@@ -40,6 +44,7 @@ export function exportTransactionsToCSV(transactions: Transaction[]): void {
     format(parseISO(tx.date), "yyyy-MM-dd"),
     escapeCSV(tx.name),
     typeof tx.amount === "object" ? tx.amount.amount : String(tx.amount),
+    (typeof tx.amount === "object" ? tx.amount.currency : tx.currency) ?? "",
     tx.type,
     escapeCSV(tx.categoryName),
     escapeCSV(tx.accountName),
@@ -48,25 +53,10 @@ export function exportTransactionsToCSV(transactions: Transaction[]): void {
   ]);
 
   // Build CSV content
-  const csvContent = [
+  return [
     headers.join(","),
     ...rows.map((row) => row.join(",")),
   ].join("\n");
-
-  // Create and download file
-  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.setAttribute("href", url);
-  link.setAttribute(
-    "download",
-    `transactions_${format(new Date(), "yyyy-MM-dd")}.csv`,
-  );
-  link.style.visibility = "hidden";
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
 }
 
 /**

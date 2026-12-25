@@ -1,5 +1,6 @@
 import { render, screen, fireEvent } from "@testing-library/react";
 import { HoldingsList } from "../components/HoldingsList";
+import { formatCurrency } from "@/lib/format";
 import { TestWrapper } from "@/test/test-utils";
 import type { Holding } from "@/hooks/useInvestments";
 
@@ -114,6 +115,19 @@ describe("HoldingsList", () => {
     );
     expect(screen.getByTitle(/^Price stale/)).toBeInTheDocument();
     expect(screen.queryByText(/Household price, valid through/)).not.toBeInTheDocument();
+  });
+
+  it("shows a price finer than a cent and a small share count in full", () => {
+    const small: Holding = { ...datedHolding, quantity: "0.00041250",
+      security: { ...datedHolding.security!, currentPrice: "0.0450" } };
+    render(
+      <TestWrapper>
+        <HoldingsList holdings={[small]} displayCurrency="ZMW" formatCurrency={(amount, currency, digits) =>
+          formatCurrency(amount, currency, "US", digits)} />
+      </TestWrapper>,
+    );
+    expect(screen.getByText("K0.045")).toBeInTheDocument();
+    expect(screen.getByText("0.0004125")).toBeInTheDocument();
   });
 
   it("sorts by value by default (descending)", () => {

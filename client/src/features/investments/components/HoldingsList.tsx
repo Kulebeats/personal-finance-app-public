@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { differenceInDays } from "date-fns";
 import { RecordInvestmentTransactionModal } from "./RecordInvestmentTransactionModal";
 import type { Holding } from "@/hooks/useInvestments";
+import { UNIT_PRICE_DIGITS } from "@/lib/format";
 import { parseMoneyString, toMoneyNumber } from "@/lib/money";
 import { isZeroQuantityHolding, useHoldingRemoval } from "./DeleteHoldingDialog";
 import { HouseholdPriceAction } from "./HouseholdSecurityPriceDialog";
@@ -13,8 +14,11 @@ import { HouseholdPriceAction } from "./HouseholdSecurityPriceDialog";
 interface HoldingsListProps {
   holdings: Holding[];
   displayCurrency: string;
-  formatCurrency: (amount: number, currency: string) => string;
+  formatCurrency: (amount: number, currency: string, maximumFractionDigits?: number) => string;
 }
+
+/** Decimal places a stored share count can have. */
+const QUANTITY_DIGITS = 8;
 
 type SortField = "name" | "value" | "quantity" | "change" | "price";
 type SortDirection = "asc" | "desc";
@@ -158,6 +162,7 @@ export function HoldingsList({
                   {formatCurrency(
                     Number(h.security?.currentPrice ?? "0"),
                     h.security?.currency ?? displayCurrency,
+                    UNIT_PRICE_DIGITS,
                   )}
                 </div>
                 {h.security?.valuationPrice && (
@@ -167,7 +172,7 @@ export function HoldingsList({
                 )}
               </td>
               <td className="px-6 py-4 text-right tabular-nums">
-                {Number(h.quantity).toLocaleString()}
+                {Number(h.quantity).toLocaleString(undefined, { maximumFractionDigits: QUANTITY_DIGITS })}
               </td>
               <td className="px-6 py-4 text-right font-medium tabular-nums">
                 {formatCurrency(toMoneyNumber(h.currentValue ?? "0"), h.currentValue?.currency ?? h.baseCurrency ?? displayCurrency)}

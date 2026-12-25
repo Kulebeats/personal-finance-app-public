@@ -1,12 +1,13 @@
 import { Card } from "@/components/ui/card";
 import { TrendingUp } from "lucide-react";
+import { UNIT_PRICE_DIGITS } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Holding } from "@/hooks/useInvestments";
 
 interface TopMoversProps {
   holdings: Holding[];
   displayCurrency: string;
-  formatCurrency: (amount: number, currency: string) => string;
+  formatCurrency: (amount: number, currency: string, maximumFractionDigits?: number) => string;
 }
 
 export function TopMovers({
@@ -36,7 +37,8 @@ export function TopMovers({
                   <div className="text-xs text-muted-foreground">
                     {formatCurrency(
                       Number(h.security?.currentPrice ?? "0"),
-                      h.security?.currency ?? displayCurrency
+                      h.security?.currency ?? displayCurrency,
+                      UNIT_PRICE_DIGITS
                     )}
                   </div>
                 </div>
