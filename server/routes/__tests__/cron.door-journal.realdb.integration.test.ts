@@ -12,10 +12,10 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, or } from "drizzle-orm";
 import {
   accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, householdPreferences, households, jobs,
-  recurringTransactions, transactions,
+  recurringTransactionHistory, recurringTransactionLinks, recurringTransactions, transactions,
 } from "@shared/schema";
 import { db, pool } from "../../db";
 import { SCHEDULER_LOCK_NAMESPACE } from "../../core/scheduling/advisoryLock";
@@ -40,7 +40,8 @@ function periodOf(name: string): { identity: string; scheduledFor: Date } {
 
 async function journalRows(name: string, identity: string) {
   return db.select({ id: jobs.id, status: jobs.status }).from(jobs)
-    .where(and(eq(jobs.name, `${SCHEDULED_RUN_PREFIX}${name}`), eq(jobs.idempotencyKey, identity)));
+    .where(and(eq(jobs.name, `${SCHEDULED_RUN_PREFIX}${name}`), eq(jobs.idempotencyKey, identity)))
+    .orderBy(jobs.id);
 }
 
 async function clearPeriod(name: string, identity: string): Promise<void> {
@@ -172,7 +173,46 @@ describe("the cron door shares the scheduler's lock and journal", () => {
     const fixtures = [lusaka, losAngeles];
     const householdIds = fixtures.map(fixture => fixture.id);
     const ruleIds = fixtures.map(fixture => fixture.ruleId);
-    const readLedger = () => db.select().from(transactions).where(inArray(transactions.householdId, householdIds));
+    const fixturePostingIds = db.select({ id: transactions.id }).from(transactions)
+      .where(inArray(transactions.householdId, householdIds));
+    const readLedger = () => db.select().from(transactions).where(inArray(transactions.householdId, householdIds))
+      .orderBy(transactions.id);
+    const readRules = () => db.select().from(recurringTransactions).where(inArray(recurringTransactions.id, ruleIds))
+      .orderBy(recurringTransactions.id);
+    const readOccurrenceEvidence = async () => ({
+      links: await db.select().from(recurringTransactionLinks)
+        .where(inArray(recurringTransactionLinks.recurringTransactionId, ruleIds)).orderBy(recurringTransactionLinks.id),
+      history: await db.select().from(recurringTransactionHistory)
+        .where(inArray(recurringTransactionHistory.recurringTransactionId, ruleIds)).orderBy(recurringTransactionHistory.id),
+      audits: await db.select().from(auditLogs)
+        .where(or(inArray(auditLogs.householdId, householdIds), inArray(auditLogs.entityId, fixturePostingIds)))
+        .orderBy(auditLogs.id),
+    });
+    const expectOccurrenceAdded = (
+      before: Awaited<ReturnType<typeof readOccurrenceEvidence>>,
+      after: Awaited<ReturnType<typeof readOccurrenceEvidence>>,
+      posting: typeof transactions.$inferSelect,
+    ) => {
+      expect(after.links).toHaveLength(before.links.length + 1);
+      expect(after.links).toEqual(expect.arrayContaining([...before.links, expect.objectContaining({
+        recurringTransactionId: posting.recurringTransactionId, transactionId: posting.id,
+        matchMethod: "auto", matchConfidence: 100, status: "linked",
+        expectedDate: dueDate, actualDate: dueDate, expectedAmount: "12.35", actualAmount: "12.35",
+      })]));
+      expect(after.history).toHaveLength(before.history.length + 1);
+      expect(after.history).toEqual(expect.arrayContaining([...before.history, expect.objectContaining({
+        recurringTransactionId: posting.recurringTransactionId, linkedTransactionId: posting.id,
+        action: "processed", performedBy: null, newState: { nextDueDate: "2031-02-15" },
+      })]));
+      expect(after.audits).toHaveLength(before.audits.length + 1);
+      expect(after.audits).toEqual(expect.arrayContaining([...before.audits, expect.objectContaining({
+        householdId: posting.householdId, userId: null, action: "CREATE", entityType: "transaction", entityId: posting.id,
+        details: expect.objectContaining({
+          reason: "recurring_materialization", recurringTransactionId: posting.recurringTransactionId,
+          occurrenceDate: dueDate, idempotencyKey: posting.idempotencyKey,
+        }),
+      })]));
+    };
     const readBalances = async () => {
       const rows = await db.select({ id: accounts.id, balance: accounts.balance }).from(accounts)
         .where(inArray(accounts.householdId, householdIds));
@@ -196,32 +236,95 @@ describe("the cron door shares the scheduler's lock and journal", () => {
         for (const rule of rules) await recordRecurringDenomination(tx, rule, "ZMW", null, "manual_creation");
         return rules;
       });
+      const seededEvidence = await readOccurrenceEvidence();
+      expect(seededEvidence.links).toEqual([]);
+      expect(seededEvidence.audits).toEqual([]);
 
+      expect(identity).toBe(`${name}@2031-01-15T01:00:00.000Z`);
+      expect(await journalRows(name, identity)).toEqual([]);
       const first = await post("recurring").expect(200);
       expect(first.body).toMatchObject({ success: true, jobs: [{ name, status: "completed" }] });
+
+      const firstJournal = await journalRows(name, identity);
+      expect(firstJournal.map(row => row.status)).toEqual(["completed"]);
 
       const ledger = await readLedger();
       expect(ledger).toEqual([expect.objectContaining({
         householdId: lusaka.id, accountId: lusaka.accountId, recurringTransactionId: lusaka.ruleId,
         date: dueDate, type: "expense", amount: "12.35", currency: "ZMW", postedBalanceDelta: "-12.35",
-        source: "recurring",
+        source: "recurring", idempotencyKey: expect.any(String),
       })]);
       const balances = await readBalances();
       expect(balances).toEqual({ [lusaka.accountId]: "87.65", [losAngeles.accountId]: "100.00" });
 
-      const rulesAfter = await db.select().from(recurringTransactions).where(inArray(recurringTransactions.id, ruleIds));
+      const rulesAfter = await readRules();
       expect(rulesAfter).toHaveLength(2);
       expect(rulesAfter.find(rule => rule.id === lusaka.ruleId)).toMatchObject({
         nextDueDate: "2031-02-15", lastOccurredDate: dueDate, totalOccurrences: 1,
       });
       expect(rulesAfter.find(rule => rule.id === losAngeles.ruleId)).toEqual(seeded.find(rule => rule.id === losAngeles.ruleId));
+      const firstEvidence = await readOccurrenceEvidence();
+      expectOccurrenceAdded(seededEvidence, firstEvidence, ledger[0]);
 
       const replay = await post("recurring").expect(200);
       expect(replay.body).toMatchObject({ success: true, jobs: [{ name, status: "skipped", reason: "PERIOD_DONE" }] });
       expect((await journalRows(name, identity)).map(row => row.status)).toEqual(["completed"]);
+      expect(await journalRows(name, identity)).toEqual(firstJournal);
       expect(await readLedger()).toEqual(ledger);
       expect(await readBalances()).toEqual(balances);
+      expect(await readRules()).toEqual(rulesAfter);
+      expect(await readOccurrenceEvidence()).toEqual(firstEvidence);
+
+      // 03:05 on Jan 16 in Lusaka and 17:05 on Jan 15 in Los Angeles.
+      vi.setSystemTime(new Date("2031-01-16T01:05:00.000Z"));
+      const { identity: nextIdentity } = periodOf(name);
+      expect(nextIdentity).toBe(`${name}@2031-01-16T01:00:00.000Z`);
+      expect(nextIdentity).not.toBe(identity);
+      expect(await journalRows(name, nextIdentity)).toEqual([]);
+      touched.push({ name, identity: nextIdentity });
+
+      const next = await post("recurring").expect(200);
+      expect(next.body).toMatchObject({ success: true, jobs: [{ name, status: "completed" }] });
+      const nextJournal = await journalRows(name, nextIdentity);
+      expect(nextJournal.map(row => row.status)).toEqual(["completed"]);
+      expect(nextJournal[0].id).not.toBe(firstJournal[0].id);
+      expect(await journalRows(name, identity)).toEqual(firstJournal);
+
+      const nextLedger = await readLedger();
+      expect(nextLedger).toHaveLength(2);
+      expect(nextLedger.find(row => row.householdId === lusaka.id)).toEqual(ledger[0]);
+      const losAngelesLedger = nextLedger.filter(row => row.householdId === losAngeles.id);
+      expect(losAngelesLedger).toEqual([expect.objectContaining({
+        householdId: losAngeles.id, accountId: losAngeles.accountId, recurringTransactionId: losAngeles.ruleId,
+        date: dueDate, type: "expense", amount: "12.35", currency: "ZMW", postedBalanceDelta: "-12.35",
+        source: "recurring", idempotencyKey: expect.any(String),
+      })]);
+      const [losAngelesPosting] = losAngelesLedger;
+      expect(losAngelesPosting.idempotencyKey).not.toBe(ledger[0].idempotencyKey);
+      const nextBalances = await readBalances();
+      expect(nextBalances).toEqual({ [lusaka.accountId]: "87.65", [losAngeles.accountId]: "87.65" });
+
+      const nextRules = await readRules();
+      expect(nextRules).toHaveLength(2);
+      expect(nextRules.find(rule => rule.id === lusaka.ruleId)).toEqual(rulesAfter.find(rule => rule.id === lusaka.ruleId));
+      expect(nextRules.find(rule => rule.id === losAngeles.ruleId)).toMatchObject({
+        nextDueDate: "2031-02-15", lastOccurredDate: dueDate, totalOccurrences: 1,
+      });
+      const nextEvidence = await readOccurrenceEvidence();
+      expectOccurrenceAdded(firstEvidence, nextEvidence, losAngelesPosting);
+
+      const nextReplay = await post("recurring").expect(200);
+      expect(nextReplay.body).toMatchObject({ success: true, jobs: [{ name, status: "skipped", reason: "PERIOD_DONE" }] });
+      expect(await journalRows(name, identity)).toEqual(firstJournal);
+      expect(await journalRows(name, nextIdentity)).toEqual(nextJournal);
+      expect(await readLedger()).toEqual(nextLedger);
+      expect(await readBalances()).toEqual(nextBalances);
+      expect(await readRules()).toEqual(nextRules);
+      expect(await readOccurrenceEvidence()).toEqual(nextEvidence);
     } finally {
+      // A wrong-audience audit without a household would survive the household cascade.
+      await db.delete(auditLogs)
+        .where(and(eq(auditLogs.entityType, "transaction"), inArray(auditLogs.entityId, fixturePostingIds)));
       await db.delete(households).where(inArray(households.id, householdIds));
     }
   }, 60_000);
