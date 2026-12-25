@@ -51,6 +51,7 @@ describe("budget MoneyDto denomination with a USD display preference", () => {
 
     const row = screen.getByRole("button", { name: /Groceries budget category, K500\.00 budgeted, K620\.00 spent/ });
     expect(within(row).getByText("-K120.00")).toBeVisible();
+    expect(within(screen.getByRole("dialog", { name: "Groceries" })).getByText("-K120.00")).toBeVisible();
     expect(within(row).getByRole("textbox", { name: "Budget amount for Groceries" }).parentElement).toHaveTextContent("K");
     const detail = screen.getByRole("textbox", { name: "Monthly budget amount" });
     expect(detail.parentElement).toHaveTextContent("K");

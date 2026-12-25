@@ -435,14 +435,14 @@ describe("Budget page", () => {
       amount: { amount: "1.00", currency: "ZMW" }, spent: { amount: "3.00", currency: "ZMW" }, remaining: { amount: "-2.00", currency: "ZMW" },
     }], isLoading: false, error: null });
     await renderBudget();
-    await screen.findByDisplayValue("Banking Fees");
+    await screen.findByText("Banking Fees");
 
     fireEvent.click(
       await screen.findByRole("button", { name: /move money for banking fees/i })
     );
     await screen.findByText("Move money");
     fireEvent.click(screen.getByLabelText("To"));
-    fireEvent.click(screen.getByText("Rent"));
+    fireEvent.click(screen.getByRole("option", { name: "Rent" }));
 
     const amountInput = screen.getByLabelText("Amount");
     fireEvent.change(amountInput, { target: { value: "" } });

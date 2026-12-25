@@ -7,22 +7,15 @@
  * chart and a fabricated "Associated Account" card number.
  */
 
+import type { KeyboardEvent } from "react";
 import { useLocation } from "wouter";
 import {
   X,
   CreditCard,
-  Palette,
-  Smile,
   Receipt,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { useFocusTrap } from "@/hooks/useFocusTrap";
 import { cn, parseMoney } from "@/lib/utils";
 import { useBudgetMoneyDisplay } from "../budgetMoneyDisplay";
 import { buildTransactionsUrl } from "@/features/transactions";
@@ -32,6 +25,8 @@ import { BudgetHistoryChart } from "./BudgetHistoryChart";
 import { BudgetRolloverRow } from "./BudgetRolloverRow";
 import { carriedLabel } from "../budgetLimits";
 import type { SelectedItem, BudgetCategory, BudgetGroup } from "../types";
+
+const TITLE_ID = "budget-detail-title";
 
 interface BudgetDetailModalProps {
   /** Snapshot from the row click (saved values); the live item is read from `groups`. */
@@ -75,6 +70,7 @@ export function BudgetDetailModal({
   isHouseholdRolloverOn,
 }: BudgetDetailModalProps) {
   const [, navigate] = useLocation();
+  const dialogRef = useFocusTrap<HTMLDivElement>(snapshot !== null);
   const history = useBudgetCategoryHistory(snapshot?.itemId, year, month);
   // Same commit path as the inline row edit: only rows it can commit, only a real change.
   const commitBudget = useBudgetAmountCommit(snapshot, groups, onCommitBudget);
@@ -99,36 +95,32 @@ export function BudgetDetailModal({
     );
   };
 
+  // Leaving the amount box commits it, so Escape saves the same way as Done.
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Escape") return;
+    if (event.target instanceof HTMLElement) event.target.blur();
+    onClose();
+  };
+
   return (
-    <div className="fixed inset-0 bg-black/30 z-50 flex items-center justify-center">
+    <div
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={TITLE_ID}
+      onKeyDown={handleKeyDown}
+      className="fixed inset-0 bg-black/30 z-50 flex items-center justify-center"
+    >
       <Card className="w-full max-w-2xl bg-card shadow-lg overflow-hidden flex flex-col max-h-[90vh]">
         {/* Header */}
         <div className="flex items-center justify-between p-6 border-b border-border">
           <div className="flex items-center gap-3">
-            <div className="relative group cursor-pointer">
-              <div className="w-12 h-12 rounded-full bg-muted flex items-center justify-center text-2xl group-hover:bg-muted/80 transition-colors">
-                <selected.item.icon className="w-6 h-6" />
-              </div>
-              <div className="absolute -bottom-1 -right-1 w-5 h-5 bg-card dark:bg-card rounded-full shadow border border-border flex items-center justify-center">
-                <Smile className="w-3 h-3 text-muted-foreground" />
-              </div>
+            <div className="w-12 h-12 rounded-full bg-muted flex items-center justify-center text-2xl">
+              <selected.item.icon className="w-6 h-6" aria-hidden="true" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={selected.item.name}
-                  onChange={(e) =>
-                    onUpdate(
-                      selected.groupId,
-                      selected.itemId,
-                      "name",
-                      e.target.value,
-                    )
-                  }
-                  className="text-xl font-bold text-foreground bg-transparent border-none p-0 focus:ring-0 w-full"
-                />
-              </div>
+              {/* Categories are renamed in Settings; the budget only shows the name. */}
+              <h2 id={TITLE_ID} className="text-xl font-bold text-foreground">{selected.item.name}</h2>
               <p className="text-sm text-muted-foreground">
                 {selected.groupName}
               </p>
@@ -168,18 +160,6 @@ export function BudgetDetailModal({
                   className="w-full pl-7 py-2.5 px-3 rounded-lg border border-border bg-background dark:bg-card focus:border-primary focus:ring-1 focus:ring-primary outline-none font-bold text-lg shadow-sm"
                 />
               </div>
-              <div className="flex items-center gap-2 mt-2">
-                <Select defaultValue="monthly">
-                  <SelectTrigger aria-label="Frequency" className="h-8 text-xs w-full">
-                    <SelectValue placeholder="Frequency" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="monthly">Monthly</SelectItem>
-                    <SelectItem value="quarterly">Quarterly</SelectItem>
-                    <SelectItem value="annually">Annually</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
             </div>
             <div className="space-y-2">
               <label className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
@@ -203,7 +183,7 @@ export function BudgetDetailModal({
               >
                 {selected.item.remaining === null
                   ? selected.item.coverage === "group" ? "Included in group" : selected.item.coverage === "unavailable" ? "Unavailable" : "Unbudgeted"
-                  : formatCurrency(Math.abs(selected.item.remaining))}
+                  : formatCurrency(selected.item.remaining)}
               </div>
               {carriedNote && <p className="text-xs text-center text-muted-foreground">{carriedNote}</p>}
             </div>
@@ -241,22 +221,6 @@ export function BudgetDetailModal({
                   <div className="text-xs text-muted-foreground">
                     Not linked to a single account - budgets track spend
                     across the whole household
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between py-3 border-b border-border/50">
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-full bg-orange-50 dark:bg-orange-950/50 flex items-center justify-center text-orange-600 dark:text-orange-400">
-                  <Palette className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="font-medium text-sm">Color Tag</div>
-                  <div className="flex gap-1 mt-1">
-                    <div className="w-3 h-3 rounded-full bg-emerald-500" />
-                    <div className="w-3 h-3 rounded-full bg-blue-500" />
-                    <div className="w-3 h-3 rounded-full bg-rose-500 ring-2 ring-offset-1 ring-muted-foreground/20" />
                   </div>
                 </div>
               </div>

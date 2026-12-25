@@ -104,16 +104,7 @@ export function BudgetRow({
           <item.icon className="w-3.5 h-3.5" aria-hidden="true" />
         </div>
         <div className="flex-1">
-          <input
-            type="text"
-            value={item.name}
-            onChange={(e) => {
-              e.stopPropagation();
-              onUpdate(item.id, "name", e.target.value);
-            }}
-            aria-label={`Category name: ${item.name}`}
-            className="font-medium text-foreground bg-transparent border-none p-0 focus:ring-0 w-full hover:bg-muted/50 rounded px-1 transition-colors"
-          />
+          <span className="font-medium text-foreground px-1">{item.name}</span>
         </div>
       </div>
 

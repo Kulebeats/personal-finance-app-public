@@ -70,9 +70,8 @@ function mergeBudgetDrafts(fresh: BudgetGroup[], previous: { base: BudgetGroup[]
           item.coverage !== baseItem.coverage) return item;
       const keepsDraft = item.budget === baseItem.budget;
       const budget = keepsDraft ? draftItem.budget : item.budget;
-      const name = item.name === baseItem.name ? draftItem.name : item.name;
       return {
-        ...item, name, budget,
+        ...item, budget,
         budgetDraft: keepsDraft ? draftItem.budgetDraft : undefined,
         remaining: budget === item.budget ? item.remaining : remainingBudget(budget, item.actual, item.carried),
       };

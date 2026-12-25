@@ -41,7 +41,7 @@ describe("BudgetRow", () => {
 
   it("renders category name", () => {
     render(<BudgetRow {...defaultProps} />);
-    expect(screen.getByDisplayValue("Groceries")).toBeInTheDocument();
+    expect(screen.getByText("Groceries")).toBeInTheDocument();
   });
 
   it("renders budget amount in input", () => {
@@ -71,14 +71,9 @@ describe("BudgetRow", () => {
     expect(remainingButton).toHaveClass("bg-rose-100");
   });
 
-  it("calls onUpdate when name is changed", () => {
-    const onUpdate = vi.fn();
-    render(<BudgetRow {...defaultProps} onUpdate={onUpdate} />);
-
-    const nameInput = screen.getByDisplayValue("Groceries");
-    fireEvent.change(nameInput, { target: { value: "Food" } });
-
-    expect(onUpdate).toHaveBeenCalledWith("cat-1", "name", "Food");
+  it("shows the name as text, because a name typed here was never saved", () => {
+    render(<BudgetRow {...defaultProps} onCommitBudget={vi.fn()} />);
+    expect(screen.getAllByRole("textbox")).toEqual([screen.getByLabelText("Budget amount for Groceries")]);
   });
 
   it("calls onUpdate when budget value is changed", () => {
@@ -104,7 +99,7 @@ describe("BudgetRow", () => {
 
     // Click on the row container
     const row = screen
-      .getByDisplayValue("Groceries")
+      .getByText("Groceries")
       .closest("div[class*='grid']");
     if (row) fireEvent.click(row);
 

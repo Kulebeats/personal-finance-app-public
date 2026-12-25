@@ -11,7 +11,7 @@
  */
 import React, { useState } from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BudgetDetailModal } from "../components/BudgetDetailModal";
 import type { SelectedItem, BudgetGroup, BudgetCategory } from "../types";
@@ -118,6 +118,15 @@ describe("BudgetDetailModal", () => {
     expect(screen.queryByText("$9000")).not.toBeInTheDocument();
     expect(screen.queryByText(/Chase Sapphire Reserve/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/4242/)).not.toBeInTheDocument();
+  });
+
+  it("is a named dialog that offers only what it saves", () => {
+    render(<BudgetDetailModal selected={createSelected()} year={2026} month={7} onClose={vi.fn()} onUpdate={vi.fn()} />);
+
+    const dialog = within(screen.getByRole("dialog", { name: "Groceries" }));
+    expect(dialog.getAllByRole("textbox")).toEqual([dialog.getByLabelText("Monthly budget amount")]);
+    expect(dialog.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(dialog.queryByText("Color Tag")).not.toBeInTheDocument();
   });
 
   it("renders an honest empty state instead of fake numbers when there is no real spend history", () => {
@@ -281,6 +290,20 @@ describe("BudgetDetailModal", () => {
         750,
       );
       expect(screen.queryByRole("button", { name: /delete category/i })).not.toBeInTheDocument();
+    });
+
+    it("closes on Escape and saves the typed amount first, as Done does", async () => {
+      const user = userEvent.setup();
+      const onCommitBudget = vi.fn().mockResolvedValue(true);
+      const onClose = vi.fn();
+      render(<Harness onCommitBudget={onCommitBudget} onClose={onClose} />);
+
+      const input = screen.getByRole("textbox", { name: "Monthly budget amount" });
+      await user.clear(input);
+      await user.type(input, "750{Escape}");
+
+      expect(onCommitBudget.mock.calls.map((call) => call[2])).toEqual([750]);
+      expect(onClose).toHaveBeenCalledOnce();
     });
 
     it("does not commit when the amount is unchanged", async () => {
