@@ -119,23 +119,14 @@ jobs:
           cp "$PFA_TEST_TLS_CERT_FILE" "$PFA_TEST_TLS_KEY_FILE" "$tls/"
           sudo chown 999:999 "$tls/server.crt" "$tls/server.key"
           sudo chmod 600 "$tls/server.key"
-          docker run -d --name pfa-postgres --network host -v "$tls:/tls:ro" \
-            -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=postgres -e PGPORT=55432 \
-            postgres:18 -c listen_addresses=127.0.0.1 -c ssl=on \
+          bash scripts/ci/start-postgres.sh -v "$tls:/tls:ro" -- \
+            -c listen_addresses=127.0.0.1 -c ssl=on \
             -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key
-          for attempt in $(seq 1 30); do
-            if docker exec pfa-postgres pg_isready -U ci -h 127.0.0.1 -p 55432; then
-              docker exec -e PGPASSWORD=ci pfa-postgres psql "host=127.0.0.1 port=55432 user=ci dbname=postgres sslmode=require" \
-                -v ON_ERROR_STOP=1 -tAc "SELECT current_setting('listen_addresses') = '127.0.0.1'
-                  AND inet_server_addr() = '127.0.0.1'::inet AND inet_server_port() = 55432
-                  AND current_setting('ssl') = 'on' AND ssl
-                  FROM pg_stat_ssl WHERE pid = pg_backend_pid()" | grep -qx t
-              exit 0
-            fi
-            sleep 2
-          done
-          docker logs pfa-postgres
-          exit 1
+          docker exec -e PGPASSWORD=ci pfa-postgres psql "host=127.0.0.1 port=55432 user=ci dbname=postgres sslmode=require" \
+            -v ON_ERROR_STOP=1 -tAc "SELECT current_setting('listen_addresses') = '127.0.0.1'
+              AND inet_server_addr() = '127.0.0.1'::inet AND inet_server_port() = 55432
+              AND current_setting('ssl') = 'on' AND ssl
+              FROM pg_stat_ssl WHERE pid = pg_backend_pid()" | grep -qx t
 
       - name: Start Redis on the runner's loopback and capture its process identity
         run: |

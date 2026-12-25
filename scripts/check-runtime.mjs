@@ -32,10 +32,11 @@ export function checkRuntime(version = process.versions.node, directory = root) 
   if (!render.includes(`- key: NODE_VERSION\n        value: ${pin}`)) {
     failures.push("Render NODE_VERSION must match .node-version");
   }
-  // All three CI jobs start the database with `docker run ... postgres:<major>`
+  // All three CI jobs start the database through the one shared script
   // (quick only when a server test changed, but the declaration is always there).
-  const ciPostgresTags = [...ci.matchAll(/^\s+postgres:(\S+)$/gm)].map(([, tag]) => tag);
-  const ciSelectsPostgres18 = ciPostgresTags.length === CI_JOB_COUNT && ciPostgresTags.every((tag) => tag === "18");
+  const databaseStarts = [...ci.matchAll(/^\s+run: bash scripts\/ci\/start-postgres\.sh$/gm)];
+  const ciPostgresTags = [...`${ci}\n${read("scripts/ci/start-postgres.sh")}`.matchAll(/^\s+postgres:(\S+)/gm)].map(([, tag]) => tag);
+  const ciSelectsPostgres18 = databaseStarts.length === CI_JOB_COUNT && ciPostgresTags.length === 1 && ciPostgresTags[0] === "18";
   if (!ciSelectsPostgres18 || !render.includes('postgresMajorVersion: "18"')) {
     failures.push("CI and Render must select PostgreSQL 18");
   }

@@ -16,3 +16,5 @@ migrations/0028_r13_sip_authorization.sql text eol=lf
 # The Jarvis CLIs start with a hashbang that vitest 4.1 cannot parse when the
 # line ends in CRLF (Windows checkouts with core.autocrlf=true). Keep them LF.
 scripts/jarvis/*.mjs text eol=lf
+# Bash on the hosted Linux runner reads this file as committed or checked out.
+scripts/ci/*.sh text eol=lf

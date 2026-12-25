@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { loadTestTarget, resolveTestDatabaseUrl, parseConnection, markerFor, verifyDatabaseTarget } from './test-target.mjs';
+import { assertTestCluster, expectedTestCluster } from './test-cluster.mjs';
 
 /** Creation is confined to the explicit maintenance endpoint and absent synthetic DB. */
 export async function bootstrapTestDatabase(env = process.env) {
@@ -9,6 +10,7 @@ export async function bootstrapTestDatabase(env = process.env) {
   if (admin.host !== connection.host || admin.port !== connection.port || admin.database !== 'postgres') {
     throw new Error('REFUSING TEST TARGET: admin must be explicit postgres on the manifest host/port');
   }
+  const cluster = expectedTestCluster(env);
   // Import drivers only after every static check. Never use ambient PG* defaults.
   const { default: pg } = await import('pg');
   const client = new pg.Client(admin);
@@ -20,6 +22,7 @@ export async function bootstrapTestDatabase(env = process.env) {
     if (actual.database !== 'postgres' || !['127.0.0.1', '::1'].includes(actual.host) || +actual.port !== target.port) {
       throw new Error('REFUSING TEST TARGET: maintenance endpoint identity mismatch');
     }
+    await assertTestCluster(client, cluster);
     const { rows } = await client.query("SELECT shobj_description(oid, 'pg_database') AS marker FROM pg_database WHERE datname = $1", [target.database]);
     if (rows.length && rows[0].marker !== markerFor(target)) {
       throw new Error('REFUSING TEST TARGET: existing database has no matching marker; adoption is forbidden');
