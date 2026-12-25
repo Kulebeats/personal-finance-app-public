@@ -5,6 +5,13 @@ import { useRef } from "react";
 import { userPreferencesEnvelopeSchema, userPreferencesPatchSchema, type UserPreferencesResponse, type UserPreferencesPatch } from "@shared/user-preferences";
 import { toast } from "sonner";
 import { announceRuleSave, type RuleApplyOutcome } from "@/lib/ruleApplyOutcome";
+import { invalidateReconciliationQueries } from "@/lib/invalidate-import-queries";
+import {
+  mergeMessage,
+  undoMergeMessage,
+  type MerchantMergeResult,
+  type MerchantUndoMergeResult,
+} from "@/lib/merchantMergeOutcome";
 import type { DashboardWidgetsPreferences } from "@shared/schema";
 import type { HouseholdMemberDto as HouseholdMember, HouseholdRole } from "@shared/household-members";
 // apiCall attaches x-csrf-token to every mutating request (and self-heals on a
@@ -1225,8 +1232,9 @@ export interface MerchantMergeHistoryItem {
   undoExpiresAt?: string | null;
 }
 
-async function fetchMerchants(): Promise<Merchant[]> {
-  const response = await protectedFetch("/api/merchants", {
+async function fetchMerchants(includeArchived = false): Promise<Merchant[]> {
+  const path = includeArchived ? "/api/merchants?includeHidden=true" : "/api/merchants";
+  const response = await protectedFetch(path, {
     credentials: "include",
   });
   await throwIfResNotOk(response);
@@ -1432,14 +1440,12 @@ async function deleteMerchantLogo(id: string): Promise<Merchant> {
 async function mergeMerchants(
   sourceId: string,
   targetId: string,
-): Promise<{ mergeHistoryId?: string; targetMerchantId?: string }> {
-  const result = await apiCall<
-    Envelope<{ mergeHistoryId?: string; targetMerchantId?: string }>
-  >(`/merchants/${sourceId}/merge`, {
+): Promise<MerchantMergeResult> {
+  const result = await apiCall<Envelope<MerchantMergeResult>>(`/merchants/${sourceId}/merge`, {
     method: "POST",
     body: JSON.stringify({ targetMerchantId: targetId }),
   });
-  return result.data || {};
+  return result.data;
 }
 
 async function fetchMerchantMergeHistory(): Promise<
@@ -1456,16 +1462,29 @@ async function fetchMerchantMergeHistory(): Promise<
   return result.data?.history || [];
 }
 
-async function undoMerchantMerge(historyId: string): Promise<void> {
-  await apiCall<Envelope<unknown>>(`/merchants/merge/${historyId}/undo`, {
-    method: "POST",
-  });
+async function undoMerchantMerge(historyId: string): Promise<MerchantUndoMergeResult> {
+  const result = await apiCall<Envelope<MerchantUndoMergeResult>>(
+    `/merchants/merge/${historyId}/undo`,
+    { method: "POST" },
+  );
+  return result.data;
 }
 
 export function useMerchants() {
   return useQuery({
     queryKey: ["merchants"],
-    queryFn: fetchMerchants,
+    queryFn: () => fetchMerchants(),
+    retry: false,
+  });
+}
+
+/** Merchants switched off by an archive or a merge; read only while `enabled`. */
+export function useArchivedMerchants(enabled: boolean) {
+  return useQuery({
+    queryKey: ["merchants", "archived"],
+    queryFn: async () =>
+      (await fetchMerchants(true)).filter((merchant) => merchant.isActive === false),
+    enabled,
     retry: false,
   });
 }
@@ -1676,13 +1695,11 @@ export function useMergeMerchants() {
       sourceId: string;
       targetId: string;
     }) => mergeMerchants(sourceId, targetId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["merchants"] });
-      queryClient.invalidateQueries({ queryKey: ["merchants", "duplicates"] });
-      queryClient.invalidateQueries({
-        queryKey: ["merchants", "merge-history"],
-      });
-      toast.success("Merchants merged successfully");
+    onMutate: captureOperationLifetime,
+    onSuccess: (result, _data, operation) => {
+      // The merge moved transactions, so every ledger view may name the old merchant.
+      void invalidateReconciliationQueries(queryClient, operation);
+      toast.success("Merchants merged successfully", { description: mergeMessage(result) });
     },
     onError: (error: Error) => {
       toastActionError("Failed to merge merchants", error);
@@ -1695,13 +1712,10 @@ export function useUndoMerchantMerge() {
 
   return useMutation({
     mutationFn: undoMerchantMerge,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["merchants"] });
-      queryClient.invalidateQueries({ queryKey: ["merchants", "duplicates"] });
-      queryClient.invalidateQueries({
-        queryKey: ["merchants", "merge-history"],
-      });
-      toast.success("Merge undone");
+    onMutate: captureOperationLifetime,
+    onSuccess: (result, _historyId, operation) => {
+      void invalidateReconciliationQueries(queryClient, operation);
+      toast.success("Merge undone", { description: undoMergeMessage(result) });
     },
     onError: (error: Error) => {
       toastActionError("Failed to undo merge", error);
@@ -1862,6 +1876,8 @@ export interface RulePreviewTransaction {
   date: string;
   type: string;
   amount: string | number;
+  /** Null when the transaction's booked currency is unknown (FIN-05). */
+  currency: string | null;
   categoryId?: string | null;
 }
 
@@ -1902,9 +1918,12 @@ export function useCreateRule() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    onMutate: captureOperationLifetime,
     mutationFn: createRule,
-    onSuccess: (result) => {
+    onSuccess: (result, _data, operation) => {
       queryClient.invalidateQueries({ queryKey: ["rules"] });
+      // Applying to past transactions changed the ledger, not only the rule.
+      if (result.applied) void invalidateReconciliationQueries(queryClient, operation);
       announceRuleSave("created", result.applied);
     },
     onError: (error: Error) => {
@@ -1919,8 +1938,10 @@ export function useUpdateRule() {
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: UpdateRuleData }) =>
       updateRule(id, data),
-    onSuccess: (result) => {
+    onMutate: captureOperationLifetime,
+    onSuccess: (result, _data, operation) => {
       queryClient.invalidateQueries({ queryKey: ["rules"] });
+      if (result.applied) void invalidateReconciliationQueries(queryClient, operation);
       announceRuleSave("updated", result.applied);
     },
     onError: (error: Error) => {

@@ -135,7 +135,8 @@ class MerchantService {
   }
 
   async findDuplicates(actor: HouseholdContext) {
-    const merchantList = await this.list(actor, { includeHidden: true });
+    // Active only: a merged source is archived, and must not be offered for merging again.
+    const merchantList = await this.list(actor);
     const groups = new Map<string, typeof merchantList>();
 
     for (const merchant of merchantList) {

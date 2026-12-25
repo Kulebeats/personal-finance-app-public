@@ -24,9 +24,9 @@ const DELETE_OPTIONS: ReadonlyArray<{ value: DeleteAction; label: string }> = [
 
 function describeAction(action: DeleteAction, transactionCount: number): string {
   if (action === "merge") {
-    return `Moves its ${transactionCount} transactions to the selected merchant and archives this one; its aliases and logo stay with it. You can undo this from Merge history for 30 days.`;
+    return `Moves its ${transactionCount} transactions to the selected merchant and archives this one; its aliases and logo stay with it. You can undo this from Recent merges for 30 days.`;
   }
-  return `Hides this merchant from lists and matching. It keeps its ${transactionCount} transactions, aliases and logo; switch Active back on to restore it.`;
+  return `Hides this merchant from lists and matching. It keeps its ${transactionCount} transactions, aliases and logo; restore it from Archived merchants.`;
 }
 
 export function MerchantDeleteSection({ state }: MerchantDeleteSectionProps) {

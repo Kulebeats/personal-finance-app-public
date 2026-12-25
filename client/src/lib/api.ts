@@ -16,6 +16,7 @@ import { assertOperationLifetime, captureOperationLifetime, type OperationLifeti
 import { beginSessionTransition, completeSessionTransition } from "./session";
 import { protectedFetch } from "./protected-fetch";
 import { throwIfResNotOk } from "./queryClient";
+import type { RuleApplyOutcome } from "./ruleApplyOutcome";
 import { unsubscribeThisBrowserFromPush } from "./push-signout";
 export type { MoneyDto };
 
@@ -1361,12 +1362,13 @@ export const rulesApi = {
     return response.data.rule;
   },
 
-  async create(data: CreateRuleInput): Promise<Rule> {
-    const response = await apiCall<ApiResponse<{ rule: Rule }>>("/rules", {
+  /** The saved rule and, when it was applied to past transactions, what that did (A-32). */
+  async create(data: CreateRuleInput): Promise<{ rule: Rule; applied?: RuleApplyOutcome }> {
+    const response = await apiCall<ApiResponse<{ rule: Rule; applied?: RuleApplyOutcome }>>("/rules", {
       method: "POST",
       body: JSON.stringify(data),
     });
-    return response.data.rule;
+    return response.data;
   },
 
   async update(id: string, data: Partial<CreateRuleInput>): Promise<Rule> {

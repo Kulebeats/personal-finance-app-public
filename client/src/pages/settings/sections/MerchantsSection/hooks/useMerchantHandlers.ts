@@ -47,7 +47,6 @@ export function useMerchantHandlers({
       mergePreviewGroup,
       mergePreviewTarget,
       mergePreviewSelection,
-      mergePreviewNameSource,
       mergePreviewLogoSource,
     } = mergePreview.state;
     if (!mergePreviewGroup?.length || !mergePreviewTarget) return;
@@ -65,32 +64,15 @@ export function useMerchantHandlers({
       const targetMerchant = mergePreviewGroup.find(
         (merchant: Merchant) => merchant.id === mergePreviewTarget
       );
-      const nameSource = mergePreviewGroup.find(
-        (merchant: Merchant) => merchant.id === mergePreviewNameSource
-      );
       const logoSource = mergePreviewGroup.find(
         (merchant: Merchant) => merchant.id === mergePreviewLogoSource
       );
-      const updatePayload: { name?: string; logoUrl?: string | null } = {};
-
-      if (
-        targetMerchant &&
-        nameSource &&
-        nameSource.name !== targetMerchant.name
-      ) {
-        updatePayload.name = nameSource.name;
-      }
-
       const targetLogo = targetMerchant?.logoUrl ?? null;
       const chosenLogo = logoSource?.logoUrl ?? null;
       if (targetMerchant && chosenLogo !== targetLogo) {
-        updatePayload.logoUrl = chosenLogo;
-      }
-
-      if (targetMerchant && Object.keys(updatePayload).length > 0) {
         await mutations.updateMerchant.mutateAsync({
           id: targetMerchant.id,
-          data: updatePayload,
+          data: { logoUrl: chosenLogo },
         });
       }
 
@@ -100,6 +82,8 @@ export function useMerchantHandlers({
           targetId: mergePreviewTarget,
         });
       }
+    } catch {
+      // Each mutation shows its own error, and the refreshed list shows which merges went through.
     } finally {
       mergePreview.setMergingDuplicateKey(null);
       mergePreview.actions.resetMergePreview();

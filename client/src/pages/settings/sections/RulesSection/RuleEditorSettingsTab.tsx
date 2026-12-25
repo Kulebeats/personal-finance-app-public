@@ -93,7 +93,7 @@ export function RuleEditorSettingsTab({
 
           <div className="flex items-center gap-2 border p-2 rounded-md flex-1">
             <Label htmlFor="rulePriority" className="whitespace-nowrap">
-              Priority (Higher runs first):
+              Priority (Lower runs first):
             </Label>
             <Input
               id="rulePriority"
@@ -210,10 +210,11 @@ export function RuleEditorSettingsTab({
         {/* Apply to past */}
         <div className="flex items-center gap-3 pt-4 border-t">
           <Switch
+            id="ruleApplyToPast"
             checked={applyToPast}
             onCheckedChange={setApplyToPast}
           />
-          <Label className="text-sm">
+          <Label htmlFor="ruleApplyToPast" className="text-sm">
             Apply this rule to existing transactions
           </Label>
         </div>

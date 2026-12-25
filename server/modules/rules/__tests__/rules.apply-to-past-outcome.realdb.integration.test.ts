@@ -104,6 +104,38 @@ describe("A-32 apply-to-past reports its outcome (real HTTP/DB)", () => {
     expect(await categoryOf(ids.sharedTx)).toBeNull();
   });
 
+  it("leaves past rows the saved rule does not match, even where another rule would change them", async () => {
+    const taxi = { conditions: [{ type: "merchant_name", operator: "contains", value: "FIN05 taxi" }], actions: [{ type: "categorize", value: categoryId }] };
+    const taxiTx = randomUUID();
+    await db.insert(transactions).values({
+      id: taxiTx, householdId: a, accountId: ids.sharedAccount, ownerUserId: owner().id, date: "2026-10-08",
+      name: "FIN05 taxi", amount: "5.00", currency: "ZMW", type: "expense", isPrivate: false,
+    });
+    await signed(request(app).post("/api/rules")).send({ name: "Taxi", ...taxi }).expect(201);
+
+    const res = await signed(request(app).post("/api/rules")).send({ ...ruleBody(), applyToPast: true }).expect(201);
+
+    expect(res.body.data.applied).toEqual(expectedOutcome());
+    expect(await categoryOf(lunchTx)).toBe(categoryId);
+    expect(await categoryOf(taxiTx)).toBeNull();
+  });
+
+  it("applies nothing when the saved rule is switched off", async () => {
+    const res = await signed(request(app).post("/api/rules")).send({ ...ruleBody(), enabled: false, applyToPast: true }).expect(201);
+
+    expect(res.body.data.applied).toEqual({ updated: 0, failed: 0, failures: [] });
+    expect(await categoryOf(lunchTx)).toBeNull();
+  });
+
+  it("previews each match with its booked currency and changes nothing", async () => {
+    const res = await signed(request(app).post("/api/rules/preview"))
+      .send({ conditions: ruleBody().conditions, conditionLogic: "all" }).expect(200);
+
+    const lunch = (res.body.data.matchingTransactions as Array<{ id: string }>).find((row) => row.id === lunchTx);
+    expect(lunch).toMatchObject({ name: "SHAREDTXN lunch", amount: "20.00", currency: "ZMW" });
+    expect(await categoryOf(lunchTx)).toBeNull();
+  });
+
   it("rolls back a matching row with no booked currency while applying the proven neighbor", async () => {
     const unknownTx = randomUUID();
     const unknownName = "FIN05 legacy expense";

@@ -2403,13 +2403,9 @@ components:
     MerchantMergeRequest:
       type: object
       required:
-        - sourceId
-        - targetId
+        - targetMerchantId
       properties:
-        sourceId:
-          type: string
-          format: uuid
-        targetId:
+        targetMerchantId:
           type: string
           format: uuid
     RuleCondition:

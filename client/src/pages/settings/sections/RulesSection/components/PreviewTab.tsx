@@ -1,7 +1,8 @@
 import { Loader2 } from "lucide-react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
-import { format } from "date-fns";
+import { formatAmount, formatCurrency } from "@/lib/money";
+import { format, parseISO } from "date-fns";
 import type { RuleCondition } from "../types";
 import { RULE_PREVIEW_LIMIT, type RulePreviewResult } from "@/hooks/use-settings";
 
@@ -82,7 +83,7 @@ export function PreviewTab({
               <div className="space-y-1">
                 <div className="text-sm font-medium">{txn.name}</div>
                 <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
-                  <span>{format(new Date(txn.date), "MMM d, yyyy")}</span>
+                  <span>{format(parseISO(txn.date), "MMM d, yyyy")}</span>
                   <span className="w-1 h-1 rounded-full bg-muted-foreground/30" />
                   <span className="capitalize">{txn.type}</span>
                   {txn.categoryId && (
@@ -103,10 +104,7 @@ export function PreviewTab({
                 )}
               >
                 {txn.type === "income" ? "+" : "-"}
-                {Number(txn.amount).toLocaleString("en-US", {
-                  style: "currency",
-                  currency: "USD",
-                })}
+                {txn.currency ? formatCurrency(txn.amount, txn.currency) : formatAmount(txn.amount)}
               </div>
             </div>
           ))}

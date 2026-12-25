@@ -25,6 +25,11 @@ type MergePreviewDialogProps = {
 
 export function MergePreviewDialog({ state }: MergePreviewDialogProps) {
   const { state: viewState, actions } = state;
+  const hasMerchantToMerge = !!viewState.mergePreviewGroup?.some(
+    (merchant) =>
+      merchant.id !== viewState.mergePreviewTarget &&
+      viewState.mergePreviewSelection[merchant.id],
+  );
 
   return (
     <Dialog
@@ -39,8 +44,8 @@ export function MergePreviewDialog({ state }: MergePreviewDialogProps) {
         <DialogHeader>
           <DialogTitle>Merge preview</DialogTitle>
           <DialogDescription>
-            Compare merchants side-by-side and choose the primary name and logo
-            before merging.
+            The other merchants' transactions move to the primary merchant, which
+            keeps its name. Choose which logo it shows.
           </DialogDescription>
         </DialogHeader>
         {viewState.mergePreviewGroup && (
@@ -55,8 +60,7 @@ export function MergePreviewDialog({ state }: MergePreviewDialogProps) {
                     ...prev,
                     [value]: true,
                   }));
-                  actions.setMergePreviewNameSource((prev) => prev || value);
-                  actions.setMergePreviewLogoSource((prev) => prev || value);
+                  actions.setMergePreviewLogoSource(value);
                 }}
               >
                 <SelectTrigger id="primary-merchant-select" aria-label="Select primary merchant for merge">
@@ -110,25 +114,10 @@ export function MergePreviewDialog({ state }: MergePreviewDialogProps) {
                     </div>
 
                     <div
-                      className="mt-3 grid grid-cols-2 gap-2 text-xs"
+                      className="mt-3 text-xs"
                       role="group"
                       aria-label={`Source options for ${merchant.name}`}
                     >
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="radio"
-                          name="merge-preview-name"
-                          checked={
-                            viewState.mergePreviewNameSource === merchant.id
-                          }
-                          onChange={() =>
-                            actions.setMergePreviewNameSource(merchant.id)
-                          }
-                          aria-label={`Use name from ${merchant.name}`}
-                          className="focus:ring-2 focus:ring-primary"
-                        />
-                        Use name
-                      </label>
                       <label className="flex items-center gap-2 cursor-pointer">
                         <input
                           type="radio"
@@ -185,6 +174,7 @@ export function MergePreviewDialog({ state }: MergePreviewDialogProps) {
             onClick={actions.handleMergePreviewConfirm}
             disabled={
               !viewState.mergePreviewTarget ||
+              !hasMerchantToMerge ||
               viewState.mergingDuplicateKey !== null
             }
           >

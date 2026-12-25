@@ -241,7 +241,7 @@ export class RuleService {
   async applyRulesToTransactions(
     transactions: Transaction[],
     householdId: string,
-    context?: { userId?: string }
+    context?: { userId?: string; onlyMatching?: Rule }
   ): Promise<{ transactions: Transaction[]; outcome: RuleApplyOutcome }> {
     const results: Transaction[] = [];
     let outcome: RuleApplyOutcome = EMPTY_OUTCOME;
@@ -276,19 +276,23 @@ export class RuleService {
   }
 
   /**
-   * Apply-to-past after a rule is saved: run the rules over every past
-   * transaction `userId` can see and say what happened (A-32). Rule 11: only
+   * Apply-to-past after `rule` is saved: re-run the rules, in their order, over
+   * the past transactions `rule` matches and say what happened (A-32). A row it
+   * does not match is left alone, so saving one rule never re-applies the others
+   * across the ledger (that would undo a category set by hand). A disabled rule
+   * applies to nothing. Rule 11: only
    * rows VISIBLE to the requester are read or changed, so another member's
    * private transactions stay untouched and unreported (mirrors dryRunRule /
    * SCP-334). includePending: false keeps pending transactions out.
    */
-  async applyToPast(householdId: string, userId: string): Promise<RuleApplyOutcome> {
+  async applyToPast(householdId: string, userId: string, rule: Rule): Promise<RuleApplyOutcome> {
+    if (!rule.enabled) return EMPTY_OUTCOME;
     const visibleTransactions = await transactionRepository.findByHouseholdWithVisibility(
       householdId,
       userId,
       { includePending: false },
     );
-    const { outcome } = await this.applyRulesToTransactions(visibleTransactions, householdId, { userId });
+    const { outcome } = await this.applyRulesToTransactions(visibleTransactions, householdId, { userId, onlyMatching: rule });
     return outcome;
   }
 
@@ -296,8 +300,11 @@ export class RuleService {
   private async applyRulesTracked(
     transaction: Transaction,
     householdId: string,
-    context?: { userId?: string }
+    context?: { userId?: string; onlyMatching?: Rule }
   ): Promise<{ transaction: Transaction; changed: boolean }> {
+    if (context?.onlyMatching && !(await matchesRule(context.onlyMatching, transaction, householdId, new Map()))) {
+      return { transaction, changed: false };
+    }
     const rules = await ruleRepository.findEnabledByHousehold(householdId);
     if (rules.length === 0) return { transaction, changed: false };
     return this.persistRules(transaction, householdId, rules, context);

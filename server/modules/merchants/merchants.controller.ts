@@ -235,6 +235,7 @@ export const merchantsController = {
         merged: true,
         targetMerchantId: result.targetId,
         mergeHistoryId: result.mergeHistoryId,
+        mergedTransactionCount: result.mergedTransactionCount,
       });
     } catch (error) {
       next(error);

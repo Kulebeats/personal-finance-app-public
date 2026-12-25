@@ -209,8 +209,14 @@ export const merchantLifecycleService = {
     return withTransaction(async (tx) => {
       const locked = await lockMerchants(tx, householdId, [sourceId, targetId]);
       const source = locked.get(sourceId);
-      if (!source || !locked.has(targetId)) {
+      const target = locked.get(targetId);
+      if (!source || !target) {
         throw new NotFoundError("Source or target merchant not found");
+      }
+      // Checked under the lock: of two members merging a pair in opposite
+      // directions, the second would otherwise archive both merchants.
+      if (source.isActive === false || target.isActive === false) {
+        throw new ConflictError("An archived merchant cannot be merged. Restore it first.");
       }
 
       const moved = await tx

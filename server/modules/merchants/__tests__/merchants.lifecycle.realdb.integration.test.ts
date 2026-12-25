@@ -182,6 +182,45 @@ describe("merchant delete options and merge undo (real Postgres)", () => {
       const [audit] = await auditRows(target, "MERGE");
       expect(audit?.details).toMatchObject({ sourceId: source, mergeHistoryId: historyId, mergedTransactionCount: 2 });
     });
+
+    it("tells the caller how many transactions moved", async () => {
+      const source = await insertMerchant("Synthetic Count Source");
+      const target = await insertMerchant("Synthetic Count Target");
+      await insertTransactions(source, 2);
+
+      const res = await merge(source, target);
+
+      expect(res.body.data).toMatchObject({ merged: true, targetMerchantId: target, mergedTransactionCount: 2 });
+    });
+
+    it("stops suggesting a pair as duplicates once it is merged", async () => {
+      const source = await insertMerchant("Synthetic Twin Shop");
+      const target = await insertMerchant("Synthetic Twin-Shop");
+      const suggestedIds = async () => {
+        const res = await request(fx.app).get("/api/merchants/duplicates").set(fx.headers).expect(200);
+        const groups = res.body.data.groups as Array<{ merchants: Array<{ id: string }> }>;
+        return groups.flatMap((group) => group.merchants.map((merchant) => merchant.id));
+      };
+      expect(await suggestedIds()).toEqual(expect.arrayContaining([source, target]));
+
+      await mergeAndGetHistory(source, target);
+
+      expect(await suggestedIds()).not.toContain(target);
+    });
+
+    it("refuses the opposite merge of a pair already merged, so both are never archived", async () => {
+      const first = await insertMerchant("Synthetic Opposite First");
+      const second = await insertMerchant("Synthetic Opposite Second");
+      const txnIds = await insertTransactions(first, 1);
+
+      const statuses = (await Promise.all([merge(first, second), merge(second, first)])).map((res) => res.status).sort();
+
+      expect(statuses).toEqual([200, 409]);
+      const rows = [await merchantRow(first), await merchantRow(second)];
+      expect(rows.filter((row) => row.isActive)).toHaveLength(1);
+      const [holder] = await merchantIdsOf(txnIds);
+      expect(rows.find((row) => row.isActive)?.id).toBe(holder);
+    });
   });
 
   describe("undo merge", () => {

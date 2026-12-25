@@ -52,8 +52,8 @@ describe("PreviewTab with the server preview response", () => {
     // rulesController.preview -> success(res, { matchingTransactions, count, totalChecked })
     const data = {
       matchingTransactions: [
-        { id: "t1", date: "2026-11-10", name: "Shoprite Manda Hill", amount: "250.00", type: "expense", categoryId: null },
-        { id: "t2", date: "2026-11-12", name: "Shoprite Levy", amount: "90.50", type: "expense", categoryId: null },
+        { id: "t1", date: "2026-11-10", name: "Shoprite Manda Hill", amount: "250.00", currency: "ZMW", type: "expense", categoryId: null },
+        { id: "t2", date: "2026-11-12", name: "Shoprite Levy", amount: "90.50", currency: null, type: "expense", categoryId: null },
       ],
       count: 2,
       totalChecked: 200,
@@ -70,6 +70,9 @@ describe("PreviewTab with the server preview response", () => {
     expect(screen.getByText("Shoprite Manda Hill")).toBeInTheDocument();
     expect(screen.getByText("Shoprite Levy")).toBeInTheDocument();
     expect(screen.getByText(/Found 2 matching transactions/)).toBeInTheDocument();
+    // Each amount is shown in its own booked currency; an unknown one gets no symbol.
+    expect(screen.getByText(/^-K\s?250\.00$/)).toBeInTheDocument();
+    expect(screen.getByText("-90.50")).toBeInTheDocument();
     expect(screen.getByText(/Scanned 200 recent/)).toBeInTheDocument();
   });
 
@@ -80,6 +83,7 @@ describe("PreviewTab with the server preview response", () => {
       date: "2026-11-10",
       name: `Shoprite ${i}`,
       amount: "10.00",
+      currency: "ZMW",
       type: "expense",
       categoryId: null,
     }));

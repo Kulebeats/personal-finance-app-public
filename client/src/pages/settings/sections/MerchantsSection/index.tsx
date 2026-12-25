@@ -10,6 +10,7 @@ import { MergeHistoryPanel } from "./components/MergeHistoryPanel";
 import { DuplicateSuggestionsPanel } from "./components/DuplicateSuggestionsPanel";
 import { BulkMergePanel } from "./components/BulkMergePanel";
 import { MerchantsListPanel } from "./components/MerchantsListPanel";
+import { ArchivedMerchantsPanel } from "./components/ArchivedMerchantsPanel";
 import { InlineMergePanel } from "./components/InlineMergePanel";
 import { MergePreviewDialog } from "./components/MergePreviewDialog";
 import { MerchantFormDialog } from "./components/MerchantFormDialog";
@@ -36,6 +37,7 @@ export default function MerchantsSection() {
               <DuplicateSuggestionsPanel state={state} />
               <BulkMergePanel state={state} />
               <MerchantsListPanel state={state} />
+              <ArchivedMerchantsPanel />
             </div>
           </div>
 

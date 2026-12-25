@@ -5,7 +5,6 @@ export interface MerchantMergePreviewState {
   mergePreviewGroup: Merchant[] | null;
   mergePreviewTarget: string;
   mergePreviewSelection: Record<string, boolean>;
-  mergePreviewNameSource: string;
   mergePreviewLogoSource: string;
   mergingDuplicateKey: string | null;
 }
@@ -15,7 +14,6 @@ export interface MerchantMergePreviewActions {
   setMergePreviewSelection: React.Dispatch<
     React.SetStateAction<Record<string, boolean>>
   >;
-  setMergePreviewNameSource: React.Dispatch<React.SetStateAction<string>>;
   setMergePreviewLogoSource: React.Dispatch<React.SetStateAction<string>>;
   openMergePreview: (
     group: { merchants: Merchant[] },
@@ -41,7 +39,6 @@ export function useMerchantMergePreview(
   const [mergePreviewSelection, setMergePreviewSelection] = useState<
     Record<string, boolean>
   >({});
-  const [mergePreviewNameSource, setMergePreviewNameSource] = useState("");
   const [mergePreviewLogoSource, setMergePreviewLogoSource] = useState("");
   const [mergingDuplicateKey, setMergingDuplicateKey] = useState<string | null>(
     null
@@ -53,22 +50,15 @@ export function useMerchantMergePreview(
     if (!mergePreviewTarget) {
       setMergePreviewTarget(mergePreviewGroup[0]?.id || "");
     }
-    const nameSourceInGroup = mergePreviewGroup.some(
-      (merchant) => merchant.id === mergePreviewNameSource
-    );
     const logoSourceInGroup = mergePreviewGroup.some(
       (merchant) => merchant.id === mergePreviewLogoSource
     );
-    if (!nameSourceInGroup) {
-      setMergePreviewNameSource(mergePreviewTarget);
-    }
     if (!logoSourceInGroup) {
       setMergePreviewLogoSource(mergePreviewTarget);
     }
   }, [
     mergePreviewGroup,
     mergePreviewTarget,
-    mergePreviewNameSource,
     mergePreviewLogoSource,
   ]);
 
@@ -100,7 +90,6 @@ export function useMerchantMergePreview(
     setMergePreviewGroup(group.merchants);
     setMergePreviewTarget(targetId);
     setMergePreviewSelection(selection);
-    setMergePreviewNameSource(targetId);
     setMergePreviewLogoSource(targetId);
   };
 
@@ -108,7 +97,6 @@ export function useMerchantMergePreview(
     setMergePreviewGroup(null);
     setMergePreviewTarget("");
     setMergePreviewSelection({});
-    setMergePreviewNameSource("");
     setMergePreviewLogoSource("");
   };
 
@@ -117,14 +105,12 @@ export function useMerchantMergePreview(
       mergePreviewGroup,
       mergePreviewTarget,
       mergePreviewSelection,
-      mergePreviewNameSource,
       mergePreviewLogoSource,
       mergingDuplicateKey,
     },
     actions: {
       setMergePreviewTarget,
       setMergePreviewSelection,
-      setMergePreviewNameSource,
       setMergePreviewLogoSource,
       openMergePreview,
       resetMergePreview,

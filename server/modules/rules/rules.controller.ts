@@ -116,7 +116,7 @@ export const rulesController = {
 
       // A-32: the saved rule and what applying it to past rows did are
       // reported apart, so a partial apply is never shown as a full success.
-      const applied = body.applyToPast ? await ruleService.applyToPast(householdId, userId) : undefined;
+      const applied = body.applyToPast ? await ruleService.applyToPast(householdId, userId, newRule) : undefined;
 
       logger.info("Created rule", { householdId, ruleId: newRule.id });
       return created(res, { rule: newRule, applied });
@@ -170,7 +170,7 @@ export const rulesController = {
       });
 
       // A-32: same as create() above.
-      const applied = body.applyToPast ? await ruleService.applyToPast(householdId, userId) : undefined;
+      const applied = body.applyToPast ? await ruleService.applyToPast(householdId, userId, updated) : undefined;
 
       return success(res, { rule: updated, applied });
     } catch (error) {
@@ -288,6 +288,7 @@ export const rulesController = {
           date: t.date,
           name: t.name,
           amount: t.amount,
+          currency: t.currency,
           type: t.type,
           categoryId: t.categoryId,
         })),

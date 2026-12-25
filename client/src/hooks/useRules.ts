@@ -8,6 +8,8 @@
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { rulesApi, type Rule, type CreateRuleInput } from "@/lib/api";
+import { invalidateReconciliationQueries } from "@/lib/invalidate-import-queries";
+import { captureOperationLifetime } from "@/lib/operation-lifetime";
 
 /**
  * Fetch all rules for the household
@@ -38,8 +40,11 @@ export function useCreateRule() {
 
   return useMutation({
     mutationFn: (data: CreateRuleInput) => rulesApi.create(data),
-    onSuccess: () => {
+    onMutate: captureOperationLifetime,
+    onSuccess: (result, _data, operation) => {
       queryClient.invalidateQueries({ queryKey: ["rules"] });
+      // Applying to past transactions changed the ledger, not only the rule.
+      if (result.applied) void invalidateReconciliationQueries(queryClient, operation);
     },
   });
 }

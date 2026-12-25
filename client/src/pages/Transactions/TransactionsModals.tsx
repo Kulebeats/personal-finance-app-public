@@ -20,6 +20,7 @@ import { useCreateRecurringForTransaction } from "@/hooks/useRecurring";
 import { useCreateRule } from "@/hooks/useRules";
 import { useUpdateTransaction } from "@/hooks/useTransactions";
 import type { CreateRuleInput } from "@/lib/api";
+import { announceRuleSave } from "@/lib/ruleApplyOutcome";
 import type { RuleData } from "@/features/transactions/components/RuleCreationModal";
 
 export function buildTransactionRulePayload(rule: RuleData): CreateRuleInput {
@@ -147,8 +148,8 @@ export function TransactionsModals({
         initialCategoryId={ruleCategoryId}
         onSubmit={async (rule) => {
           try {
-            await createRuleMutation.mutateAsync(buildTransactionRulePayload(rule));
-            toast.success("Auto-categorization rule created");
+            const saved = await createRuleMutation.mutateAsync(buildTransactionRulePayload(rule));
+            announceRuleSave("created", saved.applied);
             setShowRuleModal(false);
           } catch {
             toast.error("Failed to create rule");

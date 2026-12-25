@@ -14,6 +14,12 @@ Auto-categorization rules for transactions.
 | PUT    | /reorder | member |
 | POST   | /preview | member |
 
+## Order and apply-to-past
+
+Rules run in ascending `priority`; a later rule can override an earlier one. Saving a
+rule with `applyToPast` re-runs the rules, in that order, only over the past
+transactions the saved rule matches. A disabled rule applies to nothing.
+
 ## Privacy (CLAUDE.md Rule 11)
 
 All bulk paths that read or mutate transactions — apply-to-past on create/update,
