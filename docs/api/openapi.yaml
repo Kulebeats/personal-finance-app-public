@@ -978,6 +978,10 @@ paths:
       tags: [Transactions]
       summary: Create transaction
       operationId: createTransaction
+      description: >-
+        The household date horizon applies to a new write. After request validation,
+        an authorized replay with an existing matching idempotency key returns the
+        current transaction before the new-write horizon check.
       requestBody:
         required: true
         content:
@@ -985,8 +989,18 @@ paths:
             schema:
               $ref: "#/components/schemas/TransactionCreateRequest"
       responses:
+        "200":
+          description: Authorized replay of a matching transaction request
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/TransactionResponse"
+                  - $ref: "#/components/schemas/TransactionWriteReplay"
         "201":
           $ref: "#/components/responses/TransactionResponse"
+        "400":
+          $ref: "#/components/responses/TransactionCreateBadRequest"
         default:
           $ref: "#/components/responses/Error"
   /api/transactions/summary:
@@ -1116,6 +1130,10 @@ paths:
       tags: [Transactions]
       summary: Create transfer
       operationId: createTransfer
+      description: >-
+        The household date horizon applies to a new transfer. After request validation
+        and financial step-up, an authorized replay with an existing key and matching
+        transfer terms returns the current pair before the new-write horizon check.
       requestBody:
         required: true
         content:
@@ -1123,8 +1141,58 @@ paths:
             schema:
               $ref: "#/components/schemas/TransferCreateRequest"
       responses:
+        "200":
+          description: Authorized replay of a matching transfer request
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/TransferResponse"
+                  - $ref: "#/components/schemas/TransactionWriteReplay"
         "201":
           $ref: "#/components/responses/TransferResponse"
+        "400":
+          $ref: "#/components/responses/TransactionWriteBadRequest"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/transactions/transfer/{id}:
+    put:
+      tags: [Transactions]
+      summary: Update both legs of a transfer
+      description: >-
+        Requires a signed-in household owner, admin or member with financial write
+        access and FINANCIAL step-up on the current session. The server rechecks write
+        access and the privacy of both legs and all affected accounts under lock.
+        A private leg or account must belong to the caller. Supply fxRate when the
+        source and destination account currencies differ.
+      operationId: updateTransfer
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: UUID of either the outflow or inflow transaction.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransferUpdateRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/TransferResponse"
+        "400":
+          $ref: "#/components/responses/TransactionWriteBadRequest"
+        "409":
+          description: >-
+            CONFLICT when expectedUpdatedAt differs from the locked version of the
+            transfer leg identified by id.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         default:
           $ref: "#/components/responses/Error"
   /api/transactions/{id}:
@@ -1154,6 +1222,8 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/TransactionResponse"
+        "400":
+          $ref: "#/components/responses/TransactionWriteBadRequest"
         default:
           $ref: "#/components/responses/Error"
     delete:
@@ -2445,6 +2515,18 @@ components:
         notes:
           type: string
           nullable: true
+    TransactionResponseAmount:
+      type: object
+      description: Exact decimal amount and its unit as returned by a transaction response.
+      required: [amount, currency]
+      properties:
+        amount:
+          $ref: "#/components/schemas/DecimalAmount"
+        currency:
+          type: [string, "null"]
+          minLength: 3
+          maxLength: 3
+          description: Currency code, or null when the amount's unit is unknown.
     Transaction:
       type: object
       properties:
@@ -2455,14 +2537,15 @@ components:
           type: string
           format: uuid
         amount:
-          $ref: "#/components/schemas/MoneyDto"
+          $ref: "#/components/schemas/TransactionResponseAmount"
         currency:
-          type: string
+          type: [string, "null"]
           minLength: 3
           maxLength: 3
+          description: Stored transaction currency code, or null when absent from the row.
         type:
           type: string
-          enum: [income, expense, transfer]
+          enum: [income, expense, transfer, balance_adjustment, asset_settlement]
         date:
           type: string
           format: date
@@ -2471,16 +2554,13 @@ components:
         description:
           type: string
         categoryId:
-          type: string
+          type: [string, "null"]
           format: uuid
-          nullable: true
         merchantId:
-          type: string
+          type: [string, "null"]
           format: uuid
-          nullable: true
         notes:
-          type: string
-          nullable: true
+          type: [string, "null"]
         tags:
           type: array
           items:
@@ -2492,19 +2572,27 @@ components:
         isRecurring:
           type: boolean
         recurringTransactionId:
-          type: string
+          type: [string, "null"]
           format: uuid
-          nullable: true
         recurringRuleId:
-          type: string
+          type: [string, "null"]
           format: uuid
-          nullable: true
         createdAt:
           type: string
           format: date-time
         updatedAt:
           type: string
           format: date-time
+    TransactionWriteDate:
+      type: string
+      format: date
+      description: >-
+        A real calendar date in YYYY-MM-DD format. For a new posting or a date-changing
+        edit, the latest allowed date is the inclusive next-year anniversary of today
+        in the household's saved named time zone. When household today is February 29,
+        the anniversary in a non-leap year is February 28. Legacy households with no
+        saved zone use UTC. A calendar check with an unsupported saved zone returns
+        HTTP 422 with code HOUSEHOLD_CALENDAR_UNAVAILABLE.
     TransactionCreateRequest:
       type: object
       required:
@@ -2522,8 +2610,7 @@ components:
           type: string
           enum: [income, expense, transfer]
         date:
-          type: string
-          format: date
+          $ref: "#/components/schemas/TransactionWriteDate"
         name:
           type: string
         description:
@@ -2565,8 +2652,12 @@ components:
           type: string
           enum: [income, expense, transfer]
         date:
-          type: string
-          format: date
+          allOf:
+            - $ref: "#/components/schemas/TransactionWriteDate"
+          description: >-
+            Optional. A changed date is checked against the write horizon under the
+            transaction lock. Omission or the same parsed date preserves the stored
+            date, including a legacy date beyond the current horizon.
         name:
           type: string
         description:
@@ -2612,8 +2703,11 @@ components:
         amount:
           $ref: "#/components/schemas/MoneyDto"
         date:
-          type: string
-          format: date
+          allOf:
+            - $ref: "#/components/schemas/TransactionWriteDate"
+          description: >-
+            Optional. Omission uses the current UTC date when the transfer is prepared.
+            The write horizon still uses the household calendar.
         name:
           type: string
         description:
@@ -2630,7 +2724,17 @@ components:
           type: string
     TransferUpdateRequest:
       type: object
+      required:
+        - fromAccountId
+        - toAccountId
+        - amount
       properties:
+        expectedUpdatedAt:
+          type: string
+          format: date-time
+          description: >-
+            Optional version timestamp of the leg identified by id. A mismatch with
+            that leg's locked version returns HTTP 409.
         fromAccountId:
           type: string
           format: uuid
@@ -2640,17 +2744,23 @@ components:
         amount:
           $ref: "#/components/schemas/MoneyDto"
         date:
-          type: string
-          format: date
+          allOf:
+            - $ref: "#/components/schemas/TransactionWriteDate"
+          description: >-
+            Optional. Omission preserves each leg's stored date. A supplied date applies
+            to both legs and is checked under lock if either leg would change. A date
+            already stored on both legs keeps the existing date, including a legacy
+            date beyond the current horizon.
         name:
           type: string
         description:
           type: string
         notes:
-          type: string
-          nullable: true
+          type: [string, "null"]
+          maxLength: 1000
         fxRate:
           type: string
+          description: Required when the source and destination account currencies differ.
         fxSource:
           type: string
     Budget:
@@ -3814,6 +3924,43 @@ components:
       required:
         - success
         - error
+    TransactionWriteBadRequestBody:
+      allOf:
+        - $ref: "#/components/schemas/ErrorResponse"
+        - type: object
+          properties:
+            error:
+              type: object
+              properties:
+                timestamp:
+                  type: string
+                  format: date-time
+                fields:
+                  type: array
+                  items:
+                    type: object
+                    required: [field, message]
+                    properties:
+                      field:
+                        type: string
+                      message:
+                        type: string
+                      code:
+                        type: string
+              if:
+                required: [fields]
+              then:
+                required: [code, message, timestamp]
+                properties:
+                  code:
+                    const: VALIDATION_ERROR
+    TransactionWriteReplay:
+      type: object
+      required: [isDuplicate]
+      properties:
+        isDuplicate:
+          type: boolean
+          const: true
     CronDoorJobResults:
       type: object
       required: [success, jobs, timestamp]
@@ -3897,6 +4044,38 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
+    TransactionCreateBadRequest:
+      description: >-
+        Invalid transaction creation. When the ordinary create handler rejects the
+        request body or its new-write date, error.details identifies the prewrite
+        validation outcome. A valid supplied idempotency key is included.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/TransactionWriteBadRequestBody"
+              - type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      details:
+                        type: object
+                        properties:
+                          outcome:
+                            type: string
+                            const: ORDINARY_CREATE_PREWRITE_VALIDATION
+                          idempotencyKey:
+                            type: string
+                            format: uuid
+    TransactionWriteBadRequest:
+      description: >-
+        Invalid transaction write. A date beyond the write horizon returns
+        VALIDATION_ERROR. The date field message contains the latest allowed date.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/TransactionWriteBadRequestBody"
     CronDoor:
       description: One result per catalogued job of the route, in run order
       content:
