@@ -28,6 +28,7 @@ import { textWithoutIds } from "../../../__tests__/hidden-number-fixture";
 import { runGoalDeadlineReminders, runWeeklyGoalReport } from "../../../jobs/goalReminderWorker";
 import { linkGoalsToTransaction } from "../../../services/rule/actions";
 import { businessAuditService } from "../../../services/BusinessAuditService";
+import { calendarClock } from "../../../services/householdCalendarToday";
 import { withTransaction } from "../../../utils/withTransaction";
 import { notificationService } from "../../../services/NotificationService";
 import { notificationRepository } from "../../../repositories/NotificationRepository";
@@ -736,5 +737,73 @@ describe("Not-found copy", () => {
   it("says the goal was not found once", async () => {
     const response = await as(alice).post(`/api/goals/${randomUUID()}/contribute`, { amount: zmw("1.00") });
     expect([response.status, response.body.error?.message]).toEqual([404, "Goal not found"]);
+  });
+});
+
+describe("Goal report household month rollover", () => {
+  it("recomputes signed May savings requirements at Lusaka midnight without changing the goals", async () => {
+    const [household] = await db.select({ timeZone: households.timeZone })
+      .from(households).where(eq(households.id, householdId));
+    if (!household) throw new Error("The signed goal-report household is missing");
+
+    const targetDates = ["2026-05-15", "2026-05-01"];
+    const goalIds: string[] = [];
+    try {
+      await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, householdId));
+      for (const targetDate of targetDates) {
+        goalIds.push(await makeGoal({
+          createdBy: carol.id, startDate: "2026-01-01", targetDate,
+          targetAmount: "1000.00", currentAmount: "400.00", currency: "ZMW",
+        }));
+      }
+      const storedBefore = await Promise.all(goalIds.map(goalRow));
+      expect(storedBefore).toMatchObject(targetDates.map((targetDate, index) => ({
+        id: goalIds[index], targetDate, type: "save_up", currency: "ZMW",
+        targetAmount: "1000.00", currentAmount: "400.00", isArchived: false,
+      })));
+
+      const viewer = as(carol);
+      const report = () => viewer.get("/api/reports/goals/progress?scope=household")
+        .set("X-Capital-Subject", carol.id).set("X-Capital-Household", householdId).expect(200);
+
+      const clock = vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2026-03-31T21:59:59.999Z"));
+      try {
+        const before = await report();
+        clock.mockReturnValue(new Date("2026-03-31T22:00:00.000Z"));
+        const after = await report();
+
+        for (const phase of [
+          { name: "before Lusaka midnight", response: before, requirement: "300.00", months: 2 },
+          { name: "at Lusaka midnight", response: after, requirement: "600.00", months: 1 },
+        ]) {
+          expect(phase.response.body.success).toBe(true);
+          const data: ReportsGoalsProgressResponse = phase.response.body.data;
+          for (const [index, id] of goalIds.entries()) {
+            const row = data.goals.find(goal => goal.id === id);
+            const witness = targetDates[index] + " " + phase.name;
+            expect(row, witness).toMatchObject({
+              id, type: "save_up", progressAvailability: "available", progress: 40,
+              targetAmount: zmw("1000.00"), currentAmount: zmw("400.00"),
+              monthlyRequired: zmw(phase.requirement),
+            });
+            // The report exposes the amount, so infer its divisor from the reported remainder.
+            const remaining = Number(row?.targetAmount?.amount) - Number(row?.currentAmount?.amount);
+            expect(remaining / Number(row?.monthlyRequired?.amount), witness).toBe(phase.months);
+          }
+        }
+      } finally {
+        clock.mockRestore();
+      }
+
+      expect(await Promise.all(goalIds.map(goalRow))).toEqual(storedBefore);
+    } finally {
+      try {
+        if (goalIds.length > 0) {
+          await db.delete(goals).where(and(eq(goals.householdId, householdId), inArray(goals.id, goalIds)));
+        }
+      } finally {
+        await db.update(households).set({ timeZone: household.timeZone }).where(eq(households.id, householdId));
+      }
+    }
   });
 });
