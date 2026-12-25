@@ -34,10 +34,11 @@ const quoteOnlyOurs = (price: number) => quote.mockImplementation(async (symbol:
   throw new Error("not under test");
 });
 
-const blockAudit = async (entityType: string) => {
+const blockAudit = async (entityType: string, entityId?: string) => {
+  const scope = entityId ? ` and new.entity_id = '${entityId}'::uuid` : "";
   await pool.query(`create or replace function block_market_audit() returns trigger language plpgsql as $$
     begin
-      if new.entity_type = '${entityType}' then raise exception 'audit blocked for test'; end if;
+      if new.entity_type = '${entityType}'${scope} then raise exception 'audit blocked for test'; end if;
       return new;
     end $$`);
   await pool.query("create trigger block_market_audit before insert on audit_logs for each row execute function block_market_audit()");
@@ -95,16 +96,24 @@ describe("NEW-32 market refresh audit (real DB)", () => {
     const observed = new Date(`${monday}T12:15:00Z`);
     const identity = and(eq(providerFxQuotes.fromCurrency, "USD"), eq(providerFxQuotes.toCurrency, "ZMW"), eq(providerFxQuotes.effectiveDate, monday));
     const mirror = and(eq(fxRates.fromCurrency, "USD"), eq(fxRates.toCurrency, "ZMW"), eq(fxRates.date, monday));
+    const readMirrors = async () => (await pool.query<{
+      id: string; rate: string; source: string; version: string; tuple: string;
+    }>(`
+      select id, rate::text, source, xmin::text as version, ctid::text as tuple
+      from fx_rates where from_currency = 'USD' and to_currency = 'ZMW' and date = $1 order by id
+    `, [monday])).rows;
     let rateIds: string[] = [];
 
     beforeEach(async () => {
       expect(await db.select().from(providerFxQuotes).where(identity)).toHaveLength(0);
       vi.useFakeTimers({ toFake: ["Date"] });
       vi.setSystemTime(new Date("1988-03-03T22:30:00Z"));
+      vi.stubEnv("FX_FLOW_MAX_CARRY_DAYS", "3");
       vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Synthetic network boundary")));
       quote.mockResolvedValue({ symbol: "USDZMW=X", regularMarketTime: observed, regularMarketPrice: 20 });
     });
     afterEach(async () => {
+      vi.unstubAllEnvs();
       const quotes = await db.select({ id: providerFxQuotes.id }).from(providerFxQuotes).where(identity);
       rateIds = quotes.map((row) => row.id);
       if (rateIds.length) await pool.query("delete from audit_logs where entity_type='fx_rate' and entity_id = any($1::uuid[])", [rateIds]);
@@ -122,6 +131,11 @@ describe("NEW-32 market refresh audit (real DB)", () => {
       expect(row.household_id).toBeNull();
       expect(row.details).toMatchObject({ pair: "USD/ZMW", provider: "yahoo_finance", effectiveDate: monday });
       expect(Number(row.details.rate)).toBe(20);
+      expect(row.details.compatibilityMirror).toEqual({
+        id: fx.id, providerQuoteId: fx.id, before: null,
+        after: { rate: "20.0000", source: "yahoo_finance" },
+      });
+      expect(await readMirrors()).toMatchObject([{ id: fx.id, rate: "20.0000", source: "yahoo_finance" }]);
     });
 
     it("refreshes FX for the signed operator and keeps the global share price, history and audit untouched", async () => {
@@ -199,6 +213,7 @@ describe("NEW-32 market refresh audit (real DB)", () => {
     it("audits an out-of-order observation once without replacing the newer rate", async () => {
       vi.setSystemTime(new Date(`${monday}T16:00:00Z`));
       expect(await marketDataService.updateFXRates()).toEqual({ success: true, rate: 20 });
+      const currentMirror = await readMirrors();
 
       const earlier = new Date(`${monday}T10:00:00Z`);
       const operator = { userId: actors.get("owner")!.id };
@@ -223,7 +238,122 @@ describe("NEW-32 market refresh audit (real DB)", () => {
       }]);
       const mirrors = await db.select().from(fxRates).where(mirror);
       expect(mirrors.map(({ rate }) => rate)).toEqual(["20.0000"]);
+      expect(await readMirrors()).toEqual(currentMirror);
     });
+
+    it.each(["missing", "changed"] as const)("audits and rolls back a %s mirror on exact quote replay", async state => {
+      vi.setSystemTime(new Date(`${monday}T16:00:00Z`));
+      const rate = 20.12345;
+      quote.mockResolvedValue({ symbol: "USDZMW=X", regularMarketTime: observed, regularMarketPrice: rate });
+      expect(await marketDataService.updateFXRates()).toEqual({ success: true, rate });
+      const [approved] = await db.select().from(providerFxQuotes).where(identity);
+      expect(approved.rate).toBe("20.123450000000");
+      const originalAudit = await auditRows("fx_rate", approved.id);
+      expect(originalAudit).toHaveLength(1);
+
+      const stale = { rate: "19.0000", source: "exchangerate_api" };
+      if (state === "missing") await db.delete(fxRates).where(eq(fxRates.id, approved.id));
+      else await db.update(fxRates).set(stale).where(eq(fxRates.id, approved.id));
+      const before = await readMirrors();
+      if (state === "missing") expect(before).toEqual([]);
+      else expect(before).toMatchObject([{ id: approved.id, ...stale }]);
+
+      const actor = state === "changed" ? { userId: actors.get("owner")!.id } : undefined;
+      await blockAudit("fx_rate", approved.id);
+      try {
+        expect(await marketDataService.updateFXRates(actor)).toEqual({ success: false, rate: null });
+        expect(await readMirrors()).toEqual(before);
+        expect(await auditRows("fx_rate", approved.id)).toEqual(originalAudit);
+      } finally {
+        await unblockAudit();
+      }
+
+      expect(await marketDataService.updateFXRates(actor)).toEqual({ success: true, rate });
+      const after = await readMirrors();
+      expect(after).toMatchObject([{ id: approved.id, rate: "20.1235", source: "yahoo_finance" }]);
+      const repairedAudit = await auditRows("fx_rate", approved.id);
+      expect(repairedAudit).toHaveLength(2);
+      expect(repairedAudit.find(row => row.id === originalAudit[0].id)).toEqual(originalAudit[0]);
+      expect(repairedAudit.find(row => row.id !== originalAudit[0].id)).toMatchObject({
+        action: "UPDATE", user_id: actor?.userId ?? null, household_id: null,
+        details: {
+          event: "fx_compatibility_mirror_repaired", pair: "USD/ZMW", effectiveDate: monday,
+          compatibilityMirror: {
+            id: approved.id, providerQuoteId: approved.id, before: state === "missing" ? null : stale,
+            after: { rate: "20.1235", source: "yahoo_finance" },
+          },
+        },
+      });
+      expect(await db.select().from(providerFxQuotes).where(identity)).toEqual([approved]);
+
+      // The stored mirror is already the rounded value, even though the quote is more precise.
+      expect(await marketDataService.updateFXRates(actor)).toEqual({ success: true, rate });
+      expect(await readMirrors()).toEqual(after);
+      expect(await auditRows("fx_rate", approved.id)).toEqual(repairedAudit);
+    });
+
+    it("keeps fresh observation and mirror repair separate when an older quote arrives", async () => {
+      expect(await marketDataService.updateFXRates()).toEqual({ success: true, rate: 20 });
+      const [newer] = await db.select().from(providerFxQuotes).where(identity);
+      const [originalAudit] = await auditRows("fx_rate", newer.id);
+      await db.delete(fxRates).where(eq(fxRates.id, newer.id));
+
+      const actor = { userId: actors.get("owner")!.id };
+      const earlier = new Date(`${monday}T10:00:00Z`);
+      quote.mockResolvedValue({ symbol: "USDZMW=X", regularMarketTime: earlier, regularMarketPrice: 18 });
+      expect(await marketDataService.updateFXRates(actor)).toEqual({ success: true, rate: 20 });
+
+      const [older, latest] = await db.select().from(providerFxQuotes).where(identity).orderBy(providerFxQuotes.quotedAt);
+      expect(older.quotedAt).toEqual(earlier);
+      expect(latest).toEqual(newer);
+      const olderAudit = await auditRows("fx_rate", older.id);
+      expect(olderAudit).toMatchObject([{ user_id: actor.userId, household_id: null, details: { rate: older.rate } }]);
+      expect(olderAudit[0].details).not.toHaveProperty("compatibilityMirror");
+      const newerAudits = await auditRows("fx_rate", newer.id);
+      expect(newerAudits).toHaveLength(2);
+      expect(newerAudits.find(row => row.id === originalAudit.id)).toEqual(originalAudit);
+      expect(newerAudits.find(row => row.id !== originalAudit.id)).toMatchObject({
+        user_id: actor.userId, household_id: null,
+        details: { event: "fx_compatibility_mirror_repaired", compatibilityMirror: { providerQuoteId: newer.id } },
+      });
+      expect(await readMirrors()).toMatchObject([{ id: newer.id, rate: "20.0000" }]);
+    });
+
+    it.each(["manual", "legacy provider label", "foreign pair", "foreign date"] as const)(
+      "leaves a %s mirror untouched",
+      async state => {
+        expect(await marketDataService.updateFXRates()).toEqual({ success: true, rate: 20 });
+        const [approved] = await db.select().from(providerFxQuotes).where(identity);
+        const approvedAudit = await auditRows("fx_rate", approved.id);
+        await db.delete(fxRates).where(eq(fxRates.id, approved.id));
+        const id = state === "manual" ? approved.id : randomUUID();
+        const source = state === "manual" ? "manual" : "yahoo_finance";
+        const foreignDate = "1988-02-28";
+        try {
+          if (state === "foreign pair" || state === "foreign date") {
+            await db.insert(providerFxQuotes).values({
+              id, fromCurrency: "USD", toCurrency: state === "foreign pair" ? "EUR" : "ZMW",
+              provider: "yahoo_finance", rate: "2",
+              effectiveDate: state === "foreign date" ? foreignDate : monday, validThrough: monday,
+              quotedAt: state === "foreign date" ? new Date(`${foreignDate}T12:15:00Z`) : observed,
+            });
+          }
+          await db.insert(fxRates).values({ id, fromCurrency: "USD", toCurrency: "ZMW", date: monday, rate: "8", source });
+          const before = await readMirrors();
+          expect(before).toMatchObject([{ id, rate: "8.0000", source }]);
+          expect(await marketDataService.updateFXRates()).toEqual({ success: true, rate: 20 });
+          expect(await readMirrors()).toEqual(before);
+          expect(await auditRows("fx_rate", approved.id)).toEqual(approvedAudit);
+          if (id !== approved.id) expect(await auditRows("fx_rate", id)).toEqual([]);
+        } finally {
+          if (id !== approved.id) {
+            await pool.query("delete from audit_logs where entity_type='fx_rate' and entity_id=$1", [id]);
+            await db.delete(fxRates).where(eq(fxRates.id, id));
+            await db.delete(providerFxQuotes).where(eq(providerFxQuotes.id, id));
+          }
+        }
+      },
+    );
 
     it("rolls the provider quote and the rate mirror back when the audit insert fails", async () => {
       await blockAudit("fx_rate");

@@ -1,6 +1,6 @@
 import { db } from "../db";
 import { securities, securityPrices, fxRates, providerFxQuotes } from "@shared/schema";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import YahooFinance from "yahoo-finance2";
 import Decimal from "decimal.js";
 import { readProviderFxObservation } from "./providerFxObservation";
@@ -122,7 +122,48 @@ export class MarketDataService {
           eq(providerFxQuotes.effectiveDate, quote.effectiveDate),
         ), orderBy: [desc(providerFxQuotes.quotedAt), providerFxQuotes.provider] });
         if (!current) throw new Error("Missing provider FX observation");
-        // An out-of-order observation can be inserted while a newer one remains current.
+        const matching = and(
+          eq(fxRates.fromCurrency, quote.fromCurrency),
+          eq(fxRates.toCurrency, quote.toCurrency),
+          eq(fxRates.date, quote.effectiveDate),
+        );
+        const mirrorFields = { id: fxRates.id, rate: fxRates.rate, source: fxRates.source };
+        // Provenance is the observation ID for this pair and date. The mirror's
+        // provider label may follow a newer selected observation.
+        const [owned] = await tx.select(mirrorFields).from(fxRates)
+          .innerJoin(providerFxQuotes, and(
+            eq(providerFxQuotes.id, fxRates.id),
+            eq(providerFxQuotes.fromCurrency, fxRates.fromCurrency),
+            eq(providerFxQuotes.toCurrency, fxRates.toCurrency),
+            eq(providerFxQuotes.effectiveDate, fxRates.date),
+          ))
+          .where(and(matching, inArray(fxRates.source, ["yahoo_finance", "exchangerate_api"])))
+          .limit(1).for("update", { of: fxRates });
+        const values = {
+          rate: new Decimal(current.rate).toFixed(4, Decimal.ROUND_HALF_UP),
+          source: current.provider,
+        };
+        let after: typeof owned | undefined;
+        if (owned) {
+          if (!new Decimal(owned.rate).equals(values.rate) || owned.source !== values.source) {
+            [after] = await tx.update(fxRates).set(values).where(eq(fxRates.id, owned.id)).returning(mirrorFields);
+          }
+        } else if (!await tx.query.fxRates.findFirst({ columns: { id: true }, where: matching })) {
+          [after] = await tx.insert(fxRates).values({ ...values, id: current.id, fromCurrency: quote.fromCurrency,
+            toCurrency: quote.toCurrency, date: quote.effectiveDate })
+            .onConflictDoNothing({ target: fxRates.id }).returning(mirrorFields);
+        }
+
+        const compatibilityMirror = after && {
+          id: after.id,
+          providerQuoteId: current.id,
+          before: owned ? { rate: owned.rate, source: owned.source } : null,
+          after: { rate: after.rate, source: after.source },
+        };
+        const pair = `${quote.fromCurrency}/${quote.toCurrency}`;
+        // A newly inserted quote can arrive late. Only its own mirror change
+        // belongs in the observation event.
+        const sameObservation = inserted?.id === current.id;
         if (inserted) {
           await businessAuditService.log({
             tx,
@@ -132,26 +173,29 @@ export class MarketDataService {
             entityType: "fx_rate",
             entityId: inserted.id,
             details: {
-              pair: `${inserted.fromCurrency}/${inserted.toCurrency}`,
+              pair,
               provider: inserted.provider,
               rate: inserted.rate,
               effectiveDate: inserted.effectiveDate,
+              ...(sameObservation && compatibilityMirror ? { compatibilityMirror } : {}),
             },
           });
         }
-        const matching = and(
-          eq(fxRates.fromCurrency, quote.fromCurrency), eq(fxRates.toCurrency, quote.toCurrency),
-          eq(fxRates.date, quote.effectiveDate),
-        );
-        // A legacy provider-looking label can come from a manual entry. Only a
-        // mirror created with an observation's own ID is ours to update.
-        const [owned] = await tx.select({ id: fxRates.id }).from(fxRates)
-          .innerJoin(providerFxQuotes, eq(providerFxQuotes.id, fxRates.id)).where(matching).limit(1);
-        const values = { rate: current.rate, source: current.provider };
-        if (owned) await tx.update(fxRates).set(values).where(eq(fxRates.id, owned.id));
-        else if (!await tx.query.fxRates.findFirst({ columns: { id: true }, where: matching })) {
-          await tx.insert(fxRates).values({ ...values, id: current.id, fromCurrency: quote.fromCurrency,
-            toCurrency: quote.toCurrency, date: quote.effectiveDate });
+        if (compatibilityMirror && !sameObservation) {
+          await businessAuditService.log({
+            tx,
+            userId: actor?.userId ?? null,
+            householdId: null,
+            action: "UPDATE",
+            entityType: "fx_rate",
+            entityId: compatibilityMirror.id,
+            details: {
+              event: "fx_compatibility_mirror_repaired",
+              pair,
+              effectiveDate: current.effectiveDate,
+              compatibilityMirror,
+            },
+          });
         }
         return Number(current.rate);
       });
