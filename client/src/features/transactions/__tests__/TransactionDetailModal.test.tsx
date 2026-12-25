@@ -393,6 +393,24 @@ it("shows the refund section for the open transaction", () => {
   expect(screen.getByText("Refund section for tx-1")).toBeInTheDocument();
 });
 
+describe("TransactionDetailModal keyboard close", () => {
+  it("closes on Escape and saves the note being typed", () => {
+    const onClose = vi.fn();
+    const onUpdate = vi.fn();
+    render(
+      <TransactionDetailModal transaction={baseTransaction} onClose={onClose} onUpdate={onUpdate}
+        onOpenRule={vi.fn()} onOpenRecurring={vi.fn()} />,
+    );
+    const notes = screen.getByRole("textbox", { name: "Notes" });
+    notes.focus();
+    fireEvent.change(notes, { target: { value: "Synthetic note" } });
+    fireEvent.keyDown(notes, { key: "Escape" });
+
+    expect(onUpdate).toHaveBeenCalledExactlyOnceWith("tx-1", { notes: "Synthetic note" });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+});
+
 describe("TransactionDetailModal rule handoff", () => {
   it("passes the selected category UUID and its display label from the clicked transaction", () => {
     const onOpenRule = vi.fn();

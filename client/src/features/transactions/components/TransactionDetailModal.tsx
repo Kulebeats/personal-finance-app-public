@@ -5,7 +5,7 @@
  * Fixed: Tags now use IDs instead of names for proper API integration.
  */
 
-import { useState, useEffect, useId } from "react";
+import { useState, useEffect, useId, type KeyboardEvent } from "react";
 import { Link, useLocation } from "wouter";
 import { Repeat } from "lucide-react";
 import { Card } from "@/components/ui/card";
@@ -105,9 +105,18 @@ export function TransactionDetailModal({
     );
   };
 
+  // A menu or question open on top handles its own Escape first. Leaving the
+  // notes box saves it, so Escape saves the same way as Done.
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (event.target instanceof HTMLElement) event.target.blur();
+    onClose();
+  };
+
   return (
     <div
       ref={modalRef}
+      onKeyDown={handleKeyDown}
       className="fixed inset-0 bg-black/40 z-50 flex items-stretch justify-end backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"

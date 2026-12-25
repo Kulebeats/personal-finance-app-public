@@ -211,9 +211,7 @@ export function BondScheduleDialog({
                       </Popover>
                     )}
                     {payment.status === "paid" && (
-                      <Button size="sm" variant="ghost" disabled>
-                        <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                      </Button>
+                      <CheckCircle2 className="mx-3 h-4 w-4 text-emerald-500" aria-hidden="true" />
                     )}
                   </TableCell>
                 </TableRow>
