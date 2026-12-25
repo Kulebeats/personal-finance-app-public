@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import {
-  accounts, auditLogs, categories, merchants, outboxEvents, recurringTransactionHistory,
+  accounts, auditLogs, categories, dataImports, merchants, outboxEvents, recurringTransactionHistory,
   recurringTransactionLinks, recurringTransactions, transactions,
 } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { appStatementWaitsOn } from "../../../testing/app-lock-wait";
 import { recurringService } from "../../../services/RecurringService";
 import { patternDetectionService } from "../../../services/PatternDetectionService";
+import { recordRecurringDenomination } from "../../../services/recurring/RecurringDenomination";
 import { a, actors, app, b, ids, reset, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
 
 const ruleId = randomUUID(), otherRuleId = randomUUID(), candidateId = randomUUID(), sourceAccountId = randomUUID();
@@ -181,7 +182,11 @@ describe("signed recurring POST link uses the full live rule and source audience
     await seed("current account");
     const name = "Cedar rent", date = "2026-11-30";
     await db.insert(categories).values({ id: categoryId, householdId: a, name: "Recurring rent", displayOrder: 1 });
-    await db.update(recurringTransactions).set({ name, categoryId, autoLinkEnabled: true }).where(eq(recurringTransactions.id, ruleId));
+    await db.transaction(async tx => {
+      const [rule] = await tx.update(recurringTransactions).set({ name, categoryId, autoLinkEnabled: true })
+        .where(and(eq(recurringTransactions.householdId, a), eq(recurringTransactions.id, ruleId))).returning();
+      await recordRecurringDenomination(tx, rule, "ZMW", actors.get("owner")!.id, "trusted_recovery");
+    });
     const signer = actors.get(scenario === "hidden rule" ? "member" : "owner")!;
     const selected = scenario === "shared" ? null : actors.get(scenario === "hidden rule" ? "owner" : "member")!.id;
     const posted = await request(app).post("/api/transactions").set("Cookie", signer.cookie).send({
@@ -268,5 +273,174 @@ describe("signed recurring POST link uses the full live rule and source audience
     const before = await state();
     await link("member").expect(409);
     expect(await state()).toEqual(before);
+  });
+
+  describe.each(["ordinary create", "global CSV"] as const)("%s signed recurring auto-link eligibility", surface => {
+    const date = "2026-12-01";
+    const nextDate = "2027-01-01";
+    const amount = "12.34";
+
+    const scenarios: {
+      scenario: string;
+      winner?: "first" | "second";
+      currency?: "USD";
+      unproven?: boolean;
+      assigned?: boolean;
+      transactionType?: "income";
+      ruleType?: "income";
+    }[] = [
+      { scenario: "verified shared expense", winner: "first" },
+      { scenario: "verified assigned expense", assigned: true, winner: "first" },
+      { scenario: "opposite flow", transactionType: "income" },
+      { scenario: "wrong booked currency", currency: "USD" },
+      { scenario: "missing rule proof", unproven: true },
+      { scenario: "opposite flow ahead of a valid rule", ruleType: "income", winner: "second" },
+      { scenario: "missing proof ahead of a valid rule", unproven: true, winner: "second" },
+    ];
+
+    async function readRule(id: string) {
+      const [rule] = await db.select().from(recurringTransactions)
+        .where(and(eq(recurringTransactions.householdId, a), eq(recurringTransactions.id, id)));
+      const links = await db.select().from(recurringTransactionLinks)
+        .where(eq(recurringTransactionLinks.recurringTransactionId, id)).orderBy(recurringTransactionLinks.id);
+      const history = await db.select().from(recurringTransactionHistory)
+        .where(eq(recurringTransactionHistory.recurringTransactionId, id))
+        .orderBy(recurringTransactionHistory.createdAt, recurringTransactionHistory.id);
+      return { rule, links, history };
+    }
+
+    it.each(scenarios)("keeps the correct link and schedule for $scenario", async fixture => {
+      const owner = actors.get("owner")!;
+      const member = actors.get("member")!;
+      const signer = surface === "global CSV" && fixture.assigned ? member : owner;
+      const transactionOwner = surface === "global CSV" ? signer.id : fixture.assigned ? member.id : null;
+      const type = fixture.transactionType ?? "expense";
+      const currency = fixture.currency ?? "ZMW";
+
+      const postingAccount = randomUUID();
+      const alternateAccount = randomUUID();
+      const localMerchant = randomUUID();
+      const merchantName = "Synthetic matcher " + localMerchant;
+      const firstRule = randomUUID();
+      const secondRule = randomUUID();
+      const batchId = randomUUID();
+      const winner = fixture.winner === "first" ? firstRule : fixture.winner === "second" ? secondRule : null;
+      const ruleIds = fixture.winner === "second" ? [firstRule, secondRule] : [firstRule];
+      const accountIds = [postingAccount, alternateAccount];
+
+      const auth = (req: request.Test) => req.set("Cookie", signer.cookie)
+        .set("X-Capital-Subject", signer.id).set("X-Capital-Household", a);
+
+      try {
+        await db.transaction(async tx => {
+          await tx.insert(accounts).values([
+            { id: postingAccount, householdId: a, ownerUserId: owner.id, name: merchantName + " posting",
+              type: "checking", currency, initialBalance: "100.00", balance: "100.00", isPrivate: false },
+            { id: alternateAccount, householdId: a, ownerUserId: owner.id, name: merchantName + " alternate",
+              type: "checking", currency: "ZMW", initialBalance: "100.00", balance: "100.00", isPrivate: false },
+          ]);
+          await tx.insert(merchants).values({ id: localMerchant, householdId: a, name: merchantName });
+          for (const id of ruleIds) {
+            const [rule] = await tx.insert(recurringTransactions).values({
+              id, householdId: a, accountId: id === secondRule || currency === "USD" ? alternateAccount : postingAccount,
+              merchantId: localMerchant, name: merchantName, type: id === secondRule ? "expense" : fixture.ruleType ?? "expense",
+              amount, frequency: "monthly", startDate: "2026-11-01", nextDueDate: date, dayOfMonth: 1,
+              isActive: true, isPaused: false, autoLinkEnabled: true, totalOccurrences: 0,
+            }).returning();
+            if (id === secondRule || !fixture.unproven) {
+              await recordRecurringDenomination(tx, rule, "ZMW", owner.id, "trusted_recovery");
+            }
+          }
+        });
+
+        const before = await Promise.all(ruleIds.map(readRule));
+        const candidates = await auth(request(app).get("/api/recurring")).expect(200);
+        for (const [index, id] of ruleIds.entries()) {
+          expect(candidates.body.data).toEqual(expect.arrayContaining([expect.objectContaining({
+            id, verifiedCurrency: index === 0 && fixture.unproven ? null : "ZMW",
+          })]));
+          expect(before[index].rule).toMatchObject({ totalOccurrences: 0, lastOccurredDate: null, nextDueDate: date });
+          expect(before[index].links).toEqual([]);
+        }
+
+        let importId: string | undefined;
+        let createdId: string | undefined;
+        if (surface === "ordinary create") {
+          const created = await auth(request(app).post("/api/transactions")).send({
+            accountId: postingAccount, ownerUserId: transactionOwner, date, name: merchantName, merchantId: localMerchant,
+            type, amount: { amount, currency },
+          }).expect(201);
+          expect(created.body.data.id).toEqual(expect.any(String));
+          createdId = created.body.data.id;
+        } else {
+          const body = {
+            householdId: a, targetAccountId: postingAccount, strategy: "prioritize_coppercoin", dateFormat: "auto",
+            mapping: { date: "Date", amount: "Amount", merchant: "Merchant" }, categoryMapping: {},
+            rows: [{ Date: date, Amount: type === "expense" ? "-" + amount : amount, Merchant: merchantName }],
+          };
+          await auth(request(app).post("/api/import/preview")).send(body).expect(200);
+          const submitted = await auth(request(app).post("/api/import/execute")).send({
+            ...body, batchId, previewCurrency: currency,
+          }).expect(200);
+          expect(submitted.body).toMatchObject({ imported: 1, failed: 0, duplicate: 0, replayed: false });
+          expect(submitted.body.importId).toEqual(expect.any(String));
+          importId = submitted.body.importId;
+        }
+
+        const postings = await db.select().from(transactions)
+          .where(and(eq(transactions.householdId, a), eq(transactions.accountId, postingAccount)))
+          .orderBy(transactions.id);
+        expect(postings).toHaveLength(1);
+        const [posted] = postings;
+        if (importId !== undefined) {
+          const [receipt] = await db.select().from(dataImports)
+            .where(and(eq(dataImports.householdId, a), eq(dataImports.id, importId), eq(dataImports.batchKey, batchId)));
+          expect(receipt).toMatchObject({
+            userId: signer.id, accountId: postingAccount, source: "global_csv",
+            rowOutcomes: [{ ordinal: 1, outcome: "imported", transactionId: posted.id }],
+          });
+        } else {
+          expect(posted.id).toBe(createdId);
+        }
+
+        const readable = await auth(request(app).get("/api/transactions/" + posted.id)).expect(200);
+        const identity = {
+          id: posted.id, accountId: postingAccount, ownerUserId: transactionOwner, merchantId: localMerchant, date, type,
+          isRecurring: winner !== null, recurringTransactionId: winner,
+        };
+        expect(readable.body.data).toMatchObject({ ...identity, amount: { amount, currency } });
+        expect(posted).toMatchObject({ ...identity, householdId: a, amount, currency, deletedAt: null });
+        const after = await Promise.all(ruleIds.map(readRule));
+        // Exact same merchant (30), amount (30) and due day (20). Only the first rule
+        // has the posting account (10), so after eligibility only the second rule's 80 can win.
+        const score = fixture.winner === "second" ? 80 : 90;
+        for (const [index, id] of ruleIds.entries()) {
+          if (id !== winner) {
+            expect(after[index]).toEqual(before[index]);
+            continue;
+          }
+          expect(after[index].rule).toMatchObject({ totalOccurrences: 1, lastOccurredDate: date, nextDueDate: nextDate });
+          expect(after[index].links).toMatchObject([{
+            recurringTransactionId: id, transactionId: posted.id, matchMethod: "auto", matchConfidence: score,
+            actualDate: date, expectedDate: date, actualAmount: amount, expectedAmount: amount, status: "linked",
+          }]);
+          expect(after[index].history.filter(row => row.action !== "linked")).toEqual(before[index].history);
+          expect(after[index].history.filter(row => row.action === "linked")).toMatchObject([{
+            performedBy: signer.id, linkedTransactionId: posted.id, newState: { matchMethod: "auto", matchConfidence: score },
+          }]);
+        }
+        const sourceLinks = await db.select({ ruleId: recurringTransactionLinks.recurringTransactionId })
+          .from(recurringTransactionLinks).where(eq(recurringTransactionLinks.transactionId, posted.id))
+          .orderBy(recurringTransactionLinks.id);
+        expect(sourceLinks).toEqual(winner ? [{ ruleId: winner }] : []);
+      } finally {
+        await db.delete(dataImports).where(and(eq(dataImports.householdId, a), eq(dataImports.batchKey, batchId)));
+        await db.delete(recurringTransactions)
+          .where(and(eq(recurringTransactions.householdId, a), inArray(recurringTransactions.id, ruleIds)));
+        await db.delete(transactions).where(and(eq(transactions.householdId, a), inArray(transactions.accountId, accountIds)));
+        await db.delete(accounts).where(and(eq(accounts.householdId, a), inArray(accounts.id, accountIds)));
+        await db.delete(merchants).where(and(eq(merchants.householdId, a), eq(merchants.id, localMerchant)));
+      }
+    });
   });
 });
