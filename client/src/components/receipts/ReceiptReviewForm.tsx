@@ -1,8 +1,6 @@
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Check, ChevronsUpDown } from "lucide-react";
-import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import {
   Form,
@@ -12,23 +10,9 @@ import {
   FormLabel,
   FormMessage,
 } from "../ui/form";
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "../ui/command";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "../ui/popover";
-import { cn } from "@/lib/utils";
 import type { OcrExtractedData } from "@shared/schema";
-import { useEffect, useState } from "react";
-import { useMerchants } from "../../hooks/use-settings";
+import { useEffect } from "react";
+import { MAX_MERCHANT_NAME_LENGTH, ReceiptMerchantPicker } from "./ReceiptMerchantPicker";
 import { notifyInvalidSubmit } from "@/lib/forms/notifyInvalidSubmit";
 
 const RECEIPT_FIELD_LABELS = { merchantName: "Merchant", amount: "Total Amount", date: "Date", tax: "Tax" };
@@ -38,7 +22,7 @@ export const RECEIPT_REVIEW_FORM_ID = "receipt-review-form";
 
 const amountPattern = /^\d+(\.\d{1,2})?$/;
 const receiptReviewSchema = z.object({
-  merchantName: z.string().max(255),
+  merchantName: z.string().max(MAX_MERCHANT_NAME_LENGTH),
   amount: z.string().regex(amountPattern, "Enter the total, for example 125.50")
     .refine((amount) => /[1-9]/.test(amount), "The total must be more than zero"),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Enter the date on the receipt"),
@@ -55,9 +39,6 @@ export function ReceiptReviewForm({
   initialData,
   onSubmit,
 }: ReceiptReviewFormProps) {
-  const [merchantOpen, setMerchantOpen] = useState(false);
-  const { data: merchants = [], isLoading: merchantsLoading } = useMerchants();
-
   const form = useForm<ReceiptReview>({
     resolver: zodResolver(receiptReviewSchema),
     defaultValues: {
@@ -86,93 +67,17 @@ export function ReceiptReviewForm({
         <FormField
           control={form.control}
           name="merchantName"
-          render={({ field }) => {
-            // Check if OCR-detected name is different from any existing merchant
-            const ocrName = initialData?.merchantName;
-            const ocrNameIsNew = ocrName && !merchants.some(
-              (m) => m.name.toLowerCase() === ocrName.toLowerCase()
-            );
-
-            return (
-              <FormItem className="flex flex-col">
-                <FormLabel>Merchant</FormLabel>
-                <Popover open={merchantOpen} onOpenChange={setMerchantOpen}>
-                  <PopoverTrigger asChild>
-                    <FormControl>
-                      <Button
-                        variant="outline"
-                        role="combobox"
-                        aria-expanded={merchantOpen}
-                        className={cn(
-                          "w-full justify-between font-normal",
-                          !field.value && "text-muted-foreground"
-                        )}
-                      >
-                        {field.value || "Select merchant..."}
-                        <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                      </Button>
-                    </FormControl>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-[300px] p-0" align="start">
-                    <Command>
-                      <CommandInput placeholder="Search merchants..." />
-                      <CommandList>
-                        <CommandEmpty>
-                          {merchantsLoading ? "Loading..." : "No merchant found."}
-                        </CommandEmpty>
-                        {/* Show OCR-detected name as option if it's new */}
-                        {ocrNameIsNew && (
-                          <CommandGroup heading="From Receipt">
-                            <CommandItem
-                              value={ocrName}
-                              onSelect={() => {
-                                field.onChange(ocrName);
-                                setMerchantOpen(false);
-                              }}
-                            >
-                              <Check
-                                className={cn(
-                                  "mr-2 h-4 w-4",
-                                  field.value === ocrName
-                                    ? "opacity-100"
-                                    : "opacity-0"
-                                )}
-                              />
-                              {ocrName}
-                              <span className="ml-auto text-xs text-muted-foreground">New</span>
-                            </CommandItem>
-                          </CommandGroup>
-                        )}
-                        <CommandGroup heading="Existing Merchants">
-                          {merchants.map((merchant) => (
-                            <CommandItem
-                              key={merchant.id}
-                              value={merchant.name}
-                              onSelect={() => {
-                                field.onChange(merchant.name);
-                                setMerchantOpen(false);
-                              }}
-                            >
-                              <Check
-                                className={cn(
-                                  "mr-2 h-4 w-4",
-                                  field.value === merchant.name
-                                    ? "opacity-100"
-                                    : "opacity-0"
-                                )}
-                              />
-                              {merchant.name}
-                            </CommandItem>
-                          ))}
-                        </CommandGroup>
-                      </CommandList>
-                    </Command>
-                  </PopoverContent>
-                </Popover>
-                <FormMessage />
-              </FormItem>
-            );
-          }}
+          render={({ field }) => (
+            <FormItem className="flex flex-col">
+              <FormLabel>Merchant</FormLabel>
+              <ReceiptMerchantPicker
+                value={field.value}
+                scannedName={initialData?.merchantName}
+                onChange={field.onChange}
+              />
+              <FormMessage />
+            </FormItem>
+          )}
         />
 
         <div className="grid grid-cols-2 gap-4">

@@ -61,6 +61,8 @@ export function GoalDetailsSection({
   const completeGoal = useCompleteGoal();
   const formatCurrency = (amount: number) => format(amount, goal.currency);
   const isProgressHidden = isGoalProgressHidden(goal);
+  // A goal at its target completed by its progress; there is nothing to reopen.
+  const canReopen = goal.isCompleted && !goal.isArchived && !isProgressHidden && remainingAmount > 0;
 
   return (
     <Card className="p-5 space-y-4">
@@ -98,9 +100,12 @@ export function GoalDetailsSection({
           ) : null}
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" onClick={onEdit}>
-            Edit goal
-          </Button>
+          {/* The server refuses every edit to a completed goal. */}
+          {!goal.isCompleted && (
+            <Button size="sm" variant="outline" onClick={onEdit}>
+              Edit goal
+            </Button>
+          )}
           {!goal.isCompleted && goal.status !== "completed" ? (
             <Button
               size="sm"
@@ -111,10 +116,7 @@ export function GoalDetailsSection({
               Mark complete
             </Button>
           ) : null}
-          {/* A goal at its target completed by its progress; there is nothing to reopen. */}
-          {goal.isCompleted && !goal.isArchived && !isProgressHidden && remainingAmount > 0 ? (
-            <ReopenGoalButton goalId={goal.id} />
-          ) : null}
+          {canReopen ? <ReopenGoalButton goalId={goal.id} /> : null}
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <Button
@@ -159,6 +161,12 @@ export function GoalDetailsSection({
           </AlertDialog>
         </div>
       </div>
+
+      {goal.isCompleted && (
+        <p className="text-xs text-muted-foreground">
+          {canReopen ? "Reopen this goal to change its details." : "A completed goal's details can't be changed."}
+        </p>
+      )}
 
       {isProgressHidden ? (
         <div className="space-y-1">

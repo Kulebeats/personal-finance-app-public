@@ -100,6 +100,16 @@ describe("ReceiptDetailModal", () => {
     await waitFor(() => expect(refresh).toHaveBeenCalledWith({ queryKey: accountKeys.all }));
   });
 
+  it("saves a merchant name typed in place of a misread one", async () => {
+    await open();
+    fireEvent.click(screen.getByRole("combobox", { name: "Merchant" }));
+    fireEvent.change(await screen.findByPlaceholderText("Search or type a name..."), { target: { value: " Cedar Stores " } });
+    fireEvent.click(await screen.findByRole("option", { name: 'Use "Cedar Stores"' }));
+    fireEvent.click(createButton());
+
+    await waitFor(() => expect(created).toEqual([expect.objectContaining({ name: "Cedar Stores", amount: "45.50" })]));
+  });
+
   it("asks for a total the scan missed instead of saving zero", async () => {
     receipt = { ...SCANNED, ocrData: { merchantName: "Raven Market", date: "2026-11-25" } };
     await open();

@@ -12,6 +12,10 @@ vi.mock("@/hooks/useGoals", () => ({
   useCompleteGoal: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
+vi.mock("../hooks/useGoalCorrections", () => ({
+  useReopenGoal: () => ({ mutate: vi.fn(), isPending: false }),
+}));
+
 vi.mock("@/components/session/ProtectedImage", () => ({
   ProtectedImage: () => null,
 }));
@@ -36,7 +40,7 @@ const baseGoal: Goal = {
   updatedAt: "2026-10-01",
 };
 
-function renderSection(goal: Goal) {
+function renderSection(goal: Goal, remainingAmount = 50000) {
   return render(
     <GoalDetailsSection
       goal={goal}
@@ -46,7 +50,7 @@ function renderSection(goal: Goal) {
       percentComplete={0}
       progressAmount={0}
       targetAmount={50000}
-      remainingAmount={50000}
+      remainingAmount={remainingAmount}
       usesHoldings={false}
     />,
   );
@@ -102,6 +106,23 @@ describe("GoalDetailsSection with withheld progress", () => {
     expect(screen.queryByText("0%")).not.toBeInTheDocument();
     expect(screen.queryByText("On track")).not.toBeInTheDocument();
     expect(screen.queryByText(/Remaining|Monthly projection/)).not.toBeInTheDocument();
+  });
+});
+
+describe("GoalDetailsSection for a completed goal", () => {
+  const completed: Goal = { ...baseGoal, status: "completed", isCompleted: true };
+
+  it("offers Reopen, not an edit the server refuses", () => {
+    renderSection(completed);
+    expect(screen.queryByRole("button", { name: "Edit goal" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reopen goal" })).toBeEnabled();
+    expect(screen.getByText("Reopen this goal to change its details.")).toBeVisible();
+  });
+
+  it("says a goal at its target can't be changed", () => {
+    renderSection(completed, 0);
+    expect(screen.queryByRole("button", { name: /^(Edit|Reopen) goal$/ })).not.toBeInTheDocument();
+    expect(screen.getByText("A completed goal's details can't be changed.")).toBeVisible();
   });
 });
 

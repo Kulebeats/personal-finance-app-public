@@ -21,9 +21,11 @@ async function insertReceipt(): Promise<string> {
   return row.id;
 }
 
-function convert(receiptId: string, accountId: string, amount: string) {
+const VENDOR = "Synthetic receipt vendor";
+
+function convert(receiptId: string, accountId: string, amount: string, name = VENDOR) {
   return request(fx.app).post(`/api/receipts/${receiptId}/create-transaction`).set(fx.headers).send({
-    accountId, name: "Synthetic receipt vendor", amount, date: "2026-03-12",
+    accountId, name, amount, date: "2026-03-12",
   });
 }
 
@@ -63,6 +65,18 @@ describe("NEW-18 receipt create-transaction (real Postgres)", () => {
   afterAll(async () => {
     // Conversion records are immutable evidence: only the household delete may remove them.
     if (fx) await fx.cleanup(undefined, true);
+  });
+
+  it("accepts any merchant name the scan can hold, and refuses a longer one before posting", async () => {
+    const accountId = await insertAccount(fx);
+    const longest = VENDOR.padEnd(255, "x");
+    const refused = await convert(await insertReceipt(), accountId, "25.00", `${longest}x`);
+    expect(refused.status).toBe(400);
+    const receiptId = await insertReceipt();
+    expect((await state(receiptId, accountId)).postings).toEqual([]);
+
+    expect((await convert(receiptId, accountId, "25.00", longest)).status).toBe(201);
+    expect((await state(receiptId, accountId)).postings).toHaveLength(1);
   });
 
   it("charges once: an identical replay returns the same posting and a changed repeat is refused with 409", async () => {
