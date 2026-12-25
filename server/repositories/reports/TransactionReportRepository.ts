@@ -45,6 +45,7 @@ import type { ReportsTransactionsResponse } from "@shared/reports";
 import { toMoneyDto } from "../../core/money";
 import { ForbiddenError, HttpError } from "../../core/errors";
 import { readAccountActor } from "../AccountReadAudience";
+import { actualsThrough } from "../../services/householdCalendarToday";
 import type { ReportsTransactionsQuery } from "../../modules/reports/reports.validation";
 import type { QueryWithUser } from "./types";
 import { moneyFromValue } from "./moneyUtils";
@@ -128,6 +129,9 @@ export class TransactionReportRepository extends BaseReportRepository {
     }
     const baseCurrency = household.currency.toUpperCase();
 
+    // The rows behind the totals: a posting whose date has not arrived is in neither.
+    const countedTo = await actualsThrough(tx, householdId, to);
+
     // Build conditions
     const conditions = [
       eq(transactions.householdId, householdId),
@@ -135,7 +139,7 @@ export class TransactionReportRepository extends BaseReportRepository {
       isNull(accounts.deletedAt),
       eq(transactions.isExcludedFromReports, false),
       gte(transactions.date, from),
-      lte(transactions.date, to),
+      lte(transactions.date, countedTo),
       or(eq(transactions.isPrivate, false), eq(transactions.ownerUserId, userId))!,
       or(eq(accounts.isPrivate, false), eq(accounts.ownerUserId, userId))!,
       or(eq(accounts.hideTransactions, false), isNull(accounts.hideTransactions))!,
@@ -203,7 +207,7 @@ export class TransactionReportRepository extends BaseReportRepository {
       SELECT EXISTS (SELECT 1 FROM (${rateSources}) eligible WHERE eligible.currency IS NULL) AS missing
     `);
     if (unknownCurrencies[0]?.missing) throw new TransactionReportDenominationUnavailable();
-    await this.assertFxRatesAvailable(householdId, baseCurrency, { from, to, rateSources: sql`${rateSources}` }, tx);
+    await this.assertFxRatesAvailable(householdId, baseCurrency, { from, to: countedTo, rateSources: sql`${rateSources}` }, tx);
 
     const fxRateExpr = this.buildFxRateExpr(bookedCurrency, baseCurrency, sql`${transactions.date}`, { householdId });
     const amountBaseExpr = sql<string | number | null>`${allocationAmount}::numeric * ${fxRateExpr}`;

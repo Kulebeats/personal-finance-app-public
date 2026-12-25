@@ -18,6 +18,7 @@
 import { db } from "../../db";
 import { ForbiddenError } from "../../core/errors";
 import { readAccountActor } from "../AccountReadAudience";
+import { actualsThrough } from "../../services/householdCalendarToday";
 import type { TransactionType } from "../../utils/withTransaction";
 import { BaseReportRepository } from "./BaseReportRepository";
 import { SpendingReportRepository } from "./SpendingReportRepository";
@@ -420,7 +421,7 @@ export class CompositeReportRepository extends BaseReportRepository {
     const filters: SankeyFilters = {
       householdId,
       from: query.from,
-      to: query.to,
+      to: await actualsThrough(tx, householdId, query.to),
       baseCurrency,
       scope,
       userId,
@@ -454,7 +455,7 @@ export class CompositeReportRepository extends BaseReportRepository {
     }
 
     return {
-      range: { from: filters.from, to: filters.to, baseCurrency },
+      range: { from: query.from, to: query.to, baseCurrency },
       mode,
       totals: {
         income: toMoneyDto(result.totalIncome, baseCurrency),

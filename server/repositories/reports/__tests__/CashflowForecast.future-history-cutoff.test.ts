@@ -161,10 +161,10 @@ describe("NEW-34 cash-flow forecast history cutoff", () => {
     database.select.mockReset();
   });
 
-  it("includes November in actuals and guards FX for forecast history only through elapsed months", async () => {
+  it("leaves unarrived November out of actuals and guards FX only through elapsed dates", async () => {
     const { report, reads } = await run([...elapsedActivity, novemberActivity]);
     const novemberActual = report.series.find((row) => !row.isForecast && row.periodStart === "2026-11-01");
-    expect(novemberActual).toMatchObject({ income: zmw("3000.00"), expenses: zmw("600.00") });
+    expect(novemberActual).toMatchObject({ income: zmw("0.00"), expenses: zmw("0.00") });
     expect(report).toMatchObject({
       range: { elapsedPeriods: 3 },
       elapsedTotals: { income: zmw("1500.00"), expenses: zmw("150.00") },
@@ -177,7 +177,7 @@ describe("NEW-34 cash-flow forecast history cutoff", () => {
     const actualGuardDates = reads.filter(({ kind }) => kind === "actual FX guard").map((read) => read.selectedDates);
     const forecastGuardDates = reads.filter(({ kind }) => kind === "forecast FX guard").map((read) => read.selectedDates);
     const bookedUnitGuardDates = reads.filter(({ kind }) => kind === "forecast booked-unit guard").map((read) => read.selectedDates);
-    expect(actualGuardDates, evidence).toEqual([[...elapsedDates, novemberActivity.date]]);
+    expect(actualGuardDates, evidence).toEqual([elapsedDates]);
     expect(forecastGuardDates, evidence).toEqual([elapsedDates]);
     expect(bookedUnitGuardDates, evidence).toEqual([elapsedDates]);
   });
@@ -186,7 +186,7 @@ describe("NEW-34 cash-flow forecast history cutoff", () => {
     const before = await run(elapsedActivity);
     const after = await run([...elapsedActivity, novemberActivity]);
     const novemberActual = after.report.series.find((row) => !row.isForecast && row.periodStart === "2026-11-01");
-    expect(novemberActual).toMatchObject({ income: zmw("3000.00"), expenses: zmw("600.00") });
+    expect(novemberActual).toMatchObject({ income: zmw("0.00"), expenses: zmw("0.00") });
     for (const { report } of [before, after]) {
       expect(report.range.elapsedPeriods).toBe(3);
       expect(report.metadata?.forecastConfig?.dataSourcesUsed).toEqual(["averages"]);
@@ -219,13 +219,13 @@ describe("NEW-34 cash-flow forecast history cutoff", () => {
 
     // Both report months are ahead of October 20 on the household calendar.
     const { report, reads } = await run([novemberActivity], { from: "2026-11-01", to: "2026-12-31" });
-    const booked = { income: zmw("3000.00"), expenses: zmw("600.00"), savings: zmw("2400.00") };
+    const none = { income: zmw("0.00"), expenses: zmw("0.00"), savings: zmw("0.00") };
     const novemberActual = report.series.find((row) => !row.isForecast && row.periodStart === "2026-11-01");
-    expect(novemberActual).toMatchObject(booked);
+    expect(novemberActual).toMatchObject(none);
     expect(report).toMatchObject({
       range: { elapsedPeriods: 0 },
-      totals: booked,
-      elapsedTotals: { income: zmw("0.00"), expenses: zmw("0.00"), savings: zmw("0.00") },
+      totals: none,
+      elapsedTotals: none,
     });
 
     const january = januaryProjection(report);

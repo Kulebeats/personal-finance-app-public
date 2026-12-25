@@ -13,6 +13,7 @@
  *   December, which have not happened yet, as months. Dividing by the started
  *   months alone is not enough: their numerator must also leave out the rows
  *   already recorded for later months (4000 / 2 = 2000 a month, not 1000).
+ *   Since VAL-04 (owner, 9 Dec 2026) those rows are in no total until their date arrives.
  * - Buckets (Astra 6.2): a custom range that starts mid-month is stepped from
  *   the SQL bucket start (1 September), not from the 15th, and month keys are
  *   UTC calendar days, so a server in Europe/London does not slide April to
@@ -102,8 +103,8 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
     const months = report.series.filter((point) => point.periodStart <= "2026-10-01");
     expect(months.map((point) => point.expenses.amount)).toEqual(["30.41", "30.41"]);
     expect(report.totals.expenses.amount).toBe("60.82");
-    expect(report.totals.income.amount).toBe("4000.00");
-    expect(report.totals.savings.amount).toBe("3939.18");
+    expect(report.totals.income.amount).toBe("2000.00");
+    expect(report.totals.savings.amount).toBe("1939.18");
 
     const sumOf = (field: "income" | "expenses" | "savings") => report.series
       .reduce((sum, point) => sum.add(zmw(point[field].amount)), Money.zero("ZMW")).toString();
@@ -126,8 +127,8 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
   });
 
   it("a range starting mid-month is bucketed from the month's start: nothing dropped, every started month counted", async () => {
-    // 10 October: September and October have started, though the range starts on the 15th.
-    calendarClock.now = () => new Date("2026-10-10T10:00:00Z");
+    // 12 October: September and October have started, though the range starts on the 15th.
+    calendarClock.now = () => new Date("2026-10-12T10:00:00Z");
     try {
       const report = await cashflowReportRepository.getCashflow(householdId, {
         ...RANGE, from: "2026-09-15", to: "2026-10-31", userId,
@@ -149,7 +150,7 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
       const report = await cashflowReportRepository.getCashflow(householdId, {
         ...RANGE, from: "2026-11-05", to: "2026-11-30", userId,
       });
-      expect(report.series.map((point) => point.income.amount)).toEqual(["1000.00"]);
+      expect(report.series.map((point) => point.income.amount)).toEqual(["0.00"]);
       expect(report.range.elapsedPeriods).toBe(0);
       expect(report.elapsedTotals?.income.amount).toBe("0.00");
       const ratios = await analyticsReportRepository.getFinancialRatios(householdId, { from: "2026-11-05", to: "2026-11-30", userId });

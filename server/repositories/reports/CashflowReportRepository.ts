@@ -22,6 +22,7 @@ import {
 import { shiftCalendarDate } from "@shared/household-calendar";
 import { Money } from "../../core/money";
 import type { TransactionType } from "../../utils/withTransaction";
+import { actualsThrough } from "../../services/householdCalendarToday";
 import { bookedCashflowCurrency, CashflowSeriesRepository } from "./CashflowSeriesRepository";
 import type {
   ReportsCashflowResponse,
@@ -133,8 +134,9 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
     const { spendingReportRepository } = await import("./SpendingReportRepository");
 
     const { breakdown, months } = await withSpendingBreakdownSnapshot(householdId, userId, scope, false, async snapshot => {
-      const breakdown = await spendingReportRepository.getSpendingBreakdown(householdId, breakdownQuery, snapshot);
-      const { effectiveTransactions, scopedEntries } = spendingBreakdownSelection(householdId, breakdownQuery, false);
+      const counted = { ...breakdownQuery, to: await actualsThrough(snapshot.tx, householdId, to) };
+      const breakdown = await spendingReportRepository.getSpendingBreakdown(householdId, counted, snapshot);
+      const { effectiveTransactions, scopedEntries } = spendingBreakdownSelection(householdId, counted, false);
       const fxRateExpr = this.buildFxRateExpr(bookedSpendingCurrency, snapshot.currency, sql`et.date`, { householdId });
       const { rows: months } = await snapshot.tx.execute<CategoryMonthlyRow>(sql`
         ${effectiveTransactions}
@@ -266,7 +268,8 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
       const categoryAverages = query.userId && monthCount > 0
         ? await this.getCategoryAverages(tx, householdId, query.userId, {
           from: query.from,
-          to: firstUnstartedMonth ? shiftCalendarDate(firstUnstartedMonth.periodStart, -1) : query.to,
+          to: await actualsThrough(tx, householdId,
+            firstUnstartedMonth ? shiftCalendarDate(firstUnstartedMonth.periodStart, -1) : query.to),
           monthCount,
           currency: actuals.range.baseCurrency,
         })

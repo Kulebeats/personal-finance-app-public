@@ -99,6 +99,9 @@ export class CashflowSeriesRepository extends BaseReportRepository {
     }
     const currency = await this.getHouseholdCurrency(householdId, tx);
     const merchantFilterId = merchantId ?? null;
+    // VAL-04: a posting dated after the household's today is not an actual yet, nor is its rate needed.
+    const today = await householdToday(tx, householdId);
+    const countedTo = to < today ? to : today;
 
     const truncInterval = interval === "week" ? "week" : interval;
     // NEW-15: `date` columns are already calendar days. Truncate them as naive
@@ -133,7 +136,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
         AND t.deleted_at IS NULL
         AND t.is_excluded_from_reports = FALSE
         AND t.date >= ${from}::date
-        AND t.date <= ${to}::date
+        AND t.date <= ${countedTo}::date
         ${merchantFilter}
         AND (${includePending}::boolean = TRUE OR t.is_pending = FALSE)
         AND ${flowRowFilter(flowCols, includeTransfers)}
@@ -149,7 +152,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
         AND t.linked_transaction_id IS NULL
         AND t.type IN ('dividend', 'interest', 'coupon')
         AND t.transaction_date >= ${from}::date
-        AND t.transaction_date <= ${to}::date
+        AND t.transaction_date <= ${countedTo}::date
         AND a.deleted_at IS NULL
         AND (a.is_private = FALSE OR a.owner_user_id = ${userId}::uuid)
         AND (t.holding_id IS NULL OR EXISTS (
@@ -173,7 +176,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
       ${orphanRateSources}
     `;
     const units = await this.readCashflowUnits(tx, currency, rateSources);
-    await this.assertFxRatesAvailable(householdId, currency, { from, to, rateSources }, tx);
+    await this.assertFxRatesAvailable(householdId, currency, { from, to: countedTo, rateSources }, tx);
 
     const result = await tx.execute<{
       period_start: string;
@@ -251,7 +254,6 @@ export class CashflowSeriesRepository extends BaseReportRepository {
     };
     // NEW-34: averages divide by the periods that have started on the household
     // calendar, and add only those periods, never future ones.
-    const today = await householdToday(tx, householdId);
     const elapsed = { periods: 0, income: Money.zero(currency), expenses: Money.zero(currency), savings: Money.zero(currency) };
 
     for (const key of bucketKeys(from, to, interval)) {

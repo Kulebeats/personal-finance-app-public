@@ -39,12 +39,14 @@ describe("NEW-34 signed cash-flow forecast at the household month boundary", () 
   const totals = (income: string, expenses: string, savings: string) => ({
     income: money(income), expenses: money(expenses), savings: money(savings),
   });
-  const actualRows = [
+  const startedRows = [
     { periodStart: "2026-08-01", ...totals("900.00", "90.00", "810.00") },
     { periodStart: "2026-09-01", ...totals("0.00", "0.00", "0.00") },
     { periodStart: "2026-10-01", ...totals("600.00", "60.00", "540.00") },
-    { periodStart: futureDay, ...totals("3000.00", "600.00", "2400.00") },
   ];
+  // VAL-04: the posted November entries count only once their date arrives.
+  const beforeRows = [...startedRows, { periodStart: futureDay, ...totals("0.00", "0.00", "0.00") }];
+  const afterRows = [...startedRows, { periodStart: futureDay, ...totals("3000.00", "600.00", "2400.00") }];
   const beforeElapsed = totals("1500.00", "150.00", "1350.00");
   const allActuals = totals("4500.00", "750.00", "3750.00");
   const beforeForecast = totals("500.00", "50.00", "450.00");
@@ -123,27 +125,27 @@ describe("NEW-34 signed cash-flow forecast at the household month boundary", () 
     return expectCsv(created, await fetchDownload(owner, created.data.id));
   }
 
-  function expectActuals(report: ReportsCashflowResponse, elapsedPeriods: number, elapsed: typeof beforeElapsed) {
+  function expectActuals(report: ReportsCashflowResponse, elapsedPeriods: number, elapsed: typeof beforeElapsed, rows: typeof afterRows) {
     expect(report.range).toEqual({ from, to, interval: "month", baseCurrency: "ZMW", elapsedPeriods });
-    expect(report.totals).toMatchObject(allActuals);
+    expect(report.totals).toMatchObject(elapsed);
     expect(report.elapsedTotals).toEqual(elapsed);
-    expect(report.series.filter((point) => !point.isForecast)).toMatchObject(actualRows);
+    expect(report.series.filter((point) => !point.isForecast)).toMatchObject(rows);
   }
 
-  function expectForecast(report: ReportsCashflowResponse, csv: Record<string, string>[], expected: typeof beforeForecast) {
+  function expectForecast(report: ReportsCashflowResponse, csv: Record<string, string>[], expected: typeof beforeForecast, rows: typeof afterRows) {
     expect(report.metadata?.forecastConfig).toEqual({ enabled: true, horizonMonths: 1, dataSourcesUsed: ["averages"] });
-    const csvMoney = ({ periodStart, income, expenses, savings }: typeof actualRows[number], dataType: string) =>
+    const csvMoney = ({ periodStart, income, expenses, savings }: typeof afterRows[number], dataType: string) =>
       ({ periodStart, income: income.amount, expenses: expenses.amount, savings: savings.amount, currency: "ZMW", dataType });
     expect({ json: report.series, csv }).toMatchObject({
-      json: [...actualRows, { periodStart: forecastStart, isForecast: true, ...expected }],
+      json: [...rows, { periodStart: forecastStart, isForecast: true, ...expected }],
       csv: [
-        ...actualRows.map((row) => csvMoney(row, "actual")),
+        ...rows.map((row) => csvMoney(row, "actual")),
         csvMoney({ periodStart: forecastStart, ...expected }, "forecast"),
       ],
     });
   }
 
-  it("keeps the future actual but averages only started household months in signed JSON and CSV", async () => {
+  it("counts a future posting only from its date and averages only started household months in signed JSON and CSV", async () => {
     const owner = ownerFixture();
     const clock = vi.spyOn(calendarClock, "now").mockReturnValue(beforeMidnight);
     try {
@@ -155,10 +157,10 @@ describe("NEW-34 signed cash-flow forecast at the household month boundary", () 
 
       expect(before.body.success).toBe(true);
       expect(after.body.success).toBe(true);
-      expectActuals(before.body.data, 3, beforeElapsed);
-      expectActuals(after.body.data, 4, allActuals);
-      expectForecast(after.body.data, afterCsv, afterForecast);
-      expectForecast(before.body.data, beforeCsv, beforeForecast);
+      expectActuals(before.body.data, 3, beforeElapsed, beforeRows);
+      expectActuals(after.body.data, 4, allActuals, afterRows);
+      expectForecast(after.body.data, afterCsv, afterForecast, afterRows);
+      expectForecast(before.body.data, beforeCsv, beforeForecast, beforeRows);
     } finally {
       clock.mockRestore();
     }
@@ -201,10 +203,10 @@ describe("NEW-34 signed cash-flow forecast at the household month boundary", () 
 
       expect(beforeActual.body.success).toBe(true);
       expect(afterActual.body.success).toBe(true);
-      expectActuals(beforeActual.body.data, 3, beforeElapsed);
-      expectActuals(afterActual.body.data, 4, allActuals);
-      expect(beforeActual.body.data.series).toHaveLength(actualRows.length);
-      expect(afterActual.body.data.series).toHaveLength(actualRows.length);
+      expectActuals(beforeActual.body.data, 3, beforeElapsed, beforeRows);
+      expectActuals(afterActual.body.data, 4, allActuals, afterRows);
+      expect(beforeActual.body.data.series).toHaveLength(afterRows.length);
+      expect(afterActual.body.data.series).toHaveLength(afterRows.length);
       expectMissingRate(after.body, futureDay);
       expectMissingRate(afterExport.body, futureDay);
 
@@ -213,8 +215,8 @@ describe("NEW-34 signed cash-flow forecast at the household month boundary", () 
         csv: { status: beforeExport.status, error: beforeExport.body.error },
       }).toEqual({ json: { status: 200, error: undefined }, csv: { status: 200, error: undefined } });
       expect(before.body.success).toBe(true);
-      expectActuals(before.body.data, 3, beforeElapsed);
-      expectForecast(before.body.data, expectCsv(beforeExport.body, beforeCsv), beforeForecast);
+      expectActuals(before.body.data, 3, beforeElapsed, beforeRows);
+      expectForecast(before.body.data, expectCsv(beforeExport.body, beforeCsv), beforeForecast, beforeRows);
     } finally {
       clock.mockRestore();
     }

@@ -34,3 +34,17 @@ export function storedHouseholdCalendarZone(timeZone: string | null | undefined)
 export async function householdToday(reader: CalendarReader, householdId: string): Promise<string> {
   return householdCalendarDate(calendarClock.now(), await householdCalendarZone(reader, householdId));
 }
+
+/** The last zone on Earth to begin a day is twelve hours behind UTC. */
+const LAST_ZONE_LAG_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * The last day of a range that counts as actuals: a posting counts only once its date arrives on the
+ * household's calendar (owner, 9 Dec 2026). A last day that has begun in every zone needs no calendar.
+ */
+export async function actualsThrough(reader: CalendarReader, householdId: string, to: string): Promise<string> {
+  const begunEverywhere = new Date(calendarClock.now().getTime() - LAST_ZONE_LAG_MS).toISOString().slice(0, 10);
+  if (to <= begunEverywhere) return to;
+  const today = await householdToday(reader, householdId);
+  return to < today ? to : today;
+}

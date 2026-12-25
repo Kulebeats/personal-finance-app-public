@@ -20,6 +20,7 @@ import type {
 } from "@shared/reports";
 import type { MoneyDto } from "@shared/money";
 import { Money } from "../../core/money";
+import { actualsThrough } from "../../services/householdCalendarToday";
 import type {
   ReportsSpendingBreakdownQuery,
   ReportsSpendingTrendQuery,
@@ -84,8 +85,9 @@ export class SpendingReportRepository extends BaseReportRepository {
   ): Promise<ReportsSpendingBreakdownResponse> {
     const { from, to, limit = 10, includeOther = false, requestedCategoryId } = query;
     const { currency, tx: executor, activeAccountsOnly } = snapshot;
+    const countedTo = await actualsThrough(executor, householdId, to);
     const { groupBy, effectiveTransactions, scopedEntries } = spendingBreakdownSelection(
-      householdId, query, merchantScoped, activeAccountsOnly,
+      householdId, { ...query, to: countedTo }, merchantScoped, activeAccountsOnly,
     );
     const fxRateExpr = this.buildFxRateExpr(
       bookedSpendingCurrency,
@@ -126,7 +128,7 @@ export class SpendingReportRepository extends BaseReportRepository {
 
     await this.assertFxRatesAvailable(householdId, currency, {
       from,
-      to,
+      to: countedTo,
       rateSources: sql`
         ${effectiveTransactions}
         SELECT ${bookedSpendingCurrency} AS currency, et.date AS rate_date
