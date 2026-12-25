@@ -159,7 +159,8 @@ export function GoalListItem({ goal, onClick }: GoalListItemProps) {
             </span>
           ) : (
             <span className="flex items-center gap-1">
-              <TrendingUp className="w-3 h-3" aria-hidden="true" /> Save Up
+              <TrendingUp className="w-3 h-3" aria-hidden="true" />{" "}
+              {goal.type === "investment" ? "Investment" : "Save Up"}
             </span>
           )}
 

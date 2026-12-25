@@ -3,6 +3,7 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Target, CreditCard } from "lucide-react";
 import { GoalListItem } from "./GoalListItem";
+import { ArchivedGoals } from "./ArchivedGoals";
 import { AvailableFundsDashboard } from "./AvailableFundsDashboard";
 import type { Goal } from "@/hooks/useGoals";
 import { useFormatters } from "@/contexts/SettingsContext";
@@ -195,6 +196,7 @@ export function GoalList({
             )}
           </TabsContent>
         </Tabs>
+        <ArchivedGoals onGoalClick={onGoalClick} />
       </div>
       <aside data-primary-controls className="space-y-4">
         <AvailableFundsDashboard />

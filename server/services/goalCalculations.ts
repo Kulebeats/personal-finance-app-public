@@ -203,6 +203,16 @@ export function calculateProjectedCompletion(
 }
 
 /**
+ * A goal completed below its target was completed by its owner ("Mark
+ * complete"), not by its progress. A balance change or the nightly job leaves
+ * it completed until it is reopened; a goal that reached its target reopens
+ * when its progress falls back.
+ */
+function isCompletedByHand(goal: Goal): boolean {
+  return goal.isCompleted && calculatePercentComplete(goal) < 100;
+}
+
+/**
  * The progress fields a balance change saves. `today` is the household's
  * calendar date (householdToday). It is required, so no caller can fall back
  * to the host's or UTC's date.
@@ -227,11 +237,13 @@ export function buildGoalBalanceUpdate(
   // For status/projection calculations, we need numbers (logic-only, not persistence)
   const balanceNumber = balanceMoney.toNumber();
 
-  const status = calculateStatus(goal, balanceNumber, today);
+  const percentComplete = calculatePercentComplete(goal, balanceNumber);
+  const isCompleted = percentComplete >= 100 || isCompletedByHand(goal);
+  // A completed goal reads as "completed" whatever its progress, so one that
+  // falls back below its target is judged as an open goal again.
+  const status = calculateStatus(isCompleted ? goal : { ...goal, isCompleted: false }, balanceNumber, today);
   const monthlyProjection = calculateMonthlyProjection(goal, today, balanceMoney);
   const projectedCompletionDate = calculateProjectedCompletion(goal, today, monthlyProjection, balanceMoney);
-  const percentComplete = calculatePercentComplete(goal, balanceNumber);
-  const isCompleted = percentComplete >= 100;
 
   return {
     // CRITICAL: Use Money.toString() for precision, not toFixed(2)
@@ -240,7 +252,6 @@ export function buildGoalBalanceUpdate(
     monthlyProjection: monthlyProjection === null ? null : monthlyProjection.toString(),
     projectedCompletionDate,
     isCompleted,
-    completedAt:
-      isCompleted && !goal.isCompleted ? new Date() : goal.completedAt,
+    completedAt: isCompleted ? (goal.isCompleted ? goal.completedAt : new Date()) : null,
   };
 }

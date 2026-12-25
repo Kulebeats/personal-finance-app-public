@@ -26,6 +26,7 @@ import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
 import { textWithoutIds } from "../../../__tests__/hidden-number-fixture";
 import { runGoalDeadlineReminders, runWeeklyGoalReport } from "../../../jobs/goalReminderWorker";
+import { runGoalStatusRecalculation } from "../../../jobs/goalStatusWorker";
 import { linkGoalsToTransaction } from "../../../services/rule/actions";
 import { businessAuditService } from "../../../services/BusinessAuditService";
 import { calendarClock } from "../../../services/householdCalendarToday";
@@ -357,6 +358,79 @@ describe("A member who cannot see a goal's progress cannot complete it", () => {
       failing.mockRestore();
     }
     expect(await goalRow(goalId)).toMatchObject({ isCompleted: false, completedAt: null });
+  });
+});
+
+describe("a goal marked complete below its target stays complete until it is reopened (J09)", () => {
+  const contribute = (goalId: string, amount: string) =>
+    as(alice).post(`/api/goals/${goalId}/contribute`, { amount: zmw(amount) }).expect(201);
+  const reopenAudits = (goalId: string) => db.select().from(auditLogs).where(and(
+    eq(auditLogs.entityId, goalId), eq(auditLogs.entityType, "goal"), eq(auditLogs.action, "UPDATE"),
+  )).then((rows) => rows.filter((row) => (row.details as Json).operation === "reopenGoal"));
+
+  it("the status job and a later linked income keep the completion, and reopening clears it once", async () => {
+    const goalId = await sharedGoal("40.00");
+    await as(alice).post(`/api/goals/${goalId}/complete`).expect(200);
+    const { completedAt } = await goalRow(goalId);
+    expect(completedAt).toBeInstanceOf(Date);
+
+    await runGoalStatusRecalculation();
+    expect(await goalRow(goalId)).toMatchObject({ isCompleted: true, status: "completed", completedAt, currentAmount: "40.00" });
+    await link(alice, goalId, await makeTransaction(alice, "5.00", ids.shared)).expect(201);
+    expect(await goalRow(goalId)).toMatchObject({ isCompleted: true, status: "completed", completedAt, currentAmount: "45.00" });
+
+    const reopened = await as(alice).post(`/api/goals/${goalId}/reopen`).expect(200);
+    expect(reopened.body.data).toMatchObject({ id: goalId, isCompleted: false, currentAmount: zmw("45.00") });
+    const row = await goalRow(goalId);
+    expect(row).toMatchObject({ isCompleted: false, completedAt: null, currentAmount: "45.00" });
+    expect(row.status).not.toBe("completed");
+    expect((await reopenAudits(goalId)).map((audit) => audit.userId)).toEqual([alice.id]);
+
+    // The job agrees with the reopened goal, and a second reopening is refused.
+    await runGoalStatusRecalculation();
+    expect((await goalRow(goalId)).isCompleted).toBe(false);
+    await as(alice).post(`/api/goals/${goalId}/reopen`).expect(409);
+    expect(await reopenAudits(goalId)).toHaveLength(1);
+  });
+
+  it("a goal completed by its progress cannot be reopened, and opens again when a contribution is reversed", async () => {
+    const goalId = await makeGoal({ targetAmount: "100.00" });
+    await contribute(goalId, "60.00");
+    const last = await contribute(goalId, "40.00");
+    expect(await goalRow(goalId)).toMatchObject({ isCompleted: true, status: "completed" });
+    await as(alice).post(`/api/goals/${goalId}/reopen`).expect(409);
+
+    const contributionId = (last.body.data as { contribution: { id: string } }).contribution.id;
+    await as(alice).post(`/api/goals/${goalId}/contributions/${contributionId}/reverse`, {}).expect(201);
+    const row = await goalRow(goalId);
+    expect(row).toMatchObject({ isCompleted: false, completedAt: null, currentAmount: "60.00" });
+    expect(row.status).not.toBe("completed");
+  });
+
+  it("refuses an archived goal, a hidden goal with the contribution's own words, and an unknown goal", async () => {
+    const hidden = await hiddenGoal("40.00");
+    await as(alice).post(`/api/goals/${hidden}/complete`).expect(200);
+    const refusedContribution = await as(bob).post(`/api/goals/${hidden}/contribute`, { amount: zmw("1.00") });
+    const refused = await as(bob).post(`/api/goals/${hidden}/reopen`);
+    expect([refused.status, refused.body.error?.message]).toEqual([409, refusedContribution.body.error?.message]);
+
+    await as(alice).post(`/api/goals/${hidden}/archive`).expect(200);
+    await as(alice).post(`/api/goals/${hidden}/reopen`).expect(409);
+    expect((await goalRow(hidden)).isCompleted).toBe(true);
+    expect(await reopenAudits(hidden)).toEqual([]);
+    await as(alice).post(`/api/goals/${randomUUID()}/reopen`).expect(404);
+  });
+
+  it("rolls the reopening back when its business audit row cannot be written (Rule 9)", async () => {
+    const goalId = await sharedGoal("40.00");
+    await as(alice).post(`/api/goals/${goalId}/complete`).expect(200);
+    const failing = vi.spyOn(businessAuditService, "logUpdate").mockRejectedValueOnce(new Error("synthetic audit failure"));
+    try {
+      expect((await as(alice).post(`/api/goals/${goalId}/reopen`)).status).toBe(500);
+    } finally {
+      failing.mockRestore();
+    }
+    expect(await goalRow(goalId)).toMatchObject({ isCompleted: true, status: "completed" });
   });
 });
 

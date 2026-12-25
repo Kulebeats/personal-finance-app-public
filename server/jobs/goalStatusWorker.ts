@@ -2,6 +2,7 @@ import { db } from "../db";
 import { goals } from "@shared/schema";
 import { and, eq } from "drizzle-orm";
 import { logger } from "../utils/logger";
+import { withTransaction } from "../utils/withTransaction";
 import { Money } from "../core/money";
 import { buildGoalBalanceUpdate, calculatePercentComplete } from "../services/goalCalculations";
 import { goalActivityLogService } from "../services/GoalActivityLogService";
@@ -72,11 +73,52 @@ function hasGoalUpdate(goal: typeof goals.$inferSelect, update: ReturnType<typeo
   );
 }
 
+/**
+ * Recomputes one goal under its row lock, so a contribution, completion or
+ * reopening committed since the batch was listed is never overwritten.
+ */
+async function recalculateGoal(goalId: string, today: string) {
+  return withTransaction(async (tx) => {
+    const [goal] = await tx.select().from(goals)
+      .where(and(eq(goals.id, goalId), eq(goals.isArchived, false)))
+      .for("update").limit(1);
+    if (!goal) return { updated: false, statusChanged: false };
+    // Keep Money throughout - buildGoalBalanceUpdate accepts Money directly (FIX: DATA-MONEY-CROSS-001)
+    const update = buildGoalBalanceUpdate(goal, Money.from(goal.currentAmount), today);
+    if (!hasGoalUpdate(goal, update)) return { updated: false, statusChanged: false };
+
+    const [updatedGoal] = await tx
+      .update(goals)
+      .set({ ...update, updatedAt: new Date() })
+      .where(eq(goals.id, goal.id))
+      .returning();
+
+    const statusChanged = update.status !== goal.status;
+    if (statusChanged) {
+      await goalActivityLogService.log({
+        goalId: goal.id,
+        activityType: "status_changed",
+        amount: null,
+        previousBalance: Money.from(goal.currentAmount),
+        newBalance: Money.from(updatedGoal.currentAmount),
+        metadata: {
+          previousStatus: goal.status,
+          newStatus: update.status,
+          percentComplete: calculatePercentComplete(updatedGoal),
+        },
+        createdBy: null,
+        tx,
+      });
+    }
+    return { updated: true, statusChanged };
+  });
+}
+
 export async function runGoalStatusRecalculation() {
   const activeGoals = await db
-    .select()
+    .select({ id: goals.id, householdId: goals.householdId })
     .from(goals)
-    .where(and(eq(goals.isArchived, false)));
+    .where(eq(goals.isArchived, false));
 
   let updatedCount = 0;
   let statusChanges = 0;
@@ -86,47 +128,9 @@ export async function runGoalStatusRecalculation() {
     // The household's calendar date, never the host's or UTC's (NEW-15).
     const today = await todayFor(goal.householdId);
     if (today === null) continue;
-    // Keep Money throughout - buildGoalBalanceUpdate accepts Money directly (FIX: DATA-MONEY-CROSS-001)
-    const currentBalanceMoney = Money.from(goal.currentAmount);
-    const update = buildGoalBalanceUpdate(goal, currentBalanceMoney, today);
-
-    if (!hasGoalUpdate(goal, update)) {
-      continue;
-    }
-
-    const [updatedGoal] = await db
-      .update(goals)
-      .set({
-        currentAmount: update.currentAmount,
-        status: update.status,
-        monthlyProjection: update.monthlyProjection,
-        projectedCompletionDate: update.projectedCompletionDate,
-        isCompleted: update.isCompleted,
-        completedAt: update.completedAt,
-        updatedAt: new Date(),
-      })
-      .where(eq(goals.id, goal.id))
-      .returning();
-
-    updatedCount += 1;
-
-    if (update.status !== goal.status) {
-      statusChanges += 1;
-      await goalActivityLogService.log({
-        goalId: goal.id,
-        activityType: "status_changed",
-        amount: null,
-        // Use Money class for previous/new balance (safe toNumber for logging)
-        previousBalance: Money.from(goal.currentAmount).toNumber(),
-        newBalance: Money.from(updatedGoal.currentAmount).toNumber(),
-        metadata: {
-          previousStatus: goal.status,
-          newStatus: update.status,
-          percentComplete: calculatePercentComplete(updatedGoal),
-        },
-        createdBy: null,
-      });
-    }
+    const result = await recalculateGoal(goal.id, today);
+    if (result.updated) updatedCount += 1;
+    if (result.statusChanged) statusChanges += 1;
   }
 
   logger.info("Goal status recalculation complete", {

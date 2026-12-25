@@ -92,6 +92,12 @@ export const ACTIVITY_CONFIG: Record<string, ActivityConfig> = {
     color: "text-emerald-600 dark:text-emerald-400",
     bgColor: "bg-emerald-100 dark:bg-emerald-900/30",
   },
+  goal_reopened: {
+    icon: RotateCcw,
+    label: "Goal reopened",
+    color: "text-blue-600 dark:text-blue-400",
+    bgColor: "bg-blue-100 dark:bg-blue-900/30",
+  },
   goal_archived: {
     icon: Archive,
     label: "Goal archived",

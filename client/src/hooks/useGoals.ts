@@ -74,6 +74,9 @@ export interface GoalContribution {
   date: string;
   notes?: string | null;
   transactionId?: string | null;
+  /** A correction takes back the contribution `correctsContributionId` names. */
+  kind?: "contribution" | "correction";
+  correctsContributionId?: string | null;
   createdAt: string;
 }
 

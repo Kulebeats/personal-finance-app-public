@@ -380,6 +380,7 @@ const PRIMARY_PAGES: PrimaryPage[] = [
     control("button", "Create Goal", opensDialog("Create a goal"), { optional: true }),
     control("tab", "Pay Down", sets("aria-selected")),
     control("tab", "Save Up", sets("aria-selected")),
+    control("button", "Show archived goals", flipsName("button", /^Show archived goals$/, /^Hide archived goals$/)),
     control("button", "Create goal transfer", opensDialog("Transfer / Contribute")),
     control("button", "Goal accounts", opensDialog("Edit goal accounts")),
   ] } },

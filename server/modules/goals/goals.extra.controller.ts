@@ -15,6 +15,7 @@ import { mapCorrectionMoney, mapGoalMoney, mapLinkResponseMoney } from "./goals.
 import { goalService, transactionGoalLinkService } from "./goals.service";
 import { readGoalSourceVisibility, toViewerGoal, toViewerGoals } from "../../services/goal/GoalViewerProgress";
 import { contributeFromAccount as contributeFromAccountService } from "../../services/goal/GoalAccountContribution";
+import { reopenGoal as reopenGoalService } from "../../services/goal/GoalReopen";
 import {
   accountContributionSchema,
   addContributionSchema,
@@ -186,6 +187,21 @@ export async function completeGoal(
   await goalService.completeGoal(id, householdId, userId, req.householdContext!, {
     ipAddress: businessAuditService.getIpAddress(req),
   });
+
+  success(res, mapGoalMoney(await goalService.getViewerGoal(id, req.householdContext!)));
+}
+
+/**
+ * POST /api/goals/:id/reopen
+ */
+export async function reopenGoal(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const { id } = req.params;
+
+  // The business audit row commits with the reopening, inside the service (Rule 9).
+  await reopenGoalService(id, req.householdContext!, { ipAddress: businessAuditService.getIpAddress(req) });
 
   success(res, mapGoalMoney(await goalService.getViewerGoal(id, req.householdContext!)));
 }

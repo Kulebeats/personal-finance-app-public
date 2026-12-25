@@ -1467,6 +1467,58 @@ paths:
           $ref: "#/components/responses/Success"
         default:
           $ref: "#/components/responses/Error"
+  /api/goals/{id}/contributions/{contributionId}/reverse:
+    post:
+      tags: [Goals]
+      summary: Reverse a mistaken goal contribution with a correction row
+      operationId: reverseGoalContribution
+      parameters:
+        - $ref: "#/components/parameters/idParam"
+        - name: contributionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  maxLength: 500
+      responses:
+        "201":
+          $ref: "#/components/responses/Success"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/goals/{id}/complete:
+    post:
+      tags: [Goals]
+      summary: Mark a goal complete
+      operationId: completeGoal
+      parameters:
+        - $ref: "#/components/parameters/idParam"
+      responses:
+        "200":
+          $ref: "#/components/responses/GoalResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/goals/{id}/reopen:
+    post:
+      tags: [Goals]
+      summary: Reopen a goal that was completed below its target
+      operationId: reopenGoal
+      parameters:
+        - $ref: "#/components/parameters/idParam"
+      responses:
+        "200":
+          $ref: "#/components/responses/GoalResponse"
+        default:
+          $ref: "#/components/responses/Error"
   /api/goals/{id}/archive:
     post:
       tags: [Goals]

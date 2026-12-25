@@ -84,6 +84,8 @@ function GoalDetailDialog({
 }: GoalDetailDialogProps) {
   const { formatCurrency } = useFormatters();
   const state = useGoalDetailState(data);
+  // Every amount in this dialog is in the goal's own currency.
+  const formatGoalCurrency = (amount: number, currency = data.goal?.currency) => formatCurrency(amount, currency);
   // The tabs unmount while a saved change is read back; keep the member's place.
   const [activeTab, setActiveTab] = useState("overview");
   const childGoal = action ? data.draftGoal : undefined;
@@ -156,7 +158,7 @@ function GoalDetailDialog({
             onTabChange={setActiveTab}
             goal={data.goal}
             goalId={goalId}
-            formatCurrency={formatCurrency}
+            formatCurrency={formatGoalCurrency}
             onEdit={() => openAction("edit")}
             onClose={onClose}
             percentComplete={data.percentComplete}

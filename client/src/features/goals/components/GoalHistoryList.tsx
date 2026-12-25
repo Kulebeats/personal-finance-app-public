@@ -9,7 +9,6 @@ import type {
   GoalAccountAssignment,
   GoalTransfer,
   TransactionGoalLinkWithTransaction,
-  GoalContribution,
 } from "@/hooks/useGoals";
 import { useRemoveAssignment } from "@/hooks/useGoals";
 
@@ -224,49 +223,6 @@ export function PaymentHistoryList({
               <div className="text-xs text-muted-foreground">
                 {formatDate(item.date)}
               </div>
-            </div>
-            <div className="text-sm font-semibold">
-              {formatCurrency(amount)}
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-export function ContributionHistoryList({
-  items,
-  formatCurrency,
-}: {
-  items: GoalContribution[];
-  formatCurrency: (amount: number) => string;
-}) {
-  if (items.length === 0) {
-    return (
-      <p className="text-sm text-muted-foreground">
-        No contributions recorded.
-      </p>
-    );
-  }
-
-  return (
-    <div className="grid gap-3">
-      {items.map((item) => {
-        const amount = parseAmount(item.amount);
-        const notes = item.notes?.trim();
-        return (
-          <div
-            key={item.id}
-            className="flex items-center justify-between border rounded-lg px-3 py-2"
-          >
-            <div>
-              <div className="text-sm font-medium text-foreground">
-                {formatDate(item.date)}
-              </div>
-              {notes ? (
-                <div className="text-xs text-muted-foreground">{notes}</div>
-              ) : null}
             </div>
             <div className="text-sm font-semibold">
               {formatCurrency(amount)}

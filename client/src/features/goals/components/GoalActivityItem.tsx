@@ -11,16 +11,20 @@ import { getActivityConfig, formatRelativeTime } from "./GoalActivityConfig";
 
 interface GoalActivityItemProps {
   activity: GoalActivityLogEntry;
+  /** The goal's currency; the household's when it is not known. */
+  currency?: string;
   showGoalName?: boolean;
   goalName?: string;
 }
 
 export function GoalActivityItem({
   activity,
+  currency,
   showGoalName = false,
   goalName,
 }: GoalActivityItemProps) {
-  const { formatCurrency } = useFormatters();
+  const { formatCurrency: format } = useFormatters();
+  const formatCurrency = (value: number) => format(value, currency);
   const config = getActivityConfig(activity.activityType);
   const Icon = config.icon;
 
@@ -107,6 +111,7 @@ export function GoalActivityItem({
 
 interface GoalActivityListProps {
   activities: GoalActivityLogEntry[];
+  currency?: string;
   showGoalName?: boolean;
   goalName?: string;
   emptyMessage?: string;
@@ -114,6 +119,7 @@ interface GoalActivityListProps {
 
 export function GoalActivityList({
   activities,
+  currency,
   showGoalName = false,
   goalName,
   emptyMessage = "No activity yet",
@@ -132,6 +138,7 @@ export function GoalActivityList({
         <GoalActivityItem
           key={activity.id}
           activity={activity}
+          currency={currency}
           showGoalName={showGoalName}
           goalName={goalName}
         />

@@ -48,6 +48,7 @@ router.get("/:id", asyncHandler(goalsController.getById));
 router.put("/:id", requireRole("member"), asyncHandler(goalsController.update));
 router.delete("/:id", requireRole("member"), asyncHandler(goalsController.remove));
 router.post("/:id/complete", requireRole("member"), asyncHandler(goalsController.completeGoal));
+router.post("/:id/reopen", requireRole("member"), asyncHandler(goalsController.reopenGoal));
 router.post("/:id/archive", requireRole("member"), asyncHandler(goalsController.archiveGoal));
 router.post("/:id/unarchive", requireRole("member"), asyncHandler(goalsController.unarchiveGoal));
 

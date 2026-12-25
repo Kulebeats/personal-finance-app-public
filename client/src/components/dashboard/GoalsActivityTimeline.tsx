@@ -13,6 +13,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   goal_created: "Created",
   goal_updated: "Updated",
   goal_completed: "Completed",
+  goal_reopened: "Reopened",
   goal_archived: "Archived",
   goal_unarchived: "Restored",
   transfer_in: "Transfer in",

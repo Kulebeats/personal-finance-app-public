@@ -97,6 +97,8 @@ const SPECS = [
     m('an owner saves a shared view that persists and applies to Transactions', 'shared-view', 'POST', '/api/settings/saved-views', 'name')] },
   { spec: 'e2e/completion-fin09-partial-assignment.spec.ts', config: COMPLETION, mutants: [
     m('a partial Goal Detail assignment saves only the entered amount', 'partial-assignment', 'POST', /^\/api\/goals\/[0-9a-f-]+\/assign-account$/, 'partialAmount', 'accountId')] },
+  { spec: 'e2e/completion-j09-goal-lifecycle.spec.ts', config: COMPLETION, mutants: [
+    m('a goal contribution is reversed and the goal is completed, reopened, archived and restored', 'goal-contribution', 'POST', /^\/api\/goals\/[0-9a-f-]+\/contribute$/, 'amount')] },
   { spec: 'e2e/completion-fin17-summary-refresh.spec.ts', config: COMPLETION, mutants: [
     m('the transaction summary refreshes after a transaction is added', 'transaction', 'POST', TRANSACTIONS, 'amount')] },
   { spec: 'e2e/completion-new28-transaction-owner.spec.ts', config: COMPLETION, mutants: [

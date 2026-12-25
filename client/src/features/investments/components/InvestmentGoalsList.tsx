@@ -21,7 +21,7 @@ export function InvestmentGoalsList() {
   const { formatCurrency } = useFormat();
   const [showWizard, setShowWizard] = useState(false);
 
-  const { data: investmentGoals = [], isLoading } = useGoals({ type: "investment" });
+  const { data: investmentGoals = [], isLoading } = useGoals({ type: "investment", includeCompleted: true });
 
   if (isLoading) {
     return <div>Loading goals...</div>;

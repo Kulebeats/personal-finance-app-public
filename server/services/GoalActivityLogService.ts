@@ -24,6 +24,7 @@ export type GoalActivityType =
   | "goal_archived"
   | "goal_unarchived"
   | "goal_completed"
+  | "goal_reopened"
   | "contribution_added"
   | "contribution_removed"
   | "transfer_in"

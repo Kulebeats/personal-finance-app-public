@@ -2,8 +2,10 @@ import type { Dispatch, SetStateAction } from "react";
 
 import { Button } from "@/components/ui/button";
 import type { MoneyDto } from "@/lib/api";
+import { ContributionHistoryList } from "../ContributionHistoryList";
+import { isGoalProgressHidden } from "../GoalProgressHidden";
+import type { Goal } from "../../types";
 import {
-  ContributionHistoryList,
   PaymentHistoryList,
   TransactionsList,
 } from "../GoalHistoryList";
@@ -11,7 +13,7 @@ import type { GoalDetailData } from "./useGoalDetailData";
 import { GoalDependentRead, type GoalDependentReadState } from "./GoalDependentRead";
 
 export interface GoalTransactionsTabProps {
-  goal: { type: string };
+  goal: Goal;
   formatCurrency: (value: number) => string;
   canContribute: boolean;
   canLinkTransactions: boolean;
@@ -63,6 +65,22 @@ export function GoalTransactionsTab({
     </GoalDependentRead>
   );
 
+  // The server takes a contribution back only for a member who sees all of the
+  // goal's progress, and one that came from a link is taken back by unlinking.
+  const canReverse = contributionsRead.status === "ready" && linkedTransactionsRead.status === "ready" &&
+    (goal.type === "save_up" || usesContributionSource) && !goal.isArchived && !isGoalProgressHidden(goal);
+  const contributionHistory = (
+    <GoalDependentRead label="contribution history" read={contributionsRead}>
+      <ContributionHistoryList
+        goalId={goal.id}
+        items={contributions}
+        formatCurrency={formatCurrency}
+        canReverse={canReverse}
+        linkedTransactionIds={new Set(goalTransactions.map((link) => link.transactionId))}
+      />
+    </GoalDependentRead>
+  );
+
   if (goal.type === "save_up") {
     return (
       <>
@@ -91,6 +109,8 @@ export function GoalTransactionsTab({
           </p>
         ) : null}
         {linkedTransactions}
+        <h3 className="mt-6 mb-4 text-sm font-medium">Contribution history</h3>
+        {contributionHistory}
       </>
     );
   }
@@ -101,9 +121,7 @@ export function GoalTransactionsTab({
         <div className="flex items-center justify-between mb-4">
           <h3 className="text-sm font-medium">Contribution history</h3>
         </div>
-        <GoalDependentRead label="contribution history" read={contributionsRead}>
-          <ContributionHistoryList items={contributions} formatCurrency={formatCurrency} />
-        </GoalDependentRead>
+        {contributionHistory}
 
         {usesContributionSource ? (
           <>

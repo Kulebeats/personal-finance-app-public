@@ -243,7 +243,7 @@ export function GoalDetailTabs({
 
       <TabsContent value="activity" className="mt-6">
         <GoalDependentRead label="activity" read={dependentReads.activity}>
-          <GoalActivityTab activity={activity} />
+          <GoalActivityTab activity={activity} currency={goal.currency} />
         </GoalDependentRead>
       </TabsContent>
 

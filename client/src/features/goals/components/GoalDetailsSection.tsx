@@ -14,6 +14,7 @@ import {
 import { Card } from "@/components/ui/card";
 import { GoalStatusBadge } from "./GoalStatusBadge";
 import { GoalProgressBar } from "./GoalProgressBar";
+import { ReopenGoalButton } from "./ReopenGoalButton";
 import { GoalProgressHidden, isGoalProgressHidden } from "./GoalProgressHidden";
 import { useArchiveGoal, useCompleteGoal } from "@/hooks/useGoals";
 import { parseMoney } from "@/lib/utils";
@@ -109,6 +110,10 @@ export function GoalDetailsSection({
             >
               Mark complete
             </Button>
+          ) : null}
+          {/* A goal at its target completed by its progress; there is nothing to reopen. */}
+          {goal.isCompleted && !goal.isArchived && !isProgressHidden && remainingAmount > 0 ? (
+            <ReopenGoalButton goalId={goal.id} />
           ) : null}
           <AlertDialog>
             <AlertDialogTrigger asChild>

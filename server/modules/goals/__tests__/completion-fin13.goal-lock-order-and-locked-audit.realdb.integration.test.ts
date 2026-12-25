@@ -167,6 +167,13 @@ describe("FIN-13 follow-ups: goal lock order and the locked assignment row", () 
       const complete = () => send("post", `/api/goals/${id}/complete`).send({});
       expect(await goalFreeWhileHouseholdHeld(id, complete, 200)).toBe(true);
     });
+
+    it("POST /api/goals/:id/reopen", async () => {
+      const id = await createGoal();
+      expect((await send("post", `/api/goals/${id}/complete`).send({})).status).toBe(200);
+      const reopen = () => send("post", `/api/goals/${id}/reopen`).send({});
+      expect(await goalFreeWhileHouseholdHeld(id, reopen, 200)).toBe(true);
+    });
   });
 
   describe("assignment update and remove audit the row locked in their transaction", () => {
