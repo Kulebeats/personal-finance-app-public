@@ -411,6 +411,21 @@ describe("TransactionDetailModal keyboard close", () => {
   });
 });
 
+it("saves the note only when it was changed", () => {
+  const onUpdate = vi.fn();
+  render(
+    <TransactionDetailModal transaction={{ ...baseTransaction, notes: "Stored note" }} onClose={vi.fn()} onUpdate={onUpdate}
+      onOpenRule={vi.fn()} onOpenRecurring={vi.fn()} />,
+  );
+  const notes = screen.getByRole("textbox", { name: "Notes" });
+  fireEvent.blur(notes);
+  expect(onUpdate).not.toHaveBeenCalled();
+
+  fireEvent.change(notes, { target: { value: "" } });
+  fireEvent.blur(notes);
+  expect(onUpdate).toHaveBeenCalledExactlyOnceWith("tx-1", { notes: "" });
+});
+
 describe("TransactionDetailModal rule handoff", () => {
   it("passes the selected category UUID and its display label from the clicked transaction", () => {
     const onOpenRule = vi.fn();

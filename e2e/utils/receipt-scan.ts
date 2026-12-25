@@ -25,18 +25,22 @@ export async function drawReceipt(page: Page): Promise<Buffer> {
 /**
  * Chromium does not give request interception the bytes of an attached file,
  * and every request here passes through the protected route, so the upload
- * would arrive empty. This puts the same image back into the dialog's own request.
+ * would arrive empty. This puts the same image back into the page's own POST to `path`.
  */
-export async function carryUploadedFile(page: Page, image: Buffer): Promise<void> {
+export async function carryUploadedFile(
+  page: Page, image: Buffer, path = "/api/receipts/upload", filename = "receipt.png",
+): Promise<void> {
   const boundary = `----synthetic-${randomUUID()}`;
   const postData = Buffer.concat([
-    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="receipt.png"\r\nContent-Type: image/png\r\n\r\n`),
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: image/png\r\n\r\n`),
     image,
     Buffer.from(`\r\n--${boundary}--\r\n`),
   ]);
-  await page.context().route((url) => url.pathname === "/api/receipts/upload", (route: Route) => route.fallback({
-    postData, headers: { ...route.request().headers(), "content-type": `multipart/form-data; boundary=${boundary}` },
-  }));
+  await page.context().route((url) => url.pathname === path, (route: Route) => (route.request().method() === "POST"
+    ? route.fallback({
+      postData, headers: { ...route.request().headers(), "content-type": `multipart/form-data; boundary=${boundary}` },
+    })
+    : route.fallback()));
 }
 
 /** Uploads `image` through the Receipts page's own dialog and returns the new receipt's id. */

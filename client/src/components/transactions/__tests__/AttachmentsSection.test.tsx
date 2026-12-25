@@ -32,7 +32,7 @@ vi.mock("@/components/session/ProtectedImage", () => ({
 const TOO_LARGE = 5 * 1024 * 1024 + 1;
 const receipt = {
   id: "file-1", transactionId: "txn-1", filename: "stored.png", originalFilename: "synthetic.png",
-  mimeType: "image/png", size: 2048, uploadedBy: "user-1", uploadedAt: "2026-01-01T00:00:00.000Z",
+  mimeType: "image/png", size: 2048, url: "/api/transactions/txn-1/attachments/file-1/download", createdAt: "2026-01-01T00:00:00.000Z",
 };
 const submit = vi.fn((event: { preventDefault: () => void }) => event.preventDefault());
 
@@ -83,6 +83,23 @@ describe("saved attachments", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it("offers a PDF as a download, since the site allows no embedded frames", async () => {
+    const user = userEvent.setup();
+    list.mockReturnValue({
+      data: [{ ...receipt, id: "file-2", originalFilename: "synthetic.pdf", mimeType: "application/pdf" }],
+      isLoading: false, error: null, refetch,
+    });
+    renderSection();
+    await user.click(screen.getByRole("button", { name: "Preview synthetic.pdf" }));
+    const preview = await screen.findByRole("dialog", { name: "synthetic.pdf" });
+    expect(document.querySelector("iframe")).toBeNull();
+    await user.click(within(preview).getByRole("button", { name: "Download to view" }));
+
+    expect(download).toHaveBeenCalledExactlyOnceWith(
+      "/api/transactions/txn-1/attachments/file-2/download", "synthetic.pdf",
+    );
   });
 
   it("says the list could not be loaded, not that it is empty", async () => {

@@ -72,6 +72,19 @@ describe("NEW-32 transaction attachment audit (real HTTP/DB)", () => {
     expect(JSON.stringify(row.details)).not.toContain("PRIVATE-NAME");
   });
 
+  it("lists files oldest first, whatever order the rows were written in", async () => {
+    const row = (name: string, createdAt: string) => ({
+      transactionId, filename: name, originalFilename: name, mimeType: "image/png", size: 1,
+      storagePath: `uploads/transactions/${transactionId}/${name}`, createdAt: new Date(createdAt),
+    });
+    await db.insert(transactionAttachments).values([
+      row("third.png", "2026-11-12T10:00:00Z"), row("first.png", "2026-11-10T10:00:00Z"), row("second.png", "2026-11-11T10:00:00Z"),
+    ]);
+    const res = await signed(request(app).get(`/api/transactions/${transactionId}/attachments`)).expect(200);
+    expect(res.body.data.map((file: { originalFilename: string }) => file.originalFilename))
+      .toEqual(["first.png", "second.png", "third.png"]);
+  });
+
   it("audits a delete and removes the stored file", async () => {
     const created = await upload(transactionId).expect(201);
     const attachmentId = created.body.data.id as string;

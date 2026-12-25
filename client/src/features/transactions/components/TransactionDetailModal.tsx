@@ -77,10 +77,10 @@ export function TransactionDetailModal({
 
   const [categoryId, setCategoryId] = useState(transaction?.categoryId || "");
 
-  // Reset state when transaction changes
+  // Follow the open transaction, including a refused change being put back
   useEffect(() => {
     setCategoryId(transaction?.categoryId || "");
-  }, [transaction?.id]);
+  }, [transaction?.id, transaction?.categoryId]);
 
   if (!transaction) return null;
 
@@ -217,9 +217,11 @@ export function TransactionDetailModal({
                 aria-label="Notes"
                 defaultValue={transaction.notes || ""}
                 placeholder="Add a note..."
-                onBlur={(e) =>
-                  onUpdate(transaction.id, { notes: e.target.value })
-                }
+                onBlur={(e) => {
+                  // Only leaving the box is not a change to save.
+                  if (e.target.value === (transaction.notes ?? "")) return;
+                  onUpdate(transaction.id, { notes: e.target.value });
+                }}
               />
             </div>
           </div>

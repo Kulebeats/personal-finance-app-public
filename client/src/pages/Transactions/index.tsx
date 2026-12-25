@@ -26,7 +26,7 @@ import {
   type TransactionWithDetails,
 } from "@/features/transactions";
 
-import { useTransactionSummary, useInfiniteTransactions, useUpdateTransaction } from "@/hooks/useTransactions";
+import { useTransactionSummary, useInfiniteTransactions } from "@/hooks/useTransactions";
 import { useImportWizard } from "@/components/import/ImportWizardContext";
 import { useProfile } from "@/hooks/use-settings";
 import { TransactionSummaryPanel } from "@/components/transactions/TransactionSummaryPanel";
@@ -36,6 +36,7 @@ import { TransactionsModals } from "./TransactionsModals";
 import { TransferAccountNamesProvider } from "@/features/transactions/transferLeg";
 import { useTransactionBulkMutations } from "./useTransactionMutations";
 import { useBulkDeleteConfirm } from "./useBulkDeleteConfirm";
+import { useSelectedTransaction } from "./useSelectedTransaction";
 
 const SummaryDecimal = Decimal.clone({ precision: 40 });
 
@@ -117,10 +118,9 @@ export default function Transactions() {
 
   const selection = useTransactionSelection(transactions);
   const bulkMutations = useTransactionBulkMutations(selection.clearSelection, selection.clearSelectionIfCurrent);
-  const updateMutation = useUpdateTransaction();
+  const { selectedTransaction, setSelectedTransaction, handleUpdateTransaction } = useSelectedTransaction();
 
   // Modal states
-  const [selectedTransaction, setSelectedTransaction] = useState<TransactionWithDetails | null>(null);
   const [showRuleModal, setShowRuleModal] = useState(false);
   const [ruleMerchant, setRuleMerchant] = useState("");
   const [ruleCategory, setRuleCategory] = useState("");
@@ -135,16 +135,11 @@ export default function Transactions() {
   // Handlers
   const handleOpenRule = useCallback((merchant: string, categoryId: string | null, categoryName: string) => {
     setRuleMerchant(merchant); setRuleCategoryId(categoryId); setRuleCategory(categoryName); setShowRuleModal(true); setSelectedTransaction(null);
-  }, []);
+  }, [setSelectedTransaction]);
 
   const handleOpenRecurring = useCallback((tx: TransactionWithDetails) => {
     setRecurringTransaction(tx); setShowRecurringModal(true); setSelectedTransaction(null);
-  }, []);
-
-  const handleUpdateTransaction = useCallback((id: string, updates: Record<string, unknown>) => {
-    updateMutation.mutate({ id, data: updates });
-    if (selectedTransaction?.id === id) setSelectedTransaction((prev) => prev ? { ...prev, ...updates } : null);
-  }, [updateMutation, selectedTransaction?.id]);
+  }, [setSelectedTransaction]);
 
   const handleBulkReview = useCallback(() => {
     const ids = Array.from(selection.selectedIds);

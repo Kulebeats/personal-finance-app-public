@@ -50,12 +50,11 @@ export function AttachmentPreviewModal({
 }: AttachmentPreviewModalProps) {
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [imageLoading, setImageLoading] = useState(true);
-  const [pdfError, setPdfError] = useState(false);
 
   const currentAttachment = attachments[currentIndex];
   const isImage = currentAttachment?.mimeType.startsWith("image/");
   const isPdf = currentAttachment?.mimeType === "application/pdf";
-  const source = open && currentAttachment ? `/api/transactions/${transactionId}/attachments/${currentAttachment.id}/download` : null;
+  const source = open && isImage ? `/api/transactions/${transactionId}/attachments/${currentAttachment.id}/download` : null;
   const { url: previewUrl, error: previewError } = useProtectedObjectUrl(source);
 
   // Navigation handlers
@@ -94,7 +93,6 @@ export function AttachmentPreviewModal({
   // Reset loading state when attachment changes
   useEffect(() => {
     setImageLoading(true);
-    setPdfError(false);
   }, [currentIndex]);
 
   // Reset current index when modal opens with new initialIndex
@@ -199,27 +197,15 @@ export function AttachmentPreviewModal({
             </>
           )}
 
+          {/* The site's security policy allows no embedded frames, so a PDF is downloaded, not shown. */}
           {isPdf && (
-            <>
-              {pdfError ? (
-                <div className="text-center p-8">
-                  <p className="text-muted-foreground mb-4">
-                    Unable to preview PDF in browser
-                  </p>
-                  <Button onClick={handleDownload} variant="outline">
-                    <Download className="w-4 h-4 mr-2" />
-                    Download to view
-                  </Button>
-                </div>
-              ) : previewUrl ? (
-                <iframe
-                  src={`${previewUrl}#view=FitH`}
-                  className="w-full h-full border-0"
-                  title={currentAttachment.originalFilename}
-                  onError={() => setPdfError(true)}
-                />
-              ) : <p role="status">Loading attachment…</p>}
-            </>
+            <div className="text-center p-8">
+              <p className="text-muted-foreground mb-4">PDF files open after you download them.</p>
+              <Button type="button" onClick={handleDownload} variant="outline">
+                <Download className="w-4 h-4 mr-2" aria-hidden="true" />
+                Download to view
+              </Button>
+            </div>
           )}
         </div>
       </DialogContent>

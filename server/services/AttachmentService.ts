@@ -1,4 +1,4 @@
-import { eq, and } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { db } from "../db";
 import { accounts, transactionAttachments, transactions, type Transaction } from "@shared/schema";
 import { randomUUID } from "crypto";
@@ -202,7 +202,8 @@ class AttachmentService {
     const attachments = await db
       .select()
       .from(transactionAttachments)
-      .where(eq(transactionAttachments.transactionId, transactionId));
+      .where(eq(transactionAttachments.transactionId, transactionId))
+      .orderBy(asc(transactionAttachments.createdAt), asc(transactionAttachments.id));
 
     return attachments.map((a) => this.formatAttachment(a));
   }

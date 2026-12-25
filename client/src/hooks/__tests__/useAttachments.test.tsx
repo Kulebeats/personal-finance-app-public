@@ -65,8 +65,8 @@ describe("useAttachments mutations", () => {
       originalFilename: "a.png",
       mimeType: "image/png",
       size: 3,
-      uploadedBy: "u-1",
-      uploadedAt: "2026-07-01T00:00:00Z",
+      url: "/api/transactions/tx-1/attachments/att-1/download",
+      createdAt: "2026-07-01T00:00:00Z",
     };
     mockFetch.mockResolvedValueOnce(
       jsonResponse({ success: true, data: attachment }),

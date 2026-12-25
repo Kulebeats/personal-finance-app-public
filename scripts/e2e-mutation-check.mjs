@@ -113,6 +113,8 @@ const SPECS = [
     m('the transaction summary refreshes after a transaction is added', 'transaction', 'POST', TRANSACTIONS, 'amount')] },
   { spec: 'e2e/completion-new28-transaction-owner.spec.ts', config: COMPLETION, mutants: [
     m('a Shared expense persists with no owner and reaches a cached household member on remount', 'shared-transaction', 'POST', TRANSACTIONS, 'amount', 'accountId')] },
+  { spec: 'e2e/completion-new37-transaction-files.spec.ts', config: COMPLETION, mutants: [
+    m('a transaction keeps an edited note and a file that opens, downloads and is deleted', 'transaction-note', 'PUT', /^\/api\/transactions\/[0-9a-f-]+$/, 'notes')] },
   { spec: 'e2e/completion-new37-dashboard-transaction.spec.ts', config: COMPLETION, mutants: [
     m('a dashboard transaction opens as saved, then is changed and deleted', 'dashboard-transaction-edit', 'PUT', /^\/api\/transactions\/[0-9a-f-]+$/, 'amount')] },
   { spec: 'e2e/completion-r02.spec.ts', config: COMPLETION, mutants: [

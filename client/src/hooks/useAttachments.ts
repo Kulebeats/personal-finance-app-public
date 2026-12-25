@@ -20,8 +20,8 @@ export interface Attachment {
   originalFilename: string;
   mimeType: string;
   size: number;
-  uploadedBy: string;
-  uploadedAt: string;
+  url: string;
+  createdAt: string;
 }
 
 // Query keys
