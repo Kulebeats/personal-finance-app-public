@@ -21,7 +21,9 @@ afterEach(() => { cleanup(); client?.clear(); });
 it("does not display fallback controls or write defaults after a failed GET and permits retry", async () => {
   mocks.fetch.mockRejectedValueOnce(new Error("Preferences offline")).mockResolvedValueOnce(new Response(JSON.stringify(personalEnvelope())));
   mount(false);
-  expect(await screen.findByRole("alert")).toHaveTextContent("Preferences offline");
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Personal preferences could not be loaded. Try again in a moment.");
+  expect(alert).not.toHaveTextContent("Preferences offline");
   expect(screen.queryByRole("switch", { name: "Remember last used account" })).not.toBeInTheDocument();
   expect(mocks.api).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Retry Loading Preferences" }));

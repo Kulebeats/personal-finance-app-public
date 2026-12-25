@@ -4,6 +4,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { useImportWizard } from "./ImportWizardContext";
 import type { ImportPreviewResult, ImportPreviewRow } from "./importApi";
+import { userErrorMessage } from "@/lib/errorCopy";
 
 const REASON_LABEL: Record<NonNullable<ImportPreviewRow["candidate"]>["reason"], string> = {
   legacy_import: "imported before from a CSV",
@@ -30,7 +31,7 @@ export function ImportDuplicateReview({ preview, isLoading, error }: ImportDupli
       <Alert variant="destructive">
         <AlertTriangle className="h-4 w-4" />
         <AlertTitle>Duplicate check failed</AlertTitle>
-        <AlertDescription>{error.message}</AlertDescription>
+        <AlertDescription>{userErrorMessage(error, "Try again in a moment.")}</AlertDescription>
       </Alert>
     );
   }

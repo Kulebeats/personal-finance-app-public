@@ -58,10 +58,12 @@ describe("complete App session mount boundary", () => {
     expect(requests).toEqual(["/api/auth/session"]);
   });
 
-  it("bootstrap failure retains the real failure and a retry without protected requests", async () => {
+  it("bootstrap failure shows plain wording and a retry without protected requests", async () => {
     status = new Error("Session store unavailable");
     render(<App />);
-    await screen.findByText("Session store unavailable");
+    await screen.findByRole("heading", { name: "Unable to check your session" });
+    expect(screen.getByRole("alert")).toHaveTextContent(/^Try again in a moment\.$/);
+    expect(screen.queryByText(/Session store unavailable/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /retry/i })).toBeInTheDocument();
     expect(requests).toEqual(["/api/auth/session"]);
   });
@@ -78,7 +80,9 @@ describe("complete App session mount boundary", () => {
   it("does not treat old household error prose as a successful onboarding state", async () => {
     status = new Error("No household found in the audit trail");
     render(<App />);
-    await screen.findByText("No household found in the audit trail");
+    await screen.findByRole("heading", { name: "Unable to check your session" });
+    expect(screen.getByRole("alert")).toHaveTextContent(/^Try again in a moment\.$/);
+    expect(screen.queryByText(/No household found/)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: /create your household/i })).not.toBeInTheDocument();
     expect(requests).toEqual(["/api/auth/session"]);
   });

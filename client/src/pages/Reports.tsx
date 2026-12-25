@@ -122,10 +122,7 @@ export default function Reports() {
       console.error(error);
       toast({
         title: "Export Failed",
-        description:
-          error instanceof Error
-            ? error.message
-            : "Failed to export report. Please try again.",
+        description: userErrorMessage(error, "The report could not be exported. Try again."),
         variant: "destructive",
       });
     }
@@ -140,7 +137,7 @@ export default function Reports() {
       />
       <div className="space-y-6">
         {(onboardingError || (!onboardingLoading && hasCompletedSetup === undefined)) && <div>
-          <p role="alert">Dashboard preferences could not be loaded. {onboardingError?.message ?? "Setup status is unavailable. Please retry."}</p>
+          <p role="alert">Dashboard preferences could not be loaded. {onboardingError ? userErrorMessage(onboardingError, "Try again in a moment.") : "Setup status is unavailable. Please retry."}</p>
           <Button variant="outline" onClick={() => { void refetchOnboarding(); }}>Retry Loading Preferences</Button>
         </div>}
         <ReportHeader

@@ -12,6 +12,7 @@ import { GoalDetailModal } from "@/features/goals/components/GoalDetailModal";
 import { Goal } from "@/features/goals/types";
 import { WidgetErrorState } from "@/components/dashboard/WidgetErrorState";
 import { Skeleton } from "@/components/ui/skeleton";
+import { userErrorMessage } from "@/lib/errorCopy";
 
 // FIX P7b-2: skeleton placeholder for the goal cards GoalList renders once
 // loaded, matching the loading-skeleton pattern already used elsewhere
@@ -70,9 +71,7 @@ export default function Goals() {
         <div className="flex items-center justify-center min-h-[60vh]">
           <WidgetErrorState
             title="Failed to load goals"
-            message={
-              error instanceof Error ? error.message : "Please try again later."
-            }
+            message={userErrorMessage(error, "Try again in a moment.")}
             onRetry={() => {
               void refetch();
             }}

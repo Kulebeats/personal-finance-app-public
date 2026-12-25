@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useRef, useState, type ImgHTMLAttributes } from "react";
 import { isProtectedMediaSource, useProtectedObjectUrl } from "@/lib/protected-media";
+import { userErrorMessage } from "@/lib/errorCopy";
 
 type ProtectedImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src"> & { src: string };
 
@@ -39,7 +40,7 @@ export const ProtectedImage = forwardRef<HTMLImageElement, ProtectedImageProps>(
           alt={alt}
           loading={loading}
         />
-        {error && !props.onError && <span role="alert">{error.message}</span>}
+        {error && !props.onError && <span role="alert">{userErrorMessage(error, "The image could not be loaded.")}</span>}
       </>
     );
   },

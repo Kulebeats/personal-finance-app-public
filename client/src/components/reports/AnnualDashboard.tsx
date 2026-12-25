@@ -27,6 +27,7 @@ import { AggregationLevel } from "./AggregationFilter";
 import { CORE_WIDGETS, OPTIONAL_WIDGETS } from "./AnnualDashboardRegistry";
 import { ReportEmptyState } from "@/features/reports/components/ReportEmptyState";
 import { useReportPreferenceAction } from "@/hooks/use-report-preference-action";
+import { userErrorMessage } from "@/lib/errorCopy";
 
 // ============================================================================
 // ANNUAL DASHBOARD
@@ -117,7 +118,7 @@ export function AnnualDashboard({
   if (!preferences && prefsError) {
     return (
       <div className={cn("space-y-4", className)}>
-        <p role="alert">Dashboard preferences could not be loaded. {prefsError.message}</p>
+        <p role="alert">Dashboard preferences could not be loaded. {userErrorMessage(prefsError, "Try again in a moment.")}</p>
         <Button variant="outline" onClick={() => { void refetchPreferences(); }}>Retry Loading Preferences</Button>
         <Button variant="ghost" disabled>Customize Layout</Button>
       </div>

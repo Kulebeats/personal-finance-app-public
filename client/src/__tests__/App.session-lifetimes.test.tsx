@@ -100,7 +100,10 @@ describe("complete App identity and data lifetime transitions", () => {
     await screen.findByRole("heading", { name: /create your household/i });
     expect(screen.queryByText("Financial account probe")).not.toBeInTheDocument();
     status = new Error("Status database unavailable"); fireEvent(window, new Event("focus"));
-    await screen.findByText("Status database unavailable");
+    await screen.findByRole("heading", { name: "Unable to check your session" });
+    expect(screen.getByRole("alert")).toHaveTextContent(/^Try again in a moment\.$/);
+    expect(screen.queryByText(/Status database unavailable/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Financial account probe")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Create Household" })).not.toBeInTheDocument();
   });
 

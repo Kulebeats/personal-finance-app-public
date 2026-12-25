@@ -22,7 +22,11 @@ it("rejects a null personal response without reading or creating household polic
     return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
   }
   render(<PreferencesSection />, { wrapper: Wrapper });
-  expect(await screen.findByRole("alert")).toHaveTextContent(/invalid personal preferences/i);
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Personal preferences could not be loaded. Try again in a moment.");
+  expect(alert).not.toHaveTextContent(/invalid personal preferences/i);
+  // The screen stays plain; the query still records why the response was refused.
+  expect(queryClient.getQueryState<unknown, Error>(["userPreferences"])?.error?.message).toMatch(/invalid personal preferences/i);
   expect(screen.queryByText("Transaction Entry")).not.toBeInTheDocument();
   expect(queryClient.getQueryData(["userPreferences"])).toBeUndefined();
   expect(calls).toEqual(expect.arrayContaining([

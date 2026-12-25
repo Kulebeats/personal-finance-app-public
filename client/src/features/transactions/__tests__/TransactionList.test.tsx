@@ -107,9 +107,8 @@ describe("TransactionList", () => {
       expect(
         screen.getByText("Error loading transactions")
       ).toBeInTheDocument();
-      expect(
-        screen.getByText("Failed to load transactions")
-      ).toBeInTheDocument();
+      expect(screen.getByText("Try again in a moment.")).toBeInTheDocument();
+      expect(screen.queryByText("Failed to load transactions")).not.toBeInTheDocument();
     });
 
     it("should render loading state", () => {

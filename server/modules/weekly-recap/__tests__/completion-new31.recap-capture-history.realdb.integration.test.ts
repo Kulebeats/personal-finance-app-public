@@ -1,0 +1,142 @@
+import request from "supertest";
+import { and, eq, sql } from "drizzle-orm";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  accounts, households, netWorthSnapshots, transactions, userDisplaySettings, weeklyRecapPeriodCaptures,
+} from "@shared/schema";
+import type { WeeklyRecapHistoryData } from "@shared/weekly-recap";
+import { createSignedHousehold, insertAccount, type SignedHousehold } from "../../../__tests__/signed-household-fixture";
+import { db } from "../../../db";
+import { seedLegacyCashCapture } from "../../../testing/fixtures/legacy-cash-capture";
+import * as visibility from "../../reports/reportExportVisibility";
+
+describe("NEW-31 signed v1 recap history", () => {
+  let reader: SignedHousehold;
+  let foreign: SignedHousehold;
+  const captures = weeklyRecapPeriodCaptures;
+  const readCaptures = () => db.select().from(captures)
+    .where(eq(captures.householdId, reader.householdId)).orderBy(captures.periodStart, captures.recipientUserId);
+  const history = async (): Promise<WeeklyRecapHistoryData["history"]> =>
+    (await request(reader.app).get("/api/weekly-recap/history").set(reader.headers).expect(200)).body.data.history;
+  const generate = (weekStart: string) => request(reader.app).post("/api/weekly-recap/generate")
+    .set(reader.headers).send({ weekOf: weekStart }).expect(200);
+  const missing = { spending: null, spendingMoney: null, spendingUnavailableReason: "FINANCIAL_DATA_UNAVAILABLE" };
+
+  beforeAll(async () => {
+    reader = await createSignedHousehold("new31-history", "ZMW");
+    foreign = await createSignedHousehold("new31-history-foreign", "ZMW");
+  }, 30_000);
+  afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+  afterAll(async () => {
+    if (reader) await reader.cleanup(undefined, true);
+    if (foreign) await foreign.cleanup(undefined, true);
+  });
+
+  it("freezes captured amounts and exact periods, and withholds only the revoked section", async () => {
+    vi.useFakeTimers({ now: new Date(), toFake: ["Date"] });
+    const [, week, empty, absent] = await history();
+    expect(week.summary).toMatchObject(missing);
+    const expenseAccount = await insertAccount(reader);
+    const worthAccount = await insertAccount(reader);
+    const [posting] = await db.insert(transactions).values({
+      householdId: reader.householdId, accountId: expenseAccount, ownerUserId: reader.userId,
+      name: "Synthetic captured expense", date: week.weekStart, amount: "12.50", currency: "ZMW", type: "expense",
+    }).returning({ id: transactions.id });
+    await seedLegacyCashCapture(reader.householdId, week.weekEnd, { accountId: worthAccount, balance: "100.00" });
+    const [snapshot] = await db.select().from(netWorthSnapshots).where(eq(netWorthSnapshots.householdId, reader.householdId));
+
+    await generate(week.weekStart);
+    await generate(empty.weekStart);
+    const [emptyCapture, capture] = await readCaptures();
+    expect(capture).toMatchObject({
+      householdId: reader.householdId, recipientUserId: reader.userId,
+      periodStart: week.weekStart, periodEnd: week.weekEnd, version: 1, reportingCurrency: "ZMW",
+      sections: {
+        spending: { facts: { totalMoney: { amount: "12.50", currency: "ZMW" } },
+          provenance: { sources: [{ transactionId: posting.id, accountId: expenseAccount }] } },
+        netWorth: { facts: { asOf: week.weekEnd, currentMoney: { amount: "100.00", currency: "ZMW" } },
+          provenance: { sources: [{ snapshotId: snapshot.id, accountIds: [worthAccount] }] } },
+      },
+    });
+    expect(emptyCapture.sections.spending).toMatchObject({ facts: { totalMoney: { amount: "0.00", currency: "ZMW" } } });
+    const decoy = { ...capture, periodStart: absent.weekStart, periodEnd: absent.weekEnd };
+    await db.insert(captures).values([
+      { ...decoy, recipientUserId: foreign.userId },
+      { ...decoy, householdId: foreign.householdId },
+    ]);
+    const baseline = await readCaptures();
+    expect((await history()).find(item => item.weekStart === week.weekStart)?.summary).toMatchObject({
+      spending: 12.5, spendingMoney: { amount: "12.50", currency: "ZMW" },
+      netWorth: { asOf: week.weekEnd, currentMoney: { amount: "100.00", currency: "ZMW" } },
+    });
+
+    await db.update(transactions).set({ amount: "80.25" }).where(eq(transactions.id, posting.id));
+    await seedLegacyCashCapture(reader.householdId, week.weekEnd, { accountId: worthAccount, balance: "300.00" });
+    const householdScope = eq(households.id, reader.householdId);
+    await db.update(households).set({ currency: null }).where(householdScope);
+    try {
+      const refused = await request(reader.app).get("/api/weekly-recap/history").set(reader.headers).expect(422);
+      expect(refused.body).toMatchObject({ success: false, error: { code: "FINANCIAL_DATA_UNAVAILABLE" } });
+      expect(refused.body).not.toHaveProperty("data");
+      expect(await readCaptures()).toEqual(baseline);
+    } finally {
+      await db.update(households).set({ currency: "ZAR" }).where(householdScope);
+    }
+    const beforeCalendarChange = await history();
+    expect(beforeCalendarChange[0].summary).toMatchObject({
+      spending: 0, spendingMoney: { amount: "0.00", currency: "ZAR" },
+    });
+    expect(beforeCalendarChange.find(item => item.weekStart === week.weekStart)?.summary).toMatchObject({
+      spending: 12.5, spendingMoney: { amount: "12.50", currency: "ZMW" },
+      netWorth: { currentMoney: { amount: "100.00", currency: "ZMW" } },
+    });
+    expect(beforeCalendarChange.find(item => item.weekStart === absent.weekStart)?.summary).toMatchObject(missing);
+    expect(beforeCalendarChange.find(item => item.weekStart === empty.weekStart)?.summary)
+      .toMatchObject({ spending: 0, spendingMoney: { amount: "0.00", currency: "ZMW" } });
+
+    // Keep both saved ranges closest to their completed slots even on a UTC Sunday.
+    const firstDayOfWeek = new Date().getUTCDay() === 0 ? "Saturday" : "Monday";
+    await db.insert(userDisplaySettings).values({ userId: reader.userId, firstDayOfWeek })
+      .onConflictDoUpdate({ target: userDisplaySettings.userId, set: { firstDayOfWeek } });
+    const capturedWeek = (data: WeeklyRecapHistoryData["history"]) =>
+      data.find(item => item.weekStart === week.weekStart && item.weekEnd === week.weekEnd);
+    const retained = {
+      spending: 12.5, spendingMoney: { amount: "12.50", currency: "ZMW" },
+      netWorth: { asOf: week.weekEnd, currentMoney: { amount: "100.00", currency: "ZMW" } },
+    };
+    const frozen = await history();
+    expect(frozen).toHaveLength(8);
+    expect(capturedWeek(frozen)?.summary).toMatchObject(retained);
+    for (const id of [posting.id, expenseAccount, worthAccount, snapshot.id]) expect(JSON.stringify(frozen)).not.toContain(id);
+    expect(JSON.stringify(frozen)).not.toContain("provenance");
+    expect(await readCaptures()).toEqual(baseline);
+
+    // A still-visible posting on a different account cannot prove the captured pair.
+    await db.update(transactions).set({ accountId: worthAccount }).where(eq(transactions.id, posting.id));
+    expect(capturedWeek(await history())?.summary).toMatchObject({ ...missing, netWorth: retained.netWorth });
+    await db.update(transactions).set({ accountId: expenseAccount }).where(eq(transactions.id, posting.id));
+
+    const assertVisible = visibility.assertReportExportVisibility;
+    const publication = vi.spyOn(visibility, "assertReportExportVisibility").mockImplementationOnce(async (...args) => {
+      await db.update(accounts).set({ hideTransactions: true }).where(eq(accounts.id, expenseAccount));
+      await assertVisible(...args);
+    });
+    expect(capturedWeek(await history())?.summary).toMatchObject({ ...missing, netWorth: retained.netWorth });
+    expect(publication).toHaveBeenCalledTimes(2);
+    expect(await readCaptures()).toEqual(baseline);
+
+    // Change only the amount in the previously accepted zero, keeping its other facts and sources intact.
+    const zero = emptyCapture.sections.spending;
+    if (zero.status !== "available") throw new Error("The stored zero must be available");
+    const [malformed] = await db.update(captures).set({
+      sections: sql`jsonb_set(${captures.sections}, '{spending,facts,totalMoney,amount}', to_jsonb(''::text), false)`,
+    }).where(and(eq(captures.recipientUserId, reader.userId), eq(captures.householdId, reader.householdId),
+      eq(captures.periodStart, empty.weekStart), eq(captures.periodEnd, empty.weekEnd), eq(captures.version, 1)))
+      .returning({ sections: captures.sections });
+    expect(malformed.sections).toEqual({
+      ...emptyCapture.sections,
+      spending: { ...zero, facts: { ...zero.facts, totalMoney: { amount: "", currency: "ZMW" } } },
+    });
+    expect((await history()).find(item => item.weekStart === empty.weekStart)?.summary).toMatchObject(missing);
+  }, 30_000);
+});

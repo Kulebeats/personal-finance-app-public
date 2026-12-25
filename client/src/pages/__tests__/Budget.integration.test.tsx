@@ -174,7 +174,8 @@ describe("Budget Page Integration", () => {
       });
       renderWithProviders(<Budget />);
       expect(screen.getByText("Failed to load budgets")).toBeInTheDocument();
-      expect(screen.getByText("Network error")).toBeInTheDocument();
+      expect(screen.getByText("Try again in a moment.")).toBeInTheDocument();
+      expect(screen.queryByText("Network error")).not.toBeInTheDocument();
     });
 
     it("shows empty state when no categories exist", () => {

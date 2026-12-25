@@ -16,6 +16,7 @@ import { AccountDetailsForm } from "./AccountDetailsForm";
 import { AccountSuccessStep } from "./AccountSuccessStep";
 import { AccountTypeSelection } from "./AccountTypeSelection";
 import { AccountType, getPlaceholderName } from "./AccountModalData";
+import { userErrorMessage } from "@/lib/errorCopy";
 
 export function AddAccountModal({
   children,
@@ -212,8 +213,7 @@ function AccountEditor({ onAddAnother }: { onAddAnother: () => void }) {
                 <div className="text-sm text-destructive">
                   <p className="font-medium">Failed to create account</p>
                   <p className="text-destructive/80">
-                    {createMutation.error?.message ||
-                      "An unexpected error occurred. Please try again."}
+                    {userErrorMessage(createMutation.error, "The account could not be created. Try again.")}
                   </p>
                 </div>
               </div>

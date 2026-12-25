@@ -1,3 +1,4 @@
+import * as worthReader from "../recap-worth.reader";
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -618,16 +619,16 @@ describe("R04 recap final recipient grant and protected recurring query failures
     expect(JSON.stringify(response.body)).not.toContain("MEMBER_PRIVATE");
   });
 
-  it("does not publish history after a later spending query fails in PostgreSQL", async () => {
-    const original = analyticsService.getSpendingBreakdown.bind(analyticsService);
-    const spending = vi.spyOn(analyticsService, "getSpendingBreakdown")
-      .mockImplementationOnce(original)
-      .mockImplementationOnce(async (...args) => {
-        await args[3]!.tx.execute(sql`select 1 / 0`);
-        return original(...args);
-      });
+  it("does not publish history after a later preview query fails in PostgreSQL", async () => {
+    const spending = vi.spyOn(analyticsService, "getSpendingBreakdown");
+    const laterRead = vi.spyOn(worthReader, "projectRecipientWorth").mockImplementationOnce(async tx => {
+      await tx.execute(sql`select 1 / 0`);
+      throw new Error("Expected PostgreSQL to reject the preview query");
+    });
     const response = await signedRecap("/history").expect(500);
-    expect(spending).toHaveBeenCalledTimes(2);
+    expect(spending).toHaveBeenCalledOnce();
+    expect(laterRead).toHaveBeenCalledOnce();
+    expect(laterRead.mock.invocationCallOrder[0]).toBeGreaterThan(spending.mock.invocationCallOrder[0]);
     expect(response.body.data).toBeUndefined();
   });
 

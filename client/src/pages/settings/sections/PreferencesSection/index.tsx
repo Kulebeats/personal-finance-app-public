@@ -5,6 +5,7 @@ import {
 } from "@/hooks/use-settings";
 import { useUserPreferenceDraft } from "@/hooks/use-user-preference-draft";
 import { Button } from "@/components/ui/button";
+import { userErrorMessage } from "@/lib/errorCopy";
 import { LoadingSection } from "@/features/settings/components/LoadingSection";
 import { TransactionEntryCard } from "./components/TransactionEntryCard";
 import { ImportBehaviorCard } from "./components/ImportBehaviorCard";
@@ -20,7 +21,7 @@ export default function PreferencesSection() {
     return <LoadingSection variant="card" />;
   }
 
-  if (error || !preferences) return <div><p role="alert">Personal preferences could not be loaded. {error?.message}</p><Button onClick={() => { void refetch(); }}>Retry Loading Preferences</Button></div>;
+  if (error || !preferences) return <div><p role="alert">Personal preferences could not be loaded. {userErrorMessage(error, "Try again in a moment.")}</p><Button onClick={() => { void refetch(); }}>Retry Loading Preferences</Button></div>;
 
   const handleAIConsentChange = (decision: AIConsentDecision) => {
     updateAIConsent.mutate(decision);

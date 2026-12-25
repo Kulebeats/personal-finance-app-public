@@ -86,7 +86,8 @@ describe("Goals page loading and error states", () => {
     render(<Goals />);
 
     const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("Network unreachable");
+    expect(alert).toHaveTextContent("Try again in a moment.");
+    expect(alert).not.toHaveTextContent("Network unreachable");
     expect(
       screen.queryByText("Failed to load goals. Please try again later."),
     ).not.toBeInTheDocument();
