@@ -200,7 +200,9 @@ export function ReceiptDetailModal({
             <span className="sr-only">Loading receipt details...</span>
           </div>
         ) : receipt ? (
-          <div className="flex-1 overflow-hidden flex flex-col md:flex-row">
+          // A phone scrolls the picture, form and footer together; wider screens
+          // keep the footer in view and scroll the form alone.
+          <div className="flex-1 min-h-0 overflow-y-auto md:overflow-hidden flex flex-col md:flex-row">
             <ReceiptImagePanel
               receipt={receipt}
               onRunOcr={handleRunOcr}
@@ -208,11 +210,11 @@ export function ReceiptDetailModal({
               ocrStatus={ocrStatus}
             />
 
-            <div className="w-full md:w-1/2 flex flex-col bg-background">
+            <div className="w-full md:w-1/2 shrink-0 md:min-h-0 flex flex-col bg-background">
               <Tabs
                 value={activeTab}
                 onValueChange={setActiveTab}
-                className="flex-1 flex flex-col"
+                className="flex-1 md:min-h-0 flex flex-col"
               >
                 <div className="px-6 py-2 border-b">
                   <TabsList className="w-full grid grid-cols-2">
@@ -221,7 +223,7 @@ export function ReceiptDetailModal({
                   </TabsList>
                 </div>
 
-                <TabsContent value="details" className="flex-1 p-6 overflow-auto">
+                <TabsContent value="details" className="flex-1 p-6 md:overflow-auto">
                   <ReceiptDetailsTab
                     receipt={receipt}
                     accounts={accounts}

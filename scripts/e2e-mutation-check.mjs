@@ -130,7 +130,7 @@ const SPECS = [
   { spec: 'e2e/completion-r08-reconcile-balance.spec.ts', config: COMPLETION, mutants: [
     m('account detail previews a card statement and posts one reviewed correction', 'card', 'POST', ACCOUNTS, 'initialBalance')] },
   { spec: 'e2e/completion-qa01-receipts.spec.ts', config: COMPLETION, mutants: [
-    m('a scanned receipt is corrected and saved once as an expense on the chosen account', 'receipt-expense', 'POST', /^\/api\/receipts\/[0-9a-f-]+\/create-transaction$/, 'amount', 'accountId')] },
+    m('a scanned receipt is corrected and saved once as an expense on the chosen account @phone', 'receipt-expense', 'POST', /^\/api\/receipts\/[0-9a-f-]+\/create-transaction$/, 'amount', 'accountId')] },
   { spec: 'e2e/completion-r08-split-save.spec.ts', config: COMPLETION, mutants: [
     m('split save retains the recorded cash balance impact after reopen and reload', 'cash expense', 'POST', TRANSACTIONS, 'amount', 'accountId'),
     m('split save retains the recorded credit balance impact after reopen and reload', 'credit expense', 'POST', TRANSACTIONS, 'amount', 'accountId')] },
@@ -165,6 +165,8 @@ const SPECS = [
     m('e-mail verification works from a fresh browser that never held the registering session', 'register', 'POST', '/api/auth/register', 'fullName')] },
   { spec: 'e2e/production-mail-links.spec.ts', config: PRODUCTION, mutants: [
     m('the mailed verification link verifies the account from a fresh browser, once', 'register', 'POST', '/api/auth/register', 'fullName')] },
+  { spec: 'e2e/production-r15-receipt-scan.spec.ts', config: PRODUCTION, mutants: [
+    m('a receipt is scanned in the browser under the deployed security policy', 'receipt-scan', 'POST', /^\/api\/receipts\/[0-9a-f-]+\/ocr-results$/, 'amount')] },
   { spec: 'e2e/production-r03-invite-delivered.spec.ts', config: PRODUCTION, mutants: [
     m('the SMTP-delivered invitation joins its intended recipient from a fresh browser', 'invite-role', 'POST', '/api/household/invite', 'role')] },
 ];

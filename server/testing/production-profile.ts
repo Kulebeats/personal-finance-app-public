@@ -16,14 +16,16 @@
  *   own per-IP credential budget.
  * - Plaintext loopback Postgres (DATABASE_SSL=false), allowed in development
  *   only for a loopback host.
+ * - The deployed Content-Security-Policy on every response, without its HTTPS
+ *   upgrade (testing/browser-server.ts).
  * - Mail through the real SMTP path to an in-process loopback sink
  *   (startProfileMailSink); provider and push egress stay blanked.
  *
  * Not production: NODE_ENV=production also requires HTTPS (APP_URL, Secure and
- * __Host- cookies, HSTS, CSP), Redis and verified database TLS
+ * __Host- cookies, HSTS), Redis and verified database TLS
  * (utils/validateEnv.ts). This profile has none of those, so it proves the
- * live CSRF and limiter behaviour only, never TLS, cookies' Secure attributes,
- * CSP or the Redis limiter store.
+ * live CSRF, limiter and CSP behaviour only, never TLS, cookies' Secure
+ * attributes, app.ts sending the CSP, or the Redis limiter store.
  *
  * The production runtime (PFA_BROWSER_RUNTIME=production, opt-in workflow
  * .github/workflows/production-runtime.yml) is that missing half: the same

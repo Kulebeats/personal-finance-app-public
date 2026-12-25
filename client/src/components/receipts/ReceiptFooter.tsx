@@ -22,7 +22,7 @@ export function ReceiptFooter({
   isCreatingTransaction,
 }: ReceiptFooterProps) {
   return (
-    <div className="p-4 border-t bg-muted/10 flex justify-between items-center">
+    <div className="p-4 border-t bg-muted/10 flex flex-wrap justify-between items-center gap-2">
       <Button
         variant="ghost"
         className="text-destructive hover:text-destructive hover:bg-destructive/10"

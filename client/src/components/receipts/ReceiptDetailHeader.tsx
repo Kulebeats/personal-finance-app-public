@@ -15,7 +15,7 @@ type ReceiptDetailHeaderProps = {
 export function ReceiptDetailHeader({ receipt }: ReceiptDetailHeaderProps) {
   return (
     <DialogHeader className="px-6 py-4 border-b">
-      <div className="flex items-center justify-between mr-8">
+      <div className="flex flex-wrap items-center justify-between gap-2 mr-8">
         <DialogTitle className="flex items-center gap-2">
           <FileText className="h-5 w-5 text-primary" />
           Receipt Details

@@ -15,6 +15,7 @@ import type { BrowserContext, Locator, Page } from "@playwright/test";
 import { createCompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { test, expect } from "./protected-test";
+import { expectNoCspViolations, recordCspViolations } from "./utils/csp";
 import { signInAs } from "./utils/fixture-session";
 import { IS_PRODUCTION_RUNTIME, contextFrom, expectProductionProfile } from "./utils/production-profile";
 
@@ -29,21 +30,6 @@ const PAGES: { path: string; ready: (page: Page) => Locator }[] = [
   { path: "/reports", ready: (page) => page.getByRole("dialog", { name: "Welcome to Your Reports Dashboard", exact: true }) },
   { path: "/settings/security", ready: (page) => heading(page, "Security", 2) },
 ];
-
-declare global {
-  interface Window { cspViolations?: string[] }
-}
-
-/** Records every CSP violation a page reports, from before its first script runs. */
-async function recordCspViolations(context: BrowserContext): Promise<void> {
-  await context.addInitScript(() => {
-    const recorded: string[] = [];
-    window.cspViolations = recorded;
-    document.addEventListener("securitypolicyviolation", (event) => {
-      recorded.push(`${event.violatedDirective} ${event.blockedURI}`);
-    });
-  });
-}
 
 async function navigate(page: Page, path: string) {
   const response = await page.goto(path);
@@ -61,13 +47,6 @@ async function closeDrained(context: BrowserContext): Promise<void> {
   for (const page of context.pages()) await page.close();
   await context.unrouteAll({ behavior: "wait" });
   await context.close();
-}
-
-async function expectNoCspViolations(page: Page, path: string): Promise<void> {
-  await page.waitForLoadState("networkidle");
-  const recorded = await page.evaluate(() => window.cspViolations);
-  expect(Array.isArray(recorded), `CSP recorder initialized on ${path}`).toBe(true);
-  expect(recorded, `CSP violations on ${path}`).toEqual([]);
 }
 
 test.beforeEach(async ({ request }) => {

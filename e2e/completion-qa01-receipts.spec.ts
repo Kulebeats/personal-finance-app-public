@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { Page, Route } from "@playwright/test";
 import { createCompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { expect } from "./protected-test";
@@ -8,11 +7,14 @@ import { selectRadixOption } from "./utils/locators";
 import { moneyValue } from "./utils/money-value";
 import { testWithMutants } from "./utils/mutants";
 import { responseValue, storedMoney } from "./utils/observe";
+import { expectReachable } from "./utils/reachable";
+import { carryUploadedFile, drawReceipt, uploadReceipt } from "./utils/receipt-scan";
 import { readBack, submitStep, type SubmitStep } from "./utils/submit";
 
 // QA-01 / J13: a member photographs a receipt, the browser reads it with the
 // real scanner, the member corrects the total, and one expense is saved from
-// the corrected form.
+// the corrected form. Tagged @phone, so it also runs on the 375 px phone project
+// (R15.1: the journey on phone and desktop).
 const SCANNED_TOTAL = "45.50";
 const CORRECTED_TOTAL = "54.05";
 const RECEIPT_DATE = "2026-11-25";
@@ -22,43 +24,7 @@ const SCAN_TIMEOUT_MS = 90_000;
 const CREATE_EXPENSE: SubmitStep = { name: "receipt-expense", method: "POST",
   path: /^\/api\/receipts\/[0-9a-f-]+\/create-transaction$/, corruptField: "amount", bindField: "accountId" };
 
-/** A receipt in large plain print, drawn by the browser so the test needs no image file. */
-async function drawReceipt(page: Page): Promise<Buffer> {
-  const dataUrl = await page.evaluate(() => {
-    const canvas = document.createElement("canvas");
-    canvas.width = 900;
-    canvas.height = 700;
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("the browser cannot draw the receipt");
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.fillStyle = "#000000";
-    context.font = "64px Arial, Helvetica, sans-serif";
-    ["RAVEN MARKET", "25/11/2026", "Bread 45.50", "TOTAL 45.50"]
-      .forEach((line, index) => context.fillText(line, 80, 130 + index * 140));
-    return canvas.toDataURL("image/png");
-  });
-  return Buffer.from(dataUrl.split(",")[1], "base64");
-}
-
-/**
- * Chromium does not give request interception the bytes of an attached file,
- * and every request here passes through the protected route, so the upload
- * would arrive empty. This puts the same image back into the dialog's own request.
- */
-async function carryUploadedFile(page: Page, image: Buffer): Promise<void> {
-  const boundary = `----synthetic-${randomUUID()}`;
-  const postData = Buffer.concat([
-    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="receipt.png"\r\nContent-Type: image/png\r\n\r\n`),
-    image,
-    Buffer.from(`\r\n--${boundary}--\r\n`),
-  ]);
-  await page.context().route((url) => url.pathname === "/api/receipts/upload", (route: Route) => route.fallback({
-    postData, headers: { ...route.request().headers(), "content-type": `multipart/form-data; boundary=${boundary}` },
-  }));
-}
-
-testWithMutants("a scanned receipt is corrected and saved once as an expense on the chosen account",
+testWithMutants("a scanned receipt is corrected and saved once as an expense on the chosen account @phone",
   { corrupt: [CREATE_EXPENSE], timeoutMs: 240_000 }, async (page) => {
     const fixture = await createCompletionFixture();
     const { householdId, userId } = fixture;
@@ -75,14 +41,7 @@ testWithMutants("a scanned receipt is corrected and saved once as an expense on 
     await page.goto("/receipts");
     const image = await drawReceipt(page);
     await carryUploadedFile(page, image);
-    await page.getByRole("button", { name: "Scan Receipt", exact: true }).first().click();
-    const scan = page.getByRole("dialog", { name: "Scan Receipt", exact: true });
-    await scan.locator('input[type="file"]').setInputFiles({ name: "receipt.png", mimeType: "image/png", buffer: image });
-    const uploaded = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/receipts/upload");
-    await scan.getByRole("button", { name: "Upload & Scan", exact: true }).click();
-    const upload = await uploaded;
-    expect(upload.status()).toBe(201);
-    const { receiptId } = (await upload.json()).data as { receiptId: string };
+    const receiptId = await uploadReceipt(page, image);
 
     // The real scanner reads the picture and the server keeps what it read.
     const details = page.getByRole("dialog", { name: "Receipt Details", exact: true });
@@ -94,11 +53,13 @@ testWithMutants("a scanned receipt is corrected and saved once as an expense on 
     await expect(total).toHaveValue(SCANNED_TOTAL);
     await expect(details.getByLabel("Date", { exact: true })).toHaveValue(RECEIPT_DATE);
 
-    // Correct the total and choose the account; the footer saves the form.
+    // Correct the total and choose the account; the footer saves the form, so a member must be able to reach it.
     await total.fill(CORRECTED_TOTAL);
     await selectRadixOption(page, details.getByRole("combobox", { name: "Account", exact: true }), SPEND_ACCOUNT);
-    const response = await submitStep(page, CREATE_EXPENSE,
-      () => details.getByRole("button", { name: "Create Transaction", exact: true }).click(), { bound: accountId });
+    const create = details.getByRole("button", { name: "Create Transaction", exact: true });
+    await expectReachable(create);
+    await expectReachable(details.getByRole("button", { name: "Delete Receipt", exact: true }));
+    const response = await submitStep(page, CREATE_EXPENSE, () => create.click(), { bound: accountId });
     expect(response.status()).toBe(201);
     const { transactionId } = (await response.json()).data as { transactionId: string };
     await readBack(CREATE_EXPENSE, moneyValue(CORRECTED_TOTAL, "ZMW"), {

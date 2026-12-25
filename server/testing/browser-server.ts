@@ -47,6 +47,14 @@ function frontOnceListening(server: Server): void {
 
 // No application import occurs until both static intent and persisted identity pass.
 const { default: runApp, app } = await import("../app");
+if (production && !productionRuntime) {
+  // app.ts sends the CSP only under NODE_ENV=production, so this profile sends the same policy
+  // itself, without the HTTPS upgrade that its plain-http origin cannot serve.
+  const [{ default: helmet }, { buildCspDirectives }] = await Promise.all([
+    import("helmet"), import("../core/contentSecurityPolicy"),
+  ]);
+  app.use(helmet.contentSecurityPolicy({ directives: { ...buildCspDirectives(), upgradeInsecureRequests: null } }));
+}
 app.get("/__test/identity", (_req, res) => {
   res.json({ runId: target.runId, database: target.database, origin: origin.origin });
 });

@@ -26,16 +26,16 @@ export function ReceiptImagePanel({
   ocrStatus,
 }: ReceiptImagePanelProps) {
   return (
-    <div className="w-full md:w-1/2 bg-muted/30 p-4 border-r overflow-hidden flex flex-col">
-      <div className="flex-1 relative rounded-lg border bg-background overflow-auto flex items-center justify-center">
+    <div className="w-full h-72 md:h-auto md:w-1/2 shrink-0 md:min-h-0 bg-muted/30 p-4 border-r overflow-hidden flex flex-col">
+      <div className="flex-1 min-h-0 relative rounded-lg border bg-background overflow-auto flex items-center justify-center">
         <ProtectedImage
           src={receipt.imageUrl}
           alt={`Receipt image${receipt.ocrData?.merchantName ? ` from ${receipt.ocrData.merchantName}` : ""}${receipt.ocrData?.date ? `, dated ${receipt.ocrData.date}` : ""} - ${receipt.originalFilename}`}
           className="max-w-full max-h-full object-contain"
         />
       </div>
-      <div className="mt-4 flex justify-between items-center">
-        <p className="text-xs text-muted-foreground">
+      <div className="mt-4 flex justify-between items-center gap-2">
+        <p className="min-w-0 break-words text-xs text-muted-foreground">
           Original: {receipt.originalFilename} ({(receipt.size / 1024).toFixed(0)}
           KB)
         </p>
