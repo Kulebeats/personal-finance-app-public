@@ -12,6 +12,7 @@ import {
   type InsertHouseholdInvitation,
 } from "@shared/schema";
 import { withTransaction } from "../utils/withTransaction";
+import { businessAuditService } from "../services/BusinessAuditService";
 import { seedDefaultCategories, seedDefaultTags } from "../seed";
 import { ConflictError, NotFoundError } from "../utils/errorHandler";
 import { isPostgresError } from "../utils/postgresError";
@@ -78,6 +79,7 @@ export class HouseholdRepository {
     name: string;
     currency: string;
     userId: string;
+    ipAddress?: string;
   }): Promise<Household> {
     return await withTransaction(async (tx) => {
       // Serialize concurrent creates and invite accepts for this user (Rule 10).
@@ -112,6 +114,12 @@ export class HouseholdRepository {
       });
       await seedDefaultTags(household.id, tx);
       await seedDefaultCategories(household.id, tx);
+      // AUDIT-005: a household is never created without its audit row.
+      await businessAuditService.logCreate({
+        tx, householdId: household.id, userId: params.userId,
+        entityType: "household_preferences", entityId: household.id,
+        newValue: { name: household.name, currency: household.currency }, ipAddress: params.ipAddress,
+      });
       return household;
     });
   }

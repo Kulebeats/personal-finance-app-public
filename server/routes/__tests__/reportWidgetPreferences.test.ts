@@ -129,7 +129,7 @@ describe("Report Widget Preferences API", () => {
         .expect(200);
 
       expect(res.body.success).toBe(true);
-      expect(patchPreferences).toHaveBeenCalledWith("test-user-id", body);
+      expect(patchPreferences).toHaveBeenCalledWith("test-user-id", body, "127.0.0.1");
       expect(mockUserRepository.getDisplaySettings).not.toHaveBeenCalled();
       expect(mockUserRepository.updateDisplaySettings).not.toHaveBeenCalled();
     });
@@ -147,7 +147,7 @@ describe("Report Widget Preferences API", () => {
         .expect(200);
 
       expect(res.body.success).toBe(true);
-      expect(patchPreferences).toHaveBeenCalledWith("test-user-id", body);
+      expect(patchPreferences).toHaveBeenCalledWith("test-user-id", body, "127.0.0.1");
     });
 
     it("validates order is non-negative", async () => {
@@ -192,7 +192,7 @@ describe("Report Widget Preferences API", () => {
       expect(res.body.success).toBe(true);
       expect(patchPreferences).toHaveBeenCalledWith("test-user-id", {
         customCharts: [{ id: "chart-1", name: "My Custom Chart", chartType: "bar", primaryMetric: "income", period: "quarterly", order: 0 }],
-      });
+      }, "127.0.0.1");
     });
 
     it("rejects invalid custom chart missing required fields", async () => {
@@ -260,7 +260,7 @@ describe("Report Widget Preferences API", () => {
         .expect(200);
 
       expect(res.body.success).toBe(true);
-      expect(patchPreferences).toHaveBeenCalledWith("test-user-id", body);
+      expect(patchPreferences).toHaveBeenCalledWith("test-user-id", body, "127.0.0.1");
       expect(mockUserRepository.getDisplaySettings).not.toHaveBeenCalled();
       expect(mockUserRepository.updateDisplaySettings).not.toHaveBeenCalled();
       expect(res.body.data.preferences).toEqual(committed);

@@ -12,13 +12,13 @@ import { db } from "../../db";
 import { filterPresets, type FilterPreset } from "@shared/schema";
 import { NotFoundError, ConflictError } from "../../core/errors";
 import { logger } from "../../utils/logger";
+import { holdHousehold } from "../../repositories/householdKeyShare";
+import { businessAuditService } from "../../services/BusinessAuditService";
 import {
   withTransaction,
   type TransactionType,
 } from "../../utils/withTransaction";
 import { isPostgresError } from "../../utils/postgresError";
-
-type PresetQueryRunner = typeof db | TransactionType;
 
 const DEFAULT_INDEX_NAME = "filter_presets_one_default_per_scope";
 const FILTER_PRESET_DEFAULT_LOCK_NAMESPACE = 0x66707273; // "fprs"
@@ -56,6 +56,20 @@ function translatePresetWriteError(error: unknown, name?: string): never {
   translateDefaultScopeError(error);
 }
 
+/** What the audit row keeps: how many filters a preset has, never which. */
+function auditValue(preset: FilterPreset) {
+  return {
+    name: preset.name,
+    context: preset.context,
+    isDefault: preset.isDefault,
+    isShared: preset.isShared,
+    filterKeyCount:
+      preset.filters && typeof preset.filters === "object"
+        ? Object.keys(preset.filters).length
+        : 0,
+  };
+}
+
 export interface CreateFilterPresetInput {
   householdId: string;
   userId: string;
@@ -87,12 +101,12 @@ export class FilterPresetsService {
   }
 
   private async clearDefaultScope(
-    queryRunner: PresetQueryRunner,
+    tx: TransactionType,
     householdId: string,
     userId: string,
     context: string,
   ): Promise<void> {
-    await queryRunner
+    await tx
       .update(filterPresets)
       .set({ isDefault: false, updatedAt: new Date() })
       .where(
@@ -103,6 +117,29 @@ export class FilterPresetsService {
           eq(filterPresets.isDefault, true),
         ),
       );
+  }
+
+  /** The preset, if this user owns it. Someone else's reads as not found. */
+  private async findOwned(
+    tx: TransactionType,
+    id: string,
+    householdId: string,
+    userId: string,
+    lock = false,
+  ): Promise<FilterPreset> {
+    const query = tx
+      .select()
+      .from(filterPresets)
+      .where(
+        and(
+          eq(filterPresets.id, id),
+          eq(filterPresets.householdId, householdId),
+          eq(filterPresets.userId, userId),
+        ),
+      );
+    const [preset] = await (lock ? query.for("update") : query);
+    if (!preset) throw new NotFoundError("Filter preset not found");
+    return preset;
   }
 
   /**
@@ -164,17 +201,15 @@ export class FilterPresetsService {
   }
 
   /**
-   * Create a new filter preset
+   * Create a new filter preset. It commits with its audit row or not at all.
    */
-  async createPreset(data: CreateFilterPresetInput): Promise<FilterPreset> {
+  async createPreset(data: CreateFilterPresetInput, ipAddress?: string): Promise<FilterPreset> {
     const { householdId, userId, name, context, filters, isDefault, isShared } =
       data;
 
-    const createWithRunner = async (
-      queryRunner: PresetQueryRunner,
-    ): Promise<FilterPreset> => {
+    const createIn = async (tx: TransactionType): Promise<FilterPreset> => {
       // Check for duplicate name in same context for this user
-      const existing = await queryRunner
+      const existing = await tx
         .select()
         .from(filterPresets)
         .where(
@@ -193,10 +228,10 @@ export class FilterPresetsService {
       }
 
       if (isDefault) {
-        await this.clearDefaultScope(queryRunner, householdId, userId, context);
+        await this.clearDefaultScope(tx, householdId, userId, context);
       }
 
-      const [preset] = await queryRunner
+      const [preset] = await tx
         .insert(filterPresets)
         .values({
           householdId,
@@ -208,6 +243,11 @@ export class FilterPresetsService {
           isShared: isShared ?? false,
         })
         .returning();
+
+      await businessAuditService.logCreate({
+        tx, householdId, userId, entityType: "filter_preset", entityId: preset.id,
+        newValue: auditValue(preset), ipAddress,
+      });
 
       logger.info("Created filter preset", {
         presetId: preset.id,
@@ -221,13 +261,12 @@ export class FilterPresetsService {
     };
 
     try {
-      if (!isDefault) {
-        return await createWithRunner(db);
-      }
-
       return await withTransaction(async (tx) => {
-        await this.lockDefaultScope(tx, householdId, userId, context);
-        return createWithRunner(tx);
+        await holdHousehold(tx, householdId);
+        if (isDefault) {
+          await this.lockDefaultScope(tx, householdId, userId, context);
+        }
+        return createIn(tx);
       });
     } catch (error) {
       translatePresetWriteError(error, name);
@@ -242,31 +281,18 @@ export class FilterPresetsService {
     householdId: string,
     userId: string,
     data: UpdateFilterPresetInput,
+    ipAddress?: string,
   ): Promise<FilterPreset> {
     try {
       return await withTransaction(async (tx) => {
-        // Verify preset exists and user owns it
-        const [existing] = await tx
-          .select()
-          .from(filterPresets)
-          .where(
-            and(
-              eq(filterPresets.id, id),
-              eq(filterPresets.householdId, householdId),
-            ),
-          );
-
-        if (!existing) {
-          throw new NotFoundError("Filter preset not found");
-        }
-
-        if (existing.userId !== userId) {
-          throw new NotFoundError("Filter preset not found"); // Don't reveal it exists
-        }
-
+        await holdHousehold(tx, householdId);
+        // The default lock comes before any preset row. Taken the other way
+        // round, two requests setting a default could wait on each other.
         if (data.isDefault === true) {
-          await this.lockDefaultScope(tx, householdId, userId, existing.context);
+          const { context } = await this.findOwned(tx, id, householdId, userId);
+          await this.lockDefaultScope(tx, householdId, userId, context);
         }
+        const existing = await this.findOwned(tx, id, householdId, userId, true);
 
         // Check for duplicate name if name is being changed
         if (data.name && data.name !== existing.name) {
@@ -303,6 +329,11 @@ export class FilterPresetsService {
           .where(eq(filterPresets.id, id))
           .returning();
 
+        await businessAuditService.logUpdate({
+          tx, householdId, userId, entityType: "filter_preset", entityId: id,
+          oldValue: auditValue(existing), newValue: auditValue(updated), ipAddress,
+        });
+
         logger.info("Updated filter preset", { presetId: id, householdId });
 
         return updated;
@@ -319,27 +350,17 @@ export class FilterPresetsService {
     id: string,
     householdId: string,
     userId: string,
+    ipAddress?: string,
   ): Promise<void> {
-    // Verify preset exists and user owns it
-    const [existing] = await db
-      .select()
-      .from(filterPresets)
-      .where(
-        and(
-          eq(filterPresets.id, id),
-          eq(filterPresets.householdId, householdId),
-        ),
-      );
-
-    if (!existing) {
-      throw new NotFoundError("Filter preset not found");
-    }
-
-    if (existing.userId !== userId) {
-      throw new NotFoundError("Filter preset not found");
-    }
-
-    await db.delete(filterPresets).where(eq(filterPresets.id, id));
+    await withTransaction(async (tx) => {
+      await holdHousehold(tx, householdId);
+      const existing = await this.findOwned(tx, id, householdId, userId, true);
+      await tx.delete(filterPresets).where(eq(filterPresets.id, id));
+      await businessAuditService.logDelete({
+        tx, householdId, userId, entityType: "filter_preset", entityId: id,
+        oldValue: auditValue(existing), ipAddress,
+      });
+    });
 
     logger.info("Deleted filter preset", { presetId: id, householdId });
   }

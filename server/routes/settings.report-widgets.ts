@@ -102,23 +102,15 @@ router.patch(
     }
     const body = parseResult.data;
 
-    const updatedPreferences = await patchReportWidgetPreferences(req.session.userId!, body);
+    const updatedPreferences = await patchReportWidgetPreferences(
+      req.session.userId!, body, businessAuditService.getIpAddress(req),
+    );
 
     // Log the preference update (non-financial, using standard logger)
     logger.info("Report widget preferences updated", {
       userId: req.session.userId?.substring(0, 8) + "...",
       requestId: req.requestId,
       changedFields: Object.keys(body),
-    });
-
-    // Audit log for compliance
-    await businessAuditService.logUpdate({
-      householdId: null,
-      userId: req.session.userId!,
-      entityType: "display_settings",
-      entityId: req.session.userId!,
-      newValue: body,
-      ipAddress: businessAuditService.getIpAddress(req),
     });
 
     res.json({
@@ -154,15 +146,9 @@ router.post("/report-widgets/reset", async (req: Request, res: Response, next: N
       return next(new ValidationError("Invalid input", parseResult.error.errors));
     }
 
-    const updatedPreferences = await resetReportWidgetPreferences(req.session.userId!);
-    await businessAuditService.logUpdate({
-      householdId: null,
-      userId: req.session.userId!,
-      entityType: "display_settings",
-      entityId: req.session.userId!,
-      newValue: { coreWidgets: updatedPreferences.coreWidgets, optionalWidgets: updatedPreferences.optionalWidgets },
-      ipAddress: businessAuditService.getIpAddress(req),
-    });
+    const updatedPreferences = await resetReportWidgetPreferences(
+      req.session.userId!, businessAuditService.getIpAddress(req),
+    );
     logger.info("Report widget layout reset", {
       userId: req.session.userId?.substring(0, 8) + "...",
       requestId: req.requestId,

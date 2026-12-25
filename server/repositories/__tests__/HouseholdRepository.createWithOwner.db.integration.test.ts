@@ -23,14 +23,16 @@ import {
   expect,
   beforeAll,
   afterAll,
+  vi,
 } from "vitest";
 import { randomUUID } from "crypto";
 import { eq } from "drizzle-orm";
 
 import { db } from "../../db";
-import { households, householdMembers, tags, users } from "@shared/schema";
+import { auditLogs, households, householdMembers, tags, users } from "@shared/schema";
 import { householdRepository } from "../HouseholdRepository";
 import { createTestUser } from "../../__tests__/fixtures";
+import { businessAuditService } from "../../services/BusinessAuditService";
 
 describe("HouseholdRepository.createWithOwner — real DB atomicity", () => {
   const createdHouseholdIds: string[] = [];
@@ -107,6 +109,32 @@ describe("HouseholdRepository.createWithOwner — real DB atomicity", () => {
       .from(tags)
       .where(eq(tags.householdId, household.id));
     expect(tagRows).toHaveLength(8);
+
+    const audits = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.householdId, household.id));
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({
+      userId, action: "CREATE", entityType: "household_preferences", entityId: household.id,
+      details: { newValue: { name: household.name, currency: household.currency } },
+    });
+  });
+
+  it("creates no household when its audit row cannot be saved", async () => {
+    const userId = await seedUser();
+    const name = `Unaudited Household ${randomUUID()}`;
+    const audit = vi.spyOn(businessAuditService, "logCreate").mockRejectedValueOnce(new Error("Synthetic audit failure"));
+
+    try {
+      await expect(householdRepository.createWithOwner({ name, currency: "ZMW", userId }))
+        .rejects.toThrow("Synthetic audit failure");
+    } finally {
+      audit.mockRestore();
+    }
+
+    expect(await db.select().from(households).where(eq(households.name, name))).toHaveLength(0);
+    expect(await db.select().from(householdMembers).where(eq(householdMembers.userId, userId))).toHaveLength(0);
   });
 
   it("rolls back fully when the owner-membership insert fails, leaving NO household row", async () => {

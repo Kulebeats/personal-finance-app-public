@@ -10,6 +10,7 @@ import {
 import { NOTIFICATION_TYPES } from "@shared/notificationTypes";
 import { db } from "../db";
 import { NotFoundError } from "../core/errors";
+import { businessAuditService } from "../services/BusinessAuditService";
 import { mergeReportWidgetPreferences, resetReportWidgetLayout, type StoredReportWidgetPreferencesPatch } from "./ReportWidgetPreferences";
 import type { TransactionType } from "../utils/withTransaction";
 
@@ -80,7 +81,14 @@ export async function patchDisplaySettingsInTx(
   return updated;
 }
 
-export async function patchReportWidgetPreferences(userId: string, data: StoredReportWidgetPreferencesPatch) {
+/** One personal audit row, in the transaction that saved the report layout. */
+function auditReportWidgets(tx: PreferencesTransaction, userId: string, newValue: Record<string, unknown>, ipAddress?: string) {
+  return businessAuditService.logUpdate({
+    tx, householdId: null, userId, entityType: "display_settings", entityId: userId, newValue, ipAddress,
+  });
+}
+
+export async function patchReportWidgetPreferences(userId: string, data: StoredReportWidgetPreferencesPatch, ipAddress?: string) {
   return db.transaction(async tx => {
     await lockUser(tx, userId);
     const display = await ensureDisplayRow(tx, { userId });
@@ -89,11 +97,12 @@ export async function patchReportWidgetPreferences(userId: string, data: StoredR
       reportWidgetPreferences: preferences,
       updatedAt: new Date(),
     }).where(eq(userDisplaySettings.userId, userId));
+    await auditReportWidgets(tx, userId, { ...data }, ipAddress);
     return preferences;
   });
 }
 
-export async function resetReportWidgetPreferences(userId: string) {
+export async function resetReportWidgetPreferences(userId: string, ipAddress?: string) {
   return db.transaction(async tx => {
     await lockUser(tx, userId);
     const display = await ensureDisplayRow(tx, { userId });
@@ -102,6 +111,9 @@ export async function resetReportWidgetPreferences(userId: string) {
       reportWidgetPreferences: preferences,
       updatedAt: new Date(),
     }).where(eq(userDisplaySettings.userId, userId));
+    await auditReportWidgets(tx, userId, {
+      coreWidgets: preferences.coreWidgets, optionalWidgets: preferences.optionalWidgets,
+    }, ipAddress);
     return preferences;
   });
 }

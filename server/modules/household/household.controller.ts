@@ -86,22 +86,10 @@ export const householdController = {
         name: parseResult.data.name,
         currency: parseResult.data.currency,
         userId,
+        ipAddress: businessAuditService.getIpAddress(req),
       });
 
       const preferences = await userRepository.getUserPreferences(userId);
-
-      // AUDIT-005: Log household creation
-      await businessAuditService.logCreate({
-        householdId: household.id,
-        userId,
-        entityType: "household_preferences",
-        entityId: household.id,
-        newValue: {
-          name: household.name,
-          currency: household.currency,
-        },
-        ipAddress: businessAuditService.getIpAddress(req),
-      });
 
       logger.info("Created household", { householdId: household.id });
       created(res, { household, preferences });

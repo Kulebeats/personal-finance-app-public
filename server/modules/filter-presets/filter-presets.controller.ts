@@ -16,20 +16,6 @@ import {
 import { success, created, noContent } from "../../core/http/responses";
 import { ValidationError } from "../../core/errors";
 import { businessAuditService } from "../../services/BusinessAuditService";
-import type { FilterPreset } from "@shared/schema";
-
-function getFilterPresetAuditValue(preset: FilterPreset) {
-  return {
-    name: preset.name,
-    context: preset.context,
-    isDefault: preset.isDefault,
-    isShared: preset.isShared,
-    filterKeyCount:
-      preset.filters && typeof preset.filters === "object"
-        ? Object.keys(preset.filters).length
-        : 0,
-  };
-}
 
 export const filterPresetsController = {
   /**
@@ -94,16 +80,7 @@ export const filterPresetsController = {
         householdId,
         userId,
         ...parsed.data,
-      });
-
-      await businessAuditService.logCreate({
-        householdId,
-        userId,
-        entityType: "filter_preset",
-        entityId: preset.id,
-        newValue: getFilterPresetAuditValue(preset),
-        ipAddress: businessAuditService.getIpAddress(req),
-      });
+      }, businessAuditService.getIpAddress(req));
 
       return created(res, preset);
     } catch (error) {
@@ -121,27 +98,13 @@ export const filterPresetsController = {
       const { id } = req.params;
 
       const data = UpdateFilterPresetSchema.parse(req.body);
-      const existing = await filterPresetsService.getPresetById(
-        id,
-        householdId,
-        userId,
-      );
       const preset = await filterPresetsService.updatePreset(
         id,
         householdId,
         userId,
         data,
+        businessAuditService.getIpAddress(req),
       );
-
-      await businessAuditService.logUpdate({
-        householdId,
-        userId,
-        entityType: "filter_preset",
-        entityId: preset.id,
-        oldValue: getFilterPresetAuditValue(existing),
-        newValue: getFilterPresetAuditValue(preset),
-        ipAddress: businessAuditService.getIpAddress(req),
-      });
 
       return success(res, preset);
     } catch (error) {
@@ -158,21 +121,12 @@ export const filterPresetsController = {
       const { householdId, userId } = req.householdContext!;
       const { id } = req.params;
 
-      const existing = await filterPresetsService.getPresetById(
+      await filterPresetsService.deletePreset(
         id,
         householdId,
         userId,
+        businessAuditService.getIpAddress(req),
       );
-      await filterPresetsService.deletePreset(id, householdId, userId);
-
-      await businessAuditService.logDelete({
-        householdId,
-        userId,
-        entityType: "filter_preset",
-        entityId: existing.id,
-        oldValue: getFilterPresetAuditValue(existing),
-        ipAddress: businessAuditService.getIpAddress(req),
-      });
 
       return noContent(res);
     } catch (error) {
