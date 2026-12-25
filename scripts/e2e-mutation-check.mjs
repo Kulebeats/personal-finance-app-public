@@ -205,6 +205,8 @@ const NOT_MUTATED = {
   'e2e/reports.spec.ts': { reason: 'read-only once the Reports onboarding is dismissed', writes: [LOGIN_FORM, REPORTS_SKIP] },
   'e2e/completion-ah08-account-erasure.spec.ts': { reason: 'the erasure sends only the password, which is checked again and refused if changed; nothing it sends is stored',
     writes: [LOGIN_FORM, STEP_UP, w('POST', '/api/settings/account/delete', { password: REFUSED_IF_CHANGED })] },
+  'e2e/completion-ah08-personal-export.spec.ts': { reason: 'the personal export POST has an empty body with no value to corrupt; the password is independently checked by step-up',
+    writes: [LOGIN_FORM, STEP_UP, w('POST', '/api/settings/privacy/export', {})] },
   'e2e/completion-ah11-mfa-grace.spec.ts': { reason: 'sign-in and sign-out only; the grace is seeded in the database', writes: [LOGIN_FORM, LOGOUT] },
   'e2e/completion-c2-credentials.spec.ts': { reason: 'every write is a refusal by design (wrong step-up, wrong current password, wrong login), apart from its successful logins and step-up',
     writes: [LOGIN_FORM, STEP_UP] },
