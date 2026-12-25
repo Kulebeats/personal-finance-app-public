@@ -69,7 +69,8 @@ export function TransactionTypeField({
                   },
                 ]}
               />
-              <div className="flex justify-end mt-2">
+              {/* A receipt cannot be attached to a transfer. */}
+              {field.value !== "transfer" && <div className="flex justify-end mt-2">
                 <Button
                   type="button"
                   variant="outline"
@@ -86,7 +87,7 @@ export function TransactionTypeField({
                     ? "Scanning..."
                     : "Scan Receipt to Autofill"}
                 </Button>
-              </div>
+              </div>}
             </>
           </FormControl>
           <FormMessage />

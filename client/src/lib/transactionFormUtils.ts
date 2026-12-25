@@ -10,6 +10,7 @@ export type TransactionFormValues = {
   date: Date;
   accountId: string;
   toAccountId?: string;
+  fxRate?: string;
   categoryId?: string;
   goalId?: string;
   isRecurring: boolean;

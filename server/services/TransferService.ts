@@ -98,7 +98,8 @@ export class TransferService {
       name?: string;
       notes?: string | null;
       currency?: string;
-      fxRate?: number; // FIX DATA-TRANSFER-002: Accept FX rate for cross-currency updates
+      /** Destination units for one source unit, as the decimal text the client sent. */
+      fxRate?: string;
     },
     householdId: string,
     userId: string,
@@ -155,6 +156,7 @@ export class TransferService {
     }
 
     const newAmount = new Money(data.amount);
+    validateTransferRate(data.fxRate);
 
     // FIX DATA-TRANSFER-002: Validate FX rate for cross-currency transfers
     const isCrossCurrency = fromAccount.currency !== toAccount.currency;
@@ -292,7 +294,7 @@ export class TransferService {
           ...metadata,
           ...outgoing,
           convertedAmount: isCrossCurrency ? destinationAmount : null, // Store destination amount
-          fxRate: isCrossCurrency && data.fxRate ? data.fxRate.toString() : null,
+          fxRate: isCrossCurrency && data.fxRate ? data.fxRate : null,
           updatedAt: pairVersion,
         })
         .where(eq(transactions.id, lockedOutflow.id))
@@ -308,7 +310,7 @@ export class TransferService {
           ...metadata,
           ...incoming,
           convertedAmount: isCrossCurrency ? newAmount.toString() : null, // Store source amount
-          fxRate: isCrossCurrency && data.fxRate ? data.fxRate.toString() : null,
+          fxRate: isCrossCurrency && data.fxRate ? data.fxRate : null,
           updatedAt: pairVersion,
         })
         .where(eq(transactions.id, lockedInflow.id))

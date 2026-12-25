@@ -225,7 +225,7 @@ describe("Transfer concurrency / overdraft / idempotency (SCP-320)", () => {
     expect(await balanceOf(fromId)).toBe("90.00");
     expect(await balanceOf(toId)).toBe("10.00");
     const changed = await transferService.updateTransfer(pair.outflow.id,
-      { fromAccountId: fromId, toAccountId: toId, amount: "15.00", fxRate: 2 }, householdId, userId);
+      { fromAccountId: fromId, toAccountId: toId, amount: "15.00", fxRate: "2" }, householdId, userId);
     expect(changed.outflow.postedBalanceDelta).toBe("-15.00");
     expect(changed.inflow.postedBalanceDelta).toBe("-30.00");
     expect(await balanceOf(fromId)).toBe("85.00");
@@ -233,6 +233,21 @@ describe("Transfer concurrency / overdraft / idempotency (SCP-320)", () => {
     await transactionTransferRepository.softDeleteTransferPair(pair.outflow.transferTransactionId!, householdId);
     expect(await balanceOf(fromId)).toBe("100.00");
     expect(await balanceOf(toId)).toBe("30.00");
+  });
+
+  it("keeps every digit of an edited rate and refuses one it cannot store", async () => {
+    const { fromId, toId } = await seedPair({ sourceBalance: "100.00" });
+    await db.update(accounts).set({ currency: "USD" }).where(eq(accounts.id, toId));
+    const pair = await transferService.createTransfer(fromId, toId, "10.00", householdId, userId, { currency: "ZMW", fxRate: "2" });
+    const edit = (fxRate: string) => transferService.updateTransfer(pair.outflow.id,
+      { fromAccountId: fromId, toAccountId: toId, amount: "0.01", fxRate }, householdId, userId);
+    for (const fxRate of ["0", "0.000000001", "10000000000"]) await expect(edit(fxRate)).rejects.toMatchObject({ statusCode: 400 });
+    expect(await balanceOf(fromId)).toBe("90.00");
+    // A JavaScript number would store this as 1234567890.1234567.
+    const rate = "1234567890.12345678";
+    const changed = await edit(rate);
+    expect(changed.outflow).toMatchObject({ amount: "0.01", fxRate: rate });
+    expect(changed.inflow).toMatchObject({ amount: "12345678.90", fxRate: rate });
   });
 
   it.each(["missing receipt", "spent inflow", "broken pair"] as const)("cannot partially reverse a transfer with %s", async problem => {

@@ -31,6 +31,7 @@ import { TransactionPrivacyField } from "./form/TransactionPrivacyField";
 import { TransactionCreateRecovery } from "./form/TransactionCreateRecovery";
 import { RecurringSettingsSection } from "./form/RecurringSettingsSection";
 import { GoalLinkingSection } from "./form/GoalLinkingSection";
+import { NewTransactionAttachments } from "./form/NewTransactionAttachments";
 import { TagsSection } from "./form/TagsSection";
 import { TransactionFormValues, TRANSACTION_FIELD_LABELS } from "./form/schema";
 import { notifyInvalidSubmit } from "@/lib/forms/notifyInvalidSubmit";
@@ -115,7 +116,9 @@ export function AddTransactionModal({
             <DialogDescription>
               {isEditMode
                 ? "Update the transaction details below."
-                : "Add a new income or expense transaction."}
+                : isTransferMode
+                  ? "Move money between two of your accounts."
+                  : "Add a new income or expense transaction."}
             </DialogDescription>
           </DialogHeader>
 
@@ -158,68 +161,15 @@ export function AddTransactionModal({
                 isTransferMode={isTransferMode}
               />
 
-              {canEditTags ? <TagsSection form={form} /> : <p role="status" className="text-sm text-muted-foreground">
+              {isTransferMode ? null : canEditTags ? <TagsSection form={form} /> : <p role="status" className="text-sm text-muted-foreground">
                 {transactionTagsFailed ? "Tags could not be loaded. Existing tags will be kept." : "Loading tags. Existing tags will be kept."}
               </p>}
 
-              {/* Attachments */}
+              {/* A new transfer saves neither tags nor files, so it offers neither. */}
               {isEditMode && transaction ? (
                 <AttachmentsSection transactionId={transaction.id} />
-              ) : (
-                <div className="space-y-2">
-                  <div className="font-medium text-sm">
-                    Attachments (Optional)
-                  </div>
-                  <div className="flex flex-col gap-2">
-                    <input
-                      ref={attachmentManager.fileInputRef}
-                      type="file"
-                      className="hidden"
-                      accept=".jpg,.jpeg,.png,.pdf"
-                      multiple
-                      onChange={attachmentManager.handleFileSelect}
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        attachmentManager.fileInputRef.current?.click()
-                      }
-                      className="w-fit"
-                    >
-                      <Plus className="mr-2 h-4 w-4" />
-                      Add files
-                    </Button>
-                    {attachmentManager.attachments.length > 0 && (
-                      <div className="flex flex-wrap gap-2 mt-2">
-                        {attachmentManager.attachments.map((file, index) => (
-                          <div
-                            key={index}
-                            className="flex items-center gap-2 bg-muted px-2 py-1 rounded text-sm"
-                          >
-                            <span className="truncate max-w-[150px]">
-                              {file.name}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                attachmentManager.removeAttachment(index)
-                              }
-                              className="text-muted-foreground hover:text-destructive"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <p className="text-[0.8rem] text-muted-foreground">
-                    Upload receipts or relevant documents (JPEG, PNG, PDF - max
-                    5MB each).
-                  </p>
-                </div>
+              ) : !isTransferMode && (
+                <NewTransactionAttachments manager={attachmentManager} />
               )}
 
               </fieldset><DialogFooter className="flex items-center gap-2">
@@ -271,8 +221,9 @@ export function AddTransactionModal({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete Transaction</AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to delete this transaction? This action
-              cannot be undone.
+              {isTransferTransaction
+                ? "This removes the transfer from both accounts and puts their balances back. It cannot be undone."
+                : "Are you sure you want to delete this transaction? This action cannot be undone."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

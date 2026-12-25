@@ -278,7 +278,7 @@ export const updateTransferSchema = z
       name: resolvedName,
       amount: amount.amount,
       currency: amount.currency,
-      fxRate: fxRate ? parseFloat(fxRate) : undefined, // FIX DATA-TRANSFER-002: Convert to number
+      fxRate,
       fxSource: fxSource ?? null,
     };
   });

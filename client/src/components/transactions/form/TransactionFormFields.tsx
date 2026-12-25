@@ -9,6 +9,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { MerchantCombobox } from "@/components/merchants/MerchantCombobox";
+import { TransferRateField } from "./TransferRateField";
 import { TransactionOwnerField } from "./TransactionOwnerField";
 import { TransactionTypeField, type ReceiptHandler } from "./TransactionTypeField";
 import { TransactionAmountDateFields } from "./TransactionAmountDateFields";
@@ -60,6 +61,8 @@ export function TransactionFormFields({
   const merchantNameValue = form.watch("merchantName") || "";
   const merchantIdValue = form.watch("merchantId") || "";
   const fromAccountId = form.watch("accountId");
+  // The amount is saved in the chosen account's currency, so that is the one to show.
+  const amountCurrency = accounts.find((account) => account.id === fromAccountId)?.currency || settings.currency;
   const disableTransferSelection = isEditMode && !isTransferTransaction;
 
   const handleMerchantInputChange = () => {
@@ -111,7 +114,7 @@ export function TransactionFormFields({
         receipt={receipt}
       />
 
-      <TransactionAmountDateFields form={form} currency={settings.currency} type={type} />
+      <TransactionAmountDateFields form={form} currency={amountCurrency} type={type} />
 
       <FormField
         control={form.control}
@@ -162,7 +165,10 @@ export function TransactionFormFields({
         isLoading={isLoading}
       />
 
-      <TransactionOwnerField form={form} isEditMode={isEditMode} />
+      <TransferRateField form={form} accounts={accounts} />
+
+      {/* A transfer has no owner choice: the server records who made it. */}
+      {!isTransferMode && <TransactionOwnerField form={form} isEditMode={isEditMode} />}
 
       <FormField
         control={form.control}

@@ -51,6 +51,7 @@ import {
 } from "@/lib/transactionFormUtils";
 import { calendarDateAsLocalDate, useHouseholdCalendarTimeZone } from "@/lib/calendarZone";
 import { householdCalendarDate } from "@shared/household-calendar";
+import { isTransferRate, storedTransferRate, transferCurrencies, transferRateMessage } from "../form/transferRate";
 import {
   transactionFormSchema,
   type TransactionFormValues,
@@ -212,6 +213,7 @@ export function useTransactionForm({
       } else {
         defaults.amount = transaction.amount.amount;
       }
+      defaults.fxRate = storedTransferRate(transaction.fxRate);
       transferDraft.current = { id: transaction.id, updatedAt: transaction.updatedAt, date: format(defaults.date, "yyyy-MM-dd"), merchantName: defaults.merchantName, notes: transaction.notes };
       form.reset(defaults);
       return;
@@ -272,6 +274,13 @@ export function useTransactionForm({
           : !profile?.id || data.ownerUserId !== profile.id ? "Choose yourself for a private transaction. Your current profile must be available." : null;
       if (message) { form.setError("isPrivate", { type: "validate", message }); return; }
     }
+    const currencies = data.type === "transfer" && !originalKeyed ? transferCurrencies(accounts, data.accountId, data.toAccountId) : null;
+    if (currencies && !isTransferRate(data.fxRate)) {
+      form.setError("fxRate", { type: "validate", message: transferRateMessage(currencies) });
+      return;
+    }
+    // An edit cannot change a transfer's currencies, so one made at a rate still needs it even if an account is not listed here.
+    const fxRate = currencies || transaction?.fxRate ? data.fxRate : undefined;
     const claim = { generation: generation.current, lifetime: originalRequest?.lifetime ?? originalKeyed?.lifetime ?? createLifetime.current };
     submission.current = claim; setSubmissionBusy(true);
     const assertCurrent = () => {
@@ -330,6 +339,7 @@ export function useTransactionForm({
               fromAccountId: data.accountId,
               toAccountId: data.toAccountId || "",
               amount: amountDto,
+              ...(fxRate ? { fxRate } : {}),
               ...(date !== transferDraft.current.date ? { date } : {}),
               ...(data.merchantName !== transferDraft.current.merchantName ? { name: transferName } : {}),
               ...((data.notes || "") !== (transferDraft.current.notes || "") ? { notes: data.notes || null } : {}),
@@ -392,6 +402,7 @@ export function useTransactionForm({
             fromAccountId: data.accountId,
             toAccountId: data.toAccountId || "",
             amount: amountDto,
+            ...(fxRate ? { fxRate } : {}),
             date: format(data.date, "yyyy-MM-dd"),
             name: cleanMerchantName(data.merchantName?.trim() || "Transfer"),
             notes: data.notes || undefined,

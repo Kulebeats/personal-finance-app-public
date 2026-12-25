@@ -196,7 +196,7 @@ export class TransactionService {
       name?: string;
       notes?: string | null;
       currency?: string;
-      fxRate?: number; // FIX DATA-TRANSFER-002: Accept FX rate
+      fxRate?: string;
     },
     householdId: string,
     userId: string,

@@ -67,6 +67,8 @@ type TransactionFormField = keyof TransactionFormValues;
 // for the create routes, mapped to the Add Transaction field that owns them.
 const SERVER_FIELD_TO_FORM_FIELD: Readonly<Record<string, TransactionFormField>> = {
   accountId: "accountId",
+  toAccountId: "toAccountId",
+  fxRate: "fxRate",
   amount: "amount",
   "amount.amount": "amount",
   "amount.currency": "amount",

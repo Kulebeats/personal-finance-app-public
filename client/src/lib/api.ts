@@ -296,6 +296,8 @@ export interface Transaction {
   transferAccountId?: string;
   transferTransactionId?: string;
   isTransferIn?: boolean;
+  /** A transfer between currencies: destination units for one source unit, the same on both legs. */
+  fxRate?: string | null;
   isBalanceAdjustmentIncrease?: boolean;
   isPending: boolean;
   status?: "pending" | "cleared" | "reconciled";
@@ -352,6 +354,8 @@ export interface CreateTransferInput {
   fromAccountId: string;
   toAccountId: string;
   amount: MoneyDto;
+  /** Destination units for one source unit; required when the currencies differ. */
+  fxRate?: string;
   date?: string;
   name?: string;
   notes?: string;
@@ -363,6 +367,8 @@ export interface UpdateTransferInput {
   fromAccountId: string;
   toAccountId: string;
   amount: MoneyDto;
+  /** Destination units for one source unit; required when the currencies differ. */
+  fxRate?: string;
   date?: string;
   name?: string;
   notes?: string | null;

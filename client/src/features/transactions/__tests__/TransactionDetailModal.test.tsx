@@ -314,6 +314,15 @@ it("offers the real full edit handoff with the selected privacy, owner and versi
   fireEvent.click(screen.getByRole("button", { name: "Edit transaction" })); expect(onEdit).toHaveBeenCalledWith(row);
 });
 
+it("offers full edit for a transfer but not for a balance adjustment", () => {
+  const onEdit = vi.fn(), transfer = { ...baseTransaction, type: "transfer" as const };
+  renderAt("/transactions", transfer, vi.fn(), onEdit);
+  fireEvent.click(screen.getByRole("button", { name: "Edit transaction" })); expect(onEdit).toHaveBeenCalledWith(transfer);
+  cleanup();
+  renderAt("/transactions", { ...baseTransaction, type: "balance_adjustment" }, vi.fn(), onEdit);
+  expect(screen.queryByRole("button", { name: "Edit transaction" })).not.toBeInTheDocument();
+});
+
 describe("TransactionDetailModal deep links (audit v2 P2)", () => {
   beforeEach(() => {
     vi.clearAllMocks();

@@ -97,6 +97,10 @@ const SPECS = [
     m('an owner saves a shared view that persists and applies to Transactions', 'shared-view', 'POST', '/api/settings/saved-views', 'name')] },
   { spec: 'e2e/completion-fin09-partial-assignment.spec.ts', config: COMPLETION, mutants: [
     m('a partial Goal Detail assignment saves only the entered amount', 'partial-assignment', 'POST', /^\/api\/goals\/[0-9a-f-]+\/assign-account$/, 'partialAmount', 'accountId')] },
+  { spec: 'e2e/completion-j04-account-transfer.spec.ts', config: COMPLETION, mutants: [
+    m('a transfer moves money between two accounts, then is changed and deleted from its details', 'account-transfer', 'POST', '/api/transactions/transfer', 'amount'),
+    m('a transfer moves money between two accounts, then is changed and deleted from its details', 'account-transfer-edit', 'PUT', /^\/api\/transactions\/transfer\/[0-9a-f-]+$/, 'amount'),
+    m('a transfer between currencies needs a rate and keeps it when the amount changes', 'account-transfer-rate', 'POST', '/api/transactions/transfer', 'fxRate')] },
   { spec: 'e2e/completion-j07-organisation.spec.ts', config: COMPLETION, mutants: [
     m('a merchant merge is undone after an edit, and an archived merchant is restored', 'merchant-merge', 'POST', /^\/api\/merchants\/[0-9a-f-]+\/merge$/, 'targetMerchantId'),
     m('a rule is previewed without changes, then applied only to the past transactions it matches', 'rule-apply-to-past', 'POST', '/api/rules', 'actions.0.value')] },

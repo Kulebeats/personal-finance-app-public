@@ -13,6 +13,7 @@ export const transactionFormSchema = z
     }),
     accountId: z.string().min(1, "Account is required"),
     toAccountId: z.string().optional(),
+    fxRate: z.string().trim().optional(),
     categoryId: z.string().optional(),
     goalId: z.string().optional(),
     isRecurring: z.boolean().default(false),
@@ -119,4 +120,5 @@ export const TRANSACTION_FIELD_LABELS = {
   date: "Date",
   accountId: "Account",
   toAccountId: "To Account",
+  fxRate: "Exchange rate",
 };

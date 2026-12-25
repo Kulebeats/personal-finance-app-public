@@ -33,7 +33,7 @@ export function TransactionDetailHeader({
   return (
     <div className="flex items-center justify-between px-4 py-3 border-b bg-muted/10">
       <div className="flex items-center gap-1">
-        {onEdit && (transaction.type === "income" || transaction.type === "expense") && (
+        {onEdit && transaction.type !== "balance_adjustment" && (
           <button aria-label="Edit transaction" onClick={() => onEdit(transaction)}
             className="p-2 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground">
             <Pencil className="w-4 h-4" />
@@ -79,7 +79,8 @@ export function TransactionDetailHeader({
             <Copy className="w-4 h-4" />
           </button>
         )}
-        {onOpenSplit && (
+        {/* The server refuses to split one side of a transfer. */}
+        {onOpenSplit && transaction.type !== "transfer" && (
           <button
             aria-label="Split Transaction"
             className="p-2 hover:bg-muted rounded-md text-muted-foreground hover:text-foreground"
