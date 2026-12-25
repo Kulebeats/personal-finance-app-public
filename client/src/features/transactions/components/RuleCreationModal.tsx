@@ -172,7 +172,7 @@ export function RuleCreationModal({
                 </div>
                 <div className="space-y-2">
                   <Select value={matchType} onValueChange={(value) => setMatchType(value as "exact" | "contains")} disabled={isSubmitting}>
-                    <SelectTrigger className="h-9 text-sm">
+                    <SelectTrigger aria-label="Merchant match type" className="h-9 text-sm">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>

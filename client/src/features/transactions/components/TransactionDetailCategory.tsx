@@ -54,7 +54,7 @@ export function TransactionDetailCategory({
         </Link>
       </div>
       <Select value={categoryId} onValueChange={onCategoryChange}>
-        <SelectTrigger>
+        <SelectTrigger aria-label="Category">
           <SelectValue placeholder="Select category" />
         </SelectTrigger>
         <SelectContent className="max-h-[300px]">

@@ -51,7 +51,7 @@ export function BulkMergePanel({ state }: BulkMergePanelProps) {
             value={viewState.bulkMergeTarget}
             onValueChange={actions.setBulkMergeTarget}
           >
-            <SelectTrigger className="sm:w-[280px]">
+            <SelectTrigger aria-label="Primary merchant" className="sm:w-[280px]">
               <SelectValue placeholder="Select primary merchant" />
             </SelectTrigger>
             <SelectContent>

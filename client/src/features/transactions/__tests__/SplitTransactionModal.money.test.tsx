@@ -72,6 +72,9 @@ describe("SplitTransactionModal — persisted split amounts keep decimal precisi
       .getAllByPlaceholderText("0.00")
       .filter((el): el is HTMLInputElement => el instanceof HTMLInputElement);
     expect(amountInputs.length).toBeGreaterThanOrEqual(2);
+    // NEW-37: each row's category picker says which split it belongs to.
+    expect(screen.getByRole("combobox", { name: "Category for split 1" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Category for split 2" })).toBeInTheDocument();
 
     // Change the two allocations to decimal values that drift in binary floating point.
     fireEvent.change(amountInputs[0], { target: { value: "0.1" } });

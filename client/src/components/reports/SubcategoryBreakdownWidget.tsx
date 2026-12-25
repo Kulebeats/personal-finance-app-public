@@ -165,7 +165,7 @@ export function SubcategoryBreakdownWidget({
               setSelectedGroupId(v === "all" ? undefined : v)
             }
           >
-            <SelectTrigger className="h-8 w-[140px] text-xs">
+            <SelectTrigger aria-label="Category group" className="h-8 w-[140px] text-xs">
               <SelectValue placeholder="All Groups" />
             </SelectTrigger>
             <SelectContent>

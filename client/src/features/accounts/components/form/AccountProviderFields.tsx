@@ -38,7 +38,7 @@ export function AccountProviderFields({
         <div className="space-y-2">
           <Label>Select Bank</Label>
           <Select onValueChange={onSelectedBankChange} value={selectedBank}>
-            <SelectTrigger className="bg-background">
+            <SelectTrigger aria-label="Select Bank" className="bg-background">
               <SelectValue placeholder="Select your bank" />
             </SelectTrigger>
             <SelectContent className="max-h-[200px]">
@@ -59,7 +59,7 @@ export function AccountProviderFields({
         <div className="space-y-2">
           <Label>Provider</Label>
           <Select onValueChange={onSelectedBankChange} value={selectedBank}>
-            <SelectTrigger className="bg-background">
+            <SelectTrigger aria-label="Provider" className="bg-background">
               <SelectValue placeholder="Select provider" />
             </SelectTrigger>
             <SelectContent>
@@ -83,7 +83,7 @@ export function AccountProviderFields({
             value={investmentType}
             onValueChange={onInvestmentTypeChange}
           >
-            <SelectTrigger className="bg-background">
+            <SelectTrigger aria-label="Investment Type" className="bg-background">
               <SelectValue placeholder="Select investment type" />
             </SelectTrigger>
             <SelectContent>

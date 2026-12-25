@@ -175,7 +175,6 @@ const flipsName = (role: Role, before: RegExp, after: RegExp): Check => async (_
 };
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
-const comboboxShowing = (text: RegExp) => (scope: Locator) => scope.getByRole("combobox").filter({ hasText: text });
 
 const SIDEBAR_LINKS: [name: string, path: string][] = [
   ["Dashboard", "/"], ["Accounts", "/accounts"], ["Transactions", "/transactions"], ["Receipts", "/receipts"],
@@ -247,9 +246,9 @@ const PRIMARY_PAGES: PrimaryPage[] = [
       control("button", "Add Account", opensDialog("Add Account")),
       control("button", "Customize", opensDialog("Customize dashboard")),
       control("button", "View Insights", opensDialog("Weekly Recap")),
-      control("combobox", "This month", opensListbox(), { locate: comboboxShowing(/^This month$/) }),
-      control("combobox", /^(Compare: previous|No comparison)$/, opensListbox(),
-        { optional: true, locate: comboboxShowing(/^(Compare: previous|No comparison)$/) }),
+      control("combobox", "Budget period", opensListbox()),
+      control("combobox", "Spending period", opensListbox()),
+      control("combobox", "Compare with", opensListbox()),
       link("All transactions", "/transactions"),
       link("View All", "/transactions"),
       control("button", "View All", navigates("/recurring"), { leavesPage: true }),

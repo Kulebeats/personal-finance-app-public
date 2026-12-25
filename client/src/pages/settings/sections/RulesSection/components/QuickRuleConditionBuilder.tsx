@@ -54,7 +54,7 @@ export function QuickRuleConditionBuilder({
             })
           }
         >
-          <SelectTrigger className="w-[150px]">
+          <SelectTrigger aria-label="Condition" className="w-[150px]">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -76,7 +76,7 @@ export function QuickRuleConditionBuilder({
             })
           }
         >
-          <SelectTrigger className="w-[130px]">
+          <SelectTrigger aria-label="Operator" className="w-[130px]">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -102,7 +102,7 @@ export function QuickRuleConditionBuilder({
                 })
               }
             >
-              <SelectTrigger className="flex-1 min-w-[180px]">
+              <SelectTrigger aria-label="Merchant category" className="flex-1 min-w-[180px]">
                 <SelectValue placeholder="Select category" />
               </SelectTrigger>
               <SelectContent>
@@ -131,7 +131,7 @@ export function QuickRuleConditionBuilder({
               onChange({ ...condition, value })
             }
           >
-            <SelectTrigger className="flex-1 min-w-[180px]">
+            <SelectTrigger aria-label="Category to match" className="flex-1 min-w-[180px]">
               <SelectValue placeholder="Select category" />
             </SelectTrigger>
             <SelectContent>
@@ -149,7 +149,7 @@ export function QuickRuleConditionBuilder({
               onChange({ ...condition, value })
             }
           >
-            <SelectTrigger className="flex-1 min-w-[180px]">
+            <SelectTrigger aria-label="Transaction type" className="flex-1 min-w-[180px]">
               <SelectValue placeholder="Select type" />
             </SelectTrigger>
             <SelectContent>
@@ -165,7 +165,7 @@ export function QuickRuleConditionBuilder({
               onChange({ ...condition, value })
             }
           >
-            <SelectTrigger className="flex-1 min-w-[180px]">
+            <SelectTrigger aria-label="Account" className="flex-1 min-w-[180px]">
               <SelectValue placeholder="Select account" />
             </SelectTrigger>
             <SelectContent>

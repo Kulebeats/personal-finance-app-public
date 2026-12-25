@@ -122,7 +122,7 @@ export function TransactionDetailModal({
               onValueChange={setSelectedCategoryId}
               disabled={categoriesLoading || groupedCategories.length === 0}
             >
-              <SelectTrigger className="col-span-3">
+              <SelectTrigger aria-label="Category" className="col-span-3">
                 <SelectValue
                   placeholder={transaction.categoryName || "Select category"}
                 />

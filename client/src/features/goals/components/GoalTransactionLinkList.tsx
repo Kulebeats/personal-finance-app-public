@@ -73,7 +73,7 @@ export function GoalTransactionLinkList({
       )}
       <div className="space-y-3 max-h-[360px] overflow-y-auto">
         {notice}
-        {transactions.map((transaction) => {
+        {transactions.map((transaction, index) => {
           const transactionAmount = Math.abs(toMoneyNumber(transaction.amount));
           const draft = drafts[transaction.id] ?? {
             linkType: getDefaultLinkType(transaction.type),
@@ -86,6 +86,7 @@ export function GoalTransactionLinkList({
             <GoalTransactionLinkRow
               key={transaction.id}
               transaction={transaction}
+              position={index + 1}
               selected={selectedIds.has(transaction.id)}
               onToggleSelected={() => onToggleSelected(transaction.id)}
               draft={draft}

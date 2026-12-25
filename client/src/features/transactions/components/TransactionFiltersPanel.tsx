@@ -83,7 +83,7 @@ export function TransactionFiltersPanel({
               onChange({ accountId: v === "all" ? null : v })
             }
           >
-            <SelectTrigger className="h-9">
+            <SelectTrigger aria-label="Account" className="h-9">
               <SelectValue placeholder="All accounts" />
             </SelectTrigger>
             <SelectContent>
@@ -106,7 +106,7 @@ export function TransactionFiltersPanel({
               onChange({ categoryId: v === "all" ? null : v })
             }
           >
-            <SelectTrigger className="h-9">
+            <SelectTrigger aria-label="Category" className="h-9">
               <SelectValue placeholder="All categories" />
             </SelectTrigger>
             <SelectContent>
@@ -129,7 +129,7 @@ export function TransactionFiltersPanel({
               onChange({ type: v as TransactionFilters["type"] })
             }
           >
-            <SelectTrigger className="h-9">
+            <SelectTrigger aria-label="Type" className="h-9">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -150,7 +150,7 @@ export function TransactionFiltersPanel({
               onChange({ reviewed: v as TransactionFilters["reviewed"] })
             }
           >
-            <SelectTrigger className="h-9">
+            <SelectTrigger aria-label="Status" className="h-9">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

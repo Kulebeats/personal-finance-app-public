@@ -30,7 +30,7 @@ export function ChartTypeSelector({ value, onChange }: ChartTypeSelectorProps) {
     <div className="space-y-2">
       <Label>Chart Type</Label>
       <Select value={value} onValueChange={onChange}>
-        <SelectTrigger>
+        <SelectTrigger aria-label="Chart Type">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

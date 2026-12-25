@@ -62,7 +62,7 @@ export function AddHoldingNewSecurityStep({
         <div className="space-y-2">
           <Label>Type *</Label>
           <Select value={newType} onValueChange={(value) => onNewTypeChange(value as SecurityType)}>
-            <SelectTrigger>
+            <SelectTrigger aria-label="Type">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -89,7 +89,7 @@ export function AddHoldingNewSecurityStep({
         <div className="space-y-2">
           <Label>Exchange</Label>
           <Select value={newExchange} onValueChange={(value) => onNewExchangeChange(value as SecurityExchange)}>
-            <SelectTrigger>
+            <SelectTrigger aria-label="Exchange">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -104,7 +104,7 @@ export function AddHoldingNewSecurityStep({
         <div className="space-y-2">
           <Label>Currency</Label>
           <Select value={newCurrency} onValueChange={onNewCurrencyChange}>
-            <SelectTrigger>
+            <SelectTrigger aria-label="Currency">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

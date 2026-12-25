@@ -121,7 +121,7 @@ export function RuleEditorSettingsTab({
                   setConditionLogic(v as "all" | "any")
                 }
               >
-                <SelectTrigger className="w-24 h-7 text-xs">
+                <SelectTrigger aria-label="Match conditions" className="w-24 h-7 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -148,7 +148,7 @@ export function RuleEditorSettingsTab({
 
             {/* Add Condition */}
             <Select onValueChange={addCondition}>
-              <SelectTrigger className="w-full border-dashed">
+              <SelectTrigger aria-label="Add condition" className="w-full border-dashed">
                 <Plus className="w-4 h-4 mr-2" />
                 <span className="text-muted-foreground">
                   Add condition
@@ -176,6 +176,7 @@ export function RuleEditorSettingsTab({
                 <ActionCard
                   key={index}
                   action={action}
+                  position={index + 1}
                   onUpdate={(updates) => updateAction(index, updates)}
                   onRemove={() => removeAction(index)}
                   categories={categories}
@@ -188,7 +189,7 @@ export function RuleEditorSettingsTab({
 
             {/* Add Action */}
             <Select onValueChange={addAction}>
-              <SelectTrigger className="w-full border-dashed">
+              <SelectTrigger aria-label="Add action" className="w-full border-dashed">
                 <Plus className="w-4 h-4 mr-2" />
                 <span className="text-muted-foreground">
                   Add action

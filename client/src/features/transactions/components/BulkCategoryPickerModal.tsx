@@ -69,7 +69,7 @@ export function BulkCategoryPickerModal({
 
         <div className="py-4">
           <Select value={categoryId} onValueChange={setCategoryId}>
-            <SelectTrigger>
+            <SelectTrigger aria-label="Category">
               <SelectValue placeholder="Select category" />
             </SelectTrigger>
             <SelectContent className="max-h-[300px]">

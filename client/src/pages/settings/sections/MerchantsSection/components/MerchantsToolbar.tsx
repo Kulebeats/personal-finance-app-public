@@ -33,7 +33,7 @@ export function MerchantsToolbar({ state }: MerchantsToolbarProps) {
           actions.setSortBy(value as "name" | "count" | "recent")
         }
       >
-        <SelectTrigger className="w-[160px]">
+        <SelectTrigger aria-label="Sort merchants by" className="w-[160px]">
           <ArrowUpDown className="w-4 h-4 mr-2" />
           <SelectValue />
         </SelectTrigger>

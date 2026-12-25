@@ -73,7 +73,7 @@ export function ReviewStep() {
             value={targetAccountId || ""}
             onValueChange={setTargetAccountId}
           >
-            <SelectTrigger>
+            <SelectTrigger aria-label="Target Account">
               <SelectValue placeholder="Select an account..." />
             </SelectTrigger>
             <SelectContent>

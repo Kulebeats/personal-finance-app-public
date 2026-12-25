@@ -154,7 +154,7 @@ export function ForecastWidget({ onHide, className }: ForecastWidgetProps) {
             value={metric}
             onValueChange={(v) => setMetric(v as MetricType)}
           >
-            <SelectTrigger className="h-8 w-[120px]">
+            <SelectTrigger aria-label="Forecast metric" className="h-8 w-[120px]">
               <SelectValue placeholder="Metric" />
             </SelectTrigger>
             <SelectContent>
@@ -168,7 +168,7 @@ export function ForecastWidget({ onHide, className }: ForecastWidgetProps) {
             value={String(projectionMonths)}
             onValueChange={(v) => setProjectionMonths(Number(v))}
           >
-            <SelectTrigger className="h-8 w-[80px]">
+            <SelectTrigger aria-label="Forecast length" className="h-8 w-[80px]">
               <SelectValue placeholder="Range" />
             </SelectTrigger>
             <SelectContent>

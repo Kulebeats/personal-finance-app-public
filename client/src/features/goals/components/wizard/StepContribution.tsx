@@ -81,7 +81,7 @@ export function StepContribution({
             value={selectedAccount}
             onValueChange={(value) => setSelectedAccount(value)}
           >
-            <SelectTrigger className="w-full">
+            <SelectTrigger aria-label="Account" className="w-full">
               <SelectValue placeholder="Select account" />
             </SelectTrigger>
             <SelectContent>

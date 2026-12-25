@@ -52,10 +52,11 @@ export function GoalAccountsList({
             <div key={group} className="space-y-3">
               <div className="font-medium text-sm">{group}</div>
               <div className="space-y-4">
-                {groupAccounts.map((account) => (
+                {groupAccounts.map((account, index) => (
                   <GoalAccountCard
                     key={account.id}
                     account={account}
+                    rowLabel={`${group} ${index + 1}`}
                     icon={Icon}
                     setting={getAccountSetting(account.id)}
                     accountAssignments={

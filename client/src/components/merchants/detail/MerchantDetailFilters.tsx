@@ -81,7 +81,7 @@ export function MerchantDetailFilters({
       <div>
         <p className="text-xs text-muted-foreground">Category</p>
         <Select value={categoryId} onValueChange={onCategoryChange}>
-          <SelectTrigger className="w-[200px]">
+          <SelectTrigger aria-label="Category" className="w-[200px]">
             <SelectValue placeholder="All categories" />
           </SelectTrigger>
           <SelectContent>

@@ -98,7 +98,7 @@ export function InvestmentGoalForm({
             })
           }
         >
-          <SelectTrigger>
+          <SelectTrigger aria-label="Goal type">
             <SelectValue placeholder="Select a goal type" />
           </SelectTrigger>
           <SelectContent>
@@ -119,7 +119,7 @@ export function InvestmentGoalForm({
             update({ linkedAccountId: val === "none" ? "" : val })
           }
         >
-          <SelectTrigger>
+          <SelectTrigger aria-label="Linked investment account (optional)">
             <SelectValue placeholder="Select account" />
           </SelectTrigger>
           <SelectContent>
@@ -152,7 +152,7 @@ export function InvestmentGoalForm({
           value={value.icon || "none"}
           onValueChange={(val) => update({ icon: val === "none" ? "" : val })}
         >
-          <SelectTrigger>
+          <SelectTrigger aria-label="Icon">
             <SelectValue placeholder="Select an icon" />
           </SelectTrigger>
           <SelectContent>

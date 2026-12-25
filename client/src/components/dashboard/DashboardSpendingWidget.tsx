@@ -147,7 +147,7 @@ export default function DashboardSpendingWidget() {
               setRangeKey(value as "month" | "last3" | "ytd")
             }
           >
-            <SelectTrigger className="h-8 w-[140px] text-xs">
+            <SelectTrigger aria-label="Spending period" className="h-8 w-[140px] text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -162,7 +162,7 @@ export default function DashboardSpendingWidget() {
               setCompareKey(value as "previous" | "none")
             }
           >
-            <SelectTrigger className="h-8 w-[150px] text-xs">
+            <SelectTrigger aria-label="Compare with" className="h-8 w-[150px] text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

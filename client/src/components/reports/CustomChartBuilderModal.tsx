@@ -177,7 +177,7 @@ export function CustomChartBuilderModal({
                   disabled={!canCompare}
                   onValueChange={setSecondaryMetric}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label="Secondary Metric">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="max-h-[200px]">

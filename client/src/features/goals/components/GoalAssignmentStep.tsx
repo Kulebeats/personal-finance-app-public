@@ -101,7 +101,7 @@ export function GoalAssignmentStep({
       </Card>
 
       <div className="space-y-3">
-        {accounts.map((account) => {
+        {accounts.map((account, index) => {
           const assignment =
             assignments[account.id] ??
             ({
@@ -139,7 +139,7 @@ export function GoalAssignmentStep({
                     })
                   }
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label={`Assignment for account ${index + 1}: ${account.name}`}>
                     <SelectValue placeholder="Select" />
                   </SelectTrigger>
                   <SelectContent>

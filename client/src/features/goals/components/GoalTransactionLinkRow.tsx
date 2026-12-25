@@ -23,6 +23,8 @@ type GoalTransactionLinkRowProps = {
     type: string;
     currency?: string | null;
   };
+  /** 1-based place in the list; two transactions can share a name and date. */
+  position: number;
   selected: boolean;
   onToggleSelected: () => void;
   draft: LinkDraft;
@@ -38,6 +40,7 @@ type GoalTransactionLinkRowProps = {
 
 export function GoalTransactionLinkRow({
   transaction,
+  position,
   selected,
   onToggleSelected,
   draft,
@@ -80,7 +83,7 @@ export function GoalTransactionLinkRow({
               })
             }
           >
-            <SelectTrigger>
+            <SelectTrigger aria-label={`Link type for transaction ${position}: ${transaction.name}, ${formatDate(transaction.date)}`}>
               <SelectValue placeholder="Select link type" />
             </SelectTrigger>
             <SelectContent>

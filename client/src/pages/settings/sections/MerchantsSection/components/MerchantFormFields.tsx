@@ -108,7 +108,7 @@ export function MerchantFormFields({ state, updateForm }: MerchantFormFieldsProp
           value={viewState.merchantForm.category}
           onValueChange={(value) => updateForm({ category: value })}
         >
-          <SelectTrigger>
+          <SelectTrigger aria-label="Category">
             <SelectValue placeholder="Select category" />
           </SelectTrigger>
           <SelectContent>
@@ -127,7 +127,7 @@ export function MerchantFormFields({ state, updateForm }: MerchantFormFieldsProp
           value={viewState.merchantForm.defaultCategoryId}
           onValueChange={(value) => updateForm({ defaultCategoryId: value })}
         >
-          <SelectTrigger>
+          <SelectTrigger aria-label="Default Transaction Category">
             <SelectValue placeholder="Select category" />
           </SelectTrigger>
           <SelectContent>

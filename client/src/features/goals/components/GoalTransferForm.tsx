@@ -83,7 +83,7 @@ export function GoalTransferForm({
           <div className="grid gap-2">
             <Label>From goal</Label>
             <Select value={fromId} onValueChange={onFromChange}>
-              <SelectTrigger>
+              <SelectTrigger aria-label="From goal">
                 <SelectValue placeholder="Select source goal" />
               </SelectTrigger>
               <SelectContent>
@@ -99,7 +99,7 @@ export function GoalTransferForm({
           <div className="grid gap-2">
             <Label>From account</Label>
             <Select value={fromId} onValueChange={onFromChange}>
-              <SelectTrigger>
+              <SelectTrigger aria-label="From account">
                 <SelectValue placeholder="Select source account" />
               </SelectTrigger>
               <SelectContent>
@@ -122,7 +122,7 @@ export function GoalTransferForm({
         <div className="grid gap-2">
           <Label>To goal</Label>
           <Select value={toGoalId} onValueChange={onToGoalChange}>
-            <SelectTrigger>
+            <SelectTrigger aria-label="To goal">
               <SelectValue placeholder="Select destination goal" />
             </SelectTrigger>
             <SelectContent>
