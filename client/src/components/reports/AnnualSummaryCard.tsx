@@ -7,29 +7,35 @@ import { cn } from "@/lib/utils";
 // MINI SPARKLINE COMPONENT
 // ============================================================================
 
+type SparklinePoint = { x: number; y: number };
+
 interface SparklineProps {
-  data: number[];
+  data: Array<number | null>;
   color: string;
   className?: string;
 }
 
 function Sparkline({ data, color, className }: SparklineProps) {
-  if (!data || data.length < 2) return null;
+  const observed = data.filter((value) => value !== null);
+  if (data.length < 2 || observed.length === 0) return null;
 
-  const max = Math.max(...data);
-  const min = Math.min(...data);
+  const max = Math.max(...observed);
+  const min = Math.min(...observed);
   const range = max - min || 1;
   const height = 24;
   const width = 80;
   const step = width / (data.length - 1);
 
-  const points = data
-    .map((value, i) => {
-      const x = i * step;
-      const y = height - ((value - min) / range) * height;
-      return `${x},${y}`;
-    })
-    .join(" ");
+  const segments: SparklinePoint[][] = [];
+  let segment: SparklinePoint[] = [];
+  data.forEach((value, index) => {
+    if (value === null) {
+      segment = [];
+      return;
+    }
+    if (segment.length === 0) segments.push(segment);
+    segment.push({ x: index * step, y: height - ((value - min) / range) * height });
+  });
 
   return (
     <svg
@@ -38,14 +44,19 @@ function Sparkline({ data, color, className }: SparklineProps) {
       height={height}
       viewBox={`0 0 ${width} ${height}`}
     >
-      <polyline
-        points={points}
-        fill="none"
-        stroke={color}
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+      {segments.map((points) => points.length === 1 ? (
+        <circle key={points[0].x} cx={points[0].x} cy={points[0].y} r="1.5" fill={color} />
+      ) : (
+        <polyline
+          key={points[0].x}
+          points={points.map(({ x, y }) => `${x},${y}`).join(" ")}
+          fill="none"
+          stroke={color}
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      ))}
     </svg>
   );
 }
@@ -62,7 +73,7 @@ interface AnnualSummaryCardProps {
   invertChange?: boolean;
   icon: ReactNode;
   accentColor: string;
-  sparklineData?: number[];
+  sparklineData?: Array<number | null>;
   formatValue: (v: number) => string;
 }
 

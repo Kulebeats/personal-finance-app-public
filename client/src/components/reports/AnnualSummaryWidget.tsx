@@ -67,12 +67,18 @@ export default function AnnualSummaryWidget() {
     totalNetWorthChange: toMoneyNumber(totals.totalNetWorthChange),
   };
   const monthly = data.monthly ?? [];
+  // An older server sends no captured change, so its months are gaps, never zeros.
+  const netWorthChanges = new Map(monthly.map((month) => [month.periodStart, month.capturedNetWorthChange]));
   const sparklines = {
     income: monthly.map((m) => toMoneyNumber(m.income)),
     expenses: monthly.map((m) => toMoneyNumber(m.expenses)),
     savings: monthly.map((m) => toMoneyNumber(m.savingsContributions)),
     debt: monthly.map((m) => toMoneyNumber(m.debtPaid)),
-    netWorth: monthly.map((m) => toMoneyNumber(m.netWorthChange)),
+    netWorth: Array.from({ length: 12 }, (_, index) => {
+      const periodStart = data.year + "-" + String(index + 1).padStart(2, "0") + "-01";
+      const change = netWorthChanges.get(periodStart);
+      return change == null ? null : toMoneyNumber(change);
+    }),
   };
 
   const cards = [

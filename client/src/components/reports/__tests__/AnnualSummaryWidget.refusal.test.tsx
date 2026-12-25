@@ -161,6 +161,72 @@ it("renders genuine zeros from a successful future year with the server's one-mo
   expect(String(fetchReport.mock.calls[0]?.[0])).toContain("year=2027&compareYear=2026");
 });
 
+function annualWithNetWorth() {
+  const report = annual(9, [120, 360, 480, 240], 37.5);
+  return {
+    ...report,
+    totals: { ...report.totals, netWorth: money(205), totalNetWorthChange: money(135) },
+  };
+}
+
+it("plots only contiguous verified net-worth changes, preserving a genuine zero", async () => {
+  const report = annualWithNetWorth();
+  const changes = [null, null, null, 0, -30, null, null, 50, 15, null, null, null];
+  fetchReport.mockResolvedValueOnce(success({
+    ...report,
+    monthly: report.monthly.filter(({ monthIndex }) => monthIndex !== 5).map((entry) => {
+      const change = changes[entry.monthIndex];
+      return { ...entry, capturedNetWorthChange: change == null ? null : money(change) };
+    }),
+  }));
+  mount();
+
+  const netWorth = await screen.findByRole("heading", { name: "ZMW 205.00" });
+  expect(screen.getByText("+ZMW 135.00 YTD")).toBeInTheDocument();
+  const points = Array.from(netWorth.parentElement!.querySelectorAll("polyline"), (line) =>
+    line.getAttribute("points")!.split(" ").map((point) => point.split(",").map(Number)));
+  expect(points.map((line) => line.length)).toEqual([2, 2]);
+  const expected = [[3, 15], [4, 24], [7, 0], [8, 10.5]];
+  points.flat().forEach(([x, y], index) => {
+    expect(x).toBeCloseTo(expected[index][0] * 80 / 11);
+    expect(y).toBeCloseTo(expected[index][1]);
+  });
+  expect(netWorth.parentElement!.querySelector("circle")).toBeNull();
+  const cashflow = screen.getByRole("heading", { name: "ZMW 1200.00" });
+  expect(cashflow.parentElement!.querySelectorAll("polyline")).toHaveLength(1);
+  expect(screen.getByText("Avg ZMW 133.33 / mo")).toBeInTheDocument();
+});
+
+it("shows an isolated verified zero without filling neighboring missing months", async () => {
+  const report = annualWithNetWorth();
+  fetchReport.mockResolvedValueOnce(success({
+    ...report,
+    monthly: report.monthly.map((entry, index) => ({
+      ...entry, capturedNetWorthChange: index === 3 ? zero : null,
+    })),
+  }));
+  mount();
+
+  const netWorth = await screen.findByRole("heading", { name: "ZMW 205.00" });
+  const points = netWorth.parentElement!.querySelectorAll("circle");
+  expect(points).toHaveLength(1);
+  expect(Number(points[0].getAttribute("cx"))).toBeCloseTo(3 * 80 / 11);
+  expect(netWorth.parentElement!.querySelector("polyline")).toBeNull();
+});
+
+it("keeps totals and cashflow when an older server sends no captured net-worth changes", async () => {
+  const report = annualWithNetWorth();
+  fetchReport.mockResolvedValueOnce(success(report));
+  mount();
+
+  const netWorth = await screen.findByRole("heading", { name: "ZMW 205.00" });
+  expect(netWorth.parentElement!.querySelector("polyline, circle")).toBeNull();
+  expect(screen.getByText("+ZMW 135.00 YTD")).toBeInTheDocument();
+  const cashflow = screen.getByRole("heading", { name: "ZMW 1200.00" });
+  expect(cashflow.parentElement!.querySelectorAll("polyline")).toHaveLength(1);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
 it("withholds the summary if a response omits the elapsed-month divisor", async () => {
   fetchReport.mockResolvedValueOnce(success({ ...annual(4, [1200], 37.5), monthsInRange: undefined }));
   const { container } = mount();

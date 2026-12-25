@@ -63,7 +63,16 @@ export type ReportsAnnualResponse = {
     savingsRate: number;
     netSavingsRate: number;
     debtPaid: MoneyDto;
+    /**
+     * @deprecated Derived by array position, so a month without a capture reads as
+     * zero. Kept unchanged for browser tabs loaded before `capturedNetWorthChange`.
+     */
     netWorthChange: MoneyDto;
+    /**
+     * Change between the latest captures of this month and the one before it, in
+     * this year. Null when either month has none; absent from an older server.
+     */
+    capturedNetWorthChange?: MoneyDto | null;
   }>;
 
   cumulativeSeries: Array<{

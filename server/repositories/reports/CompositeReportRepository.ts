@@ -43,7 +43,7 @@ import type {
   ReportsSankeyQuery,
 } from "../../modules/reports/reports.validation";
 import type { QueryWithUser } from "./types";
-import { monthOf } from "./netWorthGaps";
+import { capturedMonthlyChange, latestCapturesByMonth } from "./annualNetWorthCaptures";
 import {
   moneyFromDto,
   percentOf,
@@ -155,7 +155,7 @@ export class CompositeReportRepository extends BaseReportRepository {
       avgMonthlyNetWorthChange: toMoneyValue(avgMonthlyNetWorthChange),
     };
 
-    // Build monthly data
+    const capturesByMonthStart = latestCapturesByMonth(netWorthData, from, to);
     const monthly = cashflowData.series.map((s, idx) => {
       const prevNetWorth =
         idx > 0 && netWorthSeries[idx - 1]?.y
@@ -167,6 +167,7 @@ export class CompositeReportRepository extends BaseReportRepository {
         ? moneyFromDto(netWorthSeries[idx].y as MoneyDto, baseCurrency)
         : prevNetWorth;
       const netWorthChange = currNetWorth.subtract(prevNetWorth);
+      const capturedChange = capturedMonthlyChange(netWorthData, capturesByMonthStart, s.periodStart, baseCurrency);
       const income = moneyFromDto(s.income, baseCurrency);
       const expenses = moneyFromDto(s.expenses, baseCurrency);
       const netSavings = income.subtract(expenses);
@@ -183,6 +184,7 @@ export class CompositeReportRepository extends BaseReportRepository {
         netSavingsRate,
         debtPaid: s.debt,
         netWorthChange: toMoneyValue(netWorthChange),
+        capturedNetWorthChange: capturedChange && toMoneyValue(capturedChange),
       };
     });
 
@@ -192,16 +194,6 @@ export class CompositeReportRepository extends BaseReportRepository {
     let cumulativeSavings = Money.zero(baseCurrency);
     let cumulativeDebt = Money.zero(baseCurrency);
 
-    // Use the latest recorded value in each month, as the net-worth history reader does.
-    const capturesByMonthStart = new Map<string, (typeof netWorthSeries)[number]>();
-    if (netWorthData.historyCoverage !== "current_only") {
-      for (const point of netWorthSeries) {
-        if (point.x < from || point.x > to) continue;
-        const monthStart = monthOf(point.x) + "-01";
-        const previous = capturesByMonthStart.get(monthStart);
-        if (!previous || point.x > previous.x) capturesByMonthStart.set(monthStart, point);
-      }
-    }
     const incomeData: Array<{ x: string; y: MoneyDto }> = [];
     const expensesData: Array<{ x: string; y: MoneyDto }> = [];
     const savingsData: Array<{ x: string; y: MoneyDto }> = [];
