@@ -85,6 +85,15 @@ function foreignZmwBasis(holding: PortfolioHoldingInput, nativeCost: Money): Mon
     : null;
 }
 
+/**
+ * The recorded cost at the valuation rate. An unrecorded cost stays unknown, so
+ * the whole value is never shown as gain (C3-23); an empty position cost nothing.
+ */
+function recordedBasis(holding: PortfolioHoldingInput, localCost: Money, fxRate: number | string, baseCurrency: string): Money | null {
+  if (holding.costBasis === null) return new Money(holding.quantity).isZero() ? Money.zero(baseCurrency) : null;
+  return new Money(localCost.amount.times(fxRate), baseCurrency);
+}
+
 function returnPercent(gain: Money, basis: Money): number {
   return basis.isZero() ? 0 : gain.divide(basis.toFullString()).multiply(100).toNumber();
 }
@@ -127,7 +136,7 @@ export class PortfolioValuationService {
     const costBasisLocal = new Money(holding.costBasis ?? 0, currency);
     const costBasisBase = currency !== baseCurrency && baseCurrency === "ZMW"
       ? foreignZmwBasis(holding, costBasisLocal)
-      : new Money(costBasisLocal.amount.times(fxRate), baseCurrency);
+      : recordedBasis(holding, costBasisLocal, fxRate, baseCurrency);
 
     const currentValueBase = new Money(currentValueLocal.amount.times(fxRate), baseCurrency);
     const gainLoss = costBasisBase === null ? null : currentValueBase.subtract(costBasisBase);

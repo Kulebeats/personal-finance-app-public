@@ -36,7 +36,8 @@ export interface AttributionResult {
 
 /**
  * NEW-21 / INV-04: a foreign holding with a cost but no stored ZMW acquisition
- * base cannot be attributed. Its native cost is never reported as ZMW.
+ * base cannot be attributed. Its native cost is never reported as ZMW. Nor can a
+ * holding with no recorded cost at all: its whole value is not a gain (C3-23).
  */
 export class AttributionBasisUnavailable extends HttpError {
   readonly statusCode = 422;
@@ -66,6 +67,7 @@ function currentRate(currency: string, rates: Map<string, number>): Decimal {
 
 /** The ZMW cost of the remaining position: the writers' stored base, never the native figure. */
 function baseCost(row: VisibleRow, costLocal: Money): Money {
+  if (row.holding.costBasis === null && row.holding.costBasisZmw === null) throw new AttributionBasisUnavailable();
   if (row.security.currency === BASE_CURRENCY) return new Money(costLocal.amount, BASE_CURRENCY);
   if (row.holding.costBasisZmw !== null) return new Money(row.holding.costBasisZmw, BASE_CURRENCY);
   if (costLocal.isZero()) return Money.zero(BASE_CURRENCY);

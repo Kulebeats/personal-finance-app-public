@@ -122,6 +122,22 @@ describe("FX fail-closed (SCP-321 follow-up)", () => {
       expect(native.gainLoss?.toString()).toBe("5.00");
     });
 
+    it.each([["ZMW", "ZMW", "100.00"], ["ZMW", "USD", "5.00"]])(
+      "keeps a priced %s holding's %s value but never invents a gain from an unrecorded cost", async (currency, base, value) => {
+        const { portfolioValuationService } = await import("../PortfolioValuationService");
+        const holding = { id: "legacy", householdId: "house", accountId: "account", securityId: "security",
+          quantity: "2.5", costBasis: null, costBasisZmw: null, acquisitionFxRate: null, acquiredDate: null };
+        const security = { id: "security", currency, type: "bond" as const, currentPrice: "40" };
+        const rates = new Map([["ZMW", "0.05"]]);
+        const unknown = portfolioValuationService.computeHoldingMetrics(holding, security, base, rates);
+        expect(unknown.currentValueBase.toString()).toBe(value);
+        expect(unknown).toMatchObject({ costBasisBase: null, gainLoss: null, gainLossPercent: null });
+        const recordedZero = portfolioValuationService.computeHoldingMetrics({ ...holding, costBasis: "0.00" }, security, base, rates);
+        expect(recordedZero.gainLoss?.toString()).toBe(value);
+        const empty = portfolioValuationService.computeHoldingMetrics({ ...holding, quantity: "0" }, security, base, rates);
+        expect(empty.costBasisBase?.toString()).toBe("0.00");
+      });
+
     it("does not make a portfolio's return unavailable because it includes an empty foreign shell", async () => {
       const { portfolioValuationService } = await import("../PortfolioValuationService");
       const holding = { id: "usd", householdId: "house", accountId: "account", securityId: "security",

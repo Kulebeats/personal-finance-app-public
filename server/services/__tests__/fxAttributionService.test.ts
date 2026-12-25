@@ -81,6 +81,18 @@ describe("FXAttributionService", () => {
     expect(JSON.parse(JSON.stringify(result))).toMatchObject({ totalReturnPercent: 0, assetReturnPercent: 0, fxReturnPercent: 0 });
   });
 
+  it.each([
+    ["ZMW", new Map<string, number>()],
+    ["USD", new Map([["USD", 25]])],
+  ])("refuses a priced %s holding with no recorded cost instead of reporting its value as gain", async (currency, rates) => {
+    const { getLatestFxRates } = await import("../../core/calculations");
+    vi.mocked(getLatestFxRates).mockResolvedValue(rates);
+    rows.current = [row({ quantity: "2", costBasis: null, costBasisZmw: null }, { currency, currentPrice: "10.00" })];
+
+    const { fxAttributionService } = await import("../FXAttributionService");
+    await expect(fxAttributionService.calculateAttribution(caller, session)).rejects.toMatchObject({ statusCode: 422 });
+  });
+
   it("refuses a foreign cost with no ZMW base instead of reporting it as ZMW", async () => {
     const { getLatestFxRates } = await import("../../core/calculations");
     vi.mocked(getLatestFxRates).mockResolvedValue(new Map([["USD", 25]]));
