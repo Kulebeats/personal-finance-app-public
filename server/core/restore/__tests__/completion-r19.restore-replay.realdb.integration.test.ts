@@ -12,8 +12,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { and, eq, inArray, sql } from "drizzle-orm";
-import { householdMembers, households, securityAuditLogs, systemRoles, userPushSubscriptions, userSystemRoles, users } from "@shared/schema";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
+import {
+  accounts, auditLogs, householdMembers, households, securityAuditLogs, systemRoles,
+  transactions, userPushSubscriptions, userSystemRoles, users, weeklyRecapPeriodCaptures,
+} from "@shared/schema";
+import type { WeeklyRecapHistoryData } from "@shared/weekly-recap";
 import { isDispatchableSubscription } from "../../../services/notification/push-subscriptions";
 import { db, pool } from "../../../db";
 import { hashPassword } from "../../../auth";
@@ -81,8 +85,7 @@ beforeAll(async () => {
 
 afterEach(() => vi.unstubAllEnvs());
 
-afterAll(async () => {
-  const ids = everyone.map((user) => user.id);
+async function cleanReplayUsers(ids: string[]): Promise<void> {
   await pool.query(`DELETE FROM "session" WHERE sess->>'userId' = ANY($1)`, [ids]);
   await db.execute(sql`DELETE FROM password_reset_tokens WHERE user_id IN ${ids}`);
   await db.execute(sql`DELETE FROM password_history WHERE user_id IN ${ids}`);
@@ -93,6 +96,10 @@ afterAll(async () => {
   await db.delete(securityAuditLogs).where(inArray(securityAuditLogs.userId, ids));
   await db.delete(securityAuditLogs).where(inArray(securityAuditLogs.targetUserId, ids));
   await db.delete(users).where(inArray(users.id, ids));
+}
+
+afterAll(async () => {
+  await cleanReplayUsers(everyone.map((user) => user.id));
   if (admin) await admin.cleanup(async () => { await db.delete(userSystemRoles).where(eq(userSystemRoles.userId, admin!.userId)); });
   await db.delete(households).where(inArray(households.id, everyone.map((user) => user.householdId)));
   await fs.rm(scratch, { recursive: true, force: true });
@@ -404,3 +411,195 @@ describe("replay on the restored database", () => {
     await login(changer.email, recovered).expect(200);
   }, 60_000);
 });
+
+it("replays one erasure and serves the surviving recipient's original signed recap capture", async () => {
+  const owner = { id: randomUUID(), householdId: randomUUID(), email: "" };
+  const member = { id: randomUUID(), householdId: owner.householdId, email: "" };
+  const ids = [owner.id, member.id];
+  const household = owner.householdId;
+  const expenses = [
+    { user: owner, accountId: randomUUID(), postingId: randomUUID(), original: "11.11" },
+    { user: member, accountId: randomUUID(), postingId: randomUUID(), original: "22.22" },
+  ];
+  const recapLog = path.join(scratch, "signed-recap-survivor");
+  const log = () => fs.readFile(path.join(recapLog, AUTHORITY_LOG_FILE), "utf8");
+  const headers = (user: typeof owner, cookie: string) => ({
+    Cookie: cookie, "X-Capital-Subject": user.id, "X-Capital-Household": household,
+  });
+  const historyRequest = (auth: ReturnType<typeof headers>) =>
+    request(app).get("/api/weekly-recap/history").set(auth);
+  const readHistory = async (auth: ReturnType<typeof headers>): Promise<WeeklyRecapHistoryData["history"]> =>
+    (await historyRequest(auth).expect(200)).body.data.history;
+  const readCaptures = () => db.select().from(weeklyRecapPeriodCaptures)
+    .where(eq(weeklyRecapPeriodCaptures.householdId, household)).orderBy(weeklyRecapPeriodCaptures.recipientUserId);
+  const readMembers = () => db.select().from(householdMembers)
+    .where(eq(householdMembers.householdId, household)).orderBy(householdMembers.userId);
+  const readSessions = async () => (await pool.query(
+    "SELECT sid, sess, expire FROM \"session\" WHERE sess->>'userId' = ANY($1) ORDER BY sid", [ids],
+  )).rows;
+  const readSecurityAudits = () => db.select().from(securityAuditLogs)
+    .where(or(inArray(securityAuditLogs.userId, ids), inArray(securityAuditLogs.targetUserId, ids)))
+    .orderBy(securityAuditLogs.id);
+  const readBusinessAudits = () => db.select().from(auditLogs)
+    .where(or(inArray(auditLogs.userId, ids), eq(auditLogs.householdId, household))).orderBy(auditLogs.id);
+  const memberAccountAuditScope = and(eq(auditLogs.entityType, "user_account"), eq(auditLogs.entityId, member.id));
+  const readMemberAccountAudits = () => db.select().from(auditLogs)
+    .where(memberAccountAuditScope).orderBy(auditLogs.id);
+
+  try {
+    await seedUser(owner, "recap-owner");
+    await seedUser(member, "recap-member", "member");
+    const ownerAuth = headers(owner, await signIn(owner.email, password));
+    const memberAuth = headers(member, await signIn(member.email, password));
+    await request(app).post("/api/settings/security/step-up").set(memberAuth).send({ password }).expect(200);
+    const oldMemberships = await readMembers();
+    expect(oldMemberships).toEqual(expect.arrayContaining([
+      expect.objectContaining({ userId: owner.id, role: "owner" }),
+      expect.objectContaining({ userId: member.id, role: "member" }),
+    ]));
+    expect(oldMemberships).toHaveLength(2);
+
+    const { weekStart, weekEnd } = (await readHistory(ownerAuth))[2];
+    const expectSavedHistory = async (auth: ReturnType<typeof headers>, amount: string, absentAmount: string) => {
+      const history = await readHistory(auth);
+      expect(history.filter((week) => week.weekStart === weekStart && week.weekEnd === weekEnd))
+        .toEqual([expect.objectContaining({
+          summary: expect.objectContaining({ spending: Number(amount), spendingMoney: { amount, currency: "ZMW" } }),
+        })]);
+      const wire = JSON.stringify(history);
+      for (const withheld of [
+        absentAmount, "37.63", "provenance", ...ids,
+        ...expenses.flatMap(({ accountId, postingId }) => [accountId, postingId]),
+      ]) expect(wire).not.toContain(withheld);
+    };
+
+    await db.insert(accounts).values(expenses.map(({ user, accountId }) => ({
+      id: accountId, householdId: household, ownerUserId: user.id, name: "Synthetic private recap account",
+      type: "checking" as const, currency: "ZMW", initialBalance: "100.00", balance: "100.00", isAsset: true, isPrivate: true,
+    })));
+    await db.insert(transactions).values(expenses.map(({ user, accountId, postingId, original }) => ({
+      id: postingId, householdId: household, accountId, ownerUserId: user.id, name: "Synthetic booked recap expense",
+      date: weekStart, amount: original, currency: "ZMW", type: "expense" as const,
+    })));
+    for (const [auth, expense] of [[ownerAuth, expenses[0]], [memberAuth, expenses[1]]] as const) {
+      const generated = await request(app).post("/api/weekly-recap/generate")
+        .set(auth).send({ weekOf: weekStart }).expect(200);
+      expect(generated.body.data.spending.totalMoney).toEqual({ amount: expense.original, currency: "ZMW" });
+    }
+    const saved = await readCaptures();
+    expect(saved).toHaveLength(2);
+    for (const { user, accountId, postingId, original } of expenses) {
+      expect(saved.find((row) => row.recipientUserId === user.id)).toMatchObject({
+        householdId: household, recipientUserId: user.id, periodStart: weekStart, periodEnd: weekEnd,
+        version: 1, reportingCurrency: "ZMW", sections: {
+          spending: { status: "available", facts: {
+            totalMoney: { amount: original, currency: "ZMW" },
+            previousMoney: { amount: "0.00", currency: "ZMW" }, hasData: true,
+          }, provenance: { sources: [{ transactionId: postingId, accountId }] } },
+        },
+      });
+    }
+    const survivorCapture = saved.filter((row) => row.recipientUserId === owner.id);
+    expect(survivorCapture).toHaveLength(1);
+    const livePosting = and(eq(transactions.householdId, household), eq(transactions.id, expenses[0].postingId));
+    await db.update(transactions).set({ amount: "37.63" }).where(livePosting);
+    const live = await request(app).get("/api/weekly-recap").query({ weekStart, weekEnd }).set(ownerAuth).expect(200);
+    expect(live.body.data.spending.totalMoney).toEqual({ amount: "37.63", currency: "ZMW" });
+    await expectSavedHistory(ownerAuth, expenses[0].original, expenses[1].original);
+    await expectSavedHistory(memberAuth, expenses[1].original, expenses[0].original);
+    expect(await readCaptures()).toEqual(saved);
+
+    // The stored rows model the backup. The separate journal models the member's later committed erasure.
+    const since = new Date();
+    const beforeHold = await readSessions();
+    expect(beforeHold.map((row) => row.sess.userId).sort()).toEqual([...ids].sort());
+    await fs.mkdir(recapLog);
+    vi.stubEnv("AUTHORITY_LOG_DIR", recapLog);
+    vi.stubEnv("RESTORE_PENDING", "true");
+    const erasedId = await recordAuthorityIntent("account_erased", member.id);
+    await recordAuthorityCommitted(erasedId, "account_erased", member.id);
+    const { records, tornLines } = parseAuthorityLog(await log());
+    expect(erasedId).toBeTruthy();
+    expect(records.map(({ id, userId, kind, phase }) => ({ id, userId, kind, phase })))
+      .toEqual(["intent", "committed"].map((phase) => ({ id: erasedId, userId: member.id, kind: "account_erased", phase })));
+    expect(tornLines).toEqual([]);
+    for (const record of records) expect(Date.parse(record.at)).toBeGreaterThanOrEqual(since.getTime());
+    for (const auth of [ownerAuth, memberAuth]) {
+      const held = await historyRequest(auth).expect(503);
+      expect(held.body).toMatchObject({ success: false, error: { code: "RESTORE_PENDING" } });
+      expect(held.body).not.toHaveProperty("data");
+      expect(held.headers["set-cookie"]).toBeUndefined();
+    }
+    expect(await readSessions()).toEqual(beforeHold);
+
+    const replay = () => replayAuthorityLog({ since, sessionSecretRotated: true });
+    expect(await replay()).toMatchObject({
+      outcome: "complete", dryRun: false, erased: [member.id], alreadyErased: [],
+      locked: [], held: [], erasureFailures: [], missingUsers: [], unresolvedErasureUserIds: [],
+    });
+    expect(await readSessions()).toEqual([]);
+    expect(await readMembers()).toEqual(oldMemberships.filter(({ userId }) => userId === owner.id));
+    expect(await readCaptures()).toEqual(survivorCapture);
+    expect((await userRow(owner.id)).erasedAt).toBeNull();
+    expect((await userRow(member.id)).erasedAt).not.toBeNull();
+    const memberDeletes = (await readMemberAccountAudits()).filter((row) => row.action === "DELETE");
+    expect(memberDeletes).toEqual([expect.objectContaining({
+      entityId: member.id, userId: member.id, householdId: null,
+      details: expect.objectContaining({ erasedHouseholdId: household, householdDeleted: false }),
+    })]);
+    expect((await readBusinessAudits()).filter((row) => row.entityType === "user_account" && row.action === "DELETE"))
+      .toEqual(memberDeletes);
+    await historyRequest(ownerAuth).expect(503);
+
+    const replayState = async () => ({
+      owner: await userRow(owner.id), member: await userRow(member.id), members: await readMembers(),
+      captures: await readCaptures(), businessAudits: await readBusinessAudits(),
+      memberAccountAudits: await readMemberAccountAudits(), securityAudits: await readSecurityAudits(),
+      authority: await log(),
+    });
+    const settled = await replayState();
+    expect(await replay()).toMatchObject({
+      outcome: "complete", erased: [], alreadyErased: [member.id], sessionsDeleted: 0,
+      pushSubscriptionsRemoved: 0, locked: [], held: [], erasureFailures: [], unresolvedErasureUserIds: [],
+    });
+    expect(await replayState()).toEqual(settled);
+    expect(await readSessions()).toEqual([]);
+
+    // Lift the hold in this fixture only, after both actual replay calls finished.
+    vi.stubEnv("RESTORE_PENDING", "false");
+    for (const auth of [ownerAuth, memberAuth]) {
+      const stale = await historyRequest(auth).expect(401);
+      expect(stale.body).toMatchObject({ success: false, error: { code: "UNAUTHORIZED" } });
+      expect(stale.body).not.toHaveProperty("data");
+    }
+    const rejected = await login(member.email, password).expect(401);
+    expect(rejected.body).toMatchObject({ success: false, error: { code: "INVALID_CREDENTIALS" } });
+    expect(rejected.headers["set-cookie"]).toBeUndefined();
+    const freshOwner = headers(owner, await signIn(owner.email, password));
+    expect(freshOwner.Cookie).not.toBe(ownerAuth.Cookie);
+    await expectSavedHistory(freshOwner, expenses[0].original, expenses[1].original);
+    expect(await readCaptures()).toEqual(survivorCapture);
+    expect(await db.select({ amount: transactions.amount }).from(transactions).where(livePosting))
+      .toEqual([{ amount: "37.63" }]);
+  } finally {
+    await db.delete(transactions).where(and(eq(transactions.householdId, household),
+      inArray(transactions.id, expenses.map(({ postingId }) => postingId))));
+    await db.delete(accounts).where(and(eq(accounts.householdId, household),
+      inArray(accounts.id, expenses.map(({ accountId }) => accountId))));
+    await db.delete(auditLogs).where(memberAccountAuditScope);
+    await cleanReplayUsers(ids);
+    await db.delete(households).where(eq(households.id, household));
+    await fs.rm(recapLog, { recursive: true, force: true });
+    expect(await readSessions()).toEqual([]);
+    expect(await readMembers()).toEqual([]);
+    expect(await readCaptures()).toEqual([]);
+    expect(await readBusinessAudits()).toEqual([]);
+    expect(await readMemberAccountAudits()).toEqual([]);
+    expect(await readSecurityAudits()).toEqual([]);
+    expect(await db.select({ id: users.id }).from(users).where(inArray(users.id, ids))).toEqual([]);
+    expect(await db.select({ id: households.id }).from(households).where(eq(households.id, household))).toEqual([]);
+    expect(await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.householdId, household))).toEqual([]);
+    expect(await db.select({ id: transactions.id }).from(transactions).where(eq(transactions.householdId, household))).toEqual([]);
+    await expect(fs.stat(recapLog)).rejects.toMatchObject({ code: "ENOENT" });
+  }
+}, 60_000);
