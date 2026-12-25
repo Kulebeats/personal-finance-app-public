@@ -64,6 +64,7 @@ export function GoalCreationWizard({
     includeHidden: false,
   });
   const { data: availableFunds = [] } = useAvailableFunds();
+  const goalCurrency = defaultCurrency || "ZMW";
 
   const [goalType, setGoalType] = useState<GoalType>(initialType ?? "save_up");
   const [saveUpDraft, setSaveUpDraft] =
@@ -155,7 +156,6 @@ export function GoalCreationWizard({
 
   const handleSubmit = async () => {
     if (!validation.validateForSubmit()) return;
-    const currency = defaultCurrency || "ZMW";
 
     if (goalType === "save_up") {
       if (saveUpStep === "details") {
@@ -163,7 +163,7 @@ export function GoalCreationWizard({
         return;
       }
 
-      const payload = buildSaveUpPayload(saveUpDraft, currency);
+      const payload = buildSaveUpPayload(saveUpDraft, goalCurrency);
       const showDateRefusal = validation.captureDateRefusal();
 
       try {
@@ -172,7 +172,7 @@ export function GoalCreationWizard({
           try {
             await assignAccount.mutateAsync({
               goalId: created.id,
-              data: buildAssignmentPayload(assignment, currency),
+              data: buildAssignmentPayload(assignment, goalCurrency),
             });
           } catch {
             // Toast handled by hook; continue assigning remaining accounts.
@@ -186,7 +186,7 @@ export function GoalCreationWizard({
     }
 
     if (goalType === "investment") {
-      const payload = buildInvestmentPayload(investmentDraft, currency);
+      const payload = buildInvestmentPayload(investmentDraft, goalCurrency);
       createGoal.mutate(payload, {
         onSuccess: () => onClose(),
         onError: validation.captureDateRefusal(),
@@ -194,7 +194,7 @@ export function GoalCreationWizard({
       return;
     }
 
-    const payload = buildPayDownPayload(payDownDraft, accounts, currency);
+    const payload = buildPayDownPayload(payDownDraft, accounts, goalCurrency);
     createGoal.mutate(payload, {
       onSuccess: () => onClose(),
     });
@@ -231,6 +231,7 @@ export function GoalCreationWizard({
             ) : (
               <GoalAssignmentStep
                 accounts={accounts}
+                currency={goalCurrency}
                 assignments={assignments}
                 onAssignmentChange={updateAssignment}
                 availableFunds={availableFunds}

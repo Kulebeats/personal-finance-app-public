@@ -25,7 +25,7 @@ type GoalTransactionLinkListProps = {
   allowSpending: boolean;
   canLink: (transactionType: string, linkType: LinkType) => boolean;
   formatDate: (value?: string | null) => string;
-  formatCurrency: (value: number) => string;
+  formatCurrency: (value: number, currency?: string) => string;
   onLinkTransaction: (
     transaction: GoalLinkTransaction,
     linkType: LinkType,

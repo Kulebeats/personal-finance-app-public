@@ -16,7 +16,7 @@ type GoalAccountsListProps = {
   assignmentsByAccount: Map<string, any[]>;
   goals: Goal[];
   goalsById: Map<string, any>;
-  formatCurrency: (value: number) => string;
+  formatCurrency: (value: number, currency?: string) => string;
   isSaving: boolean;
   hasAccounts: boolean;
   updateAccountSetting: (

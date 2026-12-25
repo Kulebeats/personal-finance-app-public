@@ -33,7 +33,7 @@ type GoalTransactionLinkRowProps = {
   isAllowed: boolean;
   amountValue: string;
   formatDate: (value?: string | null) => string;
-  formatCurrency: (value: number) => string;
+  formatCurrency: (value: number, currency?: string) => string;
   onLink: (linkType: LinkType, amountValue: string) => void;
   isPending: boolean;
 };
@@ -72,7 +72,7 @@ export function GoalTransactionLinkRow({
           </div>
         </div>
         <div className="text-sm font-semibold">
-          {formatCurrency(transactionAmount)}
+          {formatCurrency(transactionAmount, transaction.amount.currency)}
         </div>
       </div>
 

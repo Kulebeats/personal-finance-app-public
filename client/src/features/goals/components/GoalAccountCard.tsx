@@ -28,7 +28,7 @@ type GoalAccountCardProps = {
   accountAssignments: GoalAccountAssignmentWithGoal[];
   goals: Goal[];
   goalsById: Map<string, any>;
-  formatCurrency: (value: number) => string;
+  formatCurrency: (value: number, currency?: string) => string;
   isSaving: boolean;
   onUpdateSetting: (updates: Partial<AccountGoalSetting>) => void;
   toast: (options: {
@@ -121,7 +121,7 @@ export function GoalAccountCard({
           <div>
             <div className="font-medium">{account.name}</div>
             <div className="text-sm text-muted-foreground">
-              Account balance: {formatCurrency(parseAmount(account.balance))}
+              Account balance: {formatCurrency(parseAmount(account.balance), account.currency)}
             </div>
           </div>
         </div>
@@ -150,7 +150,8 @@ export function GoalAccountCard({
                 assignment.assignmentType === "full_balance"
                   ? "Full balance"
                   : `Partial ${formatCurrency(
-                      parseAmount(assignment.partialAmount)
+                      parseAmount(assignment.partialAmount),
+                      account.currency
                     )}`;
               return (
                 <div

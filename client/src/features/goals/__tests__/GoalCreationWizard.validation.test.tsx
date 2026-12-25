@@ -65,6 +65,22 @@ describe("Goal creation required-field feedback", () => {
     expect(mocks.assign).not.toHaveBeenCalled();
   });
 
+  it("offers only accounts in the goal's currency, which are all the server accepts", async () => {
+    const user = userEvent.setup();
+    mocks.accounts = [
+      { id: "kwacha", name: "Wallet", type: "cash", currency: "ZMW", balance: "10.00" },
+      { id: "dollars", name: "Dollar savings", type: "savings", currency: "USD", balance: "99.00" },
+    ];
+    render(<GoalCreationWizard open onClose={mocks.close} />);
+    fireEvent.change(screen.getByLabelText("Goal name"), { target: { value: "Family holiday" } });
+    fireEvent.change(screen.getByLabelText("Please specify"), { target: { value: "Trip" } });
+    fireEvent.change(screen.getByLabelText("Target amount"), { target: { value: "123.45" } });
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getByRole("combobox", { name: "Assignment for account 1: Wallet" })).toBeInTheDocument();
+    expect(screen.queryByText("Dollar savings")).not.toBeInTheDocument();
+    expect(screen.getByText("This goal is in ZMW, so only ZMW accounts are listed.")).toBeInTheDocument();
+  });
+
   it("announces all missing pay-down fields and associates the debt selector", async () => {
     const user = userEvent.setup();
     render(<GoalCreationWizard open initialType="pay_down" onClose={mocks.close} />);

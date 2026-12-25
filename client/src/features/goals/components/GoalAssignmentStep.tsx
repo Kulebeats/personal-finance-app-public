@@ -20,6 +20,7 @@ interface AccountInfo {
   id: string;
   name: string;
   balance: string | null;
+  currency: string;
 }
 
 export type AssignmentDraft = {
@@ -35,6 +36,8 @@ interface AvailableFund {
 
 interface GoalAssignmentStepProps {
   accounts: AccountInfo[];
+  /** The goal's currency. */
+  currency: string;
   assignments: Record<string, AssignmentDraft>;
   onAssignmentChange: (accountId: string, changes: Partial<AssignmentDraft>) => void;
   availableFunds: AvailableFund[];
@@ -52,6 +55,7 @@ function parseAmount(value?: string | null): number {
 
 export function GoalAssignmentStep({
   accounts,
+  currency,
   assignments,
   onAssignmentChange,
   availableFunds,
@@ -62,6 +66,8 @@ export function GoalAssignmentStep({
   spendingReducesProgress,
   formatCurrency,
 }: GoalAssignmentStepProps) {
+  // The server refuses an account in another currency, after the goal is already created.
+  const assignableAccounts = accounts.filter((account) => account.currency === currency);
   const availableFundsByAccount = useMemo(() => {
     const map = new Map<string, AvailableFund>();
     availableFunds.forEach((row) => map.set(row.accountId, row));
@@ -100,8 +106,14 @@ export function GoalAssignmentStep({
         </div>
       </Card>
 
+      {assignableAccounts.length < accounts.length ? (
+        <p className="text-xs text-muted-foreground">
+          This goal is in {currency}, so only {currency} accounts are listed.
+        </p>
+      ) : null}
+
       <div className="space-y-3">
-        {accounts.map((account, index) => {
+        {assignableAccounts.map((account, index) => {
           const assignment =
             assignments[account.id] ??
             ({
