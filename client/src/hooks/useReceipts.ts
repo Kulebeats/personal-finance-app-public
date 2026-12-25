@@ -8,6 +8,8 @@ import { OcrExtractedData } from "../lib/receiptParser";
 // apiCall attaches the x-csrf-token header (raw fetch 403s under CSRF
 // enforcement) and self-heals on a stale token.
 import { apiCall } from "@/lib/api";
+import { accountKeys } from "./useAccounts";
+import { invalidateReportsForChange } from "./use-reports";
 
 export const receiptKeys = {
   all: ["receipts"] as const,
@@ -121,7 +123,7 @@ export function useStoreOcrResults() {
       confidence: number;
       rawText?: string;
     }) => {
-      return apiCall<{ success: boolean; data: unknown }>(
+      return apiCall<{ success: boolean; data: { autoMatched: boolean } }>(
         `/receipts/${vars.receiptId}/ocr-results`,
         {
           method: "POST",
@@ -196,7 +198,12 @@ export function useCreateTransactionFromReceipt() {
         queryKey: receiptKeys.detail(vars.receiptId),
       });
       queryClient.invalidateQueries({ queryKey: receiptKeys.lists() });
+      // The posting moves a balance and budgets, as an ordinary new transaction does.
       queryClient.invalidateQueries({ queryKey: ["transactions"] });
+      queryClient.invalidateQueries({ queryKey: accountKeys.all });
+      queryClient.invalidateQueries({ queryKey: ["budgets"] });
+      queryClient.invalidateQueries({ queryKey: ["categories"] });
+      invalidateReportsForChange(queryClient, "transaction");
       toast.success("Transaction created from receipt");
     },
     onError: (err) => {

@@ -1,25 +1,15 @@
-import { calendarToday } from "@/lib/calendarZone";
 import { useState, useMemo, useEffect } from "react";
 import { withProtectedBlob, reportProtectedMediaError } from "@/lib/protected-media";
 import { format, subDays, addDays, parseISO } from "date-fns";
 import { Loader2 } from "lucide-react";
 
 import { Dialog, DialogContent } from "../ui/dialog";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "../ui/alert-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
 import { useReceipt, useStoreOcrResults, useCreateTransactionFromReceipt, useDeleteReceipt, useMatchReceipt } from "../../hooks/useReceipts";
 import { useTransactions } from "../../hooks/useTransactions";
 import { useOcrProcessor } from "../../hooks/useOcrProcessor";
 import { toast } from "sonner";
+import { toastActionError } from "@/lib/actionErrorToast";
 import { OcrExtractedData } from "@shared/schema";
 import { useUserPreferences } from "../../hooks/use-settings";
 import { useAccounts } from "@/hooks/useAccounts";
@@ -28,6 +18,7 @@ import { ReceiptImagePanel } from "./ReceiptImagePanel";
 import { ReceiptDetailsTab } from "./ReceiptDetailsTab";
 import { ReceiptMatchTab } from "./ReceiptMatchTab";
 import { ReceiptFooter } from "./ReceiptFooter";
+import { ReceiptDeleteDialog } from "./ReceiptDeleteDialog";
 
 interface ReceiptDetailModalProps {
   receiptId: string | null;
@@ -77,17 +68,18 @@ export function ReceiptDetailModal({
         rawText,
       },
       {
-        onSuccess: () => {
+        onSuccess: (saved) => {
           toast.success("OCR processing complete");
 
+          // Never without the review the user asked for, nor for a receipt the server just matched.
           if (
-            userPrefs?.autoCreateFromReceipt &&
-            confidence >= (userPrefs.ocrConfidenceThreshold || 80)
+            userPrefs?.autoCreateFromReceipt && !userPrefs.requireOcrReview && !saved.data.autoMatched &&
+            confidence >= userPrefs.ocrConfidenceThreshold
           ) {
             handleCreateTransaction(data);
-            toast.info("Transaction auto-created from receipt");
           }
         },
+        onError: (error) => toastActionError("The scanned details could not be saved.", error),
       }
     );
   };
@@ -159,14 +151,19 @@ export function ReceiptDetailModal({
       toast.error("Select an account before creating a transaction.");
       return;
     }
+    // Never post a guessed amount or date: the review form asks for what the scan missed.
+    if (!data.amount || !/[1-9]/.test(data.amount) || !data.date) {
+      toast.error("Enter the total and the date before creating a transaction.");
+      return;
+    }
 
     createTransaction.mutate({
       receiptId,
       data: {
         accountId: selectedAccountId,
         name: data.merchantName || "Unknown Merchant",
-        amount: data.amount || "0",
-        date: data.date || calendarToday(),
+        amount: data.amount,
+        date: data.date,
         notes: "Created from receipt scan",
       },
     });
@@ -190,7 +187,7 @@ export function ReceiptDetailModal({
 
   return (
     <Dialog open={!!receiptId} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-4xl h-[85vh] flex flex-col p-0 gap-0">
+      <DialogContent aria-describedby={undefined} className="max-w-4xl h-[85vh] flex flex-col p-0 gap-0">
         <ReceiptDetailHeader receipt={receipt} />
 
         {isLoading ? (
@@ -234,7 +231,6 @@ export function ReceiptDetailModal({
                     onAccountChange={setSelectedAccountId}
                     onRunOcr={handleRunOcr}
                     onCreateTransaction={handleCreateTransaction}
-                    isCreatingTransaction={createTransaction.isPending}
                   />
                 </TabsContent>
 
@@ -263,7 +259,7 @@ export function ReceiptDetailModal({
                 receipt={receipt}
                 selectedAccountId={selectedAccountId}
                 onDelete={handleDeleteClick}
-                onCreateTransaction={handleCreateTransaction}
+                isCreatingTransaction={createTransaction.isPending}
               />
             </div>
           </div>
@@ -274,26 +270,12 @@ export function ReceiptDetailModal({
         )}
       </DialogContent>
 
-      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete Receipt?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This action cannot be undone. The receipt and any extracted data
-              will be permanently deleted.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDeleteConfirm}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {deleteReceipt.isPending ? "Deleting..." : "Delete"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ReceiptDeleteDialog
+        open={deleteDialogOpen}
+        onOpenChange={setDeleteDialogOpen}
+        onConfirm={handleDeleteConfirm}
+        isDeleting={deleteReceipt.isPending}
+      />
     </Dialog>
   );
 }

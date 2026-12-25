@@ -307,6 +307,19 @@ describe("Receipts API Integration Tests", () => {
       expect(mockReceiptService.storeOcrResults).toHaveBeenCalled();
     });
 
+    it("accepts the scanner's percentage score and refuses one above 100", async () => {
+      mockReceiptService.storeOcrResults.mockClear();
+      mockReceiptService.storeOcrResults.mockResolvedValue({ matched: false });
+      const send = (confidence: number) => request(app)
+        .post(`/api/receipts/${TEST_RECEIPT_ID}/ocr-results`)
+        .send({ amount: "45.50", confidence });
+
+      await send(87).expect(200);
+      expect(mockReceiptService.storeOcrResults.mock.calls[0]).toContain(87);
+      await send(101).expect(400);
+      expect(mockReceiptService.storeOcrResults).toHaveBeenCalledTimes(1);
+    });
+
     it("returns 400 for invalid OCR data (missing confidence)", async () => {
       const response = await request(app)
         .post(`/api/receipts/${TEST_RECEIPT_ID}/ocr-results`)

@@ -117,6 +117,8 @@ const SPECS = [
     m('first personal account appears under default All, while saved Shared shows a filtered empty state', 'account-filter', 'PUT', '/api/settings/user-preferences', 'defaultAccountFilter')] },
   { spec: 'e2e/completion-r08-reconcile-balance.spec.ts', config: COMPLETION, mutants: [
     m('account detail previews a card statement and posts one reviewed correction', 'card', 'POST', ACCOUNTS, 'initialBalance')] },
+  { spec: 'e2e/completion-qa01-receipts.spec.ts', config: COMPLETION, mutants: [
+    m('a scanned receipt is corrected and saved once as an expense on the chosen account', 'receipt-expense', 'POST', /^\/api\/receipts\/[0-9a-f-]+\/create-transaction$/, 'amount', 'accountId')] },
   { spec: 'e2e/completion-r08-split-save.spec.ts', config: COMPLETION, mutants: [
     m('split save retains the recorded cash balance impact after reopen and reload', 'cash expense', 'POST', TRANSACTIONS, 'amount', 'accountId'),
     m('split save retains the recorded credit balance impact after reopen and reload', 'credit expense', 'POST', TRANSACTIONS, 'amount', 'accountId')] },

@@ -44,7 +44,8 @@ export function ReceiptMatchTab({
   onMatchTransaction,
   isMatching,
   receiptAmount,
-  receiptCurrency = "USD",
+  // A scan rarely says its currency; then the difference shows no symbol, not a guessed one.
+  receiptCurrency = "",
 }: ReceiptMatchTabProps) {
   const receiptAmountNum = parseMoneyInputNumber(receiptAmount);
   return (

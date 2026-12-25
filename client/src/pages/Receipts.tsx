@@ -137,7 +137,8 @@ export default function Receipts() {
                   const merchantName =
                     ocrData?.merchantName || "Unknown Merchant";
                   const amount = ocrData?.amount;
-                  const currency = ocrData?.currency || "USD";
+                  // A scan rarely says its currency; show no symbol, not a guessed one.
+                  const currency = ocrData?.currency ?? "";
                   const amountValue = parseMoneyInputNumber(amount);
                   const dateStr = format(
                     new Date(receipt.createdAt),

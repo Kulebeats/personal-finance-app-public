@@ -78,7 +78,8 @@ export const ocrResultsSchema = z.object({
   rawText: z.string().trim().max(10000).optional(),
   currency: z.string().trim().length(3).optional(),
   paymentMethod: z.string().trim().max(100).optional(),
-  confidence: z.number().min(0).max(1),
+  // A percentage, as the scanner scores it, the column stores it and the preference compares it.
+  confidence: z.number().min(0).max(100),
 });
 
 /**

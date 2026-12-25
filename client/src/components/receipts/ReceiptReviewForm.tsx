@@ -1,6 +1,7 @@
 import { useForm } from "react-hook-form";
+import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Loader2, Check, ChevronsUpDown } from "lucide-react";
+import { Check, ChevronsUpDown } from "lucide-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import {
@@ -25,29 +26,40 @@ import {
   PopoverTrigger,
 } from "../ui/popover";
 import { cn } from "@/lib/utils";
-import { ocrExtractedDataSchema, OcrExtractedData } from "@shared/schema";
+import type { OcrExtractedData } from "@shared/schema";
 import { useEffect, useState } from "react";
 import { useMerchants } from "../../hooks/use-settings";
 import { notifyInvalidSubmit } from "@/lib/forms/notifyInvalidSubmit";
 
 const RECEIPT_FIELD_LABELS = { merchantName: "Merchant", amount: "Total Amount", date: "Date", tax: "Tax" };
 
+/** The dialog's footer button submits this form, so a correction is what gets saved. */
+export const RECEIPT_REVIEW_FORM_ID = "receipt-review-form";
+
+const amountPattern = /^\d+(\.\d{1,2})?$/;
+const receiptReviewSchema = z.object({
+  merchantName: z.string().max(255),
+  amount: z.string().regex(amountPattern, "Enter the total, for example 125.50")
+    .refine((amount) => /[1-9]/.test(amount), "The total must be more than zero"),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Enter the date on the receipt"),
+  tax: z.string().regex(amountPattern, "Enter the tax, for example 12.50").or(z.literal("")),
+});
+type ReceiptReview = z.infer<typeof receiptReviewSchema>;
+
 interface ReceiptReviewFormProps {
   initialData?: OcrExtractedData;
   onSubmit: (data: OcrExtractedData) => void;
-  isSubmitting?: boolean;
 }
 
 export function ReceiptReviewForm({
   initialData,
   onSubmit,
-  isSubmitting,
 }: ReceiptReviewFormProps) {
   const [merchantOpen, setMerchantOpen] = useState(false);
   const { data: merchants = [], isLoading: merchantsLoading } = useMerchants();
 
-  const form = useForm<OcrExtractedData>({
-    resolver: zodResolver(ocrExtractedDataSchema),
+  const form = useForm<ReceiptReview>({
+    resolver: zodResolver(receiptReviewSchema),
     defaultValues: {
       merchantName: initialData?.merchantName || "",
       amount: initialData?.amount || "",
@@ -70,7 +82,7 @@ export function ReceiptReviewForm({
 
   return (
     <Form {...form}>
-      <form onSubmit={form.handleSubmit(onSubmit, notifyInvalidSubmit(RECEIPT_FIELD_LABELS))} className="space-y-4">
+      <form id={RECEIPT_REVIEW_FORM_ID} onSubmit={form.handleSubmit(onSubmit, notifyInvalidSubmit(RECEIPT_FIELD_LABELS))} className="space-y-4">
         <FormField
           control={form.control}
           name="merchantName"
@@ -216,13 +228,6 @@ export function ReceiptReviewForm({
             </FormItem>
           )}
         />
-
-        <div className="flex justify-end gap-2 pt-4">
-          <Button type="submit" disabled={isSubmitting}>
-            {isSubmitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Confirm & Save
-          </Button>
-        </div>
       </form>
     </Form>
   );

@@ -28,7 +28,6 @@ type ReceiptDetailsTabProps = {
   onAccountChange: (accountId: string) => void;
   onRunOcr: () => void;
   onCreateTransaction: (data: OcrExtractedData) => void;
-  isCreatingTransaction: boolean;
 };
 
 export function ReceiptDetailsTab({
@@ -40,7 +39,6 @@ export function ReceiptDetailsTab({
   onAccountChange,
   onRunOcr,
   onCreateTransaction,
-  isCreatingTransaction,
 }: ReceiptDetailsTabProps) {
   return (
     <div className="space-y-6">
@@ -91,7 +89,6 @@ export function ReceiptDetailsTab({
           <ReceiptReviewForm
             initialData={receipt.ocrData}
             onSubmit={onCreateTransaction}
-            isSubmitting={isCreatingTransaction}
           />
         )}
       </div>

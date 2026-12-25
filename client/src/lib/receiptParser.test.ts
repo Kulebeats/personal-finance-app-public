@@ -54,6 +54,34 @@ describe("parseReceiptText", () => {
   });
 });
 
+describe("parseReceiptText on Zambian receipts", () => {
+  it.each([
+    ["TOTAL K45.50", "45.50"],
+    ["TOTAL: ZMW 1,234.50", "1234.50"],
+    ["Amount due K 980.00", "980.00"],
+  ])("reads the total from %s", (line, amount) => {
+    expect(parseReceiptText(`RAVEN MARKET\n${line}`).amount).toBe(amount);
+  });
+
+  it.each([
+    ["2026-11-25 09:10", "2026-11-25"],
+    ["25/11/2026 09:10", "2026-11-25"],
+    ["11/25/2026", "2026-11-25"],
+    ["25-11-26", "2026-11-25"],
+    // No order of these numbers is a real day, and the server refuses such a date.
+    ["31/02/2026", undefined],
+    ["45/67/2026", undefined],
+  ])("reads the date from %s", (line, date) => {
+    expect(parseReceiptText(`RAVEN MARKET\n${line}\nTOTAL 45.50`).date).toBe(date);
+  });
+
+  it("drops a quantity of zero instead of sending one the server refuses", () => {
+    const [item] = parseReceiptText("RAVEN MARKET\n0 x Bread 12.50").lineItems ?? [];
+    expect(item).toMatchObject({ description: "Bread", amount: "12.50" });
+    expect(item.quantity).toBeUndefined();
+  });
+});
+
 describe("calculateConfidence", () => {
   it("awards the consistency bonus when subtotal + tax + tip equals total", () => {
     const consistent = calculateConfidence({

@@ -1,17 +1,17 @@
-import { ArrowRight, Trash2 } from "lucide-react";
+import { ArrowRight, Loader2, Trash2 } from "lucide-react";
 
 import { Button } from "../ui/button";
-import { OcrExtractedData } from "@shared/schema";
+import { RECEIPT_REVIEW_FORM_ID } from "./ReceiptReviewForm";
 
 type ReceiptFooterProps = {
   activeTab: string;
   receipt?: {
     ocrStatus?: string | null;
-    ocrData?: OcrExtractedData | null;
+    matchStatus?: string | null;
   } | null;
   selectedAccountId: string;
   onDelete: () => void;
-  onCreateTransaction: (data: OcrExtractedData) => void;
+  isCreatingTransaction: boolean;
 };
 
 export function ReceiptFooter({
@@ -19,7 +19,7 @@ export function ReceiptFooter({
   receipt,
   selectedAccountId,
   onDelete,
-  onCreateTransaction,
+  isCreatingTransaction,
 }: ReceiptFooterProps) {
   return (
     <div className="p-4 border-t bg-muted/10 flex justify-between items-center">
@@ -32,11 +32,13 @@ export function ReceiptFooter({
         Delete Receipt
       </Button>
 
-      {activeTab === "details" && receipt?.ocrStatus === "completed" && (
+      {activeTab === "details" && receipt?.ocrStatus === "completed" && receipt.matchStatus !== "matched" && (
         <Button
-          onClick={() => onCreateTransaction(receipt.ocrData as OcrExtractedData)}
-          disabled={!selectedAccountId}
+          type="submit"
+          form={RECEIPT_REVIEW_FORM_ID}
+          disabled={!selectedAccountId || isCreatingTransaction}
         >
+          {isCreatingTransaction && <Loader2 className="h-4 w-4 mr-2 animate-spin" aria-hidden="true" />}
           Create Transaction
           <ArrowRight className="h-4 w-4 ml-2" />
         </Button>
