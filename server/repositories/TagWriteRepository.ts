@@ -122,8 +122,10 @@ class TagWriteRepository {
       for (const { tagId } of removed) await tx.update(tags).set({ usageCount: sql`${tags.usageCount} - 1` }).where(eq(tags.id, tagId));
       for (const { tagId } of added) await tx.update(tags).set({ usageCount: sql`${tags.usageCount} + 1` }).where(eq(tags.id, tagId));
 
+      // Private activity is audited to its actor only, never to the household (NEW-32).
+      const auditHouseholdId = transaction.isPrivate || account.isPrivate ? null : actor.householdId;
       await businessAuditService.log({
-        tx, householdId: actor.householdId, userId: actor.userId, entityType: "transaction", entityId: command.transactionId,
+        tx, householdId: auditHouseholdId, userId: actor.userId, entityType: "transaction", entityId: command.transactionId,
         action: command.operation === "add" ? "LINK" : command.operation === "remove" ? "UNLINK" : "UPDATE",
         details: { operation: command.operation === "add" ? "add_tags" : command.operation === "remove" ? "remove_tag" : "set_tags",
           addedTagIds: added.map((row) => row.tagId), removedTagIds: removed.map((row) => row.tagId) }, ipAddress,

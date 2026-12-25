@@ -78,7 +78,8 @@ router.post(
 
     const newBond = await withTransaction(async (tx) => {
       const actor = await lockGrzWriter(tx, req.householdContext!);
-      if (data.accountId) await lockGrzSettlementAccounts(tx, actor, null, data.accountId, "share", "Account");
+      const custody = data.accountId
+        ? await lockGrzSettlementAccounts(tx, actor, null, data.accountId, "share", "Account") : null;
       const [bond] = await tx.insert(grzBonds).values({ ...data, householdId }).returning();
 
       // Generate coupon schedule. SCP-311: pass decimals as strings (wrapped in Money).
@@ -114,10 +115,11 @@ router.post(
         );
       }
 
-      // DPA audit (SCP-312): written inside the txn so a GRZ write is never unlogged
+      // DPA audit (SCP-312): written inside the txn so a GRZ write is never unlogged.
+      // A bond in a private account is audited to its actor only (NEW-32).
       await businessAuditService.logCreate({
         userId,
-        householdId,
+        householdId: custody?.isPrivate ? null : householdId,
         entityType: "grz_bond",
         entityId: bond.id,
         newValue: {
@@ -190,10 +192,10 @@ router.post(
         purchaseYield: String(calculations.annualizedYield), discountAmount: new Money(calculations.discount, "ZMW").toString(),
       }).returning();
 
-      // DPA audit (SCP-312)
+      // DPA audit (SCP-312); a private account's bill is audited to its actor only (NEW-32).
       await businessAuditService.logCreate({
         userId,
-        householdId,
+        householdId: settlement.isPrivate ? null : householdId,
         entityType: "grz_tbill",
         entityId: tbill.id,
         newValue: {

@@ -29,7 +29,14 @@ async function newTag() {
 describe("R04 atomic single-transaction tag writers with real cookies", () => {
   beforeAll(start, 20000);
   beforeEach(reset);
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    // Target audits can outlive the fixture transaction when actor or household attribution is wrong.
+    await db.delete(auditLogs).where(and(
+      eq(auditLogs.entityType, "transaction"),
+      inArray(auditLogs.entityId, [ids.sharedTx, ids.privateTx]),
+    ));
+  });
   afterAll(stop);
 
   it.each(roles)("%s capability applies to all three writes with clean controls", async (role) => {
@@ -59,6 +66,82 @@ describe("R04 atomic single-transaction tag writers with real cookies", () => {
     await reset();
     await write(operation, "owner", ids.privateTx).expect(200);
   });
+
+  function readTargetAudit(transactionId: string, reader: Pick<typeof db, "select"> = db) {
+    return reader.select().from(auditLogs)
+      .where(and(eq(auditLogs.entityType, "transaction"), eq(auditLogs.entityId, transactionId)))
+      .orderBy(auditLogs.id);
+  }
+
+  const attributionPlacements = [
+    { placement: "public transaction in shared custody", transactionId: ids.sharedTx,
+      accountId: ids.sharedAccount, transactionIsPrivate: false, accountIsPrivate: false, auditHouseholdId: a },
+    { placement: "owner's private transaction in shared custody", transactionId: ids.sharedTx,
+      accountId: ids.sharedAccount, transactionIsPrivate: true, accountIsPrivate: false, auditHouseholdId: null },
+    { placement: "owner's explicitly public transaction in private custody", transactionId: ids.privateTx,
+      accountId: ids.privateAccount, transactionIsPrivate: false, accountIsPrivate: true, auditHouseholdId: null },
+  ];
+
+  it.each(attributionPlacements.flatMap((placement) => operations.map((operation) => ({ ...placement, operation }))))(
+    "$operation records one attributable audit for $placement",
+    async ({ transactionId, accountId, transactionIsPrivate, accountIsPrivate, auditHouseholdId, operation }) => {
+      const owner = actors.get("owner")!.id;
+      if (transactionIsPrivate) {
+        await db.update(transactions).set({ isPrivate: true }).where(eq(transactions.id, transactionId));
+      }
+      const other = await newTag();
+      const before = await state();
+      const beforeTargetAudit = await readTargetAudit(transactionId);
+      expect(before.transactions.find((row) => row.id === transactionId)).toMatchObject({
+        accountId, ownerUserId: owner, isPrivate: transactionIsPrivate,
+      });
+      expect(before.accounts.find((row) => row.id === accountId)).toMatchObject({
+        ownerUserId: owner, isPrivate: accountIsPrivate,
+      });
+      const targetTagIds = (rows: typeof before.links) => rows
+        .map((row) => row.transaction_tags)
+        .filter((link) => link.transactionId === transactionId)
+        .map((link) => link.tagId)
+        .sort();
+      const unrelatedLinks = (rows: typeof before.links) => rows
+        .map((row) => row.transaction_tags)
+        .filter((link) => link.transactionId !== transactionId);
+      const counts = (rows: typeof before.tags) => [ids.tag, other].map(
+        (tagId) => rows.find((row) => row.id === tagId)?.usageCount,
+      );
+      expect(targetTagIds(before.links)).toEqual([ids.tag]);
+      expect(counts(before.tags)).toEqual([2, 0]);
+
+      const expected = {
+        add: { requested: [other], links: [ids.tag, other].sort(), counts: [2, 1], action: "LINK",
+          details: { operation: "add_tags", addedTagIds: [other], removedTagIds: [] } },
+        set: { requested: [other], links: [other], counts: [1, 1], action: "UPDATE",
+          details: { operation: "set_tags", addedTagIds: [other], removedTagIds: [ids.tag] } },
+        remove: { requested: [ids.tag], links: [], counts: [1, 0], action: "UNLINK",
+          details: { operation: "remove_tag", addedTagIds: [], removedTagIds: [ids.tag] } },
+      }[operation];
+      await write(operation, "owner", transactionId, expected.requested).expect(200);
+      const after = await state();
+      expect(targetTagIds(after.links)).toEqual(expected.links);
+      expect(unrelatedLinks(after.links)).toEqual(unrelatedLinks(before.links));
+      expect(counts(after.tags)).toEqual(expected.counts);
+
+      const afterTargetAudit = await readTargetAudit(transactionId);
+      const priorTargetAuditIds = new Set(beforeTargetAudit.map((row) => row.id));
+      expect(afterTargetAudit.filter((row) => priorTargetAuditIds.has(row.id))).toEqual(beforeTargetAudit);
+      const fresh = afterTargetAudit.filter((row) => !priorTargetAuditIds.has(row.id));
+      expect(fresh).toHaveLength(1);
+      expect(fresh[0]).toMatchObject({
+        userId: owner, householdId: auditHouseholdId, entityType: "transaction", entityId: transactionId,
+        action: expected.action,
+      });
+      expect(fresh[0].details).toEqual(expected.details);
+
+      const priorFixtureAuditIds = new Set(before.audit.map((row) => row.id));
+      expect(after.audit.filter((row) => priorFixtureAuditIds.has(row.id))).toEqual(before.audit);
+      expect(after.audit.filter((row) => !priorFixtureAuditIds.has(row.id))).toEqual(fresh);
+    },
+  );
 
   it.each(operations)("%s rejects foreign supplied or existing references without cleanup", async (operation) => {
     const before = await state();
@@ -142,6 +225,42 @@ describe("R04 atomic single-transaction tag writers with real cookies", () => {
     await write(operation, "member", ids.sharedTx, operation === "remove" ? [ids.tag] : [other]).expect(500);
     expect(sawTx).toBe(true);
     expect(await state()).toEqual(before);
+  });
+
+  it("rolls a private owner write back after the real link, counter and audit are staged", async () => {
+    const owner = actors.get("owner")!.id;
+    const other = await newTag();
+    const before = await state();
+    const beforeTargetAudit = await readTargetAudit(ids.privateTx);
+    const priorTargetAuditIds = new Set(beforeTargetAudit.map((row) => row.id));
+    const original = businessAuditService.log.bind(businessAuditService);
+    let stagedPriorAudit: typeof beforeTargetAudit | undefined;
+    let staged: unknown;
+    vi.spyOn(businessAuditService, "log").mockImplementationOnce(async (entry) => {
+      const tx = entry.tx;
+      if (!tx) throw new Error("Missing audit transaction in private tag write");
+      await original(entry);
+      const links = await tx.select({ tagId: transactionTags.tagId }).from(transactionTags)
+        .where(and(eq(transactionTags.transactionId, ids.privateTx), eq(transactionTags.tagId, other)));
+      const counters = await tx.select({ usageCount: tags.usageCount }).from(tags).where(eq(tags.id, other));
+      const audit = await readTargetAudit(ids.privateTx, tx);
+      stagedPriorAudit = audit.filter((row) => priorTargetAuditIds.has(row.id));
+      const fresh = audit.filter((row) => !priorTargetAuditIds.has(row.id));
+      staged = { links, counters, auditCount: fresh.length, audit: fresh[0] };
+      throw new Error("Synthetic audit after-insert failure");
+    });
+
+    await write("add", "owner", ids.privateTx, [other]).expect(500);
+    expect(await state()).toEqual(before);
+    expect(await readTargetAudit(ids.privateTx)).toEqual(beforeTargetAudit);
+    expect(stagedPriorAudit).toEqual(beforeTargetAudit);
+    expect(staged).toMatchObject({
+      links: [{ tagId: other }], counters: [{ usageCount: 1 }], auditCount: 1,
+      audit: {
+        userId: owner, entityType: "transaction", entityId: ids.privateTx, action: "LINK",
+        details: { operation: "add_tags", addedTagIds: [other], removedTagIds: [] },
+      },
+    });
   });
 
   it.each([null, -1, 987])("does not repair inconsistent counter %s or disclose it", async (usageCount) => {
