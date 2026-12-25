@@ -14,10 +14,15 @@ export function readAccountBalanceHistory(accountId: string, householdId: string
   return readHistory(db, accountId, householdId, userId, dateRange, "financial.read");
 }
 
-/** The full history as CSV. Its PROCESS audit commits only with the complete text: a formatter failure undoes it (NEW-32). */
+/**
+ * The full history as CSV. Its PROCESS audit commits only with the complete text:
+ * a formatter failure undoes it (NEW-32). Read committed gives the publication
+ * statement its own snapshot, so the calendar read before it cannot fix an older grant.
+ */
 export function publishAccountBalanceHistoryCsv(accountId: string, householdId: string, userId: string,
   formatCsv: (history: HistoryPoint[]) => string): Promise<string> {
-  return db.transaction(async tx => formatCsv(await readHistory(tx, accountId, householdId, userId, "all", "financial.export")));
+  return db.transaction(async tx => formatCsv(await readHistory(tx, accountId, householdId, userId, "all", "financial.export")),
+    { isolationLevel: "read committed" });
 }
 
 async function readHistory(

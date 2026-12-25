@@ -212,7 +212,7 @@ export async function publishAccountSummaryCsv(householdId: string, userId: stri
       if (!current.financialsMatch) return null;
       if (failure || !summary) throw failure ?? new AccountFinancialDataUnavailable();
       return formatCsv({ summary, accounts: current.accounts });
-    });
+    }, { isolationLevel: "read committed" });
     if (csv !== null) return csv;
   }
   throw new ConflictError(VALUES_CHANGED_WHILE_READ);
