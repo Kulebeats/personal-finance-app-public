@@ -153,28 +153,32 @@ function requireHistoryScope(actor: Awaited<ReturnType<typeof readAccountActor>>
 const PUBLICATION_ATTEMPTS = 3;
 const VALUES_CHANGED_WHILE_READ = "Account values changed while being read. Please try again.";
 
+function captureWealth(householdId: string, userId: string, capability: "financial.read" | "financial.export", asOf: Date, history?: HistoryWindow) {
+  return db.transaction(async tx => {
+    const actor = await readAccountActor(tx, householdId, userId, capability);
+    requireHistoryScope(actor, history);
+    const inputs = await readInputs(tx, actor, asOf);
+    const capturedHistory = history ? await readCapturedAccountHistory(tx, householdId, history.from, history.to, inputs.accounts.map(account => account.id), history.scope) : undefined;
+    let summary: AccountWealthSummary | undefined;
+    let failure: CalculationError | AccountFinancialDataUnavailable | ConflictError | undefined;
+    try { summary = await valueInputs(tx, householdId, inputs); }
+    catch (error) {
+      if (error instanceof CalculationError || error instanceof AccountFinancialDataUnavailable || error instanceof ConflictError) failure = error;
+      else throw error;
+    }
+    return { inputs, summary, failure, capturedHistory };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+}
+
 /** Current values and captured history share one audience and one publication proof. */
-async function readWealthFrame(householdId: string, userId: string, capability: "financial.read" | "financial.export", history?: HistoryWindow, auditExport = false) {
+async function readWealthFrame(householdId: string, userId: string, history?: HistoryWindow) {
   const asOf = new Date();
   for (let attempt = 0; attempt < PUBLICATION_ATTEMPTS; attempt++) {
-    const captured = await db.transaction(async tx => {
-      const actor = await readAccountActor(tx, householdId, userId, capability);
-      requireHistoryScope(actor, history);
-      const inputs = await readInputs(tx, actor, asOf);
-      const capturedHistory = history ? await readCapturedAccountHistory(tx, householdId, history.from, history.to, inputs.accounts.map(account => account.id), history.scope) : undefined;
-      let summary: AccountWealthSummary | undefined;
-      let failure: CalculationError | AccountFinancialDataUnavailable | ConflictError | undefined;
-      try { summary = await valueInputs(tx, householdId, inputs); }
-      catch (error) {
-        if (error instanceof CalculationError || error instanceof AccountFinancialDataUnavailable || error instanceof ConflictError) failure = error;
-        else throw error;
-      }
-      return { inputs, summary, failure, capturedHistory };
-    }, { isolationLevel: "repeatable read", accessMode: "read only" });
+    const captured = await captureWealth(householdId, userId, "financial.read", asOf, history);
     // Assembly and SQL awaits cannot preserve an earlier account/private-parent
     // grant. Rebuild on changed visible inputs, including parent reassignment.
-    const current = await readAccountWealthPublication(householdId, userId, capability, asOf, financialProof(captured.inputs),
-      history, captured.capturedHistory?.cut ?? [], auditExport && !captured.failure);
+    const current = await readAccountWealthPublication(householdId, userId, "financial.read", asOf, financialProof(captured.inputs),
+      history, captured.capturedHistory?.cut ?? []);
     if (!current.financialsMatch) continue;
     const currentHistory = captured.capturedHistory && history ? applyCurrentCaptureCut(captured.capturedHistory,
       current.cut, current.changed, captured.inputs.accounts.map(account => account.id), history.scope) : undefined;
@@ -185,13 +189,37 @@ async function readWealthFrame(householdId: string, userId: string, capability: 
   throw new ConflictError(VALUES_CHANGED_WHILE_READ);
 }
 
-export async function readAccountSummary(householdId: string, userId: string, capability: "financial.read" | "financial.export" = "financial.read", auditExport = false) {
-  const frame = await readWealthFrame(householdId, userId, capability, undefined, auditExport && capability === "financial.export");
+export async function readAccountSummary(householdId: string, userId: string) {
+  const frame = await readWealthFrame(householdId, userId);
   return { summary: frame.summary!, accounts: frame.accounts };
 }
 
+type SummaryExport = { summary: AccountWealthSummary; accounts: Awaited<ReturnType<typeof readAccountWealthPublication>>["accounts"] };
+
+/**
+ * The account summary as CSV, under the summary's own capture and publication
+ * proof. The proof statement writes the PROCESS audit, and the complete text is
+ * built in the same transaction, so a formatter failure undoes the audit (NEW-32).
+ */
+export async function publishAccountSummaryCsv(householdId: string, userId: string,
+  formatCsv: (data: SummaryExport) => string): Promise<string> {
+  const asOf = new Date();
+  for (let attempt = 0; attempt < PUBLICATION_ATTEMPTS; attempt++) {
+    const { inputs, summary, failure } = await captureWealth(householdId, userId, "financial.export", asOf);
+    const csv = await db.transaction(async tx => {
+      const current = await readAccountWealthPublication(householdId, userId, "financial.export", asOf, financialProof(inputs),
+        undefined, [], !failure, tx);
+      if (!current.financialsMatch) return null;
+      if (failure || !summary) throw failure ?? new AccountFinancialDataUnavailable();
+      return formatCsv({ summary, accounts: current.accounts });
+    });
+    if (csv !== null) return csv;
+  }
+  throw new ConflictError(VALUES_CHANGED_WHILE_READ);
+}
+
 export async function readAccountSummaryHistory(householdId: string, userId: string, history: HistoryWindow) {
-  const frame = await readWealthFrame(householdId, userId, "financial.read", history);
+  const frame = await readWealthFrame(householdId, userId, history);
   const ownerUserId = canonicalAccountOwner(history.ownerUserId);
   return { series: frame.series, latest: frame.summary ? { assets: frame.summary.totalAssets, liabilities: frame.summary.totalLiabilities,
     netWorth: frame.summary.netWorth, currency: frame.summary.currency, valuationDate: frame.summary.valuationDate } : null,

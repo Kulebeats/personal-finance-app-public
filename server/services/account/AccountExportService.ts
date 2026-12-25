@@ -18,21 +18,19 @@ import { withTransaction } from "../../utils/withTransaction";
 import { NotFoundError, ValidationError } from "../../utils/errorHandler";
 import { logger } from "../../utils/logger";
 import { businessAuditService } from "../BusinessAuditService";
-import type { AccountReportingService } from "./AccountReportingService";
-import { readAccountBalanceHistory } from "../../repositories/AccountBalanceHistoryRead";
+import { publishAccountBalanceHistoryCsv } from "../../repositories/AccountBalanceHistoryRead";
+import { publishAccountSummaryCsv } from "../../repositories/AccountSummaryRead";
 import { accountBalanceHistoryToday } from "./accountBalanceHistoryCalendar";
 
 /**
  * Export accounts summary as CSV
  * Uses sanitized CSV output per TODO-008
  */
-export async function exportSummary(
-  accountService: AccountReportingService,
-  householdId: string,
-  userId: string,
-): Promise<string> {
-  const { accounts, summary } = await accountService.getSummaryExportData(householdId, userId);
+export function exportSummary(householdId: string, userId: string): Promise<string> {
+  return publishAccountSummaryCsv(householdId, userId, summaryCsv);
+}
 
+function summaryCsv({ accounts, summary }: Parameters<Parameters<typeof publishAccountSummaryCsv>[2]>[0]): string {
   const lines: string[] = [];
   lines.push("Account Name,Type,Institution,Balance,Currency,Is Asset");
 
@@ -76,22 +74,9 @@ export async function exportSummary(
  * Export balance history as CSV
  * Uses sanitized CSV output per TODO-008
  */
-export async function exportBalanceHistory(
-  accountService: AccountReportingService,
-  accountId: string,
-  householdId: string,
-  userId: string,
-): Promise<string> {
-  const history = await readAccountBalanceHistory(accountId, householdId, userId, "all", "financial.export", true);
-
-  const lines: string[] = [];
-  lines.push("Date,Amount");
-
-  for (const entry of history) {
-    lines.push(sanitizeCsvRow([entry.date, entry.balance]));
-  }
-
-  return lines.join("\n");
+export function exportBalanceHistory(accountId: string, householdId: string, userId: string): Promise<string> {
+  return publishAccountBalanceHistoryCsv(accountId, householdId, userId, history =>
+    ["Date,Amount", ...history.map(entry => sanitizeCsvRow([entry.date, entry.balance]))].join("\n"));
 }
 
 /**

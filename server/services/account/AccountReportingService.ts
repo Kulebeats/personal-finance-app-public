@@ -24,9 +24,6 @@ export class AccountReportingService extends AccountCoreService {
     return (await readAccountSummary(householdId, userId)).summary;
   }
 
-  async getSummaryExportData(householdId: string, userId: string) {
-    return readAccountSummary(householdId, userId, "financial.export", true);
-  }
   /**
    * Update account ownership (optionally within a transaction)
    */
@@ -99,7 +96,7 @@ export class AccountReportingService extends AccountCoreService {
    * Delegates to AccountExportService
    */
   async exportSummary(householdId: string, userId: string): Promise<string> {
-    return exportSummaryFn(this, householdId, userId);
+    return exportSummaryFn(householdId, userId);
   }
 
   /**
@@ -111,7 +108,7 @@ export class AccountReportingService extends AccountCoreService {
     householdId: string,
     userId: string,
   ): Promise<string> {
-    return exportBalanceHistoryFn(this, accountId, householdId, userId);
+    return exportBalanceHistoryFn(accountId, householdId, userId);
   }
 
   /**

@@ -15,7 +15,7 @@ import { householdSecurityPriceProjection } from "../services/investment/househo
 export async function readAccountWealthPublication(
   householdId: string, userId: string, capability: "financial.read" | "financial.export", asOf: Date,
   financialProof: unknown, history?: AccountHistoryWindow, previous: CaptureVersion[] = [],
-  auditExport = false,
+  auditExport = false, database: Pick<typeof db, "execute"> = db,
 ) {
   const roles = capability === "financial.export" ? ["owner", "admin", "member"] : ["owner", "admin", "member", "view_only", "professional"];
   const date = asOf.toISOString().slice(0, 10);
@@ -29,7 +29,7 @@ export async function readAccountWealthPublication(
   const visible = visibleAccountPredicate({ householdId, userId, role: "member" });
   const includeAccounts = !history || history.includeAccounts === true;
   type Result = { allowed: boolean; financialsMatch: boolean; cut: CaptureVersion[]; changed: CaptureSource[]; accounts: AccountListJson[] };
-  const result = await db.execute<Result>(sql`with allowed_member as (
+  const result = await database.execute<Result>(sql`with allowed_member as (
     select 1 from ${householdMembers} where household_id=${householdId}::uuid and user_id=${userId}::uuid
       and role in (${sql.join(roles.map(role => sql`${role}`), sql`,`)})
       and (${history?.scope !== "household"}::boolean or role in ('owner','admin'))
