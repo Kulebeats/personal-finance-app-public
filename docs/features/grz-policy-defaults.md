@@ -10,7 +10,7 @@ The server publishes these defaults in `server/services/grz/grzPolicyDefaults.ts
 | T-bill discount withholding | 15% of the discount (face value less purchase price) | `calculateTBillResults` |
 | Principal withholding | 0 | bond schedule (principal row) |
 | Bond sale withholding | 0 (none applied) | `server/services/grz/bondSale.ts` |
-| Recorded T-bill yield | discount / purchase price x 365 / tenor days (ACT/365) | `calculateTBillResults` |
+| Recorded T-bill yield | discount / purchase price x 365 / days from purchase to maturity (ACT/365) | `calculateTBillResults` |
 | T-bill auction calculator | discount rate x tenor days / 360 (ACT/360) | `calculateTBillYield` |
 | Accrued interest calculator | ACT/365 by default; ACT/360 and 30/360 can be chosen | `calculateAccruedInterest` |
 

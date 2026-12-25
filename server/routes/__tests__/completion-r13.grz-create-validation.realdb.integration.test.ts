@@ -142,6 +142,8 @@ describe("R13.3 GRZ acquisition records refuse impossible values", () => {
     ["maturity on purchase", { maturityDate: "2026-07-01" }],
     ["zero tenor", { tenorDays: 0 }],
     ["negative tenor", { tenorDays: -91 }],
+    // NEW-35: the annualised yield would not fit its column.
+    ["a price too low for its yield to be recorded", { purchasePrice: "0.01" }],
     // A-42: the maturity job cannot settle a bill that names no account.
     ["no settlement account", { accountId: undefined }],
     ["a null settlement account", { accountId: null }],
@@ -186,6 +188,14 @@ describe("R13.3 GRZ acquisition records refuse impossible values", () => {
     expect(matured).toMatchObject({ status: "matured", accountId: ids.sharedAccount });
     const [income] = await db.select().from(transactions).where(eq(transactions.id, matured.maturityIncomeTxId!));
     expect(income).toMatchObject({ accountId: ids.sharedAccount, amount: "25.50", type: "income" });
+  });
+
+  it("NEW-35: a T-bill bought part-way through its tenor earns its yield over the days held", async () => {
+    // 200 days: 30 / 970 x 365 / 200. Over the 364-day tenor it would read 0.0310.
+    const created = await post("/api/grz/tbills").send(bill({ tenorDays: 364, maturityDate: "2027-01-17" })).expect(201);
+    expect(created.body.data).toMatchObject({ tenorDays: 364, purchaseYield: "0.0564" });
+    const [audit] = await readAcquisitionAudit("bill", created.body.data.id);
+    expect(audit.details).toMatchObject({ newValue: { purchaseYield: "0.0564" } });
   });
 
   it("accepts a valid bond and a zero-interest T-bill bought at face", async () => {

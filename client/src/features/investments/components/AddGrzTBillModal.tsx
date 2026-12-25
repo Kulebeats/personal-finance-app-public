@@ -34,7 +34,7 @@ import { useAccounts } from "@/hooks/useAccounts";
 import { TBillSettlementAccountField } from "./TBillSettlementAccountField";
 import { Loader2 } from "lucide-react";
 import { useHouseholdCalendarToday } from "@/lib/calendarZone";
-import { shiftCalendarDate } from "@shared/household-calendar";
+import { calendarDaysBetween, shiftCalendarDate } from "@shared/household-calendar";
 import { tbillFormSchema } from "./AddGrzTBillModalData";
 
 const formSchema = tbillFormSchema;
@@ -87,19 +87,16 @@ export function AddGrzTBillModal({
     if (CALENDAR_DATE.test(purchase) && Number.isInteger(tenor)) form.setValue("maturityDate", shiftCalendarDate(purchase, tenor));
   };
 
+  const [purchased, matures] = form.watch(["purchaseDate", "maturityDate"]);
+  const daysHeld = CALENDAR_DATE.test(purchased) && CALENDAR_DATE.test(matures) ? calendarDaysBetween(purchased, matures) : 0;
+
   async function onSubmit(values: z.infer<typeof formSchema>) {
     try {
-      // Calculate yield roughly? Or let backend handle valid field.
-      // Yield = ((Face - Price) / Price) * (365 / Tenor)
-      const yieldVal =
-        ((values.faceValue - values.purchasePrice) / values.purchasePrice) *
-        (365 / values.tenorDays);
-
+      // The server works out the yield from the price and the dates.
       await createTBill.mutateAsync({
         ...values,
         faceValue: values.faceValue.toString(),
         purchasePrice: values.purchasePrice.toString(),
-        purchaseYield: isFinite(yieldVal) ? yieldVal.toString() : null,
         status: "active",
       });
 
@@ -247,7 +244,9 @@ export function AddGrzTBillModal({
                     <FormControl>
                       <Input type="date" {...field} />
                     </FormControl>
-                    <Description>Auto-calculated</Description>
+                    <FormDescription>
+                      {daysHeld > 0 ? `${daysHeld} days from purchase, used for the yield.` : "Must fall after the purchase date."}
+                    </FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}
@@ -278,8 +277,4 @@ export function AddGrzTBillModal({
       </DialogContent>
     </Dialog>
   );
-}
-
-function Description({ children }: { children: React.ReactNode }) {
-  return <p className="text-[0.8rem] text-muted-foreground">{children}</p>;
 }

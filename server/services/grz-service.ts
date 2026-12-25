@@ -107,10 +107,17 @@ export function generateBondSchedule(
   return schedule;
 }
 
+/** The largest yield, as a fraction, that grz_tbills.purchase_yield can hold. */
+export const MAX_RECORDED_YIELD = 99.9999;
+
+/**
+ * `daysHeld` runs from purchase to maturity. It is not the bill's tenor: a
+ * 364-day bill bought with 200 days left earns its discount over 200 (NEW-35).
+ */
 export function calculateTBillResults(
   faceValue: number | string,
   purchasePrice: number | string,
-  tenorDays: number
+  daysHeld: number
 ) {
   const faceMoney = new Money(faceValue);
   const priceMoney = new Money(purchasePrice);
@@ -119,10 +126,10 @@ export function calculateTBillResults(
   const netProceeds = faceMoney.subtract(wht);
 
   // Annualized Yield (a ratio, not money):
-  // Yield = (Discount / Purchase Price) * (365 / Tenor)
+  // Yield = (Discount / Purchase Price) * (365 / Days held)
   const annualizedYield = new Decimal(discount.toFullString())
     .div(priceMoney.toFullString())
-    .times(new Decimal(365).div(tenorDays));
+    .times(new Decimal(365).div(daysHeld));
 
   return {
     discount: moneyToCents(discount),

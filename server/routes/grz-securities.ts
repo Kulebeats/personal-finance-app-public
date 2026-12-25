@@ -13,12 +13,14 @@ import { z } from "zod";
 import {
   generateBondSchedule,
   calculateTBillResults,
+  MAX_RECORDED_YIELD,
 } from "../services/grz-service";
 import { transactionService } from "../services/TransactionService";
 import { householdGuard } from "../middleware/householdGuard";
 import { requireRole } from "../middleware/validateEntity";
 import { requireAuth } from "../auth";
 import { Money } from "../core/money";
+import { calendarDaysBetween } from "@shared/household-calendar";
 import { isValidDateString } from "../utils/dateUtils";
 import { householdToday } from "../services/householdCalendarToday";
 import { withTransaction } from "../utils/withTransaction";
@@ -179,7 +181,11 @@ router.post(
       );
     }
     const data = parseResult.data;
-    const calculations = calculateTBillResults(data.faceValue, data.purchasePrice, data.tenorDays);
+    const calculations = calculateTBillResults(data.faceValue, data.purchasePrice,
+      calendarDaysBetween(data.purchaseDate, data.maturityDate));
+    if (calculations.annualizedYield > MAX_RECORDED_YIELD) {
+      throw new ValidationError("The purchase price is too low for this face value and these dates");
+    }
 
     const newTBill = await withTransaction(async (tx) => {
       const actor = await lockGrzWriter(tx, req.householdContext!);

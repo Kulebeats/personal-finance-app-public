@@ -39,7 +39,7 @@ export const GRZ_POLICY_DEFAULTS: Readonly<GrzPolicyDefaults> = Object.freeze({
   tbillDiscountWithholding: { rule: "Withholding on a T-bill's discount (face value less purchase price)", value: whtRate },
   principalWithholding: { rule: "Withholding on returned bond principal", value: "0" },
   bondSaleWithholding: { rule: "Withholding on a bond sale's proceeds", value: "0" },
-  tbillYieldDayBasis: { rule: "Recorded T-bill yield: discount / purchase price x 365 / tenor days", value: "ACT/365" },
+  tbillYieldDayBasis: { rule: "Recorded T-bill yield: discount / purchase price x 365 / days from purchase to maturity", value: "ACT/365" },
   auctionYieldDayBasis: { rule: "T-bill auction calculator: price and yields from the discount rate x tenor days / 360", value: "ACT/360" },
   accruedInterestDayCount: { rule: "Accrued interest calculator default; ACT/360 and 30/360 can be chosen", value: "ACT/365" },
 });

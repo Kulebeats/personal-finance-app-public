@@ -49,4 +49,13 @@ it("A-42: sends the chosen visible ZMW asset account with the T-bill", async () 
     accountId: accountRows[0].id, faceValue: "1000", purchasePrice: "970",
   })));
   expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0][0]).not.toHaveProperty("purchaseYield"); // the server's figure, never the form's
+});
+
+it("NEW-35: shows the days the yield covers when a bill is bought part-way through its tenor", () => {
+  render(<AddGrzTBillModal open><button>Record</button></AddGrzTBillModal>);
+  fireEvent.change(screen.getByLabelText("Purchase Date"), { target: { value: "2026-07-01" } });
+  expect(screen.getByText("91 days from purchase, used for the yield.")).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Maturity Date"), { target: { value: "2027-01-17" } });
+  expect(screen.getByText("200 days from purchase, used for the yield.")).toBeVisible();
 });

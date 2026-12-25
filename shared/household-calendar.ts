@@ -72,6 +72,18 @@ export function householdMonthRange(instant: Date, timeZone: string, offsetMonth
 }
 
 const CALENDAR_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MS_PER_CALENDAR_DAY = 24 * 60 * 60 * 1000;
+
+/** Whole calendar days from one "YYYY-MM-DD" date to another; negative when `to` is earlier. */
+export function calendarDaysBetween(from: string, to: string): number {
+  const [start, end] = [from, to].map((date) => {
+    const match = CALENDAR_DATE_PATTERN.exec(date);
+    if (!match) throw new Error("Calendar date must be YYYY-MM-DD");
+    const [year, month, day] = match.slice(1).map((part) => Number.parseInt(part, 10));
+    return Date.UTC(year, month - 1, day);
+  });
+  return Math.round((end - start) / MS_PER_CALENDAR_DAY);
+}
 
 /**
  * Moves a calendar date ("YYYY-MM-DD") by whole days in calendar arithmetic,
