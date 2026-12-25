@@ -27,7 +27,7 @@ import { writeRecurringLink, writeSignedRecurringLink } from "./RecurringLinkWri
 import { confirmVisiblePattern } from "./RecurringPatternConfirmation";
 import { unlinkVisibleRecurringSource } from "./RecurringUnlinkWriter";
 import { auditRecurringRule, type RecurringAuditRequest } from "./RecurringRuleAudit";
-import { attachRecurringDefinition, getVerifiedRecurringRuleCurrency, type RecurringLinkUnits, type VisibleRecurringRule } from "./RecurringDenomination";
+import { attachRecurringDefinition, getVerifiedRecurringRuleCurrency, sharesRecurringFlowAndUnit, type RecurringLinkUnits, type VisibleRecurringRule } from "./RecurringDenomination";
 
 export class RecurringLinkingService extends RecurringProcessingService {
   /**
@@ -166,6 +166,9 @@ export class RecurringLinkingService extends RecurringProcessingService {
             eq(transactions.id, transaction.id), visibleTransactionPredicate(actor),
           )).limit(1);
           if (!source || source.isRecurring || source.recurringTransactionId) return;
+          // The rule or its proven unit may have changed since it was ranked.
+          const unit = await getVerifiedRecurringRuleCurrency(rule.id, actor.householdId, tx);
+          if (!sharesRecurringFlowAndUnit(source, rule, unit)) return;
           const current = patternDetectionService.matchRule(source, rule);
           if (current) await writeSignedRecurringLink(tx, rule, source, actor, { matchMethod: "auto", matchConfidence: current.confidence });
         }, { additionalTransactionIds: [transaction.id], lockTransactionsForUpdate: true });

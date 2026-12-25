@@ -7,6 +7,7 @@ import type { Frequency } from "../core/calculations/recurring/types";
 import type { HouseholdContext } from "../middleware/householdGuard";
 import { detectVisiblePatterns } from "./recurring/RecurringPatternSelection";
 import { listVisibleRecurringRules } from "./recurring/RecurringAudienceQuery";
+import { sharesRecurringFlowAndUnit } from "./recurring/RecurringDenomination";
 import type { PatternSelection } from "@shared/recurring-pattern";
 
 export interface DetectionOptions {
@@ -92,7 +93,10 @@ export class PatternDetectionService {
     householdId: string,
     actor?: HouseholdContext,
   ): Promise<MatchResult | null> {
-    const rules = actor ? await listVisibleRecurringRules(actor) : await recurringRepository.findByHousehold(householdId);
+    // Drop ineligible rules before ranking, so one cannot outscore a rule that may link.
+    const rules = actor
+      ? (await listVisibleRecurringRules(actor)).filter(rule => sharesRecurringFlowAndUnit(transaction, rule, rule.verifiedCurrency))
+      : await recurringRepository.findByHousehold(householdId);
 
     let bestMatch: MatchResult | null = null;
 

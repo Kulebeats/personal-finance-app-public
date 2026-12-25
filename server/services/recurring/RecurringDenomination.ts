@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { and, eq, getTableColumns, sql, type SQLWrapper } from "drizzle-orm";
-import { recurringTransactionHistory, recurringTransactions, type RecurringTransaction } from "@shared/schema";
+import { recurringTransactionHistory, recurringTransactions, type RecurringTransaction, type Transaction } from "@shared/schema";
 import { db } from "../../db";
 import { Money } from "../../core/money";
 import type { TransactionType } from "../../utils/withTransaction";
@@ -64,6 +64,13 @@ export function verifiedRecurringCurrencySql(columns: { id: SQLWrapper; amount: 
     then 'ZMW' else null end
     from recurring_transaction_history receipt where receipt.recurring_transaction_id = ${id}
       and receipt.action in (${DENOMINATION_ACTION}, ${DENOMINATION_INVALIDATED_ACTION}) order by receipt.created_at desc, receipt.id desc limit 1)`;
+}
+
+/** An automatic match needs the same direction and the rule's proven unit; an unproven rule or posting never matches. */
+export function sharesRecurringFlowAndUnit(
+  source: Pick<Transaction, "type" | "currency">, rule: Pick<RecurringTransaction, "type">, verifiedCurrency: "ZMW" | null,
+): boolean {
+  return source.type === rule.type && verifiedCurrency !== null && source.currency === verifiedCurrency;
 }
 
 /** Currency evidence does not itself confer access to the rule or its contributors. */
