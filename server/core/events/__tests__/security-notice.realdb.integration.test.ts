@@ -122,29 +122,53 @@ describe("security notice dispatcher uses persisted outcomes", () => {
     expect(await read(item.eventId)).toMatchObject({ status: "suppressed", lastError: change === "preference" ? "email_preference_disabled" : "subject_erased" });
     expect(mail.sendEmail).not.toHaveBeenCalled();
   });
-  it("persists a quiet-hours deferral in the subject timezone without consuming an attempt", async () => {
-    const item = await fixture();
-    vi.mocked(mail.isEmailServiceConfigured).mockReturnValue(true);
-    const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Lusaka", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date()).split(":").map(Number);
+  // The fixture's profile zone is Africa/Lusaka. Asia/Tokyo is seven hours ahead, and neither zone changes its clocks.
+  const windowAroundNow = (timeZone: string) => {
+    const parts = new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date()).split(":").map(Number);
     const minute = parts[0] * 60 + parts[1];
     const time = (value: number) => `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
-    await pool.query("INSERT INTO user_quiet_hours(user_id,enabled,start_time,end_time) VALUES ($1,true,$2,$3)", [item.id, time((minute + 1410) % 1440), time((minute + 30) % 1440)]);
+    return [time((minute + 1410) % 1440), time((minute + 30) % 1440)];
+  };
+  const saveQuietHours = (userId: string, [start, end]: string[], timezone: string) => pool.query(
+    "INSERT INTO user_quiet_hours(user_id,enabled,start_time,end_time,timezone) VALUES ($1,true,$2,$3,$4)", [userId, start, end, timezone]);
+  it("defers in the zone saved with the quiet hours, not the profile zone, then sends the same notice once", async () => {
+    const item = await fixture();
+    vi.mocked(mail.isEmailServiceConfigured).mockReturnValue(true);
+    await saveQuietHours(item.id, windowAroundNow("Asia/Tokyo"), "Asia/Tokyo");
     expect(await processEvents()).toBe(0);
     const deferred = await read(item.eventId);
     expect(deferred).toMatchObject({ status: "pending", retryCount: 0, lastError: "quiet_hours_deferred", dispatchStartedAt: null });
     expect(deferred.nextRetryAt!.getTime()).toBeGreaterThan(Date.now());
     expect(mail.sendEmail).not.toHaveBeenCalled();
     // Check the actual polling predicate rather than the fixture selector.
+    const selector = vi.mocked(outboxEventService.getPendingEvents).getMockImplementation()!;
     vi.mocked(outboxEventService.getPendingEvents).mockRestore();
     expect((await outboxEventService.getPendingEvents(1000)).some((event) => event.id === item.eventId)).toBe(false);
+
+    // The window has passed and the retry is due.
+    vi.spyOn(outboxEventService, "getPendingEvents").mockImplementation(selector);
+    await pool.query("UPDATE user_quiet_hours SET enabled = false WHERE user_id = $1", [item.id]);
+    await pool.query("UPDATE outbox_events SET next_retry_at = now() - interval '1 second' WHERE id = $1", [item.eventId]);
+    expect(await processEvents()).toBe(1);
+    expect(await processEvents()).toBe(0);
+    expect(await read(item.eventId)).toMatchObject({ status: "completed", retryCount: 0 });
+    expect(mail.sendEmail).toHaveBeenCalledTimes(1);
+  });
+  it("sends when only the profile zone would place now inside the quiet hours", async () => {
+    const item = await fixture();
+    vi.mocked(mail.isEmailServiceConfigured).mockReturnValue(true);
+    await saveQuietHours(item.id, windowAroundNow("Africa/Lusaka"), "Asia/Tokyo");
+    expect(await processEvents()).toBe(1);
+    expect(await read(item.eventId)).toMatchObject({ status: "completed", retryCount: 0 });
+    expect(mail.sendEmail).toHaveBeenCalledTimes(1);
   });
   it("resolves cross-midnight and DST quiet hours in real instants and rejects invalid configuration", () => {
-    const quiet = { enabled: true, startTime: "22:00:00", endTime: "06:00:00" };
-    expect(quietHoursRetryAt(quiet, "Africa/Lusaka", new Date("2026-10-15T21:00:00Z"))?.toISOString()).toBe("2026-10-16T04:00:00.000Z");
-    expect(quietHoursRetryAt({ ...quiet, startTime: "01:00:00", endTime: "03:00:00" }, "America/New_York", new Date("2026-11-01T05:30:00Z"))?.toISOString()).toBe("2026-11-01T08:00:00.000Z");
-    expect(quietHoursRetryAt(quiet, "Africa/Lusaka", new Date("2026-10-15T10:00:00Z"))).toBeNull();
-    expect(() => quietHoursRetryAt(quiet, "Invalid/Zone", new Date())).toThrow();
-    expect(() => quietHoursRetryAt({ ...quiet, endTime: quiet.startTime }, "UTC", new Date())).toThrow();
+    const quiet = { enabled: true, startTime: "22:00:00", endTime: "06:00:00", timezone: "Africa/Lusaka" };
+    expect(quietHoursRetryAt(quiet, new Date("2026-10-15T21:00:00Z"))?.toISOString()).toBe("2026-10-16T04:00:00.000Z");
+    expect(quietHoursRetryAt({ ...quiet, startTime: "01:00:00", endTime: "03:00:00", timezone: "America/New_York" }, new Date("2026-11-01T05:30:00Z"))?.toISOString()).toBe("2026-11-01T08:00:00.000Z");
+    expect(quietHoursRetryAt(quiet, new Date("2026-10-15T10:00:00Z"))).toBeNull();
+    expect(() => quietHoursRetryAt({ ...quiet, timezone: "Invalid/Zone" }, new Date())).toThrow();
+    expect(() => quietHoursRetryAt({ ...quiet, endTime: quiet.startTime, timezone: "UTC" }, new Date())).toThrow();
   });
   it("rejects an unexpected payload field without completing it or invoking transport", async () => {
     const item = await fixture();

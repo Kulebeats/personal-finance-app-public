@@ -20,7 +20,8 @@ async function preflight(tx: TransactionType, event: OutboxEvent, user: User | u
   else if (!(await securityNoticePreferences(tx, user.id, payload.kind)).email) { reason = "email_preference_disabled"; suppressed = true; }
   else {
     const [quiet] = await tx.select().from(userQuietHours).where(eq(userQuietHours.userId, user.id));
-    try { nextRetryAt = quietHoursRetryAt(quiet, user.timezone, now); }
+    // The zone saved with the window, as ordinary delivery reads it; the profile zone can differ.
+    try { nextRetryAt = quietHoursRetryAt(quiet, now); }
     catch { reason = "email_delivery_policy_invalid"; }
     if (nextRetryAt) reason = "quiet_hours_deferred";
     else if (!reason && !isEmailServiceConfigured()) reason = "email_transport_unavailable";
