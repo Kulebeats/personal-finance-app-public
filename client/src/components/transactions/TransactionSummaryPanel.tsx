@@ -22,13 +22,15 @@ interface TransactionSummaryPanelProps {
   lastTransactionDate?: string | null;
   isCollapsed: boolean;
   onToggle: () => void;
+  /** Downloads the listed transactions, as the page's Export button does. */
+  onDownload: () => void;
   className?: string;
 }
 
 export function TransactionSummaryPanel({
   income, expenses, netFlow, transactionCount, currency = "ZMW", period, isLoading = false, error,
   largestTransaction, largestExpense, averageTransaction, firstTransactionDate, lastTransactionDate,
-  isCollapsed, className,
+  isCollapsed, onDownload, className,
 }: TransactionSummaryPanelProps) {
   const [currentView, setCurrentView] = useState(0);
   const available = [income, expenses, netFlow].every(value => value !== undefined && isParsableMoneyString(value))
@@ -66,7 +68,7 @@ export function TransactionSummaryPanel({
       case 1:
         return <SummaryDetailView income={income} expenses={expenses} transactionCount={transactionCount} currency={currency}
           largestTransaction={largestTransaction} largestExpense={largestExpense} averageTransaction={averageTransaction}
-          firstTransactionDate={firstTransactionDate} lastTransactionDate={lastTransactionDate} />;
+          firstTransactionDate={firstTransactionDate} lastTransactionDate={lastTransactionDate} onDownload={onDownload} />;
       case 2:
         return <SummaryChartView income={income} expenses={expenses} netFlow={netFlow} currency={currency} netFlowColor={netFlowColor} />;
       default:

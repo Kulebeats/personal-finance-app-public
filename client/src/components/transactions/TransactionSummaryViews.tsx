@@ -26,6 +26,7 @@ type DetailViewProps = {
   averageTransaction?: SummaryAmount | null;
   firstTransactionDate?: string | null;
   lastTransactionDate?: string | null;
+  onDownload: () => void;
 };
 
 type ChartViewProps = {
@@ -164,6 +165,7 @@ export function SummaryDetailView({
   firstTransactionDate,
   lastTransactionDate,
   currency = "ZMW",
+  onDownload,
 }: DetailViewProps) {
   return (
     <div className="space-y-3">
@@ -202,7 +204,7 @@ export function SummaryDetailView({
         value={formatSummaryDate(lastTransactionDate)}
       />
 
-      <Button variant="link" className="text-blue-600 h-auto p-0 mt-2">
+      <Button variant="link" className="text-blue-600 h-auto p-0 mt-2" onClick={onDownload}>
         Download CSV
       </Button>
     </div>

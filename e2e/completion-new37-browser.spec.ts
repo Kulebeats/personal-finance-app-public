@@ -214,6 +214,13 @@ test("Transactions Export downloads a CSV holding the household's transactions",
   ]);
   expect(download.suggestedFilename()).toMatch(/\.csv$/);
   const csv = await downloadedText(download);
+  // The summary panel's second view offers the same file.
+  await page.getByRole("button", { name: "Next summary view", exact: true }).click();
+  const [summaryDownload] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Download CSV", exact: true }).click(),
+  ]);
+  expect(await downloadedText(summaryDownload)).toBe(csv);
   const date = await seededDate();
   // Every row in full: the stored amount with its type, so a sign or type
   // reversal changes the row, and nothing else is exported.

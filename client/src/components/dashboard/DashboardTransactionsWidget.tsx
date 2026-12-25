@@ -16,22 +16,11 @@ import {
 import { Link } from "wouter";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { useTransactions } from "@/hooks/useTransactions";
-import { useCategories } from "@/hooks/useCategories";
 import { useState } from "react";
+import type { Transaction } from "@/lib/api";
 import { toMoneyNumber } from "@/lib/money";
 import { TransactionDetailModal } from "./TransactionDetailModal";
 import { WidgetErrorState } from "./WidgetErrorState";
-
-interface TransactionDisplay {
-  id: string;
-  name: string;
-  date: string;
-  amount: number;
-  type: "income" | "expense" | "transfer" | "balance_adjustment";
-  categoryId?: string;
-  categoryName: string;
-  icon: LucideIcon;
-}
 
 const ICON_MAP: Record<string, LucideIcon> = {
   Entertainment: Video,
@@ -46,27 +35,10 @@ const ICON_MAP: Record<string, LucideIcon> = {
   Dining: Coffee,
 };
 
-function parseLocalDate(value: string): Date {
-  if (value.includes("T")) {
-    return new Date(value);
-  }
-
-  const [year, month, day] = value.split("-").map(Number);
-  if (!year || !month || !day) {
-    return new Date(value);
-  }
-  return new Date(year, month - 1, day);
-}
-
 export default function DashboardTransactionsWidget() {
-  const { formatCurrency, formatDate } = useFormatters();
+  const { formatCurrency } = useFormatters();
   const { data, isLoading, error, refetch } = useTransactions({ limit: 5 });
-  const { data: categoriesData, isLoading: categoriesLoading } =
-    useCategories();
-  const categories = categoriesData?.categories ?? [];
-  const [selectedTransaction, setSelectedTransaction] =
-    useState<TransactionDisplay | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
+  const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
 
   if (isLoading) {
     return (
@@ -76,14 +48,20 @@ export default function DashboardTransactionsWidget() {
     );
   }
 
+  // Rendered in every state below, so a failed refresh never closes an edit in progress.
+  const details = <TransactionDetailModal transaction={selectedTransaction} onClose={() => setSelectedTransaction(null)} />;
+
   if (error) {
     return (
-      <WidgetErrorState
-        title="Unable to load transactions"
-        message="Failed to fetch recent activity."
-        onRetry={() => refetch()}
-        className="shadow-sm border-border/50 h-full"
-      />
+      <>
+        <WidgetErrorState
+          title="Unable to load transactions"
+          message="Failed to fetch recent activity."
+          onRetry={() => refetch()}
+          className="shadow-sm border-border/50 h-full"
+        />
+        {details}
+      </>
     );
   }
 
@@ -95,31 +73,6 @@ export default function DashboardTransactionsWidget() {
       if (categoryName.includes(key)) return Icon;
     }
     return Receipt;
-  };
-
-  const toDisplayTransaction = (transaction: (typeof transactions)[number]) => {
-    const amountValue = toMoneyNumber(transaction.amount);
-    const signedAmount =
-      transaction.type === "expense" ? -amountValue : amountValue;
-    const categoryName = transaction.categoryName || "Uncategorized";
-    const Icon = getIcon(categoryName);
-    const dateValue = parseLocalDate(transaction.date);
-
-    return {
-      id: transaction.id,
-      name: transaction.name,
-      date: formatDate(dateValue),
-      amount: signedAmount,
-      type: transaction.type,
-      categoryId: transaction.categoryId,
-      categoryName,
-      icon: Icon,
-    };
-  };
-
-  const handleRowClick = (transaction: (typeof transactions)[number]) => {
-    setSelectedTransaction(toDisplayTransaction(transaction));
-    setModalOpen(true);
   };
 
   return (
@@ -159,7 +112,7 @@ export default function DashboardTransactionsWidget() {
                 <button
                   key={t.id}
                   type="button"
-                  onClick={() => handleRowClick(t)}
+                  onClick={() => setSelectedTransaction(t)}
                   className="flex items-center justify-between px-6 py-4 hover:bg-muted/20 transition-colors cursor-pointer group w-full text-left"
                   aria-label={`View transaction ${t.name}`}
                 >
@@ -199,7 +152,7 @@ export default function DashboardTransactionsWidget() {
                       )}
                     >
                       {isIncome ? "+" : ""}
-                      {formatCurrency(displayAmount)}
+                      {formatCurrency(displayAmount, t.amount.currency)}
                     </span>
                     <ChevronRight className="w-4 h-4 text-muted-foreground/50" />
                   </div>
@@ -211,13 +164,7 @@ export default function DashboardTransactionsWidget() {
       </CardContent>
       </Card>
 
-      <TransactionDetailModal
-        transaction={selectedTransaction}
-        open={modalOpen}
-        onOpenChange={setModalOpen}
-        categories={categories}
-        categoriesLoading={categoriesLoading}
-      />
+      {details}
     </>
   );
 }

@@ -9,7 +9,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { GoalProgressBar } from "./GoalProgressBar";
 import { useFormatters } from "@/contexts/SettingsContext";
-import { Trophy, Star, Sparkles, Target, Share2 } from "lucide-react";
+import { Trophy, Star, Sparkles, Target } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 interface MilestoneModalProps {
@@ -126,15 +126,6 @@ export function MilestoneModal({
               <Button variant="outline" className="flex-1" onClick={onClose}>
                 Continue
               </Button>
-              {milestone === 100 && (
-                <Button
-                  className="flex-1 gap-2"
-                  style={{ backgroundColor: color ?? undefined }}
-                >
-                  <Share2 className="w-4 h-4" />
-                  Share
-                </Button>
-              )}
             </div>
           </div>
         </DialogContent>

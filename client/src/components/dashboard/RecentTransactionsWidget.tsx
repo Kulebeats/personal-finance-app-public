@@ -11,26 +11,16 @@ import {
   Loader2,
   type LucideIcon,
 } from "lucide-react";
-import { useState, useMemo } from "react";
+import { useState } from "react";
 import { TransactionDetailModal } from "./TransactionDetailModal";
+import { transactionDay } from "./transactionDay";
+import { WidgetErrorState } from "./WidgetErrorState";
 import { Link } from "wouter";
-import { useTransactions } from "@/hooks/use-finance-data";
-import { useCategories } from "@/hooks/useCategories";
+import { useTransactions } from "@/hooks/useTransactions";
 import { useFormatters } from "@/contexts/SettingsContext";
-
-/**
- * Display representation of a transaction for the widget
- */
-interface TransactionDisplay {
-  id: string;
-  name: string;
-  date: string;
-  amount: number;
-  type: "income" | "expense" | "transfer";
-  categoryId?: string;
-  categoryName: string;
-  icon: LucideIcon;
-}
+import type { Transaction } from "@/lib/api";
+import { toMoneyNumber } from "@/lib/money";
+import { calendarDaysAgo, calendarToday, useCalendarTimeZone } from "@/lib/calendarZone";
 
 const categoryIcons: Record<string, LucideIcon> = {
   Groceries: ShoppingBag,
@@ -41,88 +31,38 @@ const categoryIcons: Record<string, LucideIcon> = {
   default: DollarSign,
 };
 
-function parseLocalDate(value: string): Date {
-  const [year, month, day] = value.split("-").map(Number);
-  if (!year || !month || !day) {
-    return new Date(value);
-  }
-  return new Date(year, month - 1, day);
-}
+const RECENT_COUNT = 5;
 
-function toLocalDateKey(date: Date): string {
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(
-    date.getDate()
-  )}`;
+function recentDayLabel(date: string): string {
+  if (date === calendarToday()) return "Today";
+  if (date === calendarDaysAgo(1)) return "Yesterday";
+  return transactionDay(date).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
 export default function RecentTransactionsWidget() {
-  const [selectedTransaction, setSelectedTransaction] =
-    useState<TransactionDisplay | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
-  const { transactions: allTransactions, loading: transactionsLoading } =
-    useTransactions();
-  const { data: categoriesData, isLoading: categoriesLoading } =
-    useCategories();
+  useCalendarTimeZone(); // Re-derive "today" when the household zone arrives.
+  const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
+  const { data, isLoading: transactionsLoading, error, refetch } =
+    useTransactions({ endDate: calendarToday(), limit: RECENT_COUNT });
   const { formatCurrency } = useFormatters();
-  const categories = categoriesData?.categories ?? [];
-  const categoryById = useMemo(
-    () => new Map(categories.map((category) => [category.id, category])),
-    [categories]
-  );
+  const transactions = data?.transactions ?? [];
 
-  // Get recent transactions sorted by date
-  const transactions = useMemo<TransactionDisplay[]>(() => {
-    return [...allTransactions]
-      .sort(
-        (a, b) =>
-          parseLocalDate(b.date).getTime() - parseLocalDate(a.date).getTime()
-      )
-      .slice(0, 5)
-      .map((t) => {
-        const category = categoryById.get(t.category);
-        const categoryName =
-          category?.name ||
-          (t.category === "Uncategorized" ? "Uncategorized" : "Category");
-        const Icon = categoryIcons[categoryName] || categoryIcons["default"];
-        const today = toLocalDateKey(new Date());
-        const yesterday = toLocalDateKey(new Date(Date.now() - 86400000));
-        let dateDisplay: string;
-        if (t.date === today) {
-          dateDisplay = "Today";
-        } else if (t.date === yesterday) {
-          dateDisplay = "Yesterday";
-        } else {
-          dateDisplay = parseLocalDate(t.date).toLocaleDateString("en-US", {
-            month: "short",
-            day: "numeric",
-          });
-        }
+  // Rendered in every state below, so a failed refresh never closes an edit in progress.
+  const details = <TransactionDetailModal transaction={selectedTransaction} onClose={() => setSelectedTransaction(null)} />;
 
-        return {
-          id: t.id,
-          name: t.description,
-          date: dateDisplay,
-          amount: t.type === "expense" ? -t.amount : t.amount,
-          type: t.type,
-          categoryId: category?.id ?? (t.category !== "Uncategorized" ? t.category : undefined),
-          categoryName,
-          icon: Icon,
-        };
-      });
-  }, [allTransactions, categoryById]);
-
-  const handleRowClick = (t: TransactionDisplay) => {
-    setSelectedTransaction(t);
-    setModalOpen(true);
-  };
-
-  const handleRowKeyDown = (e: React.KeyboardEvent, t: TransactionDisplay) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      handleRowClick(t);
-    }
-  };
+  if (error) {
+    return (
+      <>
+        <WidgetErrorState
+          title="Unable to load transactions"
+          message="Failed to fetch recent activity."
+          onRetry={() => refetch()}
+          className="col-span-2 shadow-sm border-border/50"
+        />
+        {details}
+      </>
+    );
+  }
 
   return (
     <>
@@ -149,7 +89,9 @@ export default function RecentTransactionsWidget() {
           ) : (
             <div className="divide-y divide-border/40">
               {transactions.map((t, i) => {
-                const IconComponent = t.icon;
+                const categoryName = t.categoryName || "Uncategorized";
+                const IconComponent = categoryIcons[categoryName] ?? categoryIcons.default;
+                const amount = toMoneyNumber(t.amount);
                 return (
                   <button
                     key={t.id}
@@ -160,8 +102,7 @@ export default function RecentTransactionsWidget() {
                       "focus:outline-none focus:ring-2 focus:ring-primary focus:ring-inset",
                       i % 2 === 0 ? "bg-transparent" : "bg-muted/10"
                     )}
-                    onClick={() => handleRowClick(t)}
-                    onKeyDown={(e) => handleRowKeyDown(e, t)}
+                    onClick={() => setSelectedTransaction(t)}
                   >
                     {/* Left: Merchant + Date */}
                     <div className="flex flex-col justify-center w-[35%]">
@@ -169,7 +110,7 @@ export default function RecentTransactionsWidget() {
                         {t.name}
                       </div>
                       <div className="text-xs text-muted-foreground">
-                        {t.date}
+                        {recentDayLabel(t.date)}
                       </div>
                     </div>
 
@@ -186,7 +127,7 @@ export default function RecentTransactionsWidget() {
                         <IconComponent className="w-3.5 h-3.5" />
                       </div>
                       <span className="text-sm text-muted-foreground truncate">
-                        {t.categoryName}
+                        {categoryName}
                       </span>
                     </div>
 
@@ -198,7 +139,7 @@ export default function RecentTransactionsWidget() {
                       )}
                     >
                       {t.type === "income" ? "+" : ""}
-                      {formatCurrency(t.amount)}
+                      {formatCurrency(t.type === "expense" ? -amount : amount, t.amount.currency)}
                     </div>
                   </button>
                 );
@@ -208,13 +149,7 @@ export default function RecentTransactionsWidget() {
         </CardContent>
       </Card>
 
-      <TransactionDetailModal
-        transaction={selectedTransaction}
-        open={modalOpen}
-        onOpenChange={setModalOpen}
-        categories={categories}
-        categoriesLoading={categoriesLoading}
-      />
+      {details}
     </>
   );
 }

@@ -235,7 +235,7 @@ export default function Transactions() {
           <TransactionSummaryPanel period={`${summaryStart} – ${summaryEnd}`} income={summary?.income} expenses={summary?.expenses} netFlow={summary?.netFlow} transactionCount={summary?.transactionCount}
             currency={summary?.currency} isLoading={summaryLoading} error={summaryError}
             largestTransaction={summary?.largestTransaction} largestExpense={summary?.largestExpense} averageTransaction={summary?.averageTransaction}
-            firstTransactionDate={summary?.firstTransactionDate} lastTransactionDate={summary?.lastTransactionDate} isCollapsed={summaryCollapsed} onToggle={() => setSummaryCollapsed(!summaryCollapsed)} className="max-md:static max-md:w-full" />
+            firstTransactionDate={summary?.firstTransactionDate} lastTransactionDate={summary?.lastTransactionDate} isCollapsed={summaryCollapsed} onToggle={() => setSummaryCollapsed(!summaryCollapsed)} onDownload={handleExportCSV} className="max-md:static max-md:w-full" />
         </div>
 
         <BulkActions selectedCount={selection.selectedCount} onClear={selection.clearSelection} onCategorize={() => setShowBulkCategoryModal(true)}
