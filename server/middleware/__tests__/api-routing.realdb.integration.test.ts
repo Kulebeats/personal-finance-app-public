@@ -4,10 +4,10 @@
  * reaching Postgres and returning 500. Real HTTP against the real routers and real Postgres.
  */
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { auditLogs, filterPresets, session, sessionRevocations, users, userSessions } from "@shared/schema";
+import { auditLogs, filterPresets, merchants, session, sessionRevocations, users, userSessions } from "@shared/schema";
 import { createSignedHousehold, stepUpSignedHousehold, type SignedHousehold } from "../../__tests__/signed-household-fixture";
 import { db } from "../../db";
 
@@ -86,6 +86,90 @@ describe("NEW-33 API routing (real Postgres)", () => {
       expect(res.status).toBeLessThan(500);
     });
   });
+
+  it("validates signed merchant rename ids and changes only the caller's merchant on success", async () => {
+    const other = await createSignedHousehold("new33-merchant-rename-peer");
+    try {
+      const path = "/api/merchants";
+      const ownOriginal = { name: "Synthetic merchant before rename " + randomUUID() };
+      const otherOriginal = { name: "Synthetic other household merchant " + randomUUID() };
+      const rename = { name: "Synthetic merchant after rename " + randomUUID() };
+
+      const ownCreate = await call("post", path).send(ownOriginal).expect(201);
+      const otherCreate = await request(other.app).post(path).set(other.headers).send(otherOriginal).expect(201);
+      const ownId: string = ownCreate.body.data.merchant.id;
+      const otherId: string = otherCreate.body.data.merchant.id;
+      const missingId = randomUUID();
+      const householdIds = [fx.householdId, other.householdId];
+
+      const stored = async () => ({
+        rows: await db.select().from(merchants).where(inArray(merchants.householdId, householdIds)).orderBy(merchants.id),
+        audits: await db.select().from(auditLogs).where(and(
+          eq(auditLogs.entityType, "merchant"),
+          or(
+            inArray(auditLogs.householdId, householdIds),
+            inArray(auditLogs.userId, [fx.userId, other.userId]),
+            inArray(auditLogs.entityId, [ownId, otherId, missingId]),
+          ),
+        )).orderBy(auditLogs.id),
+      });
+      const before = await stored();
+      expect(before.rows).toHaveLength(2);
+      expect(before.rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: ownId, householdId: fx.householdId, ...ownOriginal }),
+        expect.objectContaining({ id: otherId, householdId: other.householdId, ...otherOriginal }),
+      ]));
+      expect(before.audits).toHaveLength(2);
+      expect(before.audits).toEqual(expect.arrayContaining([
+        expect.objectContaining({ entityId: ownId, householdId: fx.householdId, userId: fx.userId, action: "CREATE" }),
+        expect.objectContaining({ entityId: otherId, householdId: other.householdId, userId: other.userId, action: "CREATE" }),
+      ]));
+
+      const malformed = await call("put", path + "/not-a-uuid").send(rename).expect(400);
+      expect(malformed.headers["content-type"]).toMatch(/application\/json/);
+      expect(malformed.body).toEqual({
+        success: false,
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Invalid id: expected a UUID",
+          timestamp: expect.any(String),
+          fields: [{ field: "id", message: "Must be a valid UUID" }],
+        },
+      });
+      expect(await stored()).toEqual(before);
+
+      const notFound = {
+        success: false,
+        error: { code: "NOT_FOUND", message: "Merchant not found", timestamp: expect.any(String) },
+      };
+      for (const id of [missingId, otherId]) {
+        const refused = await call("put", path + "/" + id).send(rename).expect(404);
+        expect(refused.headers["content-type"]).toMatch(/application\/json/);
+        expect(refused.body).toEqual(notFound);
+        expect(await stored()).toEqual(before);
+      }
+
+      const updated = await call("put", path + "/" + ownId).send(rename).expect(200);
+      const readback = await call("get", path + "/" + ownId).expect(200);
+      const after = await stored();
+      expect(after.rows).toEqual(before.rows.map(row => row.id === ownId
+        ? { ...row, ...rename, updatedAt: expect.any(Date) }
+        : row));
+      const saved = after.rows.find(row => row.id === ownId)!;
+      const merchant = { ...saved, createdAt: saved.createdAt!.toISOString(), updatedAt: saved.updatedAt!.toISOString() };
+      expect(updated.body).toEqual({ success: true, data: { merchant } });
+      expect(readback.body).toEqual({ success: true, data: { merchant, aliases: [] } });
+
+      const priorAuditIds = new Set(before.audits.map(row => row.id));
+      expect(after.audits.filter(row => priorAuditIds.has(row.id))).toEqual(before.audits);
+      expect(after.audits.filter(row => !priorAuditIds.has(row.id))).toMatchObject([{
+        householdId: fx.householdId, userId: fx.userId, entityType: "merchant", entityId: ownId, action: "UPDATE",
+        details: { newValue: rename, changes: null },
+      }]);
+    } finally {
+      await other.cleanup();
+    }
+  }, 30_000);
 
   it("returns safe field errors for invalid filter preset creation and persists one valid create", async () => {
     const stored = async () => ({
