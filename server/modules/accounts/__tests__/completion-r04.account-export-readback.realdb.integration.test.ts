@@ -32,7 +32,9 @@ async function clearOwnRows() {
 function csvSummaryNetWorth(csv: string) {
   const row = csv.split(/\r?\n/).find(line => line.startsWith("Net Worth,"));
   expect(row).toBeDefined();
-  return row!.split(",").at(-1);
+  // Name, type, institution, balance, currency: the total sits under Balance.
+  expect(row!.split(",")).toHaveLength(5);
+  return row!.split(",")[3];
 }
 /** Gate the actual old-row SQL, independent of which repository helper issues it. */
 function beforeSnapshotRead(change: () => Promise<unknown>, table: "account_balance_snapshots" | "holdings" = "account_balance_snapshots") {

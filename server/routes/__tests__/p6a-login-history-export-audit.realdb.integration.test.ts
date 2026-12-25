@@ -14,7 +14,7 @@
  * @module routes/__tests__/p6a-login-history-export-audit.realdb.integration.test
  */
 import request from "supertest";
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import type { Express } from "express";
 import { randomUUID } from "crypto";
 import { eq, and } from "drizzle-orm";
@@ -22,6 +22,7 @@ import { db } from "../../db";
 import { users, households, householdMembers, userLoginHistory, auditLogs } from "@shared/schema";
 import { getTestApp, createTestUser, createTestHousehold } from "../../__tests__/fixtures";
 import { hashPassword } from "../../auth";
+import { businessAuditService } from "../../services/BusinessAuditService";
 
 describe("Login-history export writes a DPA audit row (P6a) — REAL DB", () => {
   let app: Express;
@@ -153,5 +154,31 @@ describe("Login-history export writes a DPA audit row (P6a) — REAL DB", () => 
       (r) => (r.details as Record<string, unknown> | null)?.fileFormat === "csv",
     );
     expect(csvRow).toBeDefined();
+  });
+
+  it("sends nothing when the audit row cannot be saved", async () => {
+    const audit = vi.spyOn(businessAuditService, "log").mockRejectedValueOnce(new Error("Synthetic audit failure"));
+    try {
+      const res = await request(app)
+        .get("/api/settings/security/sessions/login-history/export?format=csv")
+        .set("Cookie", authCookie)
+        .expect(500);
+      expect(res.text).not.toContain("P6a Test Device");
+      expect(res.headers["content-disposition"]).toBeUndefined();
+      expect(audit).toHaveBeenCalledWith(expect.objectContaining({ tx: expect.anything() }));
+    } finally {
+      audit.mockRestore();
+    }
+  });
+
+  it("keeps a cell a spreadsheet would run as a formula as plain text", async () => {
+    await db.insert(userLoginHistory).values({
+      id: randomUUID(), userId, deviceName: '=HYPERLINK("synthetic")', ipAddress: "203.0.113.6", location: null, success: false,
+    });
+    const res = await request(app)
+      .get("/api/settings/security/sessions/login-history/export?format=csv&limit=-1")
+      .set("Cookie", authCookie)
+      .expect(200);
+    expect(res.text).toContain('"\'=HYPERLINK(""synthetic"")"');
   });
 });

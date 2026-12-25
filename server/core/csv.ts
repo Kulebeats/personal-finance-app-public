@@ -62,6 +62,11 @@ export function csvMoney(value?: MoneyDto): CsvDecimal {
   return new CsvDecimal(new Money(value.amount, value.currency).toString());
 }
 
+/** A stored or computed amount as a numeric cell: "-58.12" is a number, not a formula. */
+export function csvNumber(value: string | number): CsvNumeric {
+  return new CsvNumeric(String(value));
+}
+
 /**
  * Sanitize a CSV field value to prevent formula injection.
  * - Escapes quotes by doubling them

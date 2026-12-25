@@ -122,13 +122,16 @@ export async function exportTransactions(
   const { id } = req.params;
 
   const queryResult = transactionsExportQuerySchema.safeParse(req.query);
-  const options = queryResult.success ? queryResult.data : {};
+  // Never the whole account in place of the dates that were asked for.
+  if (!queryResult.success) {
+    throw new ValidationError("Invalid export dates", queryResult.error.errors);
+  }
 
   const csvData = await accountService.exportTransactions(
     id,
     householdId,
     userId,
-    options
+    queryResult.data
   );
 
   res.setHeader("Content-Type", "text/csv");

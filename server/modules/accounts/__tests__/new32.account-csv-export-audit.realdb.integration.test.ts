@@ -192,6 +192,24 @@ async function verifyPublicationFormatFailure(actor: SignedHousehold, witness: P
   expect(await storedFinancialRows(actor.householdId)).toEqual(financialRows);
 }
 
+it("writes an overdrawn balance as a number, not text, and totals under Balance with their currency", async () => {
+  const actor = await createSignedHousehold("new35-negative-csv", "ZMW");
+  try {
+    const accountId = await insertAccount(actor, { name: "Synthetic overdrawn", initialBalance: "-58.12", balance: "-58.12" });
+    const file = async (path: string) =>
+      (await request(actor.app).get(`/api/accounts/${path}`).set(actor.headers).expect(200)).text.split("\n");
+
+    const summary = await file("summary/export");
+    expect(summary[1]).toBe("Synthetic overdrawn,checking,,-58.12,ZMW,true");
+    expect(summary.find(line => line.startsWith("Net Worth,"))).toBe("Net Worth,,,-58.12,ZMW");
+    const history = await file(`${accountId}/balance-history/export`);
+    expect(history.length).toBeGreaterThan(1);
+    expect(history.at(-1)).toMatch(/^\d{4}-\d{2}-\d{2},-58\.12$/);
+  } finally {
+    await actor.cleanup();
+  }
+}, 30_000);
+
 describe("NEW-32 signed summary and history CSV PROCESS waits for formatting", () => {
   it("audits only the complete summary retry with the requester-visible account count", async () => {
     const actor = await createSignedHousehold("new32-summary-format", "ZMW");
@@ -223,7 +241,7 @@ describe("NEW-32 signed summary and history CSV PROCESS waits for formatting", (
           [sharedName, "checking", "", "125.25", "ZMW", "true"],
           [privateName, "checking", "", "55.50", "ZMW", "true"],
         ],
-        armOnFixtureRow: cells => cells.length === 6 && cells[0] === privateName && cells[3] === "55.50",
+        armOnFixtureRow: cells => cells.length === 6 && cells[0] === privateName && csvFormatter.sanitizeCsvField(cells[3]) === "55.50",
         failOnFinalRow: cells => cells.length === 2 && cells[0] === coverageFooter[0] && cells[1] === coverageFooter[1],
         expectedFooter: coverageFooter,
       });
@@ -270,9 +288,9 @@ describe("NEW-32 signed summary and history CSV PROCESS waits for formatting", (
             header: ["Date", "Amount"],
             rows,
             armOnFixtureRow: isDated
-              ? cells => cells.length === 2 && cells[0] === earlierDate && cells[1] === earlierBalance
+              ? cells => cells.length === 2 && cells[0] === earlierDate && csvFormatter.sanitizeCsvField(cells[1]) === String(earlierBalance)
               : undefined,
-            failOnFinalRow: cells => cells.length === 2 && cells[0] === targetDate && cells[1] === targetBalance,
+            failOnFinalRow: cells => cells.length === 2 && cells[0] === targetDate && csvFormatter.sanitizeCsvField(cells[1]) === String(targetBalance),
           });
         } finally {
           calendar.mockRestore();

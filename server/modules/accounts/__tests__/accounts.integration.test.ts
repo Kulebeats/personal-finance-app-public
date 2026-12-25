@@ -699,6 +699,14 @@ describe("Accounts Integration Tests", () => {
         })
       );
     });
+
+    it("refuses a date that does not exist instead of exporting everything", async () => {
+      await request(app)
+        .get("/api/accounts/acc-1/transactions/export?startDate=2026-02-30")
+        .expect(400);
+
+      expect(mockAccountService.exportTransactions).not.toHaveBeenCalled();
+    });
   });
 
   describe("POST /api/accounts/:id/transactions/import - Import Transactions", () => {

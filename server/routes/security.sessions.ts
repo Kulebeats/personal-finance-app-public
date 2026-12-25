@@ -10,6 +10,7 @@ import { Router, Request, Response } from "express";
 import { db } from "../db";
 import { userSessions, userLoginHistory } from "@shared/schema";
 import { eq, desc, sql } from "drizzle-orm";
+import { createCsv } from "../core/csv";
 import { success } from "../core/http/responses";
 import { requireAuth } from "../auth";
 import { requireStepUp } from "../middleware/requireStepUp";
@@ -18,6 +19,9 @@ import { businessAuditService } from "../services/BusinessAuditService";
 import { randomUUID } from "crypto";
 import { withTransaction } from "../utils/withTransaction";
 import { revokeSelectedSession, revokeUserSessions } from "../services/session-revocation";
+
+const DEFAULT_LOGIN_HISTORY_EXPORT = 100;
+const MAX_LOGIN_HISTORY_EXPORT = 1000;
 
 const router = Router();
 
@@ -182,11 +186,11 @@ router.get("/login-history", async (req: Request, res: Response) => {
 router.get("/login-history/export", async (req: Request, res: Response) => {
   try {
     const userId = req.session.userId!;
-    const format = (req.query.format as string) || "json";
-    const limit = Math.min(
-      parseInt(req.query.limit as string) || 100,
-      1000
-    );
+    const format = req.query.format === "csv" ? "csv" : "json";
+    const requested = parseInt(req.query.limit as string, 10);
+    const limit = requested > 0
+      ? Math.min(requested, MAX_LOGIN_HISTORY_EXPORT)
+      : DEFAULT_LOGIN_HISTORY_EXPORT;
 
     const history = await db
       .select({
@@ -210,8 +214,10 @@ router.get("/login-history/export", async (req: Request, res: Response) => {
     // identifies the egress event itself. Metadata only - never the exported
     // rows. householdId is null: login history is a user-level security
     // record, not household-scoped (auditLogs.householdId is a UUID FK, so a
-    // sentinel string would silently fail to insert).
-    await businessAuditService.log({
+    // sentinel string would silently fail to insert). In a transaction the
+    // audit error propagates, so nothing is sent without its row.
+    await withTransaction((tx) => businessAuditService.log({
+      tx,
       userId,
       householdId: null,
       action: "PROCESS",
@@ -223,7 +229,7 @@ router.get("/login-history/export", async (req: Request, res: Response) => {
         recordCount: history.length,
       },
       ipAddress: businessAuditService.getIpAddress(req),
-    });
+    }));
 
     if (format === "csv") {
       // Generate CSV
@@ -235,21 +241,14 @@ router.get("/login-history/export", async (req: Request, res: Response) => {
         "Success",
         "Failure Reason",
       ];
-      const csvRows = [headers.join(",")];
-
-      for (const entry of history) {
-        const row = [
-          entry.loginTime ? new Date(entry.loginTime).toISOString() : "",
-          `"${(entry.deviceName || "").replace(/"/g, '""')}"`,
-          entry.ipAddress || "",
-          `"${(entry.location || "").replace(/"/g, '""')}"`,
-          entry.success ? "Yes" : "No",
-          `"${(entry.failureReason || "").replace(/"/g, '""')}"`,
-        ];
-        csvRows.push(row.join(","));
-      }
-
-      const csv = csvRows.join("\n");
+      const csv = createCsv(headers, history.map((entry) => [
+        entry.loginTime ? new Date(entry.loginTime).toISOString() : "",
+        entry.deviceName,
+        entry.ipAddress,
+        entry.location,
+        entry.success ? "Yes" : "No",
+        entry.failureReason,
+      ]));
       const timestamp = new Date().toISOString().split("T")[0];
       res.setHeader("Content-Type", "text/csv");
       res.setHeader(

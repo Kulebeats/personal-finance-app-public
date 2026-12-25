@@ -10,7 +10,7 @@
 import { and, eq } from "drizzle-orm";
 import { accounts } from "@shared/schema";
 import { Money } from "../../core/money";
-import { sanitizeCsvRow } from "../../core/csv";
+import { csvNumber, sanitizeCsvRow } from "../../core/csv";
 import { lockAccountHousehold, lockAccountMembers, requireAccountWriter } from "../../repositories/AccountCreationGrant";
 import { requireVisibleLockedAccount } from "../../repositories/AccountCustodyGuard";
 import { accountSnapshotRepository } from "../../repositories/AccountSnapshotRepository";
@@ -40,7 +40,7 @@ function summaryCsv({ accounts, summary }: Parameters<Parameters<typeof publishA
         account.name,
         account.type,
         account.institution || "",
-        account.balance,
+        csvNumber(account.balance),
         account.currency,
         account.isAsset,
       ]),
@@ -48,19 +48,14 @@ function summaryCsv({ accounts, summary }: Parameters<Parameters<typeof publishA
   }
 
   lines.push("");
-  lines.push(
-    sanitizeCsvRow(["Total Assets", "", "", "", summary.totalAssets]),
-  );
-  lines.push(
-    sanitizeCsvRow([
-      "Total Liabilities",
-      "",
-      "",
-      "",
-      summary.totalLiabilities,
-    ]),
-  );
-  lines.push(sanitizeCsvRow(["Net Worth", "", "", "", summary.netWorth]));
+  // Totals sit under Balance and their currency under Currency, like the rows above.
+  for (const [label, amount] of [
+    ["Total Assets", summary.totalAssets],
+    ["Total Liabilities", summary.totalLiabilities],
+    ["Net Worth", summary.netWorth],
+  ] as const) {
+    lines.push(sanitizeCsvRow([label, "", "", csvNumber(amount), summary.currency]));
+  }
   lines.push(sanitizeCsvRow(["Scope", "Visible account-linked wealth"]));
   lines.push(sanitizeCsvRow(["Base Currency", summary.currency]));
   lines.push(sanitizeCsvRow(["Valuation Date", summary.valuationDate]));
@@ -76,7 +71,7 @@ function summaryCsv({ accounts, summary }: Parameters<Parameters<typeof publishA
  */
 export function exportBalanceHistory(accountId: string, householdId: string, userId: string): Promise<string> {
   return publishAccountBalanceHistoryCsv(accountId, householdId, userId, history =>
-    ["Date,Amount", ...history.map(entry => sanitizeCsvRow([entry.date, entry.balance]))].join("\n"));
+    ["Date,Amount", ...history.map(entry => sanitizeCsvRow([entry.date, csvNumber(entry.balance)]))].join("\n"));
 }
 
 /**
