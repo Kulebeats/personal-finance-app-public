@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   accounts, auditLogs, categories, dataImports, merchants, outboxEvents, recurringTransactionHistory,
   recurringTransactionLinks, recurringTransactions, transactions,
@@ -10,7 +10,10 @@ import { db, pool } from "../../../db";
 import { appStatementWaitsOn } from "../../../testing/app-lock-wait";
 import { recurringService } from "../../../services/RecurringService";
 import { patternDetectionService } from "../../../services/PatternDetectionService";
-import { recordRecurringDenomination } from "../../../services/recurring/RecurringDenomination";
+import { recurringRepository } from "../../../repositories/RecurringRepository";
+import {
+  DENOMINATION_INVALIDATED_ACTION, invalidateRecurringDenomination, recordRecurringDenomination,
+} from "../../../services/recurring/RecurringDenomination";
 import { a, actors, app, b, ids, reset, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
 
 const ruleId = randomUUID(), otherRuleId = randomUUID(), candidateId = randomUUID(), sourceAccountId = randomUUID();
@@ -205,6 +208,96 @@ describe("signed recurring POST link uses the full live rule and source audience
       expect(links).toMatchObject([{ recurringTransactionId: ruleId, matchMethod: "auto" }]);
       expect(stored.recurringTransactionId).toBe(ruleId);
     }
+  });
+
+  it("rechecks recurring denomination proof after ranking and before writing the link", async () => {
+    const owner = actors.get("owner")!;
+    const actor = { householdId: a, userId: owner.id, role: "owner" as const };
+    const name = "Synthetic locked proof " + merchantId;
+    const date = "2026-12-01";
+    const amount = "12.34";
+    const auth = (req: request.Test) => req.set("Cookie", owner.cookie)
+      .set("X-Capital-Subject", owner.id).set("X-Capital-Household", a);
+    await db.transaction(async tx => {
+      await tx.insert(merchants).values({ id: merchantId, householdId: a, name });
+      const [rule] = await tx.insert(recurringTransactions).values({
+        id: ruleId, householdId: a, accountId: sourceAccountId, merchantId, name, type: "expense",
+        amount, frequency: "monthly", startDate: "2026-11-01", nextDueDate: date, dayOfMonth: 1,
+        isActive: true, isPaused: false, autoLinkEnabled: true, totalOccurrences: 0,
+      }).returning();
+      await recordRecurringDenomination(tx, rule, "ZMW", owner.id, "trusted_recovery");
+    });
+    const before = await state();
+    expect(before.rules).toMatchObject([{ id: ruleId, totalOccurrences: 0, lastOccurredDate: null, nextDueDate: date }]);
+    expect(before.links).toEqual([]);
+
+    const originalMatch = patternDetectionService.matchTransaction.bind(patternDetectionService);
+    let observed: ReturnType<typeof originalMatch> | undefined;
+    let matchedSourceId: string | undefined;
+    const matcher = vi.spyOn(patternDetectionService, "matchTransaction").mockImplementation((...args) => {
+      const [source, householdId, signer] = args;
+      const match = originalMatch(...args);
+      if (observed || householdId !== a || source.accountId !== sourceAccountId || source.merchantId !== merchantId) {
+        return match;
+      }
+
+      matchedSourceId = source.id;
+      observed = match.then(async selected => {
+        expect(signer).toEqual(actor);
+        expect(selected).toMatchObject({ rule: { id: ruleId, verifiedCurrency: "ZMW" }, confidence: 90 });
+        // Synthetic proof-state transition on this owned rule. A normal signed edit that
+        // retains a verified ZMW unit carries its proof forward.
+        await db.transaction(async tx => {
+          await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+          await tx.execute(sql`SET LOCAL statement_timeout = '3s'`);
+          const locked = await recurringRepository.findByIdForUpdate(ruleId, a, tx);
+          expect(locked).toMatchObject({ id: ruleId, householdId: a, accountId: sourceAccountId });
+          await invalidateRecurringDenomination(tx, ruleId, owner.id);
+        });
+        return selected;
+      });
+      return observed;
+    });
+
+    let posted: request.Response;
+    try {
+      posted = await auth(request(app).post("/api/transactions")).send({
+        accountId: sourceAccountId, ownerUserId: owner.id, date, name, merchantId,
+        type: "expense", amount: { amount, currency: "ZMW" },
+      });
+      if (!observed) throw new Error("Signed create completed without ranking the fixture");
+      // Surface callback failures even if transaction creation handled an auto-link error.
+      await observed;
+    } finally {
+      // On a transport failure, settle observed fixture work without assuming the handler has ended.
+      if (observed) await Promise.allSettled([observed]);
+      matcher.mockRestore();
+    }
+
+    expect(posted.status).toBe(201);
+    const id = posted.body.data.id;
+    expect(id).toBe(matchedSourceId);
+    const read = await auth(request(app).get("/api/transactions/" + id)).expect(200);
+    expect(read.body.data).toMatchObject({
+      id, accountId: sourceAccountId, ownerUserId: owner.id, date, type: "expense",
+      amount: { amount, currency: "ZMW" }, isRecurring: false, recurringTransactionId: null,
+    });
+    const visibleRule = await auth(request(app).get("/api/recurring/" + ruleId)).expect(200);
+    expect(visibleRule.body.data).toMatchObject({ id: ruleId, verifiedCurrency: null });
+    const after = await state();
+    expect(after.transactions.find(row => row.id === id)).toMatchObject({
+      householdId: a, accountId: sourceAccountId, amount, currency: "ZMW", isRecurring: false, recurringTransactionId: null,
+    });
+    expect(after.rules).toEqual(before.rules);
+    expect(after.links).toEqual(before.links);
+    expect(await db.select().from(recurringTransactionLinks).where(eq(recurringTransactionLinks.transactionId, id))).toEqual([]);
+    expect(after.audit).toEqual(before.audit);
+    expect(after.outbox).toEqual(before.outbox);
+    expect(after.history.filter(row => row.action !== DENOMINATION_INVALIDATED_ACTION)).toEqual(before.history);
+    expect(after.history.filter(row => row.action === DENOMINATION_INVALIDATED_ACTION)).toMatchObject([{
+      recurringTransactionId: ruleId, performedBy: owner.id, linkedTransactionId: null,
+      newState: { version: 1, reason: "unproven_definition_change" },
+    }]);
   });
 
   it("preserves the trusted automatic linker for an existing suggested rule", async () => {
