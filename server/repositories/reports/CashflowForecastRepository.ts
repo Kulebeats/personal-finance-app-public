@@ -21,7 +21,7 @@ import type {
 import { isHouseholdRole } from "../../core/authz/capabilities";
 import { householdRepository } from "../HouseholdRepository";
 import { listVisibleRecurringRules } from "../../services/recurring/RecurringAudienceQuery";
-import { recurringAmountsIn } from "./RecurringForecastUnit";
+import { countUnconfirmedRules, recurringAmountsIn } from "./RecurringForecastUnit";
 import type { HouseholdContext } from "../../middleware/householdGuard";
 
 /** The reader's membership decides which rules feed the forecast; none fails closed. */
@@ -42,21 +42,24 @@ async function resolveReader(householdId: string, userId: string | undefined): P
  * @param householdId - The household context
  * @param userId - The member reading the report
  * @param currency - The household currency
- * @returns Visible active recurring rules normalized for forecasting
+ * @param horizon - The first and last day forecast
+ * @returns Visible active recurring rules normalized for forecasting, and how
+ *   many due in the horizon are left out for want of a proven currency
  */
 export async function getActiveRecurringRules(
   householdId: string,
   userId: string | undefined,
   currency: string,
-): Promise<RecurringRuleInput[]> {
+  horizon: { from: string; to: string },
+): Promise<{ rules: RecurringRuleInput[]; unconfirmedCount: number }> {
   const reader = await resolveReader(householdId, userId);
-  if (!reader) return [];
+  if (!reader) return { rules: [], unconfirmedCount: 0 };
   const rules = await listVisibleRecurringRules(reader, { includePaused: true });
   // A-10: each amount in its proven unit, converted once into `currency`.
   const amounts = await recurringAmountsIn(householdId, rules, currency);
 
-  // A rule with no amount in `currency` is not counted (inactive or paused), so it is left out.
-  return rules.flatMap((r): RecurringRuleInput[] => {
+  // A rule with no amount in `currency` is not counted (inactive or paused) or has no proven unit, so it is left out.
+  const inputs = rules.flatMap((r): RecurringRuleInput[] => {
     const amount = amounts.get(r.id);
     if (amount === undefined) return [];
     return [{
@@ -73,6 +76,7 @@ export async function getActiveRecurringRules(
       isPaused: r.isPaused,
     }];
   });
+  return { rules: inputs, unconfirmedCount: countUnconfirmedRules(rules, horizon) };
 }
 
 /**

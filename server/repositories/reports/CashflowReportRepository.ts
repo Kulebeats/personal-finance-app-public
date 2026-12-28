@@ -290,13 +290,16 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
     forecastStart.setUTCDate(1);
     forecastStart.setUTCMonth(forecastStart.getUTCMonth() + 1);
     const forecastStartStr = forecastStart.toISOString().split("T")[0];
+    const forecastEnd = new Date(forecastStart);
+    forecastEnd.setUTCMonth(forecastEnd.getUTCMonth() + forecastMonths, 0);
+    const horizon = { from: forecastStartStr, to: forecastEnd.toISOString().split("T")[0] };
 
     const { getActiveRecurringRules, getBudgetsForHousehold } = await import(
       "./CashflowForecastRepository"
     );
 
-    const [recurringRules, budgetData] = await Promise.all([
-      getActiveRecurringRules(householdId, query.userId, currency),
+    const [{ rules: recurringRules, unconfirmedCount }, budgetData] = await Promise.all([
+      getActiveRecurringRules(householdId, query.userId, currency, horizon),
       getBudgetsForHousehold(householdId),
     ]);
 
@@ -326,6 +329,7 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
           enabled: true,
           horizonMonths: forecastMonths,
           dataSourcesUsed: forecast.dataSourcesUsed,
+          ...(unconfirmedCount > 0 && { unconfirmedRecurringCount: unconfirmedCount }),
         },
       },
     };

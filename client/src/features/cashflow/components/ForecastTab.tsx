@@ -12,6 +12,7 @@ import {
 import { useCashFlowData } from "../hooks/useCashFlowData";
 import { ForecastConfidenceIndicator } from "./ForecastConfidenceIndicator";
 import { ForecastDataSources } from "./ForecastDataSources";
+import { ForecastLeftOutNotice } from "./ForecastLeftOutNotice";
 import { ForecastSummaryCards } from "./ForecastSummaryCards";
 import type { CashFlowFiltersState } from "../types";
 import { formatCurrency } from "@/lib/money";
@@ -149,6 +150,11 @@ export function ForecastTab({ filters }: ForecastTabProps) {
           <div className="mt-4 pt-4 border-t border-border">
             <p className="text-xs text-muted-foreground mb-2">Based on:</p>
             <ForecastDataSources sources={dataSources} />
+          </div>
+        )}
+        {forecastAvailable && (
+          <div className="mt-4 empty:hidden">
+            <ForecastLeftOutNotice count={forecastConfig?.unconfirmedRecurringCount} />
           </div>
         )}
       </Card>

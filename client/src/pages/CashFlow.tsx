@@ -21,6 +21,7 @@ import { IncomeBreakdown } from "@/features/cashflow/components/IncomeBreakdown"
 import { ExpenseBreakdown } from "@/features/cashflow/components/ExpenseBreakdown";
 import { BudgetComparison } from "@/features/cashflow/components/BudgetComparison";
 import { CurrencyWarning } from "@/features/cashflow/components/CurrencyWarning";
+import { ForecastLeftOutNotice } from "@/features/cashflow/components/ForecastLeftOutNotice";
 import { ForecastTab } from "@/features/cashflow/components/ForecastTab";
 
 export default function CashFlow() {
@@ -207,6 +208,7 @@ export default function CashFlow() {
 
         {/* Multi-Currency Warning */}
         {metadata && <CurrencyWarning metadata={metadata} />}
+        {view !== "forecast" && <ForecastLeftOutNotice count={metadata?.forecastConfig?.unconfirmedRecurringCount} />}
 
         {/* Breakdown Charts */}
         <div className="grid gap-6 md:grid-cols-2">

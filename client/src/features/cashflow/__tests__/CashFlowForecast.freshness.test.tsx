@@ -60,6 +60,25 @@ afterEach(() => {
   fetchReport.mockReset();
 });
 
+it.each([
+  [undefined, null],
+  [1, "1 recurring item isn't in this forecast because its currency isn't confirmed."],
+  [2, "2 recurring items aren't in this forecast because their currency isn't confirmed."],
+])("says how many recurring items the forecast leaves out (%s)", async (count, text) => {
+  const report = projection("123.45", ["recurring"]);
+  report.metadata!.forecastConfig!.unconfirmedRecurringCount = count;
+  fetchReport.mockResolvedValueOnce(Response.json({ success: true, data: report }));
+
+  render(<QueryClientProvider client={client}><ForecastTab filters={filters} /></QueryClientProvider>);
+  expect(await screen.findByTestId("forecast-chart")).toBeInTheDocument();
+  if (text === null) {
+    expect(screen.queryByText(/currency isn't confirmed/)).not.toBeInTheDocument();
+  } else {
+    expect(screen.getByText(new RegExp(text))).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Edit in Recurring to confirm" })).toHaveAttribute("href", "/recurring");
+  }
+});
+
 it.each(["FINANCIAL_DATA_UNAVAILABLE", "MISSING_FX_RATE"])(
   "withholds a previous forecast through %s and displays the successful same-key retry",
   async code => {

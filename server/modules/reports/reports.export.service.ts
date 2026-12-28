@@ -253,6 +253,9 @@ export class ReportsExportService {
           );
         }
 
+        // Named in the file only when the forecast leaves something out (FIN-05).
+        const leftOut = cashflowData.metadata?.forecastConfig?.unconfirmedRecurringCount;
+
         // Build rows with forecast indicator and confidence (if available)
         const rows = cashflowData.series.map((item: CashflowExportPoint) => {
           const baseRow = {
@@ -265,6 +268,7 @@ export class ReportsExportService {
             savingsRate: Number(item.savingsRate.toFixed(2)),
             currency: item.income.currency,
             dataType: item.isForecast ? "forecast" : "actual",
+            ...(leftOut && item.isForecast ? { recurringItemsLeftOut: leftOut } : {}),
           };
 
           // Add confidence intervals if present
@@ -314,7 +318,7 @@ export class ReportsExportService {
         const fileNameSuffix = includeForecast ? "_with_forecast" : "";
         return {
           rows,
-          columns: [...baseColumns, ...confidenceColumns],
+          columns: [...baseColumns, ...confidenceColumns, ...(leftOut ? ["recurringItemsLeftOut"] : [])],
           fileName: `cashflow${fileNameSuffix}_${from}_${to}.csv`,
         };
       }

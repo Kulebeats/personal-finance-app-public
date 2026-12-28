@@ -176,6 +176,8 @@ export type ReportsCashflowResponse = {
       enabled: boolean;
       horizonMonths: number;
       dataSourcesUsed: ("recurring" | "budgets" | "averages")[];
+      /** The reader's recurring items left out because their currency was never confirmed; absent when none. */
+      unconfirmedRecurringCount?: number;
     };
   };
   generatedAt?: string;

@@ -10,7 +10,7 @@
  * observed yet, so today is the latest date a trusted rate can exist for; the
  * legacy carry-forward mirror is never read. With no rate the forecast fails
  * closed with MISSING_FX_RATE, never a rate of 1. A rule with no proven unit
- * keeps the household-unit assumption in this report.
+ * has no amount here (FIN-05): the forecast leaves it out and says how many.
  *
  * @module repositories/reports/RecurringForecastUnit
  */
@@ -41,24 +41,31 @@ async function readRate(householdId: string, unit: string, currency: string, onD
   return row.rate;
 }
 
+/** Rules due within the forecast months that it leaves out, because no unit was ever proven for them. */
+export function countUnconfirmedRules(rules: readonly VisibleRecurringRule[], horizon: { from: string; to: string }): number {
+  return rules.filter((rule) => isCounted(rule) && rule.verifiedCurrency === null
+    && rule.nextDueDate <= horizon.to && (!rule.endDate || rule.endDate >= horizon.from)).length;
+}
+
 /**
- * Each rule's amount in `currency`, keyed by rule id. A counted rule in a
- * foreign unit with no rate throws MISSING_FX_RATE.
+ * Each proven rule's amount in `currency`, keyed by rule id. A counted rule in
+ * a foreign unit with no rate throws MISSING_FX_RATE.
  */
 export async function recurringAmountsIn(
   householdId: string,
   rules: readonly VisibleRecurringRule[],
   currency: string,
 ): Promise<ReadonlyMap<string, string>> {
-  const unitOf = (rule: VisibleRecurringRule) => rule.verifiedCurrency ?? currency;
-  const foreign = Array.from(new Set(rules.filter(isCounted).map(unitOf).filter((unit) => unit !== currency)));
+  const foreign = Array.from(new Set(rules.filter(isCounted)
+    .flatMap(({ verifiedCurrency: unit }) => (unit !== null && unit !== currency ? [unit] : []))));
   const rates = new Map<string, string>();
   const onDate = foreign.length ? await householdToday(db, householdId) : "";
   for (const unit of foreign) rates.set(unit, await readRate(householdId, unit, currency, onDate));
 
   const amounts = new Map<string, string>();
   for (const rule of rules) {
-    const unit = unitOf(rule);
+    const unit = rule.verifiedCurrency;
+    if (unit === null) continue;
     const rate = unit === currency ? undefined : rates.get(unit);
     if (unit !== currency && rate === undefined) continue; // Not counted: never summed.
     const converted = rate === undefined ? new Money(rule.amount, unit) : new Money(rule.amount, unit).multiply(rate);

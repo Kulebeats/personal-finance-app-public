@@ -78,13 +78,16 @@ const exportCashflow = (months: number, who: Actor) => signed("post", "/api/repo
   interval: "month", includeForecast: true, forecastMonths: months,
 });
 
-/** Forecast rows of the cash-flow CSV export: "expenses currency" per period. */
-async function exportedForecastExpenses(months: number): Promise<Record<string, string>> {
+async function exportedRows(months: number): Promise<Array<Record<string, string>>> {
   const created = await exportCashflow(months, "owner");
   expect(created.status, JSON.stringify(created.body)).toBe(200);
   const download = await signed("get", `/api/reports/exports/${created.body.data.id}?download=true`, "owner").expect(200);
-  const rows = parse(download.text, { columns: true, skip_empty_lines: true, record_delimiter: "\n" }) as Array<Record<string, string>>;
-  return Object.fromEntries(rows.filter(row => row.dataType === "forecast")
+  return parse(download.text, { columns: true, skip_empty_lines: true, record_delimiter: "\n" }) as Array<Record<string, string>>;
+}
+
+/** Forecast rows of the cash-flow CSV export: "expenses currency" per period. */
+async function exportedForecastExpenses(months: number): Promise<Record<string, string>> {
+  return Object.fromEntries((await exportedRows(months)).filter(row => row.dataType === "forecast")
     .map(row => [row.periodStart, `${row.expenses} ${row.currency}`]));
 }
 
@@ -167,6 +170,47 @@ describe("A-37 / A-10: the cash-flow forecast counts a rule from its first due m
     const expected = { [m1]: "5.00 USD", [m2]: "5.00 USD" };
     expect(await forecastExpenses(2)).toEqual(expected);
     expect(await exportedForecastExpenses(2)).toEqual(expected);
+  });
+
+  it("FIN-05: leaves a rule with no confirmed currency out and says so, on screen and in the export", async () => {
+    const [m1, m2, m3] = [0, 1, 2].map(nextMonthStart);
+    const leftOut = async (who: Actor = "member") => {
+      const response = await signed("get", "/api/reports/cashflow", who).query({
+        ...range, interval: "month", includeForecast: "true", forecastMonths: "2",
+      });
+      expect(response.status, JSON.stringify(response.body)).toBe(200);
+      return response.body.data.metadata.forecastConfig.unconfirmedRecurringCount;
+    };
+    await createRule({ name: "FIN-05 confirmed rent", amount: "100.00", nextDueDate: withDay(m1, 3) });
+    expect(await leftOut()).toBeUndefined();
+    expect((await exportedRows(2))[0]).not.toHaveProperty("recurringItemsLeftOut");
+
+    // Written straight to storage, these have no record of the currency they were entered in.
+    const unconfirmed = (name: string, nextDueDate: string, extra = {}) => ({
+      name, nextDueDate, startDate: nextDueDate, householdId: a, accountId: ids.sharedAccount, amount: "900.00",
+      type: "expense" as const, frequency: "monthly" as const, ...extra,
+    });
+    await db.insert(recurringTransactions).values([
+      unconfirmed("FIN-05 unconfirmed", withDay(m1, 4)),
+      unconfirmed("FIN-05 unconfirmed private", withDay(m1, 4), { accountId: ids.privateAccount }),
+      unconfirmed("FIN-05 unconfirmed later", withDay(m3, 4)),
+      unconfirmed("FIN-05 unconfirmed paused", withDay(m1, 4), { isPaused: true }),
+    ]);
+
+    expect(await forecastExpenses(2)).toEqual({ [m1]: "100.00 ZMW", [m2]: "100.00 ZMW" });
+    expect(await leftOut()).toBe(1); // Another member's private rule is neither counted nor mentioned.
+    expect(await leftOut("owner")).toBe(2);
+    const rows = await exportedRows(2);
+    expect(rows.filter(row => row.dataType === "forecast").map(row => row.recurringItemsLeftOut)).toEqual(["2", "2"]);
+    expect(rows.filter(row => row.dataType === "actual").every(row => row.recurringItemsLeftOut === "")).toBe(true);
+
+    // It needs no rate either: only the confirmed rule is converted after a currency change.
+    await switchHouseholdTo("USD");
+    await db.insert(householdFxRateOverrides).values({
+      householdId: a, actorUserId: actors.get("owner")!.id, fromCurrency: "ZMW", toCurrency: "USD",
+      effectiveDate: utcDay(-1), validThrough: utcDay(60), rate: "0.05",
+    });
+    expect(await forecastExpenses(2)).toEqual({ [m1]: "5.00 USD", [m2]: "5.00 USD" });
   });
 
   it("A-10: with no ZMW to USD rate the forecast fails closed and never shows USD 100.00", async () => {
