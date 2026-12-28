@@ -41,7 +41,7 @@ describe("NEW-31 signed v1 recap history", () => {
       (await request(retry.app).get("/api/weekly-recap/history").set(retry.headers).expect(200)).body.data.history;
     const attempt = (weekOf: string) => request(retry.app).post("/api/weekly-recap/generate").set(retry.headers).send({ weekOf });
     const stored = () => db.select().from(captures).where(eq(captures.householdId, retry.householdId));
-    const [, { weekStart, weekEnd }, earlier] = await read();
+    const [, { weekStart, weekEnd }, earlier, changed] = await read();
     const summary = async (week = weekStart) => (await read()).find(item => item.weekStart === week)?.summary;
     const accountId = await insertAccount(retry);
     const foreignExpense = (date: string) => db.insert(transactions).values({
@@ -59,8 +59,8 @@ describe("NEW-31 signed v1 recap history", () => {
     expect(await stored()).toEqual(failed);
 
     const quoteIds: string[] = [];
-    const quote = async (date: string) => {
-      const [row] = await db.insert(providerFxQuotes).values({ fromCurrency: "QZH", toCurrency: "ZMW", rate: "2.5",
+    const quote = async (date: string, toCurrency = "ZMW", rate = "2.5") => {
+      const [row] = await db.insert(providerFxQuotes).values({ fromCurrency: "QZH", toCurrency, rate,
         provider: "yahoo_finance", quotedAt: new Date(`${date}T00:00:00Z`), effectiveDate: date, validThrough: date,
       }).returning({ id: providerFxQuotes.id });
       quoteIds.push(row.id);
@@ -75,7 +75,11 @@ describe("NEW-31 signed v1 recap history", () => {
       expect(await summary()).toMatchObject(filled);
 
       const baseline = await stored();
-      expect(baseline).toHaveLength(1);
+      // Only the spending section changed: the row keeps its currency, its time and its net worth.
+      expect(baseline).toEqual([{ ...failed[0], sections: { ...failed[0].sections, spending: {
+        status: "available", facts: expect.objectContaining({ totalMoney: { amount: "25.00", currency: "ZMW" } }),
+        provenance: { sources: [{ transactionId: posting.id, accountId }], capturedAt: expect.any(String) },
+      } } }]);
       await db.update(transactions).set({ amount: "40.00" }).where(eq(transactions.id, posting.id));
       await attempt(weekStart).expect(200);
       expect(await stored()).toEqual(baseline);
@@ -94,6 +98,16 @@ describe("NEW-31 signed v1 recap history", () => {
       expect(saving).toHaveBeenCalledTimes(2);
       expect(await summary(earlier.weekStart)).toMatchObject({ spending: 25, spendingMoney: { amount: "25.00", currency: "ZMW" } });
       expect(await summary()).toMatchObject(filled);
+
+      // A new household currency governs live figures. The saved week is filled in the currency it was saved in.
+      await foreignExpense(changed.weekStart);
+      await attempt(changed.weekStart).expect(422);
+      await db.update(households).set({ currency: "ZAR" }).where(eq(households.id, retry.householdId));
+      await quote(changed.weekStart);
+      await quote(changed.weekStart, "ZAR", "3");
+      const live = await attempt(changed.weekStart).expect(200);
+      expect(live.body.data.spending.totalMoney).toEqual({ amount: "30.00", currency: "ZAR" });
+      expect(await summary(changed.weekStart)).toMatchObject({ spending: 25, spendingMoney: { amount: "25.00", currency: "ZMW" } });
     } finally {
       await db.delete(providerFxQuotes).where(inArray(providerFxQuotes.id, quoteIds));
     }

@@ -157,17 +157,20 @@ export async function captureRecapPeriod(householdId: string, userId: string, we
           eq(captures.householdId, householdId), eq(captures.recipientUserId, userId), eq(captures.periodStart, week.from),
           eq(captures.periodEnd, week.to), eq(captures.version, VERSION),
         );
-        const [existing] = await tx.select({ sections: captures.sections }).from(captures).where(saved);
+        const [existing] = await tx.select({ sections: captures.sections, reportingCurrency: captures.reportingCurrency })
+          .from(captures).where(saved);
         // Captured figures never change. Spending that could not be captured holds none, so a later attempt may fill it.
         if (existing && existing.sections.spending.status !== "unavailable") return false;
 
         const revision = await readReportExportVisibilityRevision(tx, householdId);
-        const spending = await projectSpending(tx, grant.actor, week, grant.currency);
+        const spending = await projectSpending(tx, grant.actor, week, existing?.reportingCurrency ?? grant.currency);
         if (existing) {
           if (spending.status === "unavailable") return true;
           await assertReportExportVisibility(tx, householdId, revision);
+          // The row keeps its currency, its time and its net worth; the filled spending records its own time.
+          const provenance = { ...spending.provenance, capturedAt: new Date().toISOString() };
           await tx.update(captures).set({
-            reportingCurrency: grant.currency, sections: { ...existing.sections, spending }, capturedAt: sql`now()`,
+            sections: { ...existing.sections, spending: { ...spending, provenance } },
           }).where(saved);
           return false;
         }
