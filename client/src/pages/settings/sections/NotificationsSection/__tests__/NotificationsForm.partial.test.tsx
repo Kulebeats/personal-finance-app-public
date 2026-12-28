@@ -1,5 +1,5 @@
-import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { NotificationsForm } from "../NotificationsForm";
@@ -31,12 +31,15 @@ const row = (notificationType: string, changes: Partial<NotificationPreference> 
 });
 
 let client: QueryClient;
-function mount(rows: NotificationPreference[], queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })) {
-  mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: { preferences: rows } }) });
+function mountForm(queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })) {
   client = queryClient;
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
   const view = render(<NotificationsForm />, { wrapper });
   return { ...view, ready: () => screen.findByRole("button", { name: "Save notification preferences" }) };
+}
+function mount(rows: NotificationPreference[], queryClient?: QueryClient) {
+  mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: { preferences: rows } }) });
+  return mountForm(queryClient);
 }
 const save = () => fireEvent.click(screen.getByRole("button", { name: "Save notification preferences" }));
 const email = () => screen.getByRole("switch", { name: "Enable Large Transactions email notifications" });
@@ -47,6 +50,162 @@ beforeEach(() => {
   mockFetch.mockReset(); mockApiCall.mockReset(); successToast.mockReset(); errorToast.mockReset();
 });
 afterEach(() => { client?.clear(); retireOperationLifetime(); });
+
+describe("notification preference reads", () => {
+  const waiting = "Waiting for a connection to load notification preferences.";
+  const read = (preferences: unknown) => Response.json({ data: { preferences } });
+  let wasOnline: boolean;
+
+  beforeEach(() => {
+    wasOnline = onlineManager.isOnline();
+    onlineManager.setOnline(true);
+  });
+  afterEach(() => {
+    cleanup();
+    onlineManager.setOnline(wasOnline);
+  });
+
+  function expectNoEditor() {
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save notification preferences" })).not.toBeInTheDocument();
+    expect(client.getMutationCache().getAll()).toEqual([]);
+    expect(mockApiCall).not.toHaveBeenCalled();
+  }
+
+  it("waits on a cold offline mount and opens the editor only after the resumed GET succeeds", async () => {
+    const response = Promise.withResolvers<Response>();
+    mockFetch.mockReturnValueOnce(response.promise);
+    onlineManager.setOnline(false);
+    const { ready } = mountForm();
+
+    expect(await screen.findByText(waiting)).toHaveAttribute("role", "status");
+    expect(client.getQueryState(["notificationPreferences"])?.fetchStatus).toBe("paused");
+    expect(mockFetch).not.toHaveBeenCalled();
+    expectNoEditor();
+
+    await act(async () => { onlineManager.setOnline(true); });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledExactlyOnceWith("/api/settings/notifications", { credentials: "include" }));
+    expectNoEditor();
+    expect(await screen.findByText("Loading notification preferences")).toBeInTheDocument();
+    await act(async () => { response.resolve(read([row("large_transaction", { emailEnabled: true, thresholdAmount: "87.50" })])); });
+
+    expect(await ready()).toBeEnabled();
+    expect(email()).toHaveAttribute("data-state", "checked");
+    expect(amount()).toHaveValue(87.5);
+    save();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockApiCall).not.toHaveBeenCalled();
+    expect(client.getMutationCache().getAll()).toEqual([]);
+  });
+
+  it.each([
+    { name: "an HTTP failure", first: () => new Response(null, { status: 503 }) },
+    { name: "a null list", first: () => read(null) },
+    { name: "a non-array list", first: () => read({}) },
+    { name: "an invalid row", first: () => read([null]) },
+    { name: "a malformed channel", first: () => read([{ ...row("large_transaction"), emailEnabled: "false" }]) },
+  ])("offers a GET retry after $name and accepts an empty list only after recovery", async ({ first }) => {
+    const recovery = Promise.withResolvers<Response>();
+    mockFetch.mockResolvedValueOnce(first()).mockReturnValueOnce(recovery.promise);
+    const { ready } = mountForm();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Failed to load notification preferences");
+    expectNoEditor();
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Loading notification preferences");
+    const retrying = screen.queryByRole("button", { name: "Try Again" });
+    if (retrying) expect(retrying).toBeDisabled();
+    expect(mockFetch.mock.calls).toEqual([
+      ["/api/settings/notifications", { credentials: "include" }],
+      ["/api/settings/notifications", { credentials: "include" }],
+    ]);
+    expectNoEditor();
+
+    await act(async () => { recovery.resolve(read([])); });
+    expect(await ready()).toBeEnabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(email()).toHaveAttribute("data-state", "unchecked");
+    save();
+    expect(mockApiCall).not.toHaveBeenCalled();
+  });
+
+  it("keeps a draft and its controls available during a normal focus refetch", async () => {
+    const refresh = Promise.withResolvers<Response>();
+    mockFetch.mockResolvedValueOnce(read([{ ...row("large_transaction"), emailEnabled: null }])).mockReturnValueOnce(refresh.promise);
+    const { ready } = mountForm();
+    const saveButton = await ready();
+    fireEvent.click(email());
+
+    act(() => { client.getQueryCache().onFocus(); });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
+    expect(saveButton).toBeEnabled();
+    expect(email()).toHaveAttribute("data-state", "checked");
+
+    await act(async () => { refresh.resolve(read([row("large_transaction", { thresholdAmount: "42" })])); });
+    await waitFor(() => expect(amount()).toHaveValue(42));
+    expect(email()).toHaveAttribute("data-state", "checked");
+    expect(mockApiCall).not.toHaveBeenCalled();
+  });
+
+  it("keeps a cached draft but admits no save from disconnect through the resumed read", async () => {
+    const key = ["notificationPreferences"];
+    const initial = row("large_transaction", { thresholdAmount: "28.50" });
+    const refresh = Promise.withResolvers<Response>();
+    mockFetch.mockResolvedValueOnce(read([initial])).mockReturnValueOnce(refresh.promise);
+    const operation = createOperationLifetime({ subject: "owner-a", household: "household-a" });
+    activateOperationLifetime(operation);
+    const { ready } = mountForm(createDataQueryClient(undefined, operation));
+    const saveButton = await ready();
+    fireEvent.click(email());
+    expect(saveButton).toBeEnabled();
+    expect(amount()).toHaveValue(28.5);
+
+    await act(async () => {
+      onlineManager.setOnline(false);
+      saveButton.click();
+    });
+    expect(client.getQueryState(key)?.fetchStatus).toBe("idle");
+    expect(saveButton).toBeDisabled();
+    expect(saveButton).toHaveAccessibleDescription(/offline/i);
+    expect(client.getMutationCache().getAll()).toEqual([]);
+    expect(mockApiCall).not.toHaveBeenCalled();
+
+    await act(async () => {
+      void client.invalidateQueries({ queryKey: key });
+      expect(client.getQueryState(key)).toMatchObject({ status: "success", fetchStatus: "paused", data: [initial] });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      onlineManager.setOnline(true);
+      await client.resumePausedMutations();
+    });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
+    expect(client.getQueryState(key)).toMatchObject({ status: "success", fetchStatus: "fetching", data: [initial] });
+    expect(saveButton).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Waiting for notification preferences to refresh before saving.");
+    expect(saveButton).toHaveAccessibleDescription(/refresh before saving/i);
+    expect(email()).toHaveAttribute("data-state", "checked");
+    fireEvent.click(saveButton);
+    expect(client.getMutationCache().getAll()).toEqual([]);
+    expect(mockApiCall).not.toHaveBeenCalled();
+
+    await act(async () => { refresh.resolve(read([row("large_transaction", { thresholdAmount: "42" })])); });
+    await waitFor(() => expect(saveButton).toBeEnabled());
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(amount()).toHaveValue(42);
+    expect(email()).toHaveAttribute("data-state", "checked");
+    expect(client.getMutationCache().getAll()).toEqual([]);
+    expect(mockApiCall).not.toHaveBeenCalled();
+
+    mockApiCall.mockResolvedValueOnce({ data: { preferences: [row("large_transaction", { emailEnabled: true, thresholdAmount: "42" })] } });
+    fireEvent.click(saveButton);
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledExactlyOnceWith(
+      "/settings/notifications",
+      { method: "PUT", body: JSON.stringify({ preferences: [{ notificationType: "large_transaction", emailEnabled: true }] }) },
+      true, false, operation,
+    ));
+    await waitFor(() => expect(successToast).toHaveBeenCalledTimes(1));
+  });
+});
 
 describe("notification preference partial saves", () => {
   it("submits only changed fields on visible rows and preserves untouched legacy rows in cache", async () => {

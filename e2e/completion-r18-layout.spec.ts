@@ -11,6 +11,8 @@
  * - every visible control has an accessible name;
  * - below 768 px the sidebar is a drawer that fits; at 768 px the sidebar shows
  *   and the drawer trigger does not.
+ * - the Notifications page at 320 px keeps every channel switch and its label
+ *   inside the preferences content.
  *
  * Desktop (1280 px, project `chromium`): Reports and its tabs never scroll
  * sideways (UX misc), and the same control-name inventory holds.
@@ -130,6 +132,53 @@ function expectClean(where: string, geometry: Geometry) {
   expect.soft(geometry.problems, `${where}: control problems`).toEqual([]);
 }
 
+/** Check the cards and clipping ancestors as well as the viewport. */
+async function expectNotificationChannelsFit(panel: Locator) {
+  const problems = await panel.evaluate((settings) => {
+    const issues: string[] = [];
+    const withinWidth = (rect: DOMRect, box: Element) => {
+      const left = box.getBoundingClientRect().left + box.clientLeft;
+      return rect.left >= left - 1 && rect.right <= left + box.clientWidth + 1;
+    };
+    const withinHeight = (rect: DOMRect, box: Element) => {
+      const top = box.getBoundingClientRect().top + box.clientTop;
+      return rect.top >= top - 1 && rect.bottom <= top + box.clientHeight + 1;
+    };
+    for (const control of settings.querySelectorAll<HTMLButtonElement>('button[role="switch"]')) {
+      const name = control.getAttribute("aria-label") ?? "Unnamed switch";
+      const labels = Array.from(control.labels ?? []);
+      if (!control.id || document.querySelectorAll(`#${CSS.escape(control.id)}`).length !== 1 || labels.length !== 1) {
+        issues.push(`${name}: expected one linked label and a unique control ID`);
+      }
+      const card = control.closest('[role="group"]');
+      if (!card) {
+        issues.push(`${name}: expected a notification card`);
+        continue;
+      }
+      for (const target of [control, ...labels]) {
+        const rect = target.getBoundingClientRect();
+        if (!rect.width || !rect.height || getComputedStyle(target).visibility !== "visible" ||
+          !withinWidth(rect, card) || !withinHeight(rect, card) || !withinWidth(rect, settings) ||
+          rect.left < -1 || rect.right > window.innerWidth + 1) {
+          issues.push(`${name}: ${target.tagName} outside its visible card or panel`);
+        }
+        for (let parent = target.parentElement; parent && parent !== settings; parent = parent.parentElement) {
+          const { overflowX, overflowY } = getComputedStyle(parent);
+          const clippedHorizontally = overflowX !== "visible" &&
+            (!withinWidth(rect, parent) || parent.scrollWidth > parent.clientWidth + 1);
+          const clippedVertically = overflowY !== "visible" && !withinHeight(rect, parent);
+          if (clippedHorizontally || clippedVertically) {
+            issues.push(`${name}: ${target.tagName} clipped by a nested container`);
+            break;
+          }
+        }
+      }
+    }
+    return issues;
+  });
+  expect(problems).toEqual([]);
+}
+
 for (const width of PHONE_WIDTHS) {
   const isDrawerLayout = width < DRAWER_BREAKPOINT_PX;
   // Phone widths are touch-first, so every control must be a 44 px target. From 768 px the
@@ -153,6 +202,61 @@ for (const width of PHONE_WIDTHS) {
         expectClean(`${width}px ${path}`, await measure(page, { checkTargets }));
       }
     });
+
+    if (width === 320) {
+      test("notification channel switches and labels fit the settings panel", async ({ page }, testInfo) => {
+        testInfo.setTimeout(120_000);
+        const fixture = await createCompletionFixture();
+        await signInAs(page, fixture);
+        const origin = new URL(page.url()).origin;
+        const writes: string[] = [];
+        page.on("request", (request) => {
+          const { pathname } = new URL(request.url());
+          if (request.method() !== "GET" && request.method() !== "HEAD" &&
+            (pathname === "/api/settings/notifications" || pathname.startsWith("/api/notifications/push/"))) {
+            writes.push(`${request.method()} ${pathname}`);
+          }
+        });
+        const [preferences] = await Promise.all([
+          page.waitForResponse(response =>
+            response.url() === `${origin}/api/settings/notifications` && response.request().method() === "GET", { timeout: 60_000 }),
+          page.goto("/settings/notifications"),
+        ]);
+        expect(preferences.status()).toBe(200);
+        expect(preferences.request().headers()).toMatchObject({
+          "x-capital-subject": fixture.userId, "x-capital-household": fixture.householdId,
+        });
+        expect(await preferences.json()).toMatchObject({ success: true, data: { preferences: expect.any(Array) } });
+
+        const panel = page.getByRole("region", { name: "Settings content" });
+        await expect(panel.getByRole("heading", { name: "Notification Preferences", exact: true })).toBeVisible();
+        const largeTransactions = panel.getByRole("group", { name: "Large Transactions", exact: true });
+        await expect(largeTransactions.getByRole("switch")).toHaveCount(3);
+        for (const [channel, label] of [["in-app", "In-App"], ["email", "Email"], ["push", "Push"]]) {
+          const control = largeTransactions.getByRole("switch", { name: `Enable Large Transactions ${channel} notifications`, exact: true });
+          await expect(control).toBeVisible();
+          expect(await control.evaluate(el =>
+            el instanceof HTMLButtonElement ? el.labels?.[0]?.textContent?.trim() : null,
+          )).toBe(label);
+        }
+        expect(await page.evaluate(() => window.innerWidth)).toBe(width);
+        expectClean(`${width}px notification settings`, await measure(page, {
+          checkTargets: true, scope: 'section[aria-label="Settings content"]',
+        }));
+        await expectNotificationChannelsFit(panel);
+
+        const inApp = largeTransactions.getByRole("switch", { name: "Enable Large Transactions in-app notifications", exact: true });
+        const original = await inApp.getAttribute("aria-checked");
+        expect(original).toMatch(/^(true|false)$/);
+        await inApp.focus();
+        await expect(inApp).toBeFocused();
+        await page.keyboard.press("Space");
+        await expect(inApp).toHaveAttribute("aria-checked", original === "true" ? "false" : "true");
+        await page.keyboard.press("Space");
+        await expect(inApp).toHaveAttribute("aria-checked", original === "true" ? "true" : "false");
+        expect(writes).toEqual([]);
+      });
+    }
 
     test("the Add Transaction dialog fits and its controls are named", async ({ page }) => {
       await signInAs(page, await populatedHousehold());

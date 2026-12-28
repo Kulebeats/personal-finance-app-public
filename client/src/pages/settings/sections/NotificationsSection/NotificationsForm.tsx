@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import {
   useNotificationPreferences,
   useUpdateNotificationPreferences,
@@ -20,12 +21,55 @@ const defaultPreference: Required<Draft> = {
   pushEnabled: false,
   thresholdAmount: null,
 };
+const thresholdPattern = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+const notificationPreferencesKey = ["notificationPreferences"] as const;
+const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
+const readOnline = () => onlineManager.isOnline();
+
+function indexPreferences(preferences: NotificationPreference[] | undefined) {
+  if (!Array.isArray(preferences)) return null;
+  const byType = new Map<string, NotificationPreference>();
+  for (const preference of preferences) {
+    if (!preference || typeof preference.notificationType !== "string" || !preference.notificationType.trim()) return null;
+    const { inAppEnabled, emailEnabled, pushEnabled, thresholdAmount } = preference;
+    // Persisted channel columns allow null on older rows.
+    if (![inAppEnabled, emailEnabled, pushEnabled].every(value => value === null || typeof value === "boolean")) return null;
+    if (thresholdAmount !== null && (typeof thresholdAmount !== "string" || !thresholdPattern.test(thresholdAmount))) return null;
+    byType.set(preference.notificationType, preference);
+  }
+  return byType;
+}
 
 export function NotificationsForm() {
-  const { data: preferences, isLoading, isError, error, refetch } = useNotificationPreferences();
+  const { data: preferences, isSuccess, isError, fetchStatus, refetch } = useNotificationPreferences();
   const updatePreferences = useUpdateNotificationPreferences();
+  const client = useQueryClient();
+  const online = useSyncExternalStore(subscribeOnline, readOnline, readOnline);
+  const saveStatusId = useId();
   const [drafts, setDrafts] = useState<Drafts>({});
-  const byType = new Map(preferences?.map(pref => [pref.notificationType, pref]));
+  const [waitingForRefresh, setWaitingForRefresh] = useState(false);
+  const pausedRefresh = useRef(false);
+  useEffect(() => {
+    const sync = () => {
+      const status = client.getQueryState(notificationPreferencesKey)?.fetchStatus;
+      // A resumed GET can expose cached success. Keep the pause recorded until the read settles.
+      const paused = status === "paused";
+      if (status === "fetching" || pausedRefresh.current === paused) return;
+      pausedRefresh.current = paused;
+      setWaitingForRefresh(paused);
+    };
+    const unsubscribe = client.getQueryCache().subscribe(({ type, query }) => {
+      if ((type === "updated" || type === "removed") &&
+        query.queryKey.length === 1 && query.queryKey[0] === notificationPreferencesKey[0]) sync();
+    });
+    sync();
+    return unsubscribe;
+  }, [client]);
+
+  const saveStatus = !online
+    ? "You’re offline. Reconnect to save notification preferences."
+    : fetchStatus === "paused" || waitingForRefresh ? "Waiting for notification preferences to refresh before saving." : null;
+  const byType = indexPreferences(preferences);
 
   const handleToggle = (
     notificationType: string,
@@ -46,9 +90,14 @@ export function NotificationsForm() {
   };
 
   const handleSave = async () => {
-    if (updatePreferences.isPending) return;
+    if (!readOnline() || pausedRefresh.current || updatePreferences.isPending) return;
+    const latest = client.getQueryState<NotificationPreference[]>(notificationPreferencesKey);
+    if (latest?.status !== "success" || latest.fetchStatus === "paused") return;
+    const latestByType = latest.data === preferences ? byType : indexPreferences(latest.data);
+    if (!latestByType) return;
+
     const changed = Object.entries(drafts).flatMap(([notificationType, draft]) => {
-      const baseline = byType.get(notificationType) ?? defaultPreference;
+      const baseline = latestByType.get(notificationType) ?? defaultPreference;
       const fields = Object.fromEntries(
         (Object.keys(draft) as Array<keyof Draft>)
           .filter(field => draft[field] !== baseline[field])
@@ -82,24 +131,34 @@ export function NotificationsForm() {
     }
   };
 
-  if (isLoading) {
+  if (!isSuccess || !byType) {
+    const failed = isError || isSuccess;
     return (
-      <div className="flex items-center justify-center py-8">
-        <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
-        <span className="sr-only">Loading notification preferences</span>
-      </div>
-    );
-  }
-
-  if (isError) {
-    return (
-      <div className="flex flex-col items-center justify-center py-8 gap-4">
-        <p className="text-sm text-destructive">
-          Failed to load notification preferences
-        </p>
-        <Button variant="outline" size="sm" onClick={() => refetch()}>
-          Try Again
-        </Button>
+      <div className="flex flex-col items-center justify-center gap-4 py-8">
+        {fetchStatus === "paused" ? (
+          <p role="status" className="text-sm text-muted-foreground">
+            Waiting for a connection to load notification preferences.
+          </p>
+        ) : (!failed || fetchStatus === "fetching") && (
+          <div role="status">
+            <Loader2 aria-hidden="true" className="w-6 h-6 animate-spin text-muted-foreground" />
+            <span className="sr-only">Loading notification preferences</span>
+          </div>
+        )}
+        {failed && (
+          <>
+            <p role="alert" className="text-sm text-destructive">Failed to load notification preferences</p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={fetchStatus !== "idle"}
+              onClick={() => { void refetch({ cancelRefetch: false }); }}
+            >
+              Try Again
+            </Button>
+          </>
+        )}
       </div>
     );
   }
@@ -129,12 +188,16 @@ export function NotificationsForm() {
           </div>
         ))}
 
-        <div className="pt-4">
+        <div className="space-y-2 pt-4">
+          {saveStatus && (
+            <p id={saveStatusId} role="status" className="text-sm text-muted-foreground">{saveStatus}</p>
+          )}
           <Button
             onClick={handleSave}
             className="w-full bg-rose-400 hover:bg-rose-500 text-white font-medium h-10"
-            disabled={updatePreferences.isPending}
+            disabled={!!saveStatus || updatePreferences.isPending}
             aria-label="Save notification preferences"
+            aria-describedby={saveStatus ? saveStatusId : undefined}
           >
             {updatePreferences.isPending ? (
               <>

@@ -191,7 +191,7 @@ export function PushNotificationSetup() {
       <Card className="border-orange-200 dark:border-orange-900">
         <CardHeader>
           <div className="flex items-center gap-2">
-            <AlertCircle className="w-5 h-5 text-orange-500" />
+            <AlertCircle className="w-5 h-5 shrink-0 text-orange-500" />
             <CardTitle className="text-base">Push Notifications</CardTitle>
           </div>
           <CardDescription>
@@ -205,9 +205,9 @@ export function PushNotificationSetup() {
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Bell className="w-5 h-5" />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <Bell className="w-5 h-5 shrink-0" />
             <CardTitle className="text-base">Push Notifications</CardTitle>
           </div>
           {isSubscribed && (
@@ -222,8 +222,8 @@ export function PushNotificationSetup() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="space-y-1">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 space-y-1">
             <p className="text-sm font-medium">
               Browser Push Notifications
             </p>
@@ -236,6 +236,7 @@ export function PushNotificationSetup() {
           <Button
             variant={isSubscribed ? "outline" : "default"}
             size="sm"
+            className="shrink-0"
             onClick={isSubscribed ? handleUnsubscribe : handleSubscribe}
             disabled={isLoading}
           >
