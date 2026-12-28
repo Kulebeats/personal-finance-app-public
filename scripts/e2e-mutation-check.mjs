@@ -165,6 +165,13 @@ const SPECS = [
     m('an invitee accepts at /invite/:code, then leaves the household', 'invite', 'POST', '/api/household/invite', 'email'),
     m('an owner changes a member to View Only and reads back that member\'s role', 'household-member-role',
       'PUT', /^\/api\/household\/members\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/role$/i, 'role')] },
+  { spec: 'e2e/completion-ah13-invite-roles.spec.ts', config: COMPLETION, mutants: [
+    m('an owner invites an Admin and the intended recipient joins', 'invite-admin-role', 'POST', '/api/household/invite', 'role'),
+    m('an owner invites a View Only member and the intended recipient joins', 'invite-view-only-role', 'POST', '/api/household/invite', 'role'),
+    m('an owner invites a Professional and the intended recipient joins', 'invite-professional-role', 'POST', '/api/household/invite', 'role')] },
+  { spec: 'e2e/completion-r05-household-fx.spec.ts', config: COMPLETION, mutants: [
+    m('a household exchange rate persists only for the household that confirmed it', 'household-fx-rate',
+      'POST', '/api/investments/fx-rates', 'rate')] },
   { spec: 'e2e/completion-ah07-profile.spec.ts', config: COMPLETION, mutants: [
     m('a signed-in user saves a Profile bio and reads it back after reload', 'profile-bio', 'PUT', '/api/settings/profile', 'bio')] },
   { spec: 'e2e/completion-r13-trade-fees.spec.ts', config: COMPLETION, mutants: [
