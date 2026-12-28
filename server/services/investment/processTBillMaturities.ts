@@ -1,6 +1,6 @@
 import { db } from "../../db";
-import { grzTBills } from "@shared/schema";
-import { eq, and, sql } from "drizzle-orm";
+import { accounts, grzTBills } from "@shared/schema";
+import { eq, and, isNull, sql } from "drizzle-orm";
 import { logger } from "../../utils/logger";
 import { businessAuditService } from "../BusinessAuditService";
 import { withTransaction } from "../../utils/withTransaction";
@@ -60,12 +60,17 @@ export async function processTBillMaturities(): Promise<TBillMaturityResults> {
     try {
       const outcome = await withTransaction<MaturityOutcome>(async (tx) => {
         await holdHousehold(tx, bill.householdId);
-        const [locked] = await tx.select().from(grzTBills).where(eq(grzTBills.id, bill.id)).for("update").limit(1);
+        const [locked] = await tx.select().from(grzTBills)
+          .where(and(eq(grzTBills.id, bill.id), eq(grzTBills.householdId, bill.householdId))).for("update").limit(1);
         if (!locked || locked.status !== "active") return { status: "skipped" };
         const today = await householdToday(tx, locked.householdId);
         // Not yet due on this household's calendar: a later run matures it.
         if (locked.maturityDate > today) return { status: "not_due" };
 
+        // Match signed confirmation's household → bill → account lock order.
+        const [custody] = locked.accountId ? await tx.select({ isPrivate: accounts.isPrivate }).from(accounts)
+          .where(and(eq(accounts.id, locked.accountId), eq(accounts.householdId, locked.householdId),
+            isNull(accounts.deletedAt))).for("share") : [];
         await assertJobRunCurrent(tx);
         const { withholding, netProceeds } = tbillMaturityTerms(locked);
         await tx.update(grzTBills).set({
@@ -76,10 +81,10 @@ export async function processTBillMaturities(): Promise<TBillMaturityResults> {
           updatedAt: new Date(),
         }).where(eq(grzTBills.id, locked.id));
 
-        // DPA audit (SCP-312): system-initiated cron write, no user actor.
+        // DPA audit (SCP-312): only confirmed shared custody gives the household an audit row.
         await businessAuditService.log({
           userId: null,
-          householdId: locked.householdId,
+          householdId: custody?.isPrivate === false ? locked.householdId : null,
           action: "PROCESS",
           entityType: "grz_tbill",
           entityId: locked.id,

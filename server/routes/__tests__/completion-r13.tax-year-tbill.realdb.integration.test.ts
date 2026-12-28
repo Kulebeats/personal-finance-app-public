@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray } from "drizzle-orm";
-import { accounts, grzBondPayments, grzBonds, grzTBills, households, investmentTransactions, transactions } from "@shared/schema";
+import { accounts, auditLogs, grzBondPayments, grzBonds, grzTBills, households, investmentTransactions, transactions } from "@shared/schema";
 import { db } from "../../db";
 import { processTBillMaturities } from "../../services/investment/processTBillMaturities";
 import { calendarClock } from "../../services/householdCalendarToday";
@@ -13,6 +13,7 @@ import { investmentAutomationService } from "../../services/InvestmentAutomation
 import { tbillMaturityIncomeKey } from "../../services/investment/investmentCronKeys";
 import { a, b, actors, app, ids, reset, start, stop, type Role } from "../../modules/tags/__tests__/completion-r04.tags.fixture";
 import { postCronDoor } from "../../__tests__/cron-door-fixture";
+import { deleteFixtureTBills } from "./tbill-maturity-audit.fixture";
 
 // NEW-22: GRZ interest and withholding come from the real coupon and T-bill
 // postings, the ZRA export carries them, and the tax year follows the
@@ -33,14 +34,24 @@ async function clean() {
   const bonds = await db.select({ id: grzBonds.id }).from(grzBonds).where(inArray(grzBonds.householdId, [a, b]));
   if (bonds.length) await db.delete(grzBondPayments).where(inArray(grzBondPayments.bondId, bonds.map(row => row.id)));
   await db.delete(grzBonds).where(inArray(grzBonds.householdId, [a, b]));
-  await db.delete(grzTBills).where(inArray(grzTBills.householdId, [a, b]));
+  await deleteFixtureTBills([a, b]);
   await db.delete(investmentTransactions).where(inArray(investmentTransactions.householdId, [a, b]));
   await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
 }
-async function tbill(accountId: string, faceValue: string, purchasePrice: string, maturityDate: string) {
-  await db.insert(grzTBills).values({ id: randomUUID(), householdId: a, accountId, tbillName, tenorDays: 364, faceValue, purchasePrice,
+async function tbill(accountId: string | null, faceValue: string, purchasePrice: string, maturityDate: string) {
+  const id = randomUUID();
+  await db.insert(grzTBills).values({ id, householdId: a, accountId, tbillName, tenorDays: 364, faceValue, purchasePrice,
     purchaseDate: `${year - 1}-12-31`, maturityDate, status: "active" });
+  return id;
 }
+const billRow = async (id: string) => (await db.select().from(grzTBills).where(eq(grzTBills.id, id)))[0];
+const billAudits = (id: string) => db.select({
+  id: auditLogs.id, householdId: auditLogs.householdId, userId: auditLogs.userId, details: auditLogs.details,
+}).from(auditLogs).where(and(eq(auditLogs.entityType, "grz_tbill"), eq(auditLogs.entityId, id), eq(auditLogs.action, "PROCESS")));
+const maturityAudit = (householdId: string | null, netProceeds = "9700.00", withholdingTax = "300.00") => ({
+  id: expect.any(String), householdId, userId: null,
+  details: { actor: "system", trigger: "tbill_maturity", status: "awaiting_receipt", netProceeds, withholdingTax },
+});
 /** A-36: the member confirms the bank credit of a due bill into the shared account. */
 async function confirmReceipt(billId: string, amount: string) {
   await post(`/api/grz/tbills/${billId}/confirm-receipt`).send({ operationId: randomUUID(), accountId: ids.sharedAccount,
@@ -69,9 +80,10 @@ describe("R13.3 NEW-22 GRZ tax sources and the household tax-year calendar", () 
   afterAll(async () => { await clean(); await stop(); });
 
   it("reports matured T-bill discount as interest with its withholding, once, in the maturity year", async () => {
-    await tbill(ids.sharedAccount, "10000.00", "8000.00", `${year}-12-31`);
+    const sharedBill = await tbill(ids.sharedAccount, "10000.00", "8000.00", `${year}-12-31`);
     await tbill(ids.sharedAccount, "5000.00", "4500.00", `${year + 1}-01-01`);
     expect((await processTBillMaturities()).matured).toBeGreaterThanOrEqual(2);
+    expect(await billAudits(sharedBill)).toEqual([maturityAudit(a)]);
     expect((await summary(year).expect(200)).body).toMatchObject({
       interestIncome: "2000.00", totalWht: "300.00", grossIncome: "2000.00", netIncome: "1700.00", currency: "ZMW" });
     expect((await zra(year).expect(200)).body).toEqual([expect.objectContaining({
@@ -132,13 +144,33 @@ describe("R13.3 NEW-22 GRZ tax sources and the household tax-year calendar", () 
   });
 
   it("keeps a T-bill held in another member's private account out of a peer's summary and export", async () => {
-    await tbill(ids.privateAccount, "10000.00", "8000.00", `${year}-12-31`);
+    const privateBill = await tbill(ids.privateAccount, "10000.00", "8000.00", `${year}-12-31`);
     await processTBillMaturities();
+    const due = await billRow(privateBill);
+    const audits = await billAudits(privateBill);
+    expect(due).toMatchObject({ status: "awaiting_receipt", maturedDate: `${year}-12-31`,
+      maturityWithholdingTax: "300.00", maturityNetProceeds: "9700.00",
+      settlementCashTransactionId: null, maturityIncomeTxId: null, maturityInvestmentTxId: null });
+    expect(audits).toEqual([maturityAudit(null)]);
+    await processTBillMaturities();
+    expect(await billRow(privateBill)).toEqual(due);
+    expect(await billAudits(privateBill)).toEqual(audits);
     expect((await summary(year).expect(200)).body).toMatchObject({ interestIncome: "2000.00", totalWht: "300.00" });
     for (const role of ["admin", "member", "view_only", "professional"] as const) {
       expect((await summary(year, role).expect(200)).body).toMatchObject({ interestIncome: "0.00", totalWht: "0.00" });
     }
     expect((await zra(year, "member").expect(200)).body).toEqual([]);
+  });
+
+  it("marks legacy bills due with a system-only audit when shared custody cannot be established", async () => {
+    await db.update(accounts).set({ deletedAt: new Date() }).where(eq(accounts.id, ids.sharedAccount));
+    const bills = await Promise.all([null, ids.foreignAccount, ids.sharedAccount].map(accountId =>
+      tbill(accountId, "10000.00", "8000.00", `${year}-12-31`)));
+    await processTBillMaturities();
+    for (const billId of bills) {
+      expect(await billRow(billId)).toMatchObject({ status: "awaiting_receipt" });
+      expect(await billAudits(billId)).toEqual([maturityAudit(null)]);
+    }
   });
 
   it("on 31 Dec 23:30 in New York, counts that day's coupon in its own year and refuses 1 Jan as future", async () => {
@@ -215,10 +247,14 @@ describe("R13.3 NEW-22 GRZ tax sources and the household tax-year calendar", () 
     });
 
     it("returns TBILL_MATURITY_FAILED for anything else, logs the detail with context, and the cron route answers a bounded failure", async () => {
-      await tbill(ids.sharedAccount, "5000.00", "4500.00", `${year}-06-30`);
-      const billId = await billIdOf();
+      const billId = await tbill(ids.privateAccount, "5000.00", "4500.00", `${year}-06-30`);
+      const before = await billRow(billId);
       const failure = new Error(SECRET);
-      vi.spyOn(businessAuditService, "log").mockRejectedValue(failure);
+      const log = businessAuditService.log.bind(businessAuditService);
+      const auditFailure = vi.spyOn(businessAuditService, "log").mockImplementation(async entry => {
+        await log(entry);
+        if (entry.entityType === "grz_tbill" && entry.entityId === billId && entry.action === "PROCESS") throw failure;
+      });
       const logged = vi.spyOn(logger, "error");
 
       const result = await processTBillMaturities();
@@ -227,7 +263,8 @@ describe("R13.3 NEW-22 GRZ tax sources and the household tax-year calendar", () 
       expect(JSON.stringify(result)).not.toContain("SYNTHETIC_SECRET");
       expect(logged).toHaveBeenCalledWith("Failed to mature T-Bill",
         expect.objectContaining({ billId, householdId: a, code: "TBILL_MATURITY_FAILED" }), failure);
-      expect(await status()).toBe("active");
+      expect(await billRow(billId)).toEqual(before);
+      expect(await billAudits(billId)).toEqual([]);
 
       vi.stubEnv("CRON_SECRET", "synthetic-cron-secret-not-real-use");
       vi.spyOn(investmentAutomationService, "processDueInvestments").mockResolvedValue({ success: 0, skipped: 0, held: 0, failed: 0, errors: [] });
@@ -241,6 +278,11 @@ describe("R13.3 NEW-22 GRZ tax sources and the household tax-year calendar", () 
         expect.objectContaining({ name: "investments.recurring-purchase", status: "completed" }),
       ]);
       vi.unstubAllEnvs();
+      expect(await billRow(billId)).toEqual(before);
+      expect(await billAudits(billId)).toEqual([]);
+      auditFailure.mockRestore();
+      expect((await processTBillMaturities()).errors.filter(entry => entry.billId === billId)).toEqual([]);
+      expect(await billAudits(billId)).toEqual([maturityAudit(null, "4925.00", "75.00")]);
     });
   });
 });

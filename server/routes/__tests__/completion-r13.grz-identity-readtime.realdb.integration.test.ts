@@ -19,12 +19,13 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { accounts, grzTBills, investmentTransactions, merchants, transactions, transactionTags } from "@shared/schema";
 import { db } from "../../db";
 import { processTBillMaturities } from "../../services/investment/processTBillMaturities";
 import { a, b, actors, app, ids, start, stop, type Role } from "../../modules/tags/__tests__/completion-r04.tags.fixture";
 import { eraseSaleHouseholds, freshSaleHouseholds } from "./grz-sale-household.fixture";
+import { deleteFixtureTBills } from "./tbill-maturity-audit.fixture";
 
 const year = new Date().getUTCFullYear() - 1;
 const maturity = `${year}-12-31`, receiptDate = `${year + 1}-01-05`;
@@ -43,7 +44,7 @@ const makePrivate = (accountId: string) => db.update(accounts).set({ isPrivate: 
   .where(eq(accounts.id, accountId));
 
 async function fresh() {
-  await db.delete(grzTBills).where(inArray(grzTBills.householdId, [a, b]));
+  await deleteFixtureTBills([a, b]);
   await freshSaleHouseholds();
   await db.insert(accounts).values({ id: custody, householdId: a, name: "R13 CUSTODY", type: "savings", currency: "ZMW",
     initialBalance: "0.00", balance: "0.00", isPrivate: false, ownerUserId: actors.get("owner")!.id });
@@ -98,7 +99,7 @@ function expectWithheld(text: string) { for (const identity of [BILL, BOND, ISIN
 describe("R1-05 GRZ instrument identity follows the viewer's view of custody, at read time", () => {
   beforeAll(start, 30_000);
   beforeEach(fresh);
-  afterAll(async () => { await db.delete(grzTBills).where(inArray(grzTBills.householdId, [a, b])); await eraseSaleHouseholds(); await stop(); });
+  afterAll(async () => { await deleteFixtureTBills([a, b]); await eraseSaleHouseholds(); await stop(); });
 
   it("withholds a privately held T-bill's name from a peer's tax export, and still shows it to the owner", async () => {
     await confirmedBill(ids.privateAccount);

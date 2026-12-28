@@ -16,10 +16,10 @@
  * from tsc, so run explicitly:  cd server && npx vitest run <thisfile>
  */
 
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import type { Request, Response, NextFunction } from "express";
 import { db } from "../../../db";
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import {
   users,
   households,
@@ -45,10 +45,28 @@ import {
 } from "../../../__tests__/fixtures";
 import { hashPassword } from "../../../auth";
 import { randomUUID } from "crypto";
+import { businessAuditService } from "../../../services/BusinessAuditService";
 import { settingsAccountController } from "../settings.account.controller";
 import { eraseAccount } from "../settings.account-deletion.service";
 
 const PASSWORD = "ErasureTestPassword123";
+const maturityDetails = {
+  actor: "system", trigger: "tbill_maturity", status: "awaiting_receipt", netProceeds: "99.70", withholdingTax: "0.30",
+};
+
+function maturityAudit(entityId: string, overrides: Partial<typeof auditLogs.$inferInsert> = {}) {
+  return { id: randomUUID(), householdId: null, userId: null, action: "PROCESS", entityType: "grz_tbill", entityId,
+    details: maturityDetails, ...overrides };
+}
+
+async function seedBillAwaitingReceipt(householdId: string, accountId: string) {
+  const [bill] = await db.insert(grzTBills).values({
+    householdId, accountId, tbillName: "Matured Treasury bill", tenorDays: 91,
+    faceValue: "100.00", purchasePrice: "98.00", purchaseDate: "2025-01-01", maturityDate: "2025-04-02",
+    maturedDate: "2025-04-02", status: "awaiting_receipt", maturityWithholdingTax: "0.30", maturityNetProceeds: "99.70",
+  }).returning();
+  return bill;
+}
 
 describe("Settings Account Deletion - DB Integration (SCP-332)", () => {
   let householdId: string;
@@ -66,6 +84,9 @@ describe("Settings Account Deletion - DB Integration (SCP-332)", () => {
   let otherHouseholdId: string;
   let otherUserId: string;
   let otherAccountId: string;
+  const tbillId = randomUUID();
+  let otherBill: Awaited<ReturnType<typeof seedBillAwaitingReceipt>>;
+  const billAuditIds: string[] = [];
 
   const timestamp = Date.now();
 
@@ -119,7 +140,7 @@ describe("Settings Account Deletion - DB Integration (SCP-332)", () => {
 
     const [maturity] = await db.insert(investmentTransactions).values({ householdId, accountId, type: "maturity",
       amount: "100.00", currency: "ZMW", transactionDate: "2025-04-02" }).returning();
-    await db.insert(grzTBills).values({ householdId, accountId, tbillName: "Historical maturity", tenorDays: 91,
+    await db.insert(grzTBills).values({ id: tbillId, householdId, accountId, tbillName: "Historical maturity", tenorDays: 91,
       faceValue: "100.00", purchasePrice: "98.00", purchaseDate: "2025-01-01", maturityDate: "2025-04-02",
       maturedDate: "2025-04-02", status: "matured", maturityInvestmentTxId: maturity.id });
 
@@ -268,10 +289,12 @@ describe("Settings Account Deletion - DB Integration (SCP-332)", () => {
       balance: "3000.00",
       currency: "ZMW",
     });
+    otherBill = await seedBillAwaitingReceipt(otherHouseholdId, otherAccountId);
   });
 
   afterAll(async () => {
     try {
+      if (billAuditIds.length) await db.delete(auditLogs).where(inArray(auditLogs.id, billAuditIds));
       // Primary household rows are mostly gone after the test; clean up
       // whatever remains plus the anonymised user and the durable audit row.
       await db.delete(auditLogs).where(eq(auditLogs.userId, userId));
@@ -300,6 +323,7 @@ describe("Settings Account Deletion - DB Integration (SCP-332)", () => {
       await db.delete(households).where(eq(households.id, householdId));
 
       // Bystander cleanup
+      await db.delete(grzTBills).where(eq(grzTBills.householdId, otherHouseholdId));
       await db
         .delete(accounts)
         .where(eq(accounts.householdId, otherHouseholdId));
@@ -314,6 +338,37 @@ describe("Settings Account Deletion - DB Integration (SCP-332)", () => {
   });
 
   it("erases all financial data, anonymises the user, and audits before destroy", async () => {
+    const privateMaturity = maturityAudit(tbillId);
+    const sharedMaturity = maturityAudit(tbillId, { householdId });
+    const billAudits = [privateMaturity, sharedMaturity,
+      maturityAudit(otherBill.id),
+      maturityAudit(tbillId, { userId, details: { trigger: "tbill_receipt_confirmed", operationId: randomUUID() } }),
+      maturityAudit(tbillId, { userId }),
+      maturityAudit(tbillId, { householdId: otherHouseholdId }),
+      maturityAudit(tbillId, { entityType: "grz_bond" }),
+      maturityAudit(tbillId, { action: "UPDATE" }),
+      maturityAudit(tbillId, { details: { ...maturityDetails, actor: "manual" } }),
+      maturityAudit(tbillId, { details: { ...maturityDetails, trigger: "other_tbill_job" } }),
+    ];
+    billAuditIds.push(...billAudits.map(({ id }) => id));
+    await db.insert(auditLogs).values(billAudits);
+    const readBillAudits = () => db.select().from(auditLogs).where(inArray(auditLogs.id, billAuditIds)).orderBy(auditLogs.id);
+    const beforeAudits = await readBillAudits();
+
+    const failure = new Error("Synthetic account erasure audit failure");
+    const auditWrite = vi.spyOn(businessAuditService, "log").mockImplementationOnce(async (entry) => {
+      expect(entry).toMatchObject({ action: "DELETE", entityType: "user_account", entityId: userId });
+      expect(await entry.tx?.select().from(auditLogs).where(eq(auditLogs.id, privateMaturity.id))).toEqual([]);
+      throw failure;
+    });
+    try {
+      await expect(eraseAccount({ userId, householdId, userEmail })).rejects.toBe(failure);
+    } finally {
+      auditWrite.mockRestore();
+    }
+    expect(await readBillAudits()).toEqual(beforeAudits);
+    expect(await db.select().from(grzTBills).where(eq(grzTBills.id, tbillId))).toHaveLength(1);
+
     // Track whether the durable audit row already existed at the moment the
     // session was destroyed (proves audit-before-destroy ordering).
     let auditExistedAtDestroy = false;
@@ -479,6 +534,8 @@ describe("Settings Account Deletion - DB Integration (SCP-332)", () => {
       .from(auditLogs)
       .where(eq(auditLogs.householdId, householdId));
     expect(priorAudit.length).toBe(0);
+    expect(await readBillAudits()).toEqual(beforeAudits.filter(({ id }) => id !== privateMaturity.id && id !== sharedMaturity.id));
+    expect(await db.select().from(grzTBills).where(eq(grzTBills.id, otherBill.id))).toEqual([otherBill]);
 
     // ---- Bystander household untouched ----
     const otherAccounts = await db
@@ -819,6 +876,8 @@ async function expectSharedDataIntact(seed: SeededMultiMember): Promise<void> {
 
 describe("Settings Account Deletion - Multi-Member: non-owner leaves (SCP-332 Option A)", () => {
   let seed: SeededMultiMember;
+  let bill: Awaited<ReturnType<typeof seedBillAwaitingReceipt>>;
+  let billAudit: typeof auditLogs.$inferSelect;
   const label = `nonowner-${Date.now()}`;
 
   beforeAll(async () => {
@@ -828,9 +887,13 @@ describe("Settings Account Deletion - Multi-Member: non-owner leaves (SCP-332 Op
       label,
       memberRole: "member",
     });
+    bill = await seedBillAwaitingReceipt(seed.householdId, seed.accountId);
+    [billAudit] = await db.insert(auditLogs).values(maturityAudit(bill.id)).returning();
   });
 
   afterAll(async () => {
+    if (billAudit) await db.delete(auditLogs).where(eq(auditLogs.id, billAudit.id));
+    if (bill) await db.delete(grzTBills).where(eq(grzTBills.id, bill.id));
     await cleanupMultiMember(seed);
   });
 
@@ -846,6 +909,8 @@ describe("Settings Account Deletion - Multi-Member: non-owner leaves (SCP-332 Op
 
     // Shared financial data + the household row are untouched.
     await expectSharedDataIntact(seed);
+    expect(await db.select().from(grzTBills).where(eq(grzTBills.id, bill.id))).toEqual([bill]);
+    expect(await db.select().from(auditLogs).where(eq(auditLogs.id, billAudit.id))).toEqual([billAudit]);
 
     // The leaving member's membership is gone; the owner's remains, still owner.
     const memberRows = await db

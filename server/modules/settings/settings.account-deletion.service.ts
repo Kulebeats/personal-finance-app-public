@@ -53,7 +53,6 @@ import {
   assertNoHousehold, assertSingleHousehold, lockHouseholdMembers, pickSuccessor, type LockedMember,
 } from "./settings.account-deletion.membership";
 import {
-  // household-scoped parents
   households,
   householdMembers,
   householdPreferences,
@@ -147,19 +146,12 @@ function idsBy(
     .where(eq(parent.householdId, householdId));
 }
 
-/**
- * Remove every household-scoped financial row, children before parents.
- * Runs inside the caller's transaction. Child tables without a household_id
- * column are removed via a subquery on their parent's household_id, so no
- * readable financial row survives even where database-level cascades were never
- * applied (the app uses imperative db:push, not versioned migrations).
- */
+/** Delete child rows first, deriving household scope from the parent where needed. */
 async function deleteHouseholdFinancialData(
   tx: TransactionType,
   householdId: string,
 ): Promise<void> {
-  const byHH = (parent: HouseholdScopedTable) =>
-    idsBy(tx, parent, householdId);
+  const byHH = (parent: HouseholdScopedTable) => idsBy(tx, parent, householdId);
 
   // Investment-disposal chain (all carry household_id).
   await tx
@@ -176,6 +168,14 @@ async function deleteHouseholdFinancialData(
     .delete(grzBondPayments)
     .where(inArray(grzBondPayments.bondId, byHH(grzBonds)));
   await tx.delete(grzBonds).where(eq(grzBonds.householdId, householdId));
+  // Private maturity audits have no household FK and must be removed while their bills still exist.
+  await tx.delete(auditLogs).where(and(
+    isNull(auditLogs.householdId), isNull(auditLogs.userId),
+    eq(auditLogs.entityType, "grz_tbill"), eq(auditLogs.action, "PROCESS"),
+    eq(sql<string>`${auditLogs.details}->>'actor'`, "system"),
+    eq(sql<string>`${auditLogs.details}->>'trigger'`, "tbill_maturity"),
+    inArray(auditLogs.entityId, byHH(grzTBills)),
+  ));
   await tx.delete(grzTBills).where(eq(grzTBills.householdId, householdId));
   // Settled installments, principal receipts and matured T-bills reference investment postings.
   // Private system audits have no household/user FK. Remove only audits bound

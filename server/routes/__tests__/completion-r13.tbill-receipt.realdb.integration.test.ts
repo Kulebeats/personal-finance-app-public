@@ -23,6 +23,7 @@ import { processTBillMaturities } from "../../services/investment/processTBillMa
 import { tbillMaturityIncomeKey } from "../../services/investment/investmentCronKeys";
 import { isPostgresError } from "../../utils/postgresError";
 import { a, b, actors, app, ids, reset, start, stop, type Role } from "../../modules/tags/__tests__/completion-r04.tags.fixture";
+import { deleteFixtureTBills } from "./tbill-maturity-audit.fixture";
 
 const year = new Date().getUTCFullYear() - 1;
 const maturity = `${year}-12-31`, receiptDate = `${year + 1}-01-05`;
@@ -36,7 +37,7 @@ const receipt = (amount: string, overrides: Record<string, unknown> = {}) => ({ 
   date: receiptDate, receiptConfirmed: true, receivedAmount: { amount, currency: "ZMW" }, ...overrides });
 
 async function clean() {
-  await db.delete(grzTBills).where(inArray(grzTBills.householdId, [a, b]));
+  await deleteFixtureTBills([a, b]);
   await db.delete(investmentTransactions).where(inArray(investmentTransactions.householdId, [a, b]));
 }
 async function bill(faceValue: string, purchasePrice: string, accountId: string | null = ids.sharedAccount) {

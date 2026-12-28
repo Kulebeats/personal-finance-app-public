@@ -25,6 +25,7 @@ import { eraseSaleHouseholds, freshSaleHouseholds } from "./grz-sale-household.f
 import { PERSONAL_EXPORT_JSON_ENTRY } from "@shared/personal-data-export";
 import { readStoredZip } from "../../modules/settings/__tests__/personal-export-archive-reader";
 import { drainPersonalExportQueue } from "../../modules/settings/settings.privacy-export.jobs";
+import { deleteFixtureTBills } from "./tbill-maturity-audit.fixture";
 
 const year = new Date().getUTCFullYear() - 1;
 const maturity = `${year}-12-31`, receiptDate = `${year + 1}-01-05`;
@@ -46,7 +47,7 @@ async function interestNotes(role: Role) {
 }
 
 async function fresh() {
-  await db.delete(grzTBills).where(inArray(grzTBills.householdId, [a, b]));
+  await deleteFixtureTBills([a, b]);
   await freshSaleHouseholds();
   await db.insert(accounts).values({ id: custody, householdId: a, name: "R13 TEXT CUSTODY", type: "savings", currency: "ZMW",
     initialBalance: "0.00", balance: "0.00", isPrivate: false, ownerUserId: actors.get("owner")!.id });
@@ -109,7 +110,7 @@ describe("R1-05 follow-up: GRZ cash-row text follows custody", () => {
   beforeEach(fresh);
   afterAll(async () => {
     await db.delete(dataExports).where(inArray(dataExports.userId, [...actors.values()].map(actor => actor.id)));
-    await db.delete(grzTBills).where(inArray(grzTBills.householdId, [a, b])); await eraseSaleHouseholds(); await stop(); });
+    await deleteFixtureTBills([a, b]); await eraseSaleHouseholds(); await stop(); });
 
   it("withholds a T-bill's terms from the interest notes once its custody becomes private", async () => {
     await confirmedBill(custody);
