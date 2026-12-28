@@ -310,6 +310,28 @@ describe("VAL-04: goal creation uses the household day after write locks", () =>
   }, 30_000);
 });
 
+describe("VAL-04: a new goal's target falls after its start date", () => {
+  it.each(["save_up", "investment"])("refuses a %s target on or before a future start, writing nothing, and accepts the next day", async type => {
+    pinClock("2026-03-10T10:00:00Z");
+    const audits = await goalAuditIds();
+    const create = (dates: { startDate: string; targetDate?: string | null }) => post("/api/goals").send({
+      name: "VAL-04 synthetic order", type, goalType: "other", targetAmount: { amount: "1000.00", currency: "ZMW" }, ...dates,
+    });
+
+    for (const startDate of ["2026-03-11", "2026-03-12"]) {
+      const refused = await create({ startDate, targetDate: "2026-03-11" });
+      expect(refused.status, JSON.stringify(refused.body)).toBe(400);
+    }
+    expect(await db.select().from(goals).where(eq(goals.householdId, householdId))).toEqual([]);
+    expect(await goalAuditIds()).toEqual(audits);
+
+    for (const targetDate of ["2026-03-12", null, undefined]) {
+      const accepted = await create({ startDate: "2026-03-11", targetDate });
+      expect(accepted.status, JSON.stringify(accepted.body)).toBe(201);
+    }
+  });
+});
+
 describe("NEW-15: a forecast that needs a missing rate is unavailable", () => {
   it("reads a visible holdings goal priced in an unrated currency as unavailable, with no forecast number", async () => {
     pinClock("2026-01-31T10:00:00Z");

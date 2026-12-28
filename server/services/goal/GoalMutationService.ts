@@ -97,6 +97,15 @@ function assertFutureGoalTarget(targetDate: string | null | undefined, today: st
   }
 }
 
+/** Dates are validated YYYY-MM-DD calendar days, so they compare in order as text. */
+function assertTargetAfterStart(targetDate: string | null | undefined, startDate: string | null | undefined): void {
+  if (targetDate && startDate && targetDate <= startDate) {
+    throw new ValidationError("Invalid target date", [
+      { field: "targetDate", message: "Must be after start date" },
+    ]);
+  }
+}
+
 export class GoalMutationService extends GoalQueryService {
   async createGoal(
     data: Omit<InsertGoal, "householdId">,
@@ -115,15 +124,7 @@ export class GoalMutationService extends GoalQueryService {
         ]);
       }
 
-      if (data.targetDate && data.startDate) {
-        const startDate = new Date(data.startDate);
-        const targetDate = new Date(data.targetDate);
-        if (targetDate <= startDate) {
-          throw new ValidationError("Invalid target date", [
-            { field: "targetDate", message: "Must be after start date" },
-          ]);
-        }
-      }
+      assertTargetAfterStart(data.targetDate, data.startDate);
 
       const created = await withTransaction(async tx => {
         await lockAccountHousehold(tx, householdId);
@@ -156,6 +157,8 @@ export class GoalMutationService extends GoalQueryService {
           { field: "targetAmount", message: "Must be a positive number" },
         ]);
       }
+
+      assertTargetAfterStart(data.targetDate, data.startDate);
 
       const expectedReturn = data.expectedReturn
         ? Number(data.expectedReturn)
@@ -342,15 +345,7 @@ export class GoalMutationService extends GoalQueryService {
 
     const merged = { ...existing, ...data } as Goal;
 
-    if (merged.targetDate && merged.startDate) {
-      const startDate = new Date(merged.startDate);
-      const targetDate = new Date(merged.targetDate);
-      if (targetDate <= startDate) {
-        throw new ValidationError("Invalid target date", [
-          { field: "targetDate", message: "Must be after start date" },
-        ]);
-      }
-    }
+    assertTargetAfterStart(merged.targetDate, merged.startDate);
 
     // Pay-down goals use a zero target; the repayment schedule has its own validation.
     if (merged.type !== "pay_down" && merged.targetAmount) {

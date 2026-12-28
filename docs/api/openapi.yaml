@@ -3013,6 +3013,10 @@ components:
           type: string
           format: date
           nullable: true
+          description: >-
+            Optional. A real calendar date in YYYY-MM-DD format, later than today in the
+            household's saved time zone and later than startDate. An earlier date returns
+            HTTP 400.
         startDate:
           type: string
           format: date
@@ -3094,6 +3098,10 @@ components:
           type: string
           format: date
           nullable: true
+          description: >-
+            Optional. A real calendar date in YYYY-MM-DD format, later than today in the
+            household's saved time zone and later than startDate. An earlier date returns
+            HTTP 400.
         startDate:
           type: string
           format: date
@@ -3145,6 +3153,10 @@ components:
           type: string
           format: date
           nullable: true
+          description: >-
+            Optional. A changed date must be later than today in the household's saved time
+            zone and later than startDate, otherwise HTTP 400. Omission or the same date
+            keeps the stored date, including one that has passed. Null clears it.
         startDate:
           type: string
           format: date
@@ -3206,6 +3218,10 @@ components:
           type: string
           format: date
           nullable: true
+          description: >-
+            Optional. A changed date must be later than today in the household's saved time
+            zone and later than startDate, otherwise HTTP 400. Omission or the same date
+            keeps the stored date, including one that has passed. Null clears it.
         startDate:
           type: string
           format: date
