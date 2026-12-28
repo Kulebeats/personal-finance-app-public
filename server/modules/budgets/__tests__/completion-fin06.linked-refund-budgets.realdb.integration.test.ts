@@ -39,7 +39,8 @@ async function spent(month: number, role: Role = "member") {
     return new Map(rows.map(item => [item.id, item.spent.amount]));
   };
   const byGroup = await read("by_group"), byCategory = await read("by_category");
-  expect(byGroup.get(flexBudget)).toBe(byCategory.get(flexBudget));
+  // A group with its own limit is Fixed, so none of it counts as Flexible.
+  expect(byGroup.get(flexBudget)).toBe("0.00");
   return { category: byCategory.get(categoryBudget), group: byGroup.get(groupBudget), flex: byCategory.get(flexBudget) };
 }
 const everywhere = (amount: string) => ({ category: amount, group: amount, flex: amount });

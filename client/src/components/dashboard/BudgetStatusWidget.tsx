@@ -39,8 +39,8 @@ export default function BudgetStatusWidget() {
     );
   }
 
-  // The flex row already includes every grouped expense. It overlaps the
-  // detailed category and group rows, so only one scope can supply progress.
+  // The flex row covers the same expenses as the flexible categories' own rows,
+  // so only one scope can supply progress.
   const hasFlexScope = budgets.some(budget => budget.isFlexBucket) || unavailableBudgets.some(isUnavailableFlexBudget);
   const showFlex = hasFlexScope && budgetSystem === "flex";
   const scopedBudgets = budgets.filter(budget => Boolean(budget.isFlexBucket) === showFlex);

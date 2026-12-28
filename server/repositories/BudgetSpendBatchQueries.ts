@@ -8,10 +8,11 @@ import { Money } from "../core/money";
 import { BudgetDenominationUnavailable } from "../core/money/budget-denomination";
 import { assertBudgetReadContext, readBudgetRecognitionDate, type BudgetReadContext } from "./BudgetReadContext";
 import { budgetFlowRates } from "./fx/budgetFlowRates";
-import { BUDGET_GROUP_TYPES } from "./budgetGroupTypes";
+import { BUDGET_GROUP_TYPES, isFlexibleGroup } from "./budgetGroupTypes";
 import { linkedRefundCtes } from "./linkedRefundCredits";
 
-export type BudgetSpendFlow = { categoryId: string; groupId: string | null; type: string; date: string; currency: string | null; amount: string; invalid: boolean };
+/** `flexible`: the category's group counts against the Flexible budget. */
+export type BudgetSpendFlow = { categoryId: string; groupId: string | null; flexible: boolean; type: string; date: string; currency: string | null; amount: string; invalid: boolean };
 export type BudgetSpendInputs = { allowed: boolean; flows: BudgetSpendFlow[]; invalidSplits: boolean;
   quotes: Array<{ from: string; date: string; rate: string }> };
 export type BudgetSpentBatch = { byCategoryId: Map<string, Money>; byCategoryGroupId: Map<string, Money>; flexTotal: Money };
@@ -32,11 +33,11 @@ async function readInputs(reader: Pick<typeof db, "execute">, recognitionDate: s
   const requested = or(...(["expense", "income"] as const).flatMap(type => [
     and(inArray(sql`c.id`, categoryIds.filter(id => (categoryTypes.get(id) ?? "expense") === type)), sql`a.type=${type}`),
     and(inArray(sql`c.group_id`, groupIds.filter(id => (groupTypes.get(id) ?? "expense") === type)), sql`a.type=${type}`),
-  ]), includeFlex ? sql`c.group_id is not null and a.type='expense'` : sql`false`);
+  ]), includeFlex ? sql`c.flexible and a.type='expense'` : sql`false`);
   // One statement observes membership, account/transaction privacy, allocation
   // state and the independently guarded provider store in the same MVCC cut.
   const result = await reader.execute<BudgetSpendInputs>(sql`with eligible_categories as (
-    select c.id,c.group_id,g.type from ${categories} c left join ${categoryGroups} g
+    select c.id,c.group_id,g.type,g.id is not null and ${isFlexibleGroup(sql`g.budget_mode`, sql`g.name`)} as flexible from ${categories} c left join ${categoryGroups} g
       on g.id=c.group_id and g.household_id=${householdId}::uuid
     where c.household_id=${householdId}::uuid and c.deleted_at is null and c.is_archived=false and c.include_in_budget=true
       and (c.group_id is null or (g.id is not null and g.is_archived=false and g.type in ${BUDGET_GROUP_TYPES}))
@@ -55,13 +56,13 @@ async function readInputs(reader: Pick<typeof db, "execute">, recognitionDate: s
       inner join ${transactionSplits} s on s.transaction_id=p.id left join split_credits r on r.split_id=s.id
       where p.id not in(select id from linked_refunds)
   ), eligible_flows as (
-    select a.*,c.group_id from allocations a inner join eligible_categories c on c.id=a.category_id
+    select a.*,c.group_id,c.flexible from allocations a inner join eligible_categories c on c.id=a.category_id
       and (c.group_id is null or a.type::text=case when c.type='income' then 'income' else 'expense' end)
     where ${requested}
   ), grouped_flows as (
-    select category_id,group_id,type,date,currency,sum(amount) as amount,
+    select category_id,group_id,flexible,type,date,currency,sum(amount) as amount,
       bool_or(amount<0 or amount::text !~ '^[0-9]+([.][0-9]+)?$') as invalid
-    from eligible_flows group by category_id,group_id,type,date,currency
+    from eligible_flows group by category_id,group_id,flexible,type,date,currency
   ), invalid_splits as (
     select p.id from visible_parents p inner join ${transactionSplits} s on s.transaction_id=p.id
     where exists(select 1 from eligible_flows f where f.parent_id=p.id)
@@ -70,7 +71,7 @@ async function readInputs(reader: Pick<typeof db, "execute">, recognitionDate: s
   ), selected_quotes as (
     ${budgetFlowRates(householdId, currency)}
   ) select ${permitted} as allowed,
-    coalesce((select jsonb_agg(jsonb_build_object('categoryId',category_id::text,'groupId',group_id::text,
+    coalesce((select jsonb_agg(jsonb_build_object('categoryId',category_id::text,'groupId',group_id::text,'flexible',flexible,
       'type',type::text,'date',to_char(date,'YYYY-MM-DD'),'currency',currency,'amount',amount::text,'invalid',invalid)
       order by category_id,type,date,currency) from grouped_flows),'[]'::jsonb) as flows,
     coalesce((select jsonb_agg(jsonb_build_object('from',from_currency,'date',to_char(effective_date,'YYYY-MM-DD'),
@@ -89,7 +90,7 @@ export function assembleBudgetSpentBatch(input: BudgetSpendInputs, categoryIds: 
   for (const flow of input.flows) {
     const category = categoryIds.includes(flow.categoryId) && flow.type === (categoryTypes.get(flow.categoryId) ?? "expense");
     const group = flow.groupId !== null && groupIds.includes(flow.groupId) && flow.type === (groupTypes.get(flow.groupId) ?? "expense");
-    const flex = includeFlex && flow.groupId !== null && flow.type === "expense";
+    const flex = includeFlex && flow.flexible && flow.type === "expense";
     if (!category && !group && !flex) continue;
     if (flow.invalid || !isCurrencyCode(flow.currency)) throw new BudgetDenominationUnavailable();
     let source: Money;

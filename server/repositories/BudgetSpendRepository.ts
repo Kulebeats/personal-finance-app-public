@@ -21,6 +21,7 @@ import { eq, and, isNull, sql, gte, lte } from "drizzle-orm";
 import { Money } from "../core/money";
 import { calculateBudgetSpentBatch } from "./BudgetSpendBatchQueries";
 import type { BudgetReadContext } from "./BudgetReadContext";
+import { isFlexibleGroup } from "./budgetGroupTypes";
 
 export class BudgetSpendRepository {
   /**
@@ -107,7 +108,7 @@ export class BudgetSpendRepository {
 
   /**
    * Calculate spent amount for the flex budget in a date range
-   * Sums all expense transactions for budgetable categories
+   * Sums expense transactions in Flexible groups (see @shared/budget-flex)
    */
   async calculateFlexSpent(
     householdId: string,
@@ -132,6 +133,7 @@ export class BudgetSpendRepository {
           eq(categories.includeInBudget, true),
           eq(categories.isArchived, false),
           eq(categoryGroups.isArchived, false),
+          isFlexibleGroup(categoryGroups.budgetMode, categoryGroups.name),
           isNull(transactions.deletedAt),
           gte(transactions.date, startDate),
           lte(transactions.date, endDate),
@@ -253,6 +255,7 @@ export class BudgetSpendRepository {
           eq(categories.includeInBudget, true),
           eq(categories.isArchived, false),
           eq(categoryGroups.isArchived, false),
+          isFlexibleGroup(categoryGroups.budgetMode, categoryGroups.name),
           isNull(transactions.deletedAt),
           gte(transactions.date, startDate),
           lte(transactions.date, endDate),
@@ -277,6 +280,7 @@ export class BudgetSpendRepository {
           eq(categories.includeInBudget, true),
           eq(categories.isArchived, false),
           eq(categoryGroups.isArchived, false),
+          isFlexibleGroup(categoryGroups.budgetMode, categoryGroups.name),
           isNull(transactions.deletedAt),
           gte(transactions.date, startDate),
           lte(transactions.date, endDate),

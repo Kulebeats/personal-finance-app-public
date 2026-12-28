@@ -36,9 +36,9 @@ async function clean() {
   await db.delete(householdPreferences).where(eq(householdPreferences.householdId, a));
 }
 
-async function expense(date: Date, amount: string) {
+async function expense(date: Date, amount: string, categoryId = category) {
   await db.insert(transactions).values({ householdId: a, accountId: ids.sharedAccount, ownerUserId: actors.get("member")!.id,
-    categoryId: category, date: date.toISOString().slice(0, 10), name: "NEW-16 switch expense", amount, currency: "ZMW",
+    categoryId, date: date.toISOString().slice(0, 10), name: "NEW-16 switch expense", amount, currency: "ZMW",
     type: "expense", source: "manual", isPending: false, isPrivate: false });
 }
 
@@ -77,6 +77,43 @@ describe("NEW-16 budget rollover switch", () => {
     const result = await progress().expect(200);
     expect(result.body.data).toEqual([expect.objectContaining({ id: budgetId, amount: zmw("1000.00"),
       spent: zmw("0.00"), rolloverIn: zmw("450.00"), remaining: zmw("1450.00") })]);
+  });
+
+  it("carries a Fixed group's and the Flexible budget's unspent money apart, counting no expense twice", async () => {
+    await db.insert(householdPreferences).values({ householdId: a, autoRolloverBudget: true, rolloverPercentage: 100 });
+    const annual = randomUUID(), fixed = randomUUID(), rent = randomUUID(), insurance = randomUUID(), fixedBudget = randomUUID(), flexBudget = randomUUID();
+    await db.insert(categoryGroups).values([
+      { id: group, householdId: a, name: "Everyday", type: "expenses", budgetMode: "by_category", displayOrder: 0 },
+      { id: fixed, householdId: a, name: "Home", type: "expenses", budgetMode: "by_group", displayOrder: 1 },
+      { id: annual, householdId: a, name: "Non-Monthly", type: "expenses", budgetMode: "by_category", displayOrder: 2 }]);
+    await db.insert(categories).values([
+      { id: category, householdId: a, groupId: group, name: "NEW-16 groceries", includeInBudget: true, displayOrder: 0 },
+      { id: rent, householdId: a, groupId: fixed, name: "NEW-16 rent", includeInBudget: true, displayOrder: 0 },
+      { id: insurance, householdId: a, groupId: annual, name: "NEW-16 insurance", includeInBudget: true, displayOrder: 0 }]);
+    const since = { householdId: a, currency: "ZMW", period: "monthly", rolloverEnabled: true, createdAt: lastMonth, updatedAt: lastMonth,
+      createdMonth: monthStart(lastMonth), limitSinceMonth: monthStart(lastMonth) };
+    await db.insert(budgets).values([
+      { ...since, id: fixedBudget, categoryGroupId: fixed, name: "NEW-16 fixed", amount: "200.00" },
+      { ...since, id: flexBudget, isFlexBucket: true, name: "NEW-16 flex", amount: "500.00" }]);
+    await expense(lastMonth, "100.00", rent);
+    const carried = async () => new Map((await progress().expect(200)).body.data
+      .map((row: { id: string; rolloverIn: unknown; spent: unknown }) => [row.id, { rolloverIn: row.rolloverIn, spent: row.spent }]));
+
+    expect(await carried()).toEqual(new Map([
+      [fixedBudget, { rolloverIn: zmw("100.00"), spent: zmw("0.00") }], [flexBudget, { rolloverIn: zmw("500.00"), spent: zmw("0.00") }]]));
+
+    const thisMonth = new Date(Date.UTC(year, month - 1, 1));
+    await expense(lastMonth, "60.00");
+    await expense(lastMonth, "40.00", insurance);
+    await expense(thisMonth, "20.00");
+    await expense(thisMonth, "30.00", rent);
+    await expense(thisMonth, "10.00", insurance);
+    expect(await carried()).toEqual(new Map([
+      [fixedBudget, { rolloverIn: zmw("100.00"), spent: zmw("30.00") }], [flexBudget, { rolloverIn: zmw("440.00"), spent: zmw("20.00") }]]));
+
+    await budgetService.processBudgetRollover(a);
+    const saved = await db.select().from(budgetPeriods).where(eq(budgetPeriods.budgetId, flexBudget));
+    expect(saved).toEqual([expect.objectContaining({ rolloverIn: "440.00", spentAmount: "20.00" })]);
   });
 
   it("keeps the carry after a rename and a threshold change", async () => {

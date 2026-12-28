@@ -17,8 +17,8 @@ function coherentRolloverInputs(): BudgetProgressInputs {
     groupSettings: [{ id: "group-1", type: "expenses", rolloverEnabled: false }],
     periods: [{ id: "period-current", budgetId: "budget-1", from: "2025-06-01", to: "2025-06-30", amount: "120.00", currency: "ZMW", rolloverIn: null, version: 1 },
       { id: "period-prev", budgetId: "budget-1", from: "2025-05-01", to: "2025-05-31", amount: "100.00", currency: "ZMW", rolloverIn: null, version: 1 }],
-    flows: [{ categoryId: "cat-1", groupId: "group-1", date: "2025-06-15", currency: "ZMW", type: "expense", amount: "80.00", invalid: false },
-      { categoryId: "cat-1", groupId: "group-1", date: "2025-05-15", currency: "ZMW", type: "expense", amount: "70.00", invalid: false }] };
+    flows: [{ categoryId: "cat-1", groupId: "group-1", flexible: true, date: "2025-06-15", currency: "ZMW", type: "expense", amount: "80.00", invalid: false },
+      { categoryId: "cat-1", groupId: "group-1", flexible: true, date: "2025-05-15", currency: "ZMW", type: "expense", amount: "70.00", invalid: false }] };
 }
 
 describe("BudgetRepositories", () => {

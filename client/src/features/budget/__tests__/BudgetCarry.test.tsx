@@ -80,6 +80,14 @@ describe("budget money carried over", () => {
     expect(calculateBudgetTotals(flex)).toMatchObject({ totalExpenseBudget: 800, expenseRemaining: 750 });
   });
 
+  it("adds a Fixed group's carry to the flexible budget's own", () => {
+    const rows = buildBudgetGroupsFromApi([budget({ categoryId: null, categoryGroupId: "food", amount: zmw("200.00"), spent: zmw("0.00"),
+      remaining: zmw("300.00"), rolloverIn: zmw("100.00") })], [category], [group("by_group")]);
+    const flex = buildFlexDisplayGroups({ groups: rows, flexBudgetId: "flex", flexBudgetAmount: 500, flexBudgetCarried: 500 });
+
+    expect(calculateBudgetTotals(flex)).toMatchObject({ totalExpenseBudget: 700, expenseRemaining: 1300 });
+  });
+
   it("says nothing about a carry when there is none", () => {
     show(buildBudgetGroupsFromApi([budget({ remaining: zmw("900.00"), rolloverIn: zmw("0.00") })], [category], [group("by_category")]));
 

@@ -1,4 +1,5 @@
 import { DollarSign } from "lucide-react";
+import { isNonMonthlyGroup } from "@shared/budget-flex";
 import { parseMoney } from "@/lib/utils";
 import { subtractMoneyValues, sumMoneyValues } from "@/lib/money";
 import { type Category, type CategoryGroup } from "@/hooks/use-settings";
@@ -124,7 +125,7 @@ export function buildFlexDisplayGroups(options: {
   );
   const nonMonthlyGroupIds = new Set(
     expenseGroups
-      .filter((group) => group.name.toLowerCase().includes("non-monthly"))
+      .filter(isNonMonthlyGroup)
       .map((group) => group.id),
   );
 

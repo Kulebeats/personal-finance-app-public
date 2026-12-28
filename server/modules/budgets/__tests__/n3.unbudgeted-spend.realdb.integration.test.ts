@@ -109,7 +109,7 @@ describe("N3: a section's spent total includes spending in categories without a 
     expect(sectionTotal(body)).toBe("162.50");
   });
 
-  it("exposes flex and detailed spending as overlapping scopes to the signed dashboard caller", async () => {
+  it("counts a Fixed group's spending in its own row and never in flex, for the signed dashboard caller", async () => {
     const legacyGroup = randomUUID(), legacyCategory = randomUUID(), flex = randomUUID(), groupLimit = randomUUID();
     await db.insert(categoryGroups).values({ id: legacyGroup, householdId: a, name: "Synthetic legacy group",
       type: "expense", budgetMode: "by_group", displayOrder: 1 });
@@ -127,7 +127,7 @@ describe("N3: a section's spent total includes spending in categories without a 
     const body = await progress();
     expect(body.data).toHaveLength(3);
     expect(body.data).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: flex, isFlexBucket: true, spent: { amount: "237.50", currency: "ZMW" } }),
+      expect.objectContaining({ id: flex, isFlexBucket: true, spent: { amount: "117.50", currency: "ZMW" } }),
       expect.objectContaining({ id: groupLimit, categoryGroupId: legacyGroup, spent: { amount: "120.00", currency: "ZMW" } }),
       expect.objectContaining({ id: budgetId, categoryId: budgeted, spent: { amount: "75.00", currency: "ZMW" } }),
     ]));

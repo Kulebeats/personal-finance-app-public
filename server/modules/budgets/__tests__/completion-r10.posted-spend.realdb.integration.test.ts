@@ -41,16 +41,17 @@ async function progress() {
   };
   // Existing budget modes deliberately expose category OR group budgets. Read
   // each supported mode rather than expecting both against the same group.
-  await db.update(categoryGroups).set({ budgetMode: "by_category" }).where(eq(categoryGroups.id, groupId));
-  const categoryRows = await read();
-  expect(categoryRows.map(row => row.id).sort()).toEqual([categoryBudget, flexBudget].sort());
+  // Flex covers the group only in category mode; a group with its own limit is Fixed.
   await db.update(categoryGroups).set({ budgetMode: "by_group" }).where(eq(categoryGroups.id, groupId));
   const groupRows = await read();
   expect(groupRows.map(row => row.id).sort()).toEqual([groupBudget, flexBudget].sort());
+  await db.update(categoryGroups).set({ budgetMode: "by_category" }).where(eq(categoryGroups.id, groupId));
+  const categoryRows = await read();
+  expect(categoryRows.map(row => row.id).sort()).toEqual([categoryBudget, flexBudget].sort());
   const category = categoryRows.find(row => row.id === categoryBudget)!;
   const group = groupRows.find(row => row.id === groupBudget)!;
-  const flex = groupRows.find(row => row.id === flexBudget)!;
-  expect(categoryRows.find(row => row.id === flexBudget)).toMatchObject({ spent: flex.spent, remaining: flex.remaining });
+  const flex = categoryRows.find(row => row.id === flexBudget)!;
+  expect(groupRows.find(row => row.id === flexBudget)!.spent).toEqual({ amount: "0.00", currency: "ZMW" });
   return [category, group, flex].map(({ id, spent, remaining }) => ({ id, spent, remaining }));
 }
 function expectedProgress(category: string, categoryRemaining: string, total: string, totalRemaining: string) {

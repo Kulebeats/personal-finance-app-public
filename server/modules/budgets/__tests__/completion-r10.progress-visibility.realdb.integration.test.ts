@@ -65,14 +65,15 @@ function get(role: Role = "member", month = 2, year = 2026) {
     .set("X-Capital-Subject", actors.get(role)!.id).set("X-Capital-Household", a);
 }
 async function progress(role: Role = "member") {
-  await db.update(categoryGroups).set({ budgetMode: "by_category" }).where(eq(categoryGroups.id, group));
-  const categoryRows = (await get(role).expect(200)).body.data as ProgressRow[];
+  // Flex covers the group only in category mode; a group with its own limit is Fixed.
   await db.update(categoryGroups).set({ budgetMode: "by_group" }).where(eq(categoryGroups.id, group));
   const groupRows = (await get(role).expect(200)).body.data as ProgressRow[];
+  await db.update(categoryGroups).set({ budgetMode: "by_category" }).where(eq(categoryGroups.id, group));
+  const categoryRows = (await get(role).expect(200)).body.data as ProgressRow[];
   expect(categoryRows.map(row => row.id).sort()).toEqual([categoryBudget, flexBudget].sort());
   expect(groupRows.map(row => row.id).sort()).toEqual([groupBudget, flexBudget].sort());
-  const result = [categoryRows.find(row => row.id === categoryBudget)!, groupRows.find(row => row.id === groupBudget)!, groupRows.find(row => row.id === flexBudget)!];
-  expect(categoryRows.find(row => row.id === flexBudget)!.spent).toEqual(result[2].spent);
+  const result = [categoryRows.find(row => row.id === categoryBudget)!, groupRows.find(row => row.id === groupBudget)!, categoryRows.find(row => row.id === flexBudget)!];
+  expect(groupRows.find(row => row.id === flexBudget)!.spent).toEqual({ amount: "0.00", currency: "ZMW" });
   return result.map(({ id, spent, remaining }) => ({ id, spent, remaining }));
 }
 function expected(category: string, categoryRemaining: string, total: string, totalRemaining: string) {

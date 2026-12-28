@@ -4,7 +4,7 @@ import { db } from "../db";
 import { readableMembershipPredicate, visibleTransactionPredicate } from "../core/authz/transaction-visibility";
 import { ForbiddenError } from "../core/errors";
 import { assertBudgetReadContext, readBudgetRecognitionDate, type BudgetReadContext } from "./BudgetReadContext";
-import { BUDGET_GROUP_TYPES } from "./budgetGroupTypes";
+import { BUDGET_GROUP_TYPES, isFlexibleGroup } from "./budgetGroupTypes";
 import { budgetFlowRates } from "./fx/budgetFlowRates";
 import { linkedRefundCtes } from "./linkedRefundCredits";
 import type { BudgetSpendInputs } from "./BudgetSpendBatchQueries";
@@ -87,7 +87,7 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
       inner join ${transactionSplits} s on s.transaction_id=p.id left join split_credits r on r.split_id=s.id
       where p.id not in(select id from linked_refunds)
   ), eligible_flows as (
-    select a.*,c.group_id from allocations a inner join eligible_categories c on c.id=a.category_id
+    select a.*,c.group_id,g.id is not null and ${isFlexibleGroup(sql`g.budget_mode`, sql`g.name`)} as flexible from allocations a inner join eligible_categories c on c.id=a.category_id
     left join eligible_groups g on g.id=c.group_id
     where c.group_id is null or a.type::text=case when g.type='income' then 'income' else 'expense' end
   ), invalid_parents as (
@@ -96,13 +96,13 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
     group by p.id,p.amount having sum(s.amount) is distinct from p.amount
       or bool_or(s.amount<0 or s.amount::text !~ '^[0-9]+([.][0-9]+)?$')
   ), grouped_flows as (
-    select category_id,group_id,type,date,currency,sum(amount) as amount,
+    select category_id,group_id,flexible,type,date,currency,sum(amount) as amount,
       bool_or(amount<0 or amount::text !~ '^[0-9]+([.][0-9]+)?$' or parent_id in(select id from invalid_parents)) as invalid
-    from eligible_flows group by category_id,group_id,type,date,currency
+    from eligible_flows group by category_id,group_id,flexible,type,date,currency
   ), used_parents as (
     select distinct f.parent_id,p.account_id from eligible_flows f inner join visible_parents p on p.id=f.parent_id
     where exists(select 1 from current_budgets b where b.category_id=f.category_id or b.category_group_id=f.group_id
-      or (b.is_flex_bucket=true and f.group_id is not null and f.type='expense'))
+      or (b.is_flex_bucket=true and f.flexible and f.type='expense'))
   ), used_sources as (
     select parent_id as id,account_id from used_parents
     union select refund_id,account_id from counted_refunds where parent_id in(select parent_id from used_parents)
@@ -122,7 +122,7 @@ export function budgetProgressInputsQuery(householdId: string, year: number, mon
     coalesce((select jsonb_agg(jsonb_build_object('id',id,'type',type,'rolloverEnabled',rollover_enabled) order by id) from eligible_groups),'[]'::jsonb) as "groupSettings",
     coalesce((select jsonb_agg(jsonb_build_object('id',id,'budgetId',budget_id,'from',to_char(start_date,'YYYY-MM-DD'),'to',to_char(end_date,'YYYY-MM-DD'),
       'amount',budget_amount::text,'currency',currency,'version',version) order by id) from relevant_periods),'[]'::jsonb) as periods,
-    coalesce((select jsonb_agg(jsonb_build_object('categoryId',category_id,'groupId',group_id,'type',type::text,'date',to_char(date,'YYYY-MM-DD'),
+    coalesce((select jsonb_agg(jsonb_build_object('categoryId',category_id,'groupId',group_id,'flexible',flexible,'type',type::text,'date',to_char(date,'YYYY-MM-DD'),
       'currency',currency,'amount',amount::text,'invalid',invalid) order by category_id,type,date,currency) from grouped_flows),'[]'::jsonb) as flows,
     coalesce((select jsonb_agg(jsonb_build_object('from',from_currency,'date',to_char(effective_date,'YYYY-MM-DD'),'rate',rate::text)
       order by from_currency,effective_date) from selected_quotes where rate is not null),'[]'::jsonb) as quotes,false as "invalidSplits",
