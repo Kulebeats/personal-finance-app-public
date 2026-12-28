@@ -44,6 +44,13 @@ export function BudgetRow({
   const limitLabel = item.coverage === "group" ? "Included in group" : item.coverage === "unavailable" ? "Unavailable" : "Unbudgeted";
   const carriedNote = item.remaining === null ? null : carriedLabel(item.carried, formatCurrency);
   const actualLabel = item.actual === null ? "Unavailable" : formatCurrency(item.actual);
+  const rowLabel = [
+    `${item.name} budget category`,
+    item.budget === null ? limitLabel.toLowerCase() : `${formatCurrency(item.budget)} budgeted`,
+    item.actual === null ? "spending unavailable" : `${actualLabel} spent`,
+    carriedNote?.replace(/^[A-Z]/, (initial) => initial.toLowerCase()),
+    item.remaining === null ? limitLabel.toLowerCase() : `${formatCurrency(item.remaining)} remaining`,
+  ].filter(Boolean).join(", ");
   // Clearing the input does not clear the budget on the server, so leaving
   // an empty input restores the value it had when editing began.
   const budgetBeforeEdit = useRef<number | null>(item.budget);
@@ -66,7 +73,7 @@ export function BudgetRow({
     <div
       role="button"
       tabIndex={0}
-      aria-label={`${item.name} budget category, ${item.budget === null ? limitLabel.toLowerCase() : `${formatCurrency(item.budget)} budgeted`}, ${item.actual === null ? "spending unavailable" : `${actualLabel} spent`}, ${carriedNote ? `${carriedNote.toLowerCase()}, ` : ""}${item.remaining === null ? limitLabel.toLowerCase() : `${formatCurrency(item.remaining)} remaining`}`}
+      aria-label={rowLabel}
       className="grid grid-cols-12 gap-4 py-3 px-4 border-b border-border/30 hover:bg-muted/20 items-center group text-sm relative cursor-pointer"
       onClick={() =>
         onSelect &&

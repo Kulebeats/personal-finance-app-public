@@ -59,6 +59,9 @@ describe("budget money carried over", () => {
   it("takes an overspent earlier month off what remains", () => {
     show(buildBudgetGroupsFromApi([budget({ remaining: zmw("700.00"), rolloverIn: zmw("-200.00") })], [category], [group("by_category")]));
 
+    expect(screen.getByRole("button", {
+      name: "Groceries budget category, K1,000.00 budgeted, K100.00 spent, less K200.00 overspent earlier, K700.00 remaining",
+    })).toBeVisible();
     expect(screen.getAllByText("K700.00")).toHaveLength(3);
     expect(screen.getAllByText("Less K200.00 overspent earlier")).toHaveLength(3);
   });
@@ -80,6 +83,9 @@ describe("budget money carried over", () => {
   it("says nothing about a carry when there is none", () => {
     show(buildBudgetGroupsFromApi([budget({ remaining: zmw("900.00"), rolloverIn: zmw("0.00") })], [category], [group("by_category")]));
 
+    expect(screen.getByRole("button", {
+      name: "Groceries budget category, K1,000.00 budgeted, K100.00 spent, K900.00 remaining",
+    })).toBeVisible();
     expect(screen.queryByText(/carried over|overspent earlier/)).not.toBeInTheDocument();
   });
 
