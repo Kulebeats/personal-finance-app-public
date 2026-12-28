@@ -32,6 +32,7 @@ import { addDays, daysBetween, readHouseholdToday, RECAP_WEEK_DAYS, type RecapWe
 import {
   readCapturedRecapHistory, unavailableHistorySpending, unavailableHistoryWorth,
 } from "./recap-period-capture.reader";
+import { assignCapturedWeeks } from "./recap-history-slots";
 import type { TransactionType } from "../../utils/withTransaction";
 import { getPostgresError } from "../../utils/postgresError";
 import { getWeeklyRecapSettings } from "../../repositories/UserDisplayPreferences";
@@ -133,36 +134,6 @@ export async function requireRecapRecipient(householdId: string, userId: string)
     throw new ForbiddenError("Weekly recap access denied");
   }
   return { householdId, userId, role: membership.role };
-}
-
-type RecapHistoryEntry = WeeklyRecapHistoryData["history"][number];
-
-function assignCapturedWeeks(weeks: RecapWeek[], captures: RecapHistoryEntry[]) {
-  const assignments = new Map<RecapWeek, RecapHistoryEntry>();
-  const remaining = new Map(captures.map(capture => [capture.weekStart, capture]));
-  for (const week of weeks) {
-    const exact = remaining.get(week.from);
-    if (!exact || exact.weekEnd !== week.to) continue;
-    assignments.set(week, exact);
-    remaining.delete(week.from);
-  }
-
-  // Consider the remaining slots together so a range cannot take a weak
-  // overlap in a newer slot before its stronger overlap in an older one.
-  const overlaps = weeks.filter(week => !assignments.has(week)).flatMap(week =>
-    [...remaining.values()].flatMap(capture => {
-      const from = week.from > capture.weekStart ? week.from : capture.weekStart;
-      const to = week.to < capture.weekEnd ? week.to : capture.weekEnd;
-      return from <= to ? [{ week, capture, days: daysBetween(from, to) + 1 }] : [];
-    }));
-  overlaps.sort((left, right) => right.days - left.days || right.capture.weekEnd.localeCompare(left.capture.weekEnd));
-
-  for (const { week, capture } of overlaps) {
-    if (assignments.has(week) || !remaining.has(capture.weekStart)) continue;
-    assignments.set(week, capture);
-    remaining.delete(capture.weekStart);
-  }
-  return assignments;
 }
 
 class WeeklyRecapService {

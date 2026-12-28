@@ -148,14 +148,24 @@ export async function captureRecapPeriod(householdId: string, userId: string, we
       await db.transaction(async tx => {
         const grant = await readCaptureGrant(tx, householdId, userId, week, request, now);
         if (!grant) return;
-        const [existing] = await tx.select({ version: captures.version }).from(captures).where(and(
+        const saved = and(
           eq(captures.householdId, householdId), eq(captures.recipientUserId, userId), eq(captures.periodStart, week.from),
           eq(captures.periodEnd, week.to), eq(captures.version, VERSION),
-        ));
-        if (existing) return;
+        );
+        const [existing] = await tx.select({ sections: captures.sections }).from(captures).where(saved);
+        // Captured figures never change. Spending that could not be captured holds none, so a later attempt may fill it.
+        if (existing && existing.sections.spending.status !== "unavailable") return;
 
         const revision = await readReportExportVisibilityRevision(tx, householdId);
         const spending = await projectSpending(tx, grant.actor, week, grant.currency);
+        if (existing) {
+          if (spending.status === "unavailable") return;
+          await assertReportExportVisibility(tx, householdId, revision);
+          await tx.update(captures).set({
+            reportingCurrency: grant.currency, sections: { ...existing.sections, spending }, capturedAt: sql`now()`,
+          }).where(saved);
+          return;
+        }
         const netWorth = await projectWorth(tx, grant.actor, week);
         await assertReportExportVisibility(tx, householdId, revision);
         // Optional sections need their own completed-period source proof.

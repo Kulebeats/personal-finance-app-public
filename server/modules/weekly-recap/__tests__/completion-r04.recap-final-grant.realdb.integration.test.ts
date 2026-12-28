@@ -10,6 +10,7 @@ import { analyticsService } from "../../../services/AnalyticsService";
 import { businessAuditService } from "../../../services/BusinessAuditService";
 import { sendEmail } from "../../../services/emailService";
 import { insertLegacySharedFxRates } from "../../../testing/fixtures/legacy-shared-fx";
+import { getPostgresError } from "../../../utils/postgresError";
 import { Client } from "pg";
 
 import * as captureWriter from "../recap-period-capture.writer";
@@ -621,13 +622,20 @@ describe("R04 recap final recipient grant and protected recurring query failures
 
   it("does not publish history after a later preview query fails in PostgreSQL", async () => {
     const spending = vi.spyOn(analyticsService, "getSpendingBreakdown");
-    const laterRead = vi.spyOn(worthReader, "projectRecipientWorth").mockImplementationOnce(async tx => {
-      await tx.execute(sql`select 1 / 0`);
-      throw new Error("Expected PostgreSQL to reject the preview query");
+    const readWorth = worthReader.projectRecipientWorth;
+    let failure: unknown;
+    const laterRead = vi.spyOn(worthReader, "projectRecipientWorth").mockImplementationOnce(async (tx, ...args) => {
+      await tx.execute(sql`select 1 / 0`).catch((error: unknown) => {
+        failure = error;
+        throw error;
+      });
+      // Without the PostgreSQL failure this is a normal read, and the 500 below fails.
+      return readWorth(tx, ...args);
     });
     const response = await signedRecap("/history").expect(500);
     expect(spending).toHaveBeenCalledOnce();
     expect(laterRead).toHaveBeenCalledOnce();
+    expect(getPostgresError(failure)?.code).toBe("22012");
     expect(laterRead.mock.invocationCallOrder[0]).toBeGreaterThan(spending.mock.invocationCallOrder[0]);
     expect(response.body.data).toBeUndefined();
   });
