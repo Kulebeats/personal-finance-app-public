@@ -7,7 +7,7 @@ import type { EmailPasswordCardState } from "../useEmailPasswordCard";
 
 export function PasswordSection({ form }: { form: EmailPasswordCardState }) {
   const {
-    security,
+    hasPassword,
     changePassword,
     currentPassword,
     setCurrentPassword,
@@ -26,15 +26,26 @@ export function PasswordSection({ form }: { form: EmailPasswordCardState }) {
     handlePasswordChange,
   } = form;
 
+  if (hasPassword === false) {
+    return (
+      <div>
+        <Label className="text-sm font-medium">Password</Label>
+        <p className="text-sm text-muted-foreground">
+          This account has no password. Password changes require a current password.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <div>
           <Label className="text-sm font-medium">Password</Label>
           <p className="text-sm text-muted-foreground">
-            {security?.hasPassword
+            {hasPassword
               ? "Change your account password"
-              : "Create a password to login without social accounts"}
+              : "Password changes are unavailable until security status is loaded."}
           </p>
         </div>
       </div>
@@ -54,6 +65,8 @@ export function PasswordSection({ form }: { form: EmailPasswordCardState }) {
             />
             <button
               type="button"
+              aria-label={showCurrentPassword ? "Hide current password" : "Show current password"}
+              aria-controls="current-password"
               onClick={() => setShowCurrentPassword(!showCurrentPassword)}
               className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground"
             >
@@ -80,6 +93,8 @@ export function PasswordSection({ form }: { form: EmailPasswordCardState }) {
             />
             <button
               type="button"
+              aria-label={showNewPassword ? "Hide new password" : "Show new password"}
+              aria-controls="new-password"
               onClick={() => setShowNewPassword(!showNewPassword)}
               className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground"
             >
@@ -125,6 +140,8 @@ export function PasswordSection({ form }: { form: EmailPasswordCardState }) {
             />
             <button
               type="button"
+              aria-label={showConfirmPassword ? "Hide password confirmation" : "Show password confirmation"}
+              aria-controls="confirm-password"
               onClick={() => setShowConfirmPassword(!showConfirmPassword)}
               className="absolute right-3 top-2.5 text-muted-foreground hover:text-foreground"
             >
@@ -148,9 +165,10 @@ export function PasswordSection({ form }: { form: EmailPasswordCardState }) {
         )}
 
         <Button
+          type="button"
           onClick={handlePasswordChange}
           disabled={
-            changePassword.isPending || !currentPassword || !newPassword
+            hasPassword !== true || changePassword.isPending || !currentPassword || !newPassword
           }
         >
           {changePassword.isPending ? "Updating..." : "Update Password"}
