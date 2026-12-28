@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemberList } from "../MemberList";
 import type { HouseholdMember } from "@/hooks/use-settings";
+import type { MemberActionIntent } from "@/hooks/member-action-intent";
 
 // Mock hooks
 // React Query v5 mutation objects expose `isPending`/`mutate`; the component
@@ -17,6 +18,9 @@ const createMockMutation = () => ({
   isIdle: true,
   error: null,
   reset: vi.fn(),
+  captureIntent: (actor: HouseholdMember, target: HouseholdMember, operation: MemberActionIntent["operation"]) => ({
+    actor, target, operation, isCurrent: () => true, retire: vi.fn(),
+  }),
 });
 
 const { mockTransfer } = vi.hoisted(() => ({

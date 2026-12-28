@@ -53,6 +53,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   client = new QueryClient();
   client.setQueryData(rosterKey, roster);
+  client.setQueryData(["profile"], { id: owner.userId });
 });
 
 afterEach(() => {
@@ -95,7 +96,7 @@ it("closes the role menu on disconnect, blocks both controls, and requires a fre
   await user.click(roleControl());
   await user.click(screen.getByRole("option", { name: "View Only" }));
   await waitFor(() => expect(writes).toEqual([roleWrite]));
-  expect(client.getQueryData(rosterKey)).toEqual([owner, { ...member, role: "view_only" }]);
+  await waitFor(() => expect(client.getQueryData(rosterKey)).toEqual([owner, { ...member, role: "view_only" }]));
 });
 
 it("leaves the roster intact after disconnecting during Undo and allows a fresh online removal", async () => {

@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { formatDistanceToNow } from "date-fns";
 import { Mail, RotateCw, X } from "lucide-react";
 import { INVITABLE_ROLES } from "@shared/household-members";
@@ -20,6 +21,11 @@ import {
   useRevokeInvitation,
   type PendingInvitation,
 } from "@/hooks/use-household-invitations";
+import {
+  isHouseholdActionOnline,
+  subscribeHouseholdConnectivity,
+  useHouseholdActionConfirmation,
+} from "@/hooks/household-action-online";
 import { userErrorMessage } from "@/lib/errorCopy";
 import { ROLE_LABELS } from "../roleDescriptions";
 
@@ -34,30 +40,43 @@ interface PendingInvitationsProps {
  */
 export function PendingInvitations({ canManage, canResendAdminInvitations = false }: PendingInvitationsProps) {
   const invitations = usePendingInvitations(canManage);
+  const online = useSyncExternalStore(subscribeHouseholdConnectivity, isHouseholdActionOnline, isHouseholdActionOnline);
 
   if (!canManage) {
     return null;
   }
+
+  const isReading = invitations.fetchStatus === "paused" || invitations.fetchStatus === "fetching";
+  const waiting = invitations.fetchStatus === "paused" || (!online && invitations.data === undefined && !invitations.isError);
 
   return (
     <section aria-labelledby="pending-invitations-heading" className="mt-6">
       <h3 id="pending-invitations-heading" className="text-sm font-medium">
         Pending invitations
       </h3>
-      {invitations.isLoading ? (
+      {(waiting || !online) && (
         <p role="status" className="mt-2 text-sm text-muted-foreground">
-          Loading invitations…
+          {waiting ? "Waiting for a connection to load invitations." : "You're offline. Reconnect to manage invitations."}
         </p>
-      ) : invitations.isError ? (
-        <div role="alert" className="mt-2 flex items-center gap-2 text-sm text-destructive">
+      )}
+      {invitations.isError ? (
+        <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-sm text-destructive">
           <span>
             Could not load invitations. {userErrorMessage(invitations.error, "Please try again.")}
           </span>
-          <Button variant="outline" size="sm" onClick={() => invitations.refetch()}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={!online || isReading}
+            onClick={() => { if (isHouseholdActionOnline()) void invitations.refetch({ cancelRefetch: false }); }}
+          >
             Try again
           </Button>
         </div>
-      ) : !invitations.data?.length ? (
+      ) : waiting ? null : invitations.isLoading || invitations.data === undefined ? (
+        <p role="status" className="mt-2 text-sm text-muted-foreground">Loading invitations…</p>
+      ) : invitations.data.length === 0 ? (
         <p className="mt-2 text-sm text-muted-foreground">No invitations are waiting.</p>
       ) : (
         <ul className="mt-2 divide-y rounded-md border" aria-label="Pending invitations">
@@ -65,6 +84,8 @@ export function PendingInvitations({ canManage, canResendAdminInvitations = fals
             <InvitationRow
               key={invitation.id}
               invitation={invitation}
+              canWrite={!isReading}
+              isCurrentInvitation={invitations.isCurrentInvitation}
               canResend={INVITABLE_ROLES.includes(invitation.role) &&
                 (invitation.role !== "admin" || canResendAdminInvitations)}
             />
@@ -75,10 +96,39 @@ export function PendingInvitations({ canManage, canResendAdminInvitations = fals
   );
 }
 
-function InvitationRow({ invitation, canResend }: { invitation: PendingInvitation; canResend: boolean }) {
+function useInvitationConsent(allowed: boolean, isCurrentInvitation: (invitation: PendingInvitation) => boolean) {
+  const eligibility = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    if (!allowed) return;
+    eligibility.current = Symbol();
+    return () => { eligibility.current = null; };
+  }, [allowed]);
+
+  return () => {
+    const accepted = eligibility.current;
+    if (accepted === null) return undefined;
+    // A restored permission gives later actions a new token. It cannot revive this consent.
+    return (invitation: PendingInvitation) => eligibility.current === accepted && isCurrentInvitation(invitation);
+  };
+}
+
+function InvitationRow({
+  invitation, canResend, canWrite, isCurrentInvitation,
+}: {
+  invitation: PendingInvitation;
+  canResend: boolean;
+  canWrite: boolean;
+  isCurrentInvitation: (invitation: PendingInvitation) => boolean;
+}) {
   const resend = useResendInvitation();
   const revoke = useRevokeInvitation();
-  const isBusy = resend.isPending || revoke.isPending;
+  const captureResendConsent = useInvitationConsent(canResend, isCurrentInvitation);
+  const captureRevokeConsent = useInvitationConsent(true, isCurrentInvitation);
+  const confirmation = useHouseholdActionConfirmation(JSON.stringify([
+    invitation.id, invitation.email, invitation.role, invitation.expiresAt, invitation.createdAt, invitation.invitedBy,
+  ]));
+  const actionsDisabled = !canWrite || !confirmation.online || resend.isPending || revoke.isPending;
+  const canSubmit = () => !actionsDisabled && isHouseholdActionOnline() && isCurrentInvitation(invitation);
   const expires = formatDistanceToNow(new Date(invitation.expiresAt), { addSuffix: true });
 
   return (
@@ -96,20 +146,23 @@ function InvitationRow({ invitation, canResend }: { invitation: PendingInvitatio
           <Button
             variant="outline"
             size="sm"
-            disabled={isBusy}
-            onClick={() => resend.mutate(invitation)}
+            disabled={actionsDisabled}
+            onClick={() => {
+              const verifyCurrent = captureResendConsent();
+              if (verifyCurrent && canSubmit()) resend.mutate({ ...invitation, verifyCurrent });
+            }}
             aria-label={`Resend invitation to ${invitation.email}`}
           >
             <RotateCw className="mr-1 h-4 w-4" aria-hidden="true" />
             Resend
           </Button>
         )}
-        <AlertDialog>
+        <AlertDialog open={confirmation.open} onOpenChange={(open) => confirmation.setOpen(open && canSubmit())}>
           <AlertDialogTrigger asChild>
             <Button
               variant="outline"
               size="sm"
-              disabled={isBusy}
+              disabled={actionsDisabled}
               className="text-destructive"
               aria-label={`Revoke invitation to ${invitation.email}`}
             >
@@ -128,7 +181,16 @@ function InvitationRow({ invitation, canResend }: { invitation: PendingInvitatio
             <AlertDialogFooter>
               <AlertDialogCancel>Keep invitation</AlertDialogCancel>
               <AlertDialogAction
-                onClick={() => revoke.mutate(invitation)}
+                disabled={actionsDisabled}
+                onClick={(event) => {
+                  const verifyCurrent = captureRevokeConsent();
+                  if (!verifyCurrent || !canSubmit() || !confirmation.claim()) {
+                    event.preventDefault();
+                    confirmation.setOpen(false);
+                    return;
+                  }
+                  revoke.mutate({ ...invitation, verifyCurrent });
+                }}
                 className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
               >
                 Revoke invitation

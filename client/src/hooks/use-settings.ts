@@ -20,10 +20,11 @@ import type { HouseholdMemberDto as HouseholdMember, HouseholdRole } from "@shar
 import { apiCall, securityApi } from "@/lib/api";
 import { throwIfResNotOk, type HttpError } from "@/lib/queryClient";
 import { invalidateSession } from "@/lib/session";
-import { assertOperationLifetime, captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
+import { assertOperationLifetime, captureOperationLifetime, subscribeOperationLifetimeRetirement, type OperationLifetime } from "@/lib/operation-lifetime";
 import Decimal from "decimal.js";
 import type { MoneyDto } from "@shared/money";
 import { HouseholdActionOfflineError, useHouseholdActionMutation } from "./household-action-online";
+import { canManageMember, MemberActionChangedError, sameMembership, type MemberActionIntent } from "./member-action-intent";
 
 // V7 response envelope (server/core/http success()).
 interface Envelope<T> {
@@ -809,21 +810,87 @@ async function prepareMemberChange(
   }
 }
 
+function captureMemberAction(
+  queryClient: QueryClient, actor: HouseholdMember, target: HouseholdMember, operation: OperationLifetime | null,
+): MemberActionIntent {
+  const expectedActor = { ...actor };
+  const expectedTarget = { ...target };
+  const profileKey = ["profile"] as const;
+  let retired = false;
+  let stopListening: (() => void) | undefined;
+  const retire = () => {
+    retired = true;
+    stopListening?.();
+    stopListening = undefined;
+  };
+  const isCurrent = () => {
+    if (retired) return false;
+    const profile = queryClient.getQueryState<UserProfile, RosterReadError>(profileKey);
+    const roster = queryClient.getQueryState<HouseholdMember[], RosterReadError>(householdMembersKey);
+    const subject = operation?.expectations?.subject;
+    if (operation !== captureOperationLifetime() || operation?.active === false ||
+        (subject !== undefined && subject !== expectedActor.userId) ||
+        profile?.data?.id !== expectedActor.userId || rosterAuthorityWithheld(profile?.error) ||
+        rosterAuthorityWithheld(roster?.error) ||
+        !sameMembership(expectedActor, roster?.data?.find(member => member?.userId === expectedActor.userId)) ||
+        !sameMembership(expectedTarget, roster?.data?.find(member => member?.userId === expectedTarget.userId)) ||
+        !canManageMember(expectedActor, expectedTarget)) retire();
+    return !retired;
+  };
+  if (isCurrent()) {
+    const stopCache = queryClient.getQueryCache().subscribe(({ query: { queryKey } }) => {
+      if (queryKey.length === 1 && (queryKey[0] === profileKey[0] || queryKey[0] === householdMembersKey[0])) isCurrent();
+    });
+    const stopLifetime = subscribeOperationLifetimeRetirement(retiredOperation => {
+      if (!operation || retiredOperation === operation) retire();
+    });
+    stopListening = () => { stopCache(); stopLifetime(); };
+  }
+  return { actor: expectedActor, target: expectedTarget, operation, isCurrent, retire };
+}
+
+async function sendConfirmedMemberAction(
+  path: string, options: RequestInit, intent: MemberActionIntent, assertAdmission: () => void,
+) {
+  const beforeSend = () => {
+    assertAdmission();
+    if (!intent.isCurrent()) throw new MemberActionChangedError();
+  };
+  beforeSend();
+  await apiCall<Envelope<unknown>>(path, options, true, false, intent.operation, beforeSend);
+}
+
+function applyConfirmedMemberChange(
+  queryClient: QueryClient, intent: MemberActionIntent, update: (members: HouseholdMember[]) => HouseholdMember[],
+) {
+  if (!intent.isCurrent()) return;
+  const roster = queryClient.getQueryState<HouseholdMember[]>(householdMembersKey);
+  if (roster?.status === "success" && roster.fetchStatus === "idle" && roster.data) {
+    queryClient.setQueryData(householdMembersKey, update(roster.data));
+  }
+}
+
 export function useUpdateMemberRole() {
   const queryClient = useQueryClient();
 
-  return useHouseholdActionMutation<void, { userId: string; role: HouseholdRole }, MemberCacheEdit>({
-    mutationFn: async ({ userId, role }, admission) => {
-      await admission.send<Envelope<unknown>>(`/household/members/${userId}/role`, {
+  const mutation = useHouseholdActionMutation<void, { userId: string; role: HouseholdRole; intent?: MemberActionIntent }, MemberCacheEdit>({
+    mutationFn: async ({ userId, role, intent }, admission) => {
+      const path = `/household/members/${intent?.target.userId ?? userId}/role`;
+      const options = {
         method: "PUT", body: JSON.stringify({ role }),
-      });
+      };
+      if (intent) await sendConfirmedMemberAction(path, options, intent, admission.assertBeforeSend);
+      else await admission.send<Envelope<unknown>>(path, options);
     },
     meta: { suppressErrorToast: true },
-    onMutate: ({ userId, role }, admission) =>
-      prepareMemberChange(queryClient, admission.assertBeforeSend, members =>
+    onMutate: ({ userId, role, intent }, admission) =>
+      intent ? undefined : prepareMemberChange(queryClient, admission.assertBeforeSend, members =>
         members.map(member => member.userId === userId ? { ...member, role } : member)
       ),
-    onSuccess: () => {
+    onSuccess: (_result, { role, intent }) => {
+      if (intent) applyConfirmedMemberChange(queryClient, intent, members =>
+        members.map(member => sameMembership(intent.target, member) ? { ...member, role } : member),
+      );
       queryClient.invalidateQueries({ queryKey: householdMembersKey });
       toast.success("Member role updated successfully");
       invalidateSession();
@@ -833,24 +900,34 @@ export function useUpdateMemberRole() {
       if (error instanceof HouseholdActionOfflineError) {
         toast("Role change cancelled. Access is unchanged. Choose the role again when you're online.");
       } else {
-        toastActionError("Failed to update member role", error);
+        toastActionError("Failed to update member role", error, error instanceof MemberActionChangedError ? error.message : undefined);
       }
     },
+    onSettled: (_result, _error, { intent }) => intent?.retire(),
   });
+  return { ...mutation, captureIntent: captureMemberAction.bind(null, queryClient) };
 }
 
 export function useRemoveMember() {
   const queryClient = useQueryClient();
 
-  return useHouseholdActionMutation<void, string, MemberCacheEdit>({
-    mutationFn: async (userId, admission) => {
-      await admission.send<Envelope<unknown>>(`/household/members/${userId}`, { method: "DELETE" });
+  const mutation = useHouseholdActionMutation<void, string | MemberActionIntent, MemberCacheEdit>({
+    mutationFn: async (request, admission) => {
+      if (typeof request === "string") {
+        await admission.send<Envelope<unknown>>(`/household/members/${request}`, { method: "DELETE" });
+      } else {
+        await sendConfirmedMemberAction(`/household/members/${request.target.userId}`, { method: "DELETE" }, request, admission.assertBeforeSend);
+      }
     },
     meta: { suppressErrorToast: true },
-    onMutate: (userId, admission) => prepareMemberChange(queryClient, admission.assertBeforeSend, members =>
-      members.filter(member => member.userId !== userId)
-    ),
-    onSuccess: () => {
+    onMutate: (request, admission) =>
+      typeof request === "string" ? prepareMemberChange(queryClient, admission.assertBeforeSend, members =>
+        members.filter(member => member.userId !== request)
+      ) : undefined,
+    onSuccess: (_result, request) => {
+      if (typeof request !== "string") applyConfirmedMemberChange(queryClient, request, members =>
+        members.filter(member => !sameMembership(request.target, member)),
+      );
       toast.success("Member removed successfully");
       invalidateSession();
     },
@@ -859,13 +936,15 @@ export function useRemoveMember() {
       if (error instanceof HouseholdActionOfflineError) {
         toast("Removal cancelled. Access is unchanged. Confirm the removal again when you're online.");
       } else {
-        toastActionError("Failed to remove member", error);
+        toastActionError("Failed to remove member", error, error instanceof MemberActionChangedError ? error.message : undefined);
       }
     },
-    onSettled: () => {
+    onSettled: (_result, _error, request) => {
+      if (typeof request !== "string") request.retire();
       queryClient.invalidateQueries({ queryKey: householdMembersKey });
     },
   });
+  return { ...mutation, captureIntent: captureMemberAction.bind(null, queryClient) };
 }
 
 // Invite, transfer and leave: hooks/use-household-membership.ts.

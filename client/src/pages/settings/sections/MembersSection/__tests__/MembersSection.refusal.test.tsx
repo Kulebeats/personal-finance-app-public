@@ -209,7 +209,7 @@ it("withdraws the roster and open invite during a delayed session check and reco
   expect(fixture.writes).toEqual([]);
 });
 
-it("latches a malformed 404 through a late rollback and a transient Retry until a fresh roster arrives", async () => {
+it("latches a malformed 404 through a late role failure and a transient Retry until a fresh roster arrives", async () => {
   const user = userEvent.setup();
   const fixture = mountMembers();
   await screen.findByText(previousPeer.email);
@@ -218,7 +218,7 @@ it("latches a malformed 404 through a late rollback and a transient Retry until 
   await user.click(screen.getByRole("combobox", { name: `Change role for ${previousPeer.name}` }));
   await user.click(await screen.findByRole("option", { name: "View Only" }));
   await waitFor(() => expect(fixture.writes).toEqual([{ method: "PUT", url: "/api/household/members/previous-peer/role" }]));
-  expect(client.getQueryData<HouseholdMemberDto[]>(membersKey)?.[1]?.role).toBe("view_only");
+  expect(client.getQueryData(membersKey)).toEqual([ownerRow, previousPeer]);
 
   await user.click(await screen.findByRole("button", { name: "Delete Recovery view" }));
   expect(await screen.findByRole("alertdialog", { name: /delete.*recovery view/i })).toBeInTheDocument();
@@ -233,6 +233,7 @@ it("latches a malformed 404 through a late rollback and a transient Retry until 
   await act(async () => fixture.roleWrite.resolve(failure(503, "UNAVAILABLE")));
   await waitFor(() => expect(client.isMutating()).toBe(0));
   expect(client.getQueryState(membersKey)?.status).toBe("error");
+  expect(client.getQueryData(membersKey)).toEqual([ownerRow, previousPeer]);
   expectRosterWithheld();
 
   await user.click(screen.getByRole("button", { name: "Retry" }));

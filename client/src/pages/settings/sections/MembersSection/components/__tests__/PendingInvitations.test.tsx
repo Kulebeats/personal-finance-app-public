@@ -17,7 +17,7 @@ const { state, mockResend, mockRevoke, mockQuery } = vi.hoisted(() => ({
 vi.mock("@/hooks/use-household-invitations", () => ({
   usePendingInvitations: (isEnabled: boolean) => {
     mockQuery(isEnabled);
-    return { ...state.query, refetch: vi.fn() };
+    return { ...state.query, refetch: vi.fn(), isCurrentInvitation: () => true };
   },
   useResendInvitation: () => mockResend,
   useRevokeInvitation: () => mockRevoke,
@@ -53,7 +53,17 @@ describe("PendingInvitations", () => {
 
     await user.click(screen.getByRole("button", { name: "Resend invitation to guest@example.test" }));
 
-    expect(mockResend.mutate).toHaveBeenCalledWith(INVITE);
+    expect(mockResend.mutate).toHaveBeenCalledWith({ ...INVITE, verifyCurrent: expect.any(Function) });
+  });
+
+  it("shows admin-invitation resend only when the manager has that privilege", () => {
+    state.query.data = [{ ...INVITE, role: "admin" }];
+    const { rerender } = render(<PendingInvitations canManage />);
+    expect(screen.queryByRole("button", { name: "Resend invitation to guest@example.test" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Revoke invitation to guest@example.test" })).toBeEnabled();
+
+    rerender(<PendingInvitations canManage canResendAdminInvitations />);
+    expect(screen.getByRole("button", { name: "Resend invitation to guest@example.test" })).toBeEnabled();
   });
 
   it("revokes only after the confirm", async () => {
@@ -67,7 +77,7 @@ describe("PendingInvitations", () => {
     expect(mockRevoke.mutate).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Revoke invitation" }));
 
-    expect(mockRevoke.mutate).toHaveBeenCalledWith(INVITE);
+    expect(mockRevoke.mutate).toHaveBeenCalledWith({ ...INVITE, verifyCurrent: expect.any(Function) });
   });
 
   it("keeps the invitation when the revoke is cancelled", async () => {

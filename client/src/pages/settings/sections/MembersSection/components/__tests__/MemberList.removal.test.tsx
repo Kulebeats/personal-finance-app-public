@@ -3,6 +3,7 @@ import { onlineManager } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps, MouseEventHandler } from "react";
 import type { HouseholdMember } from "@/hooks/use-settings";
+import type { MemberActionIntent } from "@/hooks/member-action-intent";
 import {
   activateOperationLifetime,
   createOperationLifetime,
@@ -11,7 +12,7 @@ import {
 import { MemberList } from "../MemberList";
 
 const { mutate, notify, dismiss, rememberConfirmation } = vi.hoisted(() => ({
-  mutate: vi.fn<(_id: string, options: { onSettled: () => void }) => void>(),
+  mutate: vi.fn<(_intent: MemberActionIntent, options: { onSettled: () => void }) => void>(),
   notify: vi.fn<(_title: string, options: { action: { label: string; onClick: () => void } }) => number>(),
   dismiss: vi.fn(),
   rememberConfirmation: vi.fn<(handler: MouseEventHandler<HTMLButtonElement> | undefined) => void>(),
@@ -19,7 +20,13 @@ const { mutate, notify, dismiss, rememberConfirmation } = vi.hoisted(() => ({
 
 vi.mock("@/hooks/use-settings", () => ({
   useUpdateMemberRole: () => ({ mutate: vi.fn(), isPending: false }),
-  useRemoveMember: () => ({ mutate, isPending: false }),
+  useRemoveMember: () => ({
+    mutate,
+    isPending: false,
+    captureIntent: (actor: HouseholdMember, target: HouseholdMember, operation: MemberActionIntent["operation"]) => ({
+      actor, target, operation, isCurrent: () => true, retire: vi.fn(),
+    }),
+  }),
 }));
 vi.mock("@/hooks/use-household-membership", () => ({
   useTransferOwnership: () => ({ mutate: vi.fn(), isPending: false }),
@@ -117,7 +124,7 @@ it.each(["review", "Undo window"] as const)("cancels the %s on disconnect, even 
   act(() => { vi.advanceTimersByTime(4999); });
   expect(mutate).not.toHaveBeenCalled();
   act(() => { vi.advanceTimersByTime(1); });
-  expect(mutate).toHaveBeenCalledExactlyOnceWith(peer.userId, expect.anything());
+  expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actor: owner, target: peer }), expect.anything());
 });
 
 it("keeps an already submitted removal pending when the connection drops", () => {
@@ -154,7 +161,7 @@ it("retires a cancelled confirmation callback even after the same target is reop
   expect(notify).not.toHaveBeenCalled();
   confirm();
   act(() => { vi.advanceTimersByTime(5000); });
-  expect(mutate).toHaveBeenCalledExactlyOnceWith(peer.userId, expect.anything());
+  expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actor: owner, target: peer }), expect.anything());
 });
 
 it("admits only one removal from confirmation through mutation settlement", () => {
@@ -171,7 +178,7 @@ it("admits only one removal from confirmation through mutation settlement", () =
   act(() => vi.advanceTimersByTime(4999));
   expect(mutate).not.toHaveBeenCalled();
   act(() => vi.advanceTimersByTime(1));
-  expect(mutate).toHaveBeenCalledExactlyOnceWith(peer.userId, expect.anything());
+  expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actor: owner, target: peer }), expect.anything());
   expect(dismiss).toHaveBeenCalledWith(1);
 
   fireEvent.click(opener(admin));
@@ -209,7 +216,7 @@ it("retires the old Undo and timer even when the same member is later confirmed 
   expect(mutate).not.toHaveBeenCalled();
   expect(dismiss).not.toHaveBeenCalledWith(latestNotice);
   act(() => vi.advanceTimersByTime(5000));
-  expect(mutate).toHaveBeenCalledExactlyOnceWith(peer.userId, expect.anything());
+  expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actor: owner, target: peer }), expect.anything());
 });
 
 describe.each(["review", "Undo window"] as const)("while in the %s", (phase) => {
@@ -244,7 +251,7 @@ it("keeps the reviewed removal through a refreshed roster with the same membersh
   confirm();
   tree.rerender(<MemberList currentUserId={owner.userId} members={[{ ...owner }, { ...peer }]} />);
   act(() => vi.advanceTimersByTime(5000));
-  expect(mutate).toHaveBeenCalledExactlyOnceWith(peer.userId, expect.anything());
+  expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actor: owner, target: peer }), expect.anything());
 });
 
 it("invalidates the Undo and scheduled callback on unmount", () => {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   Dialog,
   DialogContent,
@@ -19,8 +19,10 @@ import {
 } from "@/components/ui/select";
 import { UserPlus, Loader2, Shield, Briefcase, Eye, GraduationCap } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import type { InvitableRole } from "@shared/household-members";
+import type { InviteMemberRequest, InvitableRole } from "@shared/household-members";
 import { useInviteMember } from "@/hooks/use-household-membership";
+import { isHouseholdActionOnline, subscribeHouseholdConnectivity } from "@/hooks/household-action-online";
+import { captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import { ROLE_DESCRIPTIONS, ROLE_LABELS } from "../roleDescriptions";
 
 interface AddMemberDialogProps {
@@ -52,26 +54,47 @@ const ROLE_OPTIONS: readonly RoleOption[] = ROLE_ICONS.map(option => ({
 
 /** AH-05: Add Member sends an email invitation (POST /api/household/invite). */
 export function AddMemberDialog({ canInviteAdmin, children, rosterNotice, open: controlledOpen, onOpenChange }: AddMemberDialogProps) {
-  const inviteMember = useInviteMember();
+  const activeDraft = useRef<{ request: InviteMemberRequest; operation: OperationLifetime | null } | null>(null);
+  const isDraftCurrent = useCallback((request: InviteMemberRequest) => {
+    const draft = activeDraft.current;
+    return draft?.request === request && draft.operation === captureOperationLifetime();
+  }, []);
+  const inviteMember = useInviteMember(isDraftCurrent);
+  const online = useSyncExternalStore(subscribeHouseholdConnectivity, isHouseholdActionOnline, isHouseholdActionOnline);
+  const offlineNoticeId = useId();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<InvitableRole>(DEFAULT_ROLE);
 
   // Use controlled state if provided, otherwise use internal state
   const isOpen = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
-  const setIsOpen = onOpenChange || setUncontrolledOpen;
+  const setIsOpen = (open: boolean) => {
+    if (!open) activeDraft.current = null;
+    (onOpenChange || setUncontrolledOpen)(open);
+  };
   const roleOptions = ROLE_OPTIONS.filter((option) => canInviteAdmin || option.value !== "admin");
+  const roleAllowed = roleOptions.some(option => option.value === role);
   const trimmedEmail = email.trim();
 
+  // Parent-driven closure, permission changes and unmount all retire the pending draft.
+  useLayoutEffect(() => () => { activeDraft.current = null; }, [isOpen, canInviteAdmin]);
+
   const handleInvite = () => {
-    if (!trimmedEmail) return;
+    if (!isOpen || !isHouseholdActionOnline() || !trimmedEmail || !roleAllowed || inviteMember.isPending || activeDraft.current) return;
+    const request = { email: trimmedEmail, role };
+    activeDraft.current = { request, operation: captureOperationLifetime() };
+
     inviteMember.mutate(
-      { email: trimmedEmail, role },
+      request,
       {
         onSuccess: () => {
+          if (!isDraftCurrent(request)) return;
           setIsOpen(false);
           setEmail("");
           setRole(DEFAULT_ROLE);
+        },
+        onSettled: () => {
+          if (activeDraft.current?.request === request) activeDraft.current = null;
         },
       },
     );
@@ -95,6 +118,11 @@ export function AddMemberDialog({ canInviteAdmin, children, rosterNotice, open: 
           </DialogDescription>
         </DialogHeader>
         {rosterNotice}
+        {!online && (
+          <p id={offlineNoticeId} role="status" className="text-sm text-muted-foreground">
+            You're offline. Reconnect to send this invitation.
+          </p>
+        )}
         <div className="space-y-4 pt-4">
           <div className="space-y-2">
             <Label htmlFor="member-email">Email address</Label>
@@ -103,13 +131,19 @@ export function AddMemberDialog({ canInviteAdmin, children, rosterNotice, open: 
               type="email"
               autoComplete="email"
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => {
+                activeDraft.current = null;
+                setEmail(e.target.value);
+              }}
               placeholder="partner@example.com"
             />
           </div>
           <div className="space-y-2">
             <Label htmlFor="member-role">Role</Label>
-            <Select value={role} onValueChange={(value) => setRole(value as InvitableRole)}>
+            <Select value={role} onValueChange={(value) => {
+              activeDraft.current = null;
+              setRole(value as InvitableRole);
+            }}>
               <SelectTrigger id="member-role" aria-label="Select role for new member">
                 <SelectValue />
               </SelectTrigger>
@@ -124,10 +158,14 @@ export function AddMemberDialog({ canInviteAdmin, children, rosterNotice, open: 
                 ))}
               </SelectContent>
             </Select>
+            {!roleAllowed && (
+              <p role="alert" className="text-sm text-destructive">You no longer have permission to invite an admin. Choose another role.</p>
+            )}
           </div>
           <Button
             onClick={handleInvite}
-            disabled={inviteMember.isPending || !trimmedEmail}
+            disabled={!online || inviteMember.isPending || !trimmedEmail || !roleAllowed}
+            aria-describedby={online ? undefined : offlineNoticeId}
             className="w-full bg-rose-500 hover:bg-rose-600"
           >
             {inviteMember.isPending ? (

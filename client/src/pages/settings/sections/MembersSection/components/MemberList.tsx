@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useUpdateMemberRole, useRemoveMember } from "@/hooks/use-settings";
 import { isHouseholdActionOnline, subscribeHouseholdConnectivity } from "@/hooks/household-action-online";
+import { canManageMember, MemberActionChangedError, sameMembership, type MemberActionIntent } from "@/hooks/member-action-intent";
 import type { HouseholdMember } from "@/hooks/use-settings";
 import type { HouseholdRole } from "@shared/household-members";
 import {
@@ -26,20 +27,14 @@ interface MemberListProps {
   currentUserId: string | undefined;
 }
 
-interface RemovalIntent {
-  actor: HouseholdMember;
-  target: HouseholdMember;
-  operation: OperationLifetime | null;
-}
-
 interface ReviewRemoval {
   phase: "review";
-  intent: RemovalIntent;
+  intent: MemberActionIntent;
 }
 
 interface WaitingRemoval {
   phase: "waiting";
-  intent: RemovalIntent;
+  intent: MemberActionIntent;
   timer: ReturnType<typeof setTimeout>;
   toastId: ReturnType<typeof toast>;
 }
@@ -47,18 +42,9 @@ interface WaitingRemoval {
 type Removal =
   | ReviewRemoval
   | WaitingRemoval
-  | { phase: "submitting"; intent: RemovalIntent };
+  | { phase: "submitting"; intent: MemberActionIntent };
 
 const removalDelay = 5000;
-
-function canManageMember(actor: HouseholdMember | undefined, target: HouseholdMember) {
-  if (!actor || actor.userId === target.userId || target.role === "owner") return false;
-  return actor.role === "owner" || (actor.role === "admin" && target.role !== "admin");
-}
-
-function sameMembership(expected: HouseholdMember, actual: HouseholdMember | undefined) {
-  return actual?.userId === expected.userId && actual.role === expected.role && actual.joinedAt === expected.joinedAt;
-}
 
 function stopWaiting(removal: Removal | null) {
   if (removal?.phase !== "waiting") return;
@@ -76,6 +62,7 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
   const connectionLosses = useRef(0);
   // Claim transitions synchronously, before React commits the disabled UI.
   const activeRemoval = useRef<Removal | null>(null);
+  const activeRole = useRef<MemberActionIntent | null>(null);
   const committedRoster = useRef<{
     actor: HouseholdMember | undefined;
     members: HouseholdMember[];
@@ -92,6 +79,7 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
   const clearRemoval = useCallback((entry: Removal) => {
     if (activeRemoval.current !== entry) return false;
     activeRemoval.current = null;
+    entry.intent.retire();
     stopWaiting(entry);
     setRemoval(null);
     return true;
@@ -119,6 +107,8 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
       committedRoster.current = null;
       const entry = activeRemoval.current;
       activeRemoval.current = null;
+      entry?.intent.retire();
+      activeRole.current?.retire();
       stopWaiting(entry);
     };
   }, [cancelRemovalOffline, clearRemoval]);
@@ -127,24 +117,29 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
     const operation = captureOperationLifetime();
     committedRoster.current = { actor, members, operation };
     const entry = activeRemoval.current;
-    if (!entry || entry.phase === "submitting") return;
+    if (!entry) return;
 
     const target = members.find((member) => member.userId === entry.intent.target.userId);
     if (operation !== entry.intent.operation ||
         !sameMembership(entry.intent.actor, actor) || !sameMembership(entry.intent.target, target)) {
-      clearRemoval(entry);
+      if (entry.phase === "submitting") entry.intent.retire();
+      else clearRemoval(entry);
     }
   }, [actor, members, clearRemoval]);
 
   const handleRoleChange = (member: HouseholdMember, newRole: HouseholdRole) => {
     const roster = committedRoster.current;
-    if (!isHouseholdActionOnline() || connectionLossCount !== connectionLosses.current || updateRole.isPending) return;
+    if (!isHouseholdActionOnline() || connectionLossCount !== connectionLosses.current || updateRole.isPending || activeRole.current) return;
     if (!roster?.actor || roster.operation !== captureOperationLifetime()) return;
     const target = roster.members.find(({ userId }) => userId === member.userId);
     if (!target || !sameMembership(member, target) || !canManageMember(roster.actor, target)) return;
     if (newRole === target.role || newRole === "owner" || (newRole === "admin" && roster.actor.role !== "owner")) return;
 
-    updateRole.mutate({ userId: member.userId, role: newRole });
+    const intent = updateRole.captureIntent(roster.actor, target, roster.operation);
+    activeRole.current = intent;
+    updateRole.mutate({ userId: member.userId, role: newRole, intent }, {
+      onSettled: () => { if (activeRole.current === intent) activeRole.current = null; },
+    });
   };
 
   const handleRemoveMember = (member: HouseholdMember, trigger: HTMLButtonElement) => {
@@ -154,7 +149,7 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
     if (!target || !sameMembership(member, target) || !canManageMember(roster.actor, target)) return;
 
     returnFocusTo.current = trigger;
-    const entry: Removal = { phase: "review", intent: { actor: roster.actor, target, operation: roster.operation } };
+    const entry: Removal = { phase: "review", intent: removeMember.captureIntent(roster.actor, target, roster.operation) };
     activeRemoval.current = entry;
     setRemovalCancelledOffline(false);
     setRemoval(entry);
@@ -163,17 +158,24 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
   const isCurrent = (entry: Removal) =>
     activeRemoval.current === entry && entry.intent.operation === captureOperationLifetime();
 
+  const hasCurrentMembership = (entry: Removal) => {
+    if (entry.intent.isCurrent()) return true;
+    if (clearRemoval(entry)) toast(new MemberActionChangedError().message);
+    return false;
+  };
+
   const executeRemoval = (waiting: WaitingRemoval) => {
     if (!isCurrent(waiting)) return;
     if (!isHouseholdActionOnline()) {
       cancelRemovalOffline(waiting);
       return;
     }
+    if (!hasCurrentMembership(waiting)) return;
     const submitting: Removal = { phase: "submitting", intent: waiting.intent };
     activeRemoval.current = submitting;
     stopWaiting(waiting);
     setRemoval(submitting);
-    removeMember.mutate(waiting.intent.target.userId, {
+    removeMember.mutate(waiting.intent, {
       onSettled: () => { clearRemoval(submitting); },
     });
   };
@@ -184,6 +186,7 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
       cancelRemovalOffline(entry);
       return;
     }
+    if (!hasCurrentMembership(entry)) return;
     const waiting: WaitingRemoval = {
       phase: "waiting",
       intent: entry.intent,
