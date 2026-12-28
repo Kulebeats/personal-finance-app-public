@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { useFormat } from "@/hooks/use-format";
+import { parseMoneyString, toMoneyNumber } from "@/lib/money";
 import { apiRequest } from "@/lib/queryClient";
 import { useMutation } from "@tanstack/react-query";
 import { Loader2, Calculator } from "lucide-react";
@@ -23,6 +24,15 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
+
+type ProjectionInputs = {
+  currentAmount: number;
+  monthlyContribution: number;
+  returnRate: number;
+  inflationRate: number;
+  years: number;
+  targetAmount?: number;
+};
 
 type ProjectionResult = {
   projectedAmount: number;
@@ -41,24 +51,26 @@ export function GoalProjectionCalculator() {
   const [targetAmount, setTargetAmount] = useState<number>(0);
 
   const calculateMutation = useMutation({
-    mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/goals/calculate-projection", {
-        currentAmount,
-        monthlyContribution,
-        returnRate,
-        inflationRate,
-        years,
-        targetAmount: targetAmount > 0 ? targetAmount : undefined,
-      });
+    mutationFn: async (inputs: ProjectionInputs) => {
+      const res = await apiRequest("POST", "/api/goals/calculate-projection", inputs);
       return (await res.json()) as { data: ProjectionResult };
     },
   });
 
   const handleCalculate = () => {
-    calculateMutation.mutate();
+    calculateMutation.mutate({
+      currentAmount,
+      monthlyContribution,
+      returnRate,
+      inflationRate,
+      years,
+      targetAmount: targetAmount > 0 ? targetAmount : undefined,
+    });
   };
 
   const result = calculateMutation.data?.data;
+  // The result describes the values it was calculated from, not later edits.
+  const resultInputs = calculateMutation.variables;
 
   return (
     <Card className="w-full">
@@ -149,17 +161,17 @@ export function GoalProjectionCalculator() {
         </div>
 
         <div className="flex flex-col justify-center space-y-6 bg-muted/30 p-4 rounded-lg">
-          {result ? (
+          {result && resultInputs ? (
             <>
               <div className="text-center">
                 <p className="text-sm text-muted-foreground">
-                  Projected Value in {years} Years
+                  Projected Value in {resultInputs.years} Years
                 </p>
                 <p className="text-3xl font-bold text-primary">
                   {formatCurrency(result.projectedAmount)}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Adjusted for {inflationRate}% inflation (Real Value)
+                  Adjusted for {resultInputs.inflationRate}% inflation (Real Value)
                 </p>
               </div>
 
@@ -174,7 +186,7 @@ export function GoalProjectionCalculator() {
                   <p className="text-muted-foreground">Investment Growth</p>
                   <p className="font-medium text-green-600">
                     {formatCurrency(
-                      result.projectedAmount - result.totalContributed
+                      toMoneyNumber(parseMoneyString(result.projectedAmount).minus(result.totalContributed).toFixed(2))
                     )}
                   </p>
                 </div>

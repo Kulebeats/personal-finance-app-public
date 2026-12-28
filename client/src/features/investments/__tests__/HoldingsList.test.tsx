@@ -130,6 +130,23 @@ describe("HoldingsList", () => {
     expect(screen.getByText("0.0004125")).toBeInTheDocument();
   });
 
+  it("shows and sorts share counts that differ only in the eighth decimal place", () => {
+    const row = (id: string, symbol: string, quantity: string): Holding =>
+      ({ ...datedHolding, id, quantity, security: { ...datedHolding.security!, symbol } });
+    render(
+      <TestWrapper>
+        <HoldingsList holdings={[row("less", "LESS", "123456789.12345677"), row("more", "MORE", "123456789.12345678")]}
+          displayCurrency="ZMW" formatCurrency={mockFormatCurrency} />
+      </TestWrapper>,
+    );
+    fireEvent.click(screen.getByText("Quantity"));
+
+    const rows = screen.getAllByRole("row");
+    expect(rows[1]).toHaveTextContent("MORE");
+    expect(rows[1]).toHaveTextContent("123,456,789.12345678");
+    expect(rows[2]).toHaveTextContent("123,456,789.12345677");
+  });
+
   it("sorts by value by default (descending)", () => {
     render(
       <TestWrapper>

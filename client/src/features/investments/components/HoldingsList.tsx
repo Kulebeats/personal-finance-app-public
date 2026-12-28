@@ -55,12 +55,10 @@ export function HoldingsList({
           comparison = parseMoneyString(a.currentValue?.amount).comparedTo(parseMoneyString(b.currentValue?.amount));
           break;
         case "quantity":
-          comparison = Number(a.quantity) - Number(b.quantity);
+          comparison = parseMoneyString(a.quantity).comparedTo(parseMoneyString(b.quantity));
           break;
         case "price":
-          comparison =
-            Number(a.security?.currentPrice || "0") -
-            Number(b.security?.currentPrice || "0");
+          comparison = parseMoneyString(a.security?.currentPrice).comparedTo(parseMoneyString(b.security?.currentPrice));
           break;
         case "change":
           if (a.gainLossPercent == null) return b.gainLossPercent == null ? 0 : 1;
@@ -172,7 +170,7 @@ export function HoldingsList({
                 )}
               </td>
               <td className="px-6 py-4 text-right tabular-nums">
-                {Number(h.quantity).toLocaleString(undefined, { maximumFractionDigits: QUANTITY_DIGITS })}
+                {new Intl.NumberFormat(undefined, { maximumFractionDigits: QUANTITY_DIGITS }).format(h.quantity as `${number}`)}
               </td>
               <td className="px-6 py-4 text-right font-medium tabular-nums">
                 {formatCurrency(toMoneyNumber(h.currentValue ?? "0"), h.currentValue?.currency ?? h.baseCurrency ?? displayCurrency)}

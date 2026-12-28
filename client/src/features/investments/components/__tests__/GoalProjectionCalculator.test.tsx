@@ -7,7 +7,7 @@
  */
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { clearCsrfToken } from "@/lib/api";
@@ -103,5 +103,20 @@ describe("GoalProjectionCalculator", () => {
     await waitFor(() =>
       expect(screen.getByText("K2,718.28")).toBeInTheDocument(),
     );
+  });
+
+  it("keeps describing the values a result was calculated from while the inputs change", async () => {
+    const user = userEvent.setup();
+    render(<GoalProjectionCalculator />, { wrapper: createWrapper() });
+    await user.click(screen.getByRole("button", { name: /calculate projection/i }));
+    expect(await screen.findByText("Projected Value in 5 Years")).toBeInTheDocument();
+    expect(screen.getByText("K518.28")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Time Horizon (Years)" }), { target: { value: "20" } });
+    expect(screen.getByText("Projected Value in 5 Years")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /calculate projection/i }));
+    expect(await screen.findByText("Projected Value in 20 Years")).toBeInTheDocument();
+    expect(JSON.parse(String(calls[1].init?.body))).toMatchObject({ years: 20 });
   });
 });
