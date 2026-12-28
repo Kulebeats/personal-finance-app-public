@@ -26,8 +26,8 @@ import { RunSupersededError } from "./jobJournal";
  * write. Writes that do not call the assertion are not covered, and the
  * occurrence idempotency of the write itself stays in force.
  * The goal reconciliation after a committed recurring occurrence
- * (syncGoalsAfterCreate) runs in its own deliberately unfenced transaction.
- * Making it recoverable after a commit remains open.
+ * (syncGoalsAfterCreate) stays unfenced by the owner's decision of 9 Dec 2026:
+ * it recomputes from committed data, so a late one cannot book anything.
  *
  * The run's identity travels in an AsyncLocalStorage scope, so the many
  * callers between the job and the write are not changed. Outside a scheduled
