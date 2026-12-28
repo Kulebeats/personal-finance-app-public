@@ -111,6 +111,21 @@ describe("VAL-04 signed paired transfer dates", () => {
     await fixture?.cleanup(undefined, true);
   });
 
+  it("dates a transfer sent without a date by the household's day, and replays it after midnight", async () => {
+    const toAccountId = await insertAccount(fixture, { initialBalance: "0.00", balance: "0.00" });
+    const body = { ...terms(toAccountId), idempotencyKey: randomUUID() };
+    vi.mocked(calendarClock.now).mockReturnValue(new Date(afterLusakaMidnight));
+    const created = await post(body).expect(201);
+    const pair: Pair = created.body.data;
+    const saved = await snapshot();
+    expectLegs(saved, pair, "2028-03-01", body);
+
+    vi.mocked(calendarClock.now).mockReturnValue(new Date("2028-03-01T22:30:00Z"));
+    const replay = await post(body).expect(200);
+    expect(replay.body).toMatchObject({ isDuplicate: true, data: { outflow: { id: pair.outflow.id }, inflow: { id: pair.inflow.id } } });
+    expect((await snapshot()).legs).toEqual(saved.legs);
+  });
+
   it("refuses day one beyond the clamped anniversary and retries a correction under the same key", async () => {
     const toAccountId = await insertAccount(fixture, { initialBalance: "0.00", balance: "0.00" });
     const key = randomUUID();

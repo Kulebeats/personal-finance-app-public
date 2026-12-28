@@ -2770,8 +2770,8 @@ components:
           allOf:
             - $ref: "#/components/schemas/TransactionWriteDate"
           description: >-
-            Optional. Omission uses the current UTC date when the transfer is prepared.
-            The write horizon still uses the household calendar.
+            Optional. Omission uses the household's current calendar date when the transfer
+            is prepared.
         name:
           type: string
         description:

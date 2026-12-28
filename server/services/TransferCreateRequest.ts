@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import Decimal from "decimal.js";
 import { Money, roundMoney } from "../core/money";
+import { calendarClock, householdDateAt } from "./householdCalendarToday";
 import { calculateFxData } from "./TransferFxService";
 import { ValidationError } from "../utils/errorHandler";
 
@@ -87,15 +88,19 @@ export class TransferCreateRequest {
       throw new ValidationError("Transfer currency must match the source account");
     }
     const terms = serviceTransferTerms(from, to, amount, input);
-    let fx;
-    if (fromCurrency !== toCurrency) {
+    const convert = fromCurrency !== toCurrency;
+    let household;
+    if (convert || !input.date) {
       const { householdRepository } = await import("../repositories/HouseholdRepository");
-      const household = await householdRepository.findById(householdId);
+      household = await householdRepository.findById(householdId);
+    }
+    let fx;
+    if (convert) {
       fx = await calculateFxData({ amount, fromCurrency, toCurrency, baseCurrency: household?.currency ?? "ZMW",
         householdId, fxRate: input.fxRate, fxSource: input.fxSource });
     }
     const posting: TransferPosting = {
-      householdId, ownerUserId: userId, date: input.date || new Date().toISOString().split("T")[0],
+      householdId, ownerUserId: userId, date: input.date || householdDateAt(calendarClock.now(), household?.timeZone),
       name: input.name, notes: input.notes, idempotencyKey: input.idempotencyKey, audit: input.audit,
       currency: fromCurrency, destinationCurrency: toCurrency,
       destinationAmount: fx ? roundMoney(new Decimal(amount.toString()).times(fx.fxRate), 2) : amount.toString(),
