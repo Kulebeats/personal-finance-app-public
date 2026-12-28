@@ -58,6 +58,9 @@ export {
   cashflowBudgetComparisonRepository,
 } from "./CashflowBudgetComparisonRepository";
 
+/** The largest integer PostgreSQL takes as a LIMIT: a classification leaves no category out. */
+const EVERY_CATEGORY = 2_147_483_647;
+
 type CategoryMonthlyRow = {
   category_id: string | null;
   total: string;
@@ -130,7 +133,9 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
   ) {
     const { from, to, userId, includePending = false } = query;
     const scope = (query.scope ?? "household") as "household" | "mine";
-    const breakdownQuery = { from, to, scope, userId, groupBy: "category", type: "expense", includePending } as const;
+    const breakdownQuery = {
+      from, to, scope, userId, groupBy: "category", type: "expense", includePending, limit: EVERY_CATEGORY,
+    } as const;
     const { spendingReportRepository } = await import("./SpendingReportRepository");
 
     const { breakdown, months } = await withSpendingBreakdownSnapshot(householdId, userId, scope, false, async snapshot => {

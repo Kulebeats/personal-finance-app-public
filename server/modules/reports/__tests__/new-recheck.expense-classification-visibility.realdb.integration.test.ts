@@ -151,6 +151,25 @@ describe("expense classification ignores rows the viewer cannot see", () => {
     }
   });
 
+  it("classifies every category, not only the ten largest", async () => {
+    const extra = Array.from({ length: 11 }, (_, index) => ({
+      id: randomUUID(), householdId, groupId, name: `Classify extra ${index}`, includeInBudget: true, displayOrder: 3 + index,
+    }));
+    await db.insert(categories).values(extra);
+    const spending = await db.insert(transactions).values(extra.map(({ id }) => ({
+      householdId, ownerUserId: aliceId, accountId: aliceShared, categoryId: id, type: "expense" as const,
+      date: "2026-02-10", name: "Synthetic small category", currency: "ZMW", amount: "1.00",
+    }))).returning({ id: transactions.id });
+    try {
+      const labels = await aliceLabels(false);
+      expect(labels).toMatchObject(fixedLabels);
+      expect(Object.keys(labels)).toHaveLength(3 + extra.length);
+    } finally {
+      await db.delete(transactions).where(inArray(transactions.id, spending.map(({ id }) => id)));
+      await db.delete(categories).where(inArray(categories.id, extra.map(({ id }) => id)));
+    }
+  });
+
   it("uses the same visibility snapshot for the grouped amounts and their monthly labels", async () => {
     const original = SpendingReportRepository.prototype.getSpendingBreakdown;
     const read = vi.spyOn(SpendingReportRepository.prototype, "getSpendingBreakdown")
