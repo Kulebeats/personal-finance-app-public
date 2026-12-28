@@ -23,6 +23,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { and, eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
 import { fxRates } from "@shared/schema";
 import {
   createFXRateRepository,
@@ -147,6 +148,18 @@ describe.skipIf(!process.env.DATABASE_URL)(
     it("returns null when no rate exists on or before the date", async () => {
       const result = await repo.getMostRecentRateBefore(FROM, TO, "2026-03-09");
       expect(result).toBeNull();
+    });
+  });
+
+  describe("getLatestRates", () => {
+    it("values today's balances with today's latest rate, not one dated in the future", async () => {
+      const future = { fromCurrency: FROM, toCurrency: TO, rate: "99.0000", date: "2099-01-01", source: SOURCE };
+      const [{ id }] = await db.insert(fxRates).values(future).returning({ id: fxRates.id });
+      try {
+        expect(await repo.getLatestRates([FROM], TO, randomUUID())).toEqual(new Map([[FROM, 20]]));
+      } finally {
+        await db.delete(fxRates).where(eq(fxRates.id, id));
+      }
     });
   });
 

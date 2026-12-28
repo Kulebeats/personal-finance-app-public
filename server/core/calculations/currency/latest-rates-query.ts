@@ -20,8 +20,8 @@ function usableRate(value: string | null): number | null {
 /**
  * Latest rates to `to` for each currency, for one household (R12, NEW-13).
  * The household's own manual rate valid on `asOf` (default: today, UTC) wins;
- * otherwise the latest shared provider row applies. Another household's manual
- * rate is never read. A currency with no usable rate is absent from the map.
+ * otherwise the latest shared provider row dated on or before that day applies.
+ * Another household's manual rate is never read. A currency with no usable rate is absent from the map.
  */
 export async function readLatestFxRates(
   database: RateReader,
@@ -65,7 +65,8 @@ export async function readLatestFxRates(
     .where(
       and(
         inArray(fxRatesTable.fromCurrency, normalizedCurrencies),
-        eq(fxRatesTable.toCurrency, normalizedTo)
+        eq(fxRatesTable.toCurrency, normalizedTo),
+        lte(fxRatesTable.date, onDate),
       )
     )
     .orderBy(fxRatesTable.fromCurrency, desc(fxRatesTable.date));
