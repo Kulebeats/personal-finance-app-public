@@ -23,6 +23,7 @@ import { invalidateSession } from "@/lib/session";
 import { assertOperationLifetime, captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import Decimal from "decimal.js";
 import type { MoneyDto } from "@shared/money";
+import { HouseholdActionOfflineError, useHouseholdActionMutation } from "./household-action-online";
 
 // V7 response envelope (server/core/http success()).
 interface Envelope<T> {
@@ -683,22 +684,6 @@ async function fetchHouseholdMembers(signal: AbortSignal, previousError: RosterR
   }
 }
 
-async function updateMemberRole(data: {
-  userId: string;
-  role: HouseholdRole;
-}): Promise<void> {
-  await apiCall<Envelope<unknown>>(
-    `/household/members/${data.userId}/role`,
-    { method: "PUT", body: JSON.stringify({ role: data.role }) },
-  );
-}
-
-async function removeMember(userId: string): Promise<void> {
-  await apiCall<Envelope<unknown>>(`/household/members/${userId}`, {
-    method: "DELETE",
-  });
-}
-
 const householdMembersKey = ["householdMembers"] as const;
 
 export function useHouseholdMembers() {
@@ -728,9 +713,11 @@ async function updateCachedMembers(
   };
 }
 
+type MemberCacheEdit = Awaited<ReturnType<typeof updateCachedMembers>>;
+
 function restoreCachedMembers(
   queryClient: QueryClient,
-  edit: Awaited<ReturnType<typeof updateCachedMembers>>,
+  edit: MemberCacheEdit,
 ) {
   const roster = queryClient.getQueryState(householdMembersKey);
   // A failed roster read or a newer cache update supersedes this optimistic edit.
@@ -739,13 +726,37 @@ function restoreCachedMembers(
   }
 }
 
+async function prepareMemberChange(
+  queryClient: QueryClient,
+  assertOnline: () => void,
+  update: (members: HouseholdMember[]) => HouseholdMember[],
+) {
+  let edit: MemberCacheEdit = undefined;
+  try {
+    edit = await updateCachedMembers(queryClient, members => {
+      assertOnline();
+      return update(members);
+    });
+    assertOnline();
+    return edit;
+  } catch (error) {
+    restoreCachedMembers(queryClient, edit);
+    throw error;
+  }
+}
+
 export function useUpdateMemberRole() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: updateMemberRole,
-    onMutate: ({ userId, role }) =>
-      updateCachedMembers(queryClient, members =>
+  return useHouseholdActionMutation<void, { userId: string; role: HouseholdRole }, MemberCacheEdit>({
+    mutationFn: async ({ userId, role }, admission) => {
+      await admission.send<Envelope<unknown>>(`/household/members/${userId}/role`, {
+        method: "PUT", body: JSON.stringify({ role }),
+      });
+    },
+    meta: { suppressErrorToast: true },
+    onMutate: ({ userId, role }, admission) =>
+      prepareMemberChange(queryClient, admission.assertBeforeSend, members =>
         members.map(member => member.userId === userId ? { ...member, role } : member)
       ),
     onSuccess: () => {
@@ -755,7 +766,11 @@ export function useUpdateMemberRole() {
     },
     onError: (error: Error, _variables, edit) => {
       restoreCachedMembers(queryClient, edit);
-      toastActionError("Failed to update member role", error);
+      if (error instanceof HouseholdActionOfflineError) {
+        toast("Role change cancelled. Access is unchanged. Choose the role again when you're online.");
+      } else {
+        toastActionError("Failed to update member role", error);
+      }
     },
   });
 }
@@ -763,9 +778,12 @@ export function useUpdateMemberRole() {
 export function useRemoveMember() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: removeMember,
-    onMutate: (userId) => updateCachedMembers(queryClient, members =>
+  return useHouseholdActionMutation<void, string, MemberCacheEdit>({
+    mutationFn: async (userId, admission) => {
+      await admission.send<Envelope<unknown>>(`/household/members/${userId}`, { method: "DELETE" });
+    },
+    meta: { suppressErrorToast: true },
+    onMutate: (userId, admission) => prepareMemberChange(queryClient, admission.assertBeforeSend, members =>
       members.filter(member => member.userId !== userId)
     ),
     onSuccess: () => {
@@ -774,7 +792,11 @@ export function useRemoveMember() {
     },
     onError: (error: Error, _userId, edit) => {
       restoreCachedMembers(queryClient, edit);
-      toastActionError("Failed to remove member", error);
+      if (error instanceof HouseholdActionOfflineError) {
+        toast("Removal cancelled. Access is unchanged. Confirm the removal again when you're online.");
+      } else {
+        toastActionError("Failed to remove member", error);
+      }
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: householdMembersKey });

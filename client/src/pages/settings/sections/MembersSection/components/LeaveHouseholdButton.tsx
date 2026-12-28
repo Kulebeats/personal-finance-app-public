@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,6 +14,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import type { HouseholdRole } from "@shared/household-members";
 import { useLeaveHousehold } from "@/hooks/use-household-membership";
+import { useHouseholdActionConfirmation } from "@/hooks/household-action-online";
 
 interface LeaveHouseholdButtonProps {
   currentUserRole: HouseholdRole | undefined;
@@ -24,6 +26,8 @@ interface LeaveHouseholdButtonProps {
  */
 export function LeaveHouseholdButton({ currentUserRole }: LeaveHouseholdButtonProps) {
   const leave = useLeaveHousehold();
+  const confirmation = useHouseholdActionConfirmation(currentUserRole === "owner" ? null : currentUserRole ?? null);
+  const offlineStatusId = useId();
 
   if (!currentUserRole) {
     return null;
@@ -37,13 +41,26 @@ export function LeaveHouseholdButton({ currentUserRole }: LeaveHouseholdButtonPr
   }
 
   return (
-    <AlertDialog>
-      <AlertDialogTrigger asChild>
-        <Button variant="outline" size="sm" disabled={leave.isPending} className="text-destructive">
-          <LogOut className="w-4 h-4 mr-2" aria-hidden="true" />
-          Leave household
-        </Button>
-      </AlertDialogTrigger>
+    <AlertDialog open={confirmation.open} onOpenChange={confirmation.setOpen}>
+      <div className="flex flex-col items-end gap-2">
+        <AlertDialogTrigger asChild>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!confirmation.online || leave.isPending}
+            aria-describedby={confirmation.online ? undefined : offlineStatusId}
+            className="text-destructive"
+          >
+            <LogOut className="w-4 h-4 mr-2" aria-hidden="true" />
+            Leave household
+          </Button>
+        </AlertDialogTrigger>
+        {!confirmation.online && (
+          <p id={offlineStatusId} role="status" className="text-xs text-muted-foreground">
+            You’re offline. Reconnect to leave this household.
+          </p>
+        )}
+      </div>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Leave this household?</AlertDialogTitle>
@@ -55,7 +72,14 @@ export function LeaveHouseholdButton({ currentUserRole }: LeaveHouseholdButtonPr
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <AlertDialogAction
-            onClick={() => leave.mutate()}
+            disabled={!confirmation.online || leave.isPending}
+            onClick={(event) => {
+              if (leave.isPending || !confirmation.claim()) {
+                event.preventDefault();
+                return;
+              }
+              leave.mutate();
+            }}
             className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
           >
             Leave

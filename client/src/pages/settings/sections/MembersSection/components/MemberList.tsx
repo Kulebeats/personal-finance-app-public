@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import {
   AlertDialog,
@@ -11,6 +11,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useUpdateMemberRole, useRemoveMember } from "@/hooks/use-settings";
+import { isHouseholdActionOnline, subscribeHouseholdConnectivity } from "@/hooks/household-action-online";
 import type { HouseholdMember } from "@/hooks/use-settings";
 import type { HouseholdRole } from "@shared/household-members";
 import {
@@ -68,7 +69,11 @@ function stopWaiting(removal: Removal | null) {
 export function MemberList({ members, currentUserId }: MemberListProps) {
   const updateRole = useUpdateMemberRole();
   const removeMember = useRemoveMember();
+  const isOnline = useSyncExternalStore(subscribeHouseholdConnectivity, isHouseholdActionOnline, isHouseholdActionOnline);
   const [removal, setRemoval] = useState<Removal | null>(null);
+  const [removalCancelledOffline, setRemovalCancelledOffline] = useState(false);
+  const [connectionLossCount, setConnectionLossCount] = useState(0);
+  const connectionLosses = useRef(0);
   // Claim transitions synchronously, before React commits the disabled UI.
   const activeRemoval = useRef<Removal | null>(null);
   const committedRoster = useRef<{
@@ -92,19 +97,31 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
     return true;
   }, []);
 
+  const cancelRemovalOffline = useCallback((entry: Removal) => {
+    if (entry.phase !== "submitting" && clearRemoval(entry)) setRemovalCancelledOffline(true);
+  }, [clearRemoval]);
+
   useLayoutEffect(() => {
-    const unsubscribe = subscribeOperationLifetimeRetirement((operation) => {
+    const unsubscribeLifetime = subscribeOperationLifetimeRetirement((operation) => {
       const entry = activeRemoval.current;
       if (entry && entry.phase !== "submitting" && entry.intent.operation === operation) clearRemoval(entry);
     });
+    // Retire unsent intent at the disconnect itself, even if React only renders after reconnect.
+    const unsubscribeOnline = subscribeHouseholdConnectivity(online => {
+      if (online) return;
+      setConnectionLossCount(++connectionLosses.current);
+      const entry = activeRemoval.current;
+      if (entry) cancelRemovalOffline(entry);
+    });
     return () => {
-      unsubscribe();
+      unsubscribeOnline();
+      unsubscribeLifetime();
       committedRoster.current = null;
       const entry = activeRemoval.current;
       activeRemoval.current = null;
       stopWaiting(entry);
     };
-  }, [clearRemoval]);
+  }, [cancelRemovalOffline, clearRemoval]);
 
   useLayoutEffect(() => {
     const operation = captureOperationLifetime();
@@ -119,19 +136,27 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
     }
   }, [actor, members, clearRemoval]);
 
-  const handleRoleChange = (userId: string, newRole: HouseholdRole) => {
-    updateRole.mutate({ userId, role: newRole });
+  const handleRoleChange = (member: HouseholdMember, newRole: HouseholdRole) => {
+    const roster = committedRoster.current;
+    if (!isHouseholdActionOnline() || connectionLossCount !== connectionLosses.current || updateRole.isPending) return;
+    if (!roster?.actor || roster.operation !== captureOperationLifetime()) return;
+    const target = roster.members.find(({ userId }) => userId === member.userId);
+    if (!target || !sameMembership(member, target) || !canManageMember(roster.actor, target)) return;
+    if (newRole === target.role || newRole === "owner" || (newRole === "admin" && roster.actor.role !== "owner")) return;
+
+    updateRole.mutate({ userId: member.userId, role: newRole });
   };
 
   const handleRemoveMember = (member: HouseholdMember, trigger: HTMLButtonElement) => {
     const roster = committedRoster.current;
-    if (activeRemoval.current || !roster?.actor || roster.operation !== captureOperationLifetime()) return;
+    if (!isHouseholdActionOnline() || activeRemoval.current || !roster?.actor || roster.operation !== captureOperationLifetime()) return;
     const target = roster.members.find(({ userId }) => userId === member.userId);
     if (!target || !sameMembership(member, target) || !canManageMember(roster.actor, target)) return;
 
     returnFocusTo.current = trigger;
     const entry: Removal = { phase: "review", intent: { actor: roster.actor, target, operation: roster.operation } };
     activeRemoval.current = entry;
+    setRemovalCancelledOffline(false);
     setRemoval(entry);
   };
 
@@ -140,6 +165,10 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
 
   const executeRemoval = (waiting: WaitingRemoval) => {
     if (!isCurrent(waiting)) return;
+    if (!isHouseholdActionOnline()) {
+      cancelRemovalOffline(waiting);
+      return;
+    }
     const submitting: Removal = { phase: "submitting", intent: waiting.intent };
     activeRemoval.current = submitting;
     stopWaiting(waiting);
@@ -151,6 +180,10 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
 
   const confirmRemoveMember = (entry: ReviewRemoval) => {
     if (!isCurrent(entry)) return;
+    if (!isHouseholdActionOnline()) {
+      cancelRemovalOffline(entry);
+      return;
+    }
     const waiting: WaitingRemoval = {
       phase: "waiting",
       intent: entry.intent,
@@ -191,6 +224,13 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
         {confirmation && `Remove member confirmation dialog opened for ${confirmation.intent.target.name}`}
       </div>
 
+      {((!isOnline && canManageRoles) || removalCancelledOffline) && (
+        <div role="status" className="space-y-1 text-sm text-muted-foreground">
+          {!isOnline && canManageRoles && <p>You're offline. Reconnect to change roles or remove members.</p>}
+          {removalCancelledOffline && <p>Removal cancelled. Their access is unchanged. Confirm again when you're online.</p>}
+        </div>
+      )}
+
       {members.map((member) => (
         <MemberRow
           key={member.userId}
@@ -200,7 +240,10 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
           isActorOwner={isActorOwner}
           canEditRole={canManageMember(actor, member)}
           isRolePending={updateRole.isPending}
-          removalBlocked={removal !== null}
+          removalBlocked={removal !== null || !isOnline}
+          isOnline={isOnline}
+          connectionLossCount={connectionLossCount}
+          focusMemberList={() => list.current?.focus()}
           handleRoleChange={handleRoleChange}
           handleRemoveMember={handleRemoveMember}
         />
@@ -235,6 +278,7 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
               Cancel
             </AlertDialogCancel>
             <AlertDialogAction
+              disabled={!isOnline}
               onClick={(event) => {
                 event.preventDefault();
                 if (confirmation) confirmRemoveMember(confirmation);

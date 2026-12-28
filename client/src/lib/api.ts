@@ -450,6 +450,7 @@ export async function apiCall<T>(
   retryOnStepUp = true,
   csrfRetried = false,
   operation: OperationLifetime | null = captureOperationLifetime(),
+  beforeSend?: (phase: "send" | "refused") => void,
 ): Promise<T> {
   assertOperationLifetime(operation);
   const method = (options.method || "GET").toUpperCase();
@@ -471,6 +472,7 @@ export async function apiCall<T>(
   }
 
   assertOperationLifetime(operation);
+  beforeSend?.("send");
   const response = await protectedFetch(`/api${endpoint}`, {
     ...options,
     headers,
@@ -508,7 +510,8 @@ export async function apiCall<T>(
       // A stale CSRF token (e.g. login regenerated the session) self-heals: drop
       // the cached token and retry the mutation once with a freshly fetched one.
       if (isMutating && code === "CSRF_INVALID" && !csrfRetried) {
-        return apiCall<T>(endpoint, options, retryOnStepUp, true, operation);
+        beforeSend?.("refused");
+        return apiCall<T>(endpoint, options, retryOnStepUp, true, operation, beforeSend);
       }
     }
 
@@ -521,10 +524,11 @@ export async function apiCall<T>(
       stepUpHandler
     ) {
       assertOperationLifetime(operation);
+      beforeSend?.("refused");
       const verified = await stepUpHandler(data?.level ?? "SETTINGS");
       assertOperationLifetime(operation);
       if (verified) {
-        return apiCall<T>(endpoint, options, false, csrfRetried, operation);
+        return apiCall<T>(endpoint, options, false, csrfRetried, operation, beforeSend);
       }
     }
 

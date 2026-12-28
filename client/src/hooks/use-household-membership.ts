@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import type { InviteMemberRequest } from "@shared/household-members";
 import { apiCall } from "@/lib/api";
 import { invalidateSession } from "@/lib/session";
+import { HouseholdActionOfflineError, useHouseholdActionMutation } from "./household-action-online";
 
 const MEMBERS_QUERY_KEY = ["householdMembers"];
 const HOUSEHOLD_QUERY_KEYS = [["household"], MEMBERS_QUERY_KEY, ["profile"]];
@@ -46,9 +47,10 @@ export function useInviteMember() {
 export function useTransferOwnership() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: (newOwnerId: string) =>
-      apiCall<unknown>("/household/transfer-ownership", {
+  return useHouseholdActionMutation<unknown, string>({
+    meta: { suppressErrorToast: true },
+    mutationFn: (newOwnerId, admission) =>
+      admission.send<unknown>("/household/transfer-ownership", {
         method: "POST",
         body: JSON.stringify({ newOwnerId }),
       }),
@@ -58,7 +60,10 @@ export function useTransferOwnership() {
       invalidateSession();
     },
     onError: (error: Error) => {
-      toastActionError("Failed to transfer ownership", error);
+      toastActionError(
+        "Failed to transfer ownership", error,
+        error instanceof HouseholdActionOfflineError ? "Reconnect and confirm again." : undefined,
+      );
     },
   });
 }
@@ -66,8 +71,9 @@ export function useTransferOwnership() {
 export function useLeaveHousehold() {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: () => apiCall<unknown>("/household/leave", { method: "POST" }),
+  return useHouseholdActionMutation<unknown, void>({
+    meta: { suppressErrorToast: true },
+    mutationFn: (_unused, admission) => admission.send<unknown>("/household/leave", { method: "POST" }),
     onSuccess: async () => {
       await Promise.all(
         HOUSEHOLD_QUERY_KEYS.map((queryKey) => queryClient.invalidateQueries({ queryKey })),
@@ -76,7 +82,10 @@ export function useLeaveHousehold() {
       invalidateSession();
     },
     onError: (error: Error) => {
-      toastActionError("Failed to leave the household", error);
+      toastActionError(
+        "Failed to leave the household", error,
+        error instanceof HouseholdActionOfflineError ? "Reconnect and confirm again." : undefined,
+      );
     },
   });
 }

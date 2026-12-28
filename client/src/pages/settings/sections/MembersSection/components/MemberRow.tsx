@@ -4,6 +4,8 @@
  * MemberList owns authority, mutation state and the removal confirmation.
  */
 
+import { useLayoutEffect, useState } from "react";
+import { isHouseholdActionOnline } from "@/hooks/household-action-online";
 import {
   Select,
   SelectContent,
@@ -65,7 +67,10 @@ interface MemberRowProps {
   canEditRole: boolean;
   isRolePending: boolean;
   removalBlocked: boolean;
-  handleRoleChange: (userId: string, newRole: HouseholdRole) => void;
+  isOnline: boolean;
+  connectionLossCount: number;
+  focusMemberList: () => void;
+  handleRoleChange: (member: HouseholdMember, newRole: HouseholdRole) => void;
   handleRemoveMember: (member: HouseholdMember, trigger: HTMLButtonElement) => void;
 }
 
@@ -77,9 +82,18 @@ export function MemberRow({
   canEditRole,
   isRolePending,
   removalBlocked,
+  isOnline,
+  connectionLossCount,
+  focusMemberList,
   handleRoleChange,
   handleRemoveMember,
 }: MemberRowProps) {
+  const [openedAt, setOpenedAt] = useState<number | null>(null);
+  const roleMenuOpen = isOnline && openedAt === connectionLossCount;
+  useLayoutEffect(() => {
+    setOpenedAt(null);
+  }, [canEditRole, currentUserId, isActorOwner, member.role, member.joinedAt]);
+
   const Icon = roleIcons[member.role as keyof typeof roleIcons];
   const isCurrentUser = member.userId === currentUserId;
   const isOwner = member.role === "owner";
@@ -134,15 +148,21 @@ export function MemberRow({
         {canEditRole ? (
           <Select
             value={member.role}
+            open={roleMenuOpen}
+            onOpenChange={open => setOpenedAt(open && isHouseholdActionOnline() ? connectionLossCount : null)}
             onValueChange={(role) =>
-              handleRoleChange(member.userId, role as HouseholdRole)
+              handleRoleChange(member, role as HouseholdRole)
             }
-            disabled={isRolePending}
+            disabled={isRolePending || !isOnline}
           >
             <SelectTrigger className="w-[140px]" aria-label={`Change role for ${member.name}`}>
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent onCloseAutoFocus={event => {
+              if (isHouseholdActionOnline()) return;
+              event.preventDefault();
+              focusMemberList();
+            }}>
               {isActorOwner && (
                 <SelectItem value="admin">
                   <div className="flex items-center gap-2">

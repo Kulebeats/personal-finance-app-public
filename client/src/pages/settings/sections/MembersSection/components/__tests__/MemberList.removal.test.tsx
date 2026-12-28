@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { onlineManager } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps, MouseEventHandler } from "react";
 import type { HouseholdMember } from "@/hooks/use-settings";
@@ -43,6 +44,7 @@ const peer: HouseholdMember = {
 const roster = [owner, admin, peer];
 const opener = (member: HouseholdMember) => screen.getByLabelText(`Remove ${member.name} from household`);
 const dialog = () => screen.queryByRole("alertdialog", { name: "Remove Member" });
+let wasOnline: boolean;
 
 function review(member: HouseholdMember) {
   const trigger = opener(member);
@@ -70,15 +72,69 @@ function captureTimer(calls: ReadonlyArray<Parameters<typeof setTimeout>>) {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  wasOnline = onlineManager.isOnline();
+  onlineManager.setOnline(true);
   let nextId = 0;
   notify.mockImplementation(() => ++nextId);
 });
 
 afterEach(() => {
   cleanup();
+  onlineManager.setOnline(wasOnline);
   retireOperationLifetime();
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+it.each(["review", "Undo window"] as const)("cancels the %s on disconnect, even before React renders an offline state", (phase) => {
+  const timer = vi.spyOn(globalThis, "setTimeout");
+  render(<MemberList currentUserId={owner.userId} members={roster} />);
+  review(peer);
+  const staleConfirm = rememberConfirmation.mock.lastCall?.[0];
+  if (!staleConfirm) throw new Error("Expected a mounted confirmation callback");
+  if (phase === "Undo window") {
+    confirm();
+    act(() => { vi.advanceTimersByTime(1000); });
+  }
+  const staleTimer = phase === "Undo window" ? captureTimer(timer.mock.calls) : undefined;
+
+  act(() => {
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+    staleConfirm({ preventDefault: vi.fn() } as unknown as Parameters<typeof staleConfirm>[0]);
+    staleTimer?.();
+    vi.advanceTimersByTime(5000);
+  });
+  act(() => { vi.advanceTimersByTime(0); });
+  expect(dialog()).not.toBeInTheDocument();
+  expect(screen.getByText(/Removal cancelled.*access is unchanged/i)).toBeVisible();
+  expect(opener(peer)).toHaveFocus();
+  if (phase === "Undo window") expect(dismiss).toHaveBeenCalledWith(1);
+  expect(mutate).not.toHaveBeenCalled();
+
+  review(peer);
+  confirm();
+  act(() => { vi.advanceTimersByTime(4999); });
+  expect(mutate).not.toHaveBeenCalled();
+  act(() => { vi.advanceTimersByTime(1); });
+  expect(mutate).toHaveBeenCalledExactlyOnceWith(peer.userId, expect.anything());
+});
+
+it("keeps an already submitted removal pending when the connection drops", () => {
+  render(<MemberList currentUserId={owner.userId} members={roster} />);
+  review(peer);
+  confirm();
+  act(() => { vi.advanceTimersByTime(5000); });
+  expect(mutate).toHaveBeenCalledTimes(1);
+
+  act(() => { onlineManager.setOnline(false); });
+  expect(screen.queryByText(/access is unchanged/i)).not.toBeInTheDocument();
+  act(() => { onlineManager.setOnline(true); });
+  fireEvent.click(opener(admin));
+  expect(dialog()).not.toBeInTheDocument();
+  act(() => mutate.mock.lastCall?.[1].onSettled());
+  expect(opener(admin)).not.toHaveAttribute("aria-disabled", "true");
+  expect(mutate).toHaveBeenCalledTimes(1);
 });
 
 it("retires a cancelled confirmation callback even after the same target is reopened", () => {
