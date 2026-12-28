@@ -8,15 +8,16 @@
  * fetch that answers like the server's /api/filter-presets routes.
  */
 import type { ReactNode } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Router } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import { clearCsrfToken } from "@/lib/api";
 import { FilterPresetSelector } from "../components/FilterPresetSelector";
-import { useDefaultFilterPreset, type FilterPreset } from "../hooks/useFilterPresets";
+import { filterPresetKeys, useDefaultFilterPreset, type FilterPreset } from "../hooks/useFilterPresets";
 import { useTransactionFiltersWithPresets } from "../hooks/useTransactionFiltersWithPresets";
 
 vi.mock("@/hooks/use-settings", () => ({ useProfile: () => ({ data: { id: "user-1" } }) }));
@@ -28,7 +29,11 @@ const preset = (overrides: Partial<FilterPreset>): FilterPreset => ({
   ...overrides,
 });
 
-interface ServerState { presets: FilterPreset[]; calls: Array<{ method: string; url: string; body: unknown }> }
+interface ServerState {
+  presets: FilterPreset[];
+  calls: Array<{ method: string; url: string; body: unknown }>;
+  defaultRead?: () => Response | Promise<Response>;
+}
 let server: ServerState;
 
 const json = (body: unknown, status = 200) =>
@@ -41,6 +46,7 @@ function stubServer() {
     if (url.includes("/csrf-token")) return json({ csrfToken: "test-csrf" });
     server.calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     if (method === "GET" && url === "/api/filter-presets/default/transactions") {
+      if (server.defaultRead) return server.defaultRead();
       return json({ success: true, data: server.presets.find(p => p.isDefault && p.userId === "user-1") ?? null });
     }
     if (method === "GET" && url === "/api/filter-presets?context=transactions") {
@@ -75,7 +81,7 @@ function renderAt(path: string) {
   );
   render(<Harness />, { wrapper });
   const query = () => Object.fromEntries(new URLSearchParams(location.history!.at(-1)!.split("?")[1] ?? ""));
-  return { location, query };
+  return { location, query, queryClient };
 }
 
 const DEFAULT_QUERY = { categoryId: "cat-1", tags: "tag-1", from: "2026-11-01", type: "expense" };
@@ -90,7 +96,12 @@ describe("Transactions filter presets (R11)", () => {
     server = { presets: [preset({})], calls: [] };
     stubServer();
   });
-  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+  afterEach(() => {
+    cleanup();
+    onlineManager.setOnline(true);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it("applies the default preset when the page opens with no filters, and reset returns to it", async () => {
     const { location, query } = renderAt("/transactions");
@@ -110,6 +121,57 @@ describe("Transactions filter presets (R11)", () => {
 
     await openMenuItem(user, /^Groceries/);
     expect(query()).toEqual(DEFAULT_QUERY);
+  });
+
+  it("rejects an owned preset marked non-default for both initial load and Reset", async () => {
+    const resetError = vi.spyOn(toast, "error").mockImplementation(() => "");
+    const user = userEvent.setup();
+    server.defaultRead = () => json({ success: true, data: preset({ isDefault: false }) });
+    const { location, query, queryClient } = renderAt("/transactions");
+    await waitFor(() => {
+      expect(queryClient.getQueryState(filterPresetKeys.default("transactions"))?.status).toBe("error");
+    });
+    expect(query()).toEqual({});
+
+    act(() => location.navigate("/transactions?q=coffee", { replace: true }));
+    await user.click(screen.getByRole("button", { name: "Reset filters" }));
+    expect(query()).toEqual({ q: "coffee" });
+    expect(resetError).toHaveBeenCalledWith("Could not reset filters", expect.objectContaining({
+      description: expect.stringContaining("Your filters are unchanged."),
+    }));
+  });
+
+  it("keeps current filters through an unavailable default lookup and resets only on a new click", async () => {
+    const resetError = vi.spyOn(toast, "error").mockImplementation(() => "");
+    const user = userEvent.setup();
+    const { location, query, queryClient } = renderAt("/transactions");
+    await waitFor(() => expect(query()).toEqual(DEFAULT_QUERY));
+    act(() => location.navigate("/transactions?q=coffee", { replace: true }));
+
+    const defaultKey = filterPresetKeys.default("transactions");
+    const resumed = Promise.withResolvers<Response>();
+    server.defaultRead = () => resumed.promise;
+    act(() => {
+      onlineManager.setOnline(false);
+      void queryClient.invalidateQueries({ queryKey: defaultKey, exact: true });
+    });
+    await waitFor(() => expect(queryClient.getQueryState(defaultKey)?.fetchStatus).toBe("paused"));
+    const reset = screen.getByRole("button", { name: "Reset filters" });
+    await user.click(reset);
+    expect(query()).toEqual({ q: "coffee" });
+    expect(resetError).toHaveBeenCalledWith("Could not reset filters", expect.objectContaining({
+      description: expect.stringContaining("Your filters are unchanged."),
+    }));
+
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(queryClient.getQueryState(defaultKey)?.fetchStatus).toBe("fetching"));
+    await user.click(reset);
+    expect(query()).toEqual({ q: "coffee" });
+    resumed.resolve(json({ success: true, data: null }));
+    await screen.findByText("none", { selector: "output" });
+    expect(query()).toEqual({ q: "coffee" });
+    await user.click(reset);
+    expect(query()).toEqual({});
   });
 
   it("saves the current filters as a named default preset, with dates as YYYY-MM-DD", async () => {

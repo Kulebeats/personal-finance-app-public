@@ -7,6 +7,8 @@
  * no filters when there is none (a deleted default is refetched as null).
  */
 import { useCallback, useEffect, useRef } from "react";
+import { toast } from "sonner";
+import { isHouseholdActionOnline } from "@/hooks/household-action-online";
 import { defaultFilters, type TransactionFilters } from "../types";
 import { presetToTransactionFilters } from "../filterPresetFilters";
 import { useDefaultFilterPreset } from "./useFilterPresets";
@@ -17,7 +19,7 @@ export const TRANSACTIONS_PRESET_CONTEXT = "transactions";
 export function useTransactionFiltersWithPresets() {
   const base = useTransactionFilters();
   const { setFilters, resetFilters, hasActiveFilters } = base;
-  const { data: defaultPreset, isSuccess } = useDefaultFilterPreset(TRANSACTIONS_PRESET_CONTEXT);
+  const { getConfirmedDefault, isSuccess, retryDefault } = useDefaultFilterPreset(TRANSACTIONS_PRESET_CONTEXT);
   const hasCheckedDefault = useRef(false);
 
   // Replace every filter (a merge would keep fields the preset leaves unset).
@@ -28,16 +30,29 @@ export function useTransactionFiltersWithPresets() {
 
   useEffect(() => {
     if (hasCheckedDefault.current || !isSuccess) return;
+    const defaultPreset = getConfirmedDefault();
+    if (defaultPreset === undefined) return;
     hasCheckedDefault.current = true;
     if (defaultPreset && !hasActiveFilters) {
       applyFilters(presetToTransactionFilters(defaultPreset.filters));
     }
-  }, [isSuccess, defaultPreset, hasActiveFilters, applyFilters]);
+  }, [isSuccess, getConfirmedDefault, hasActiveFilters, applyFilters]);
 
   const resetToDefault = useCallback(() => {
-    if (defaultPreset) applyFilters(presetToTransactionFilters(defaultPreset.filters));
-    else resetFilters();
-  }, [defaultPreset, applyFilters, resetFilters]);
+    const defaultPreset = getConfirmedDefault();
+    if (defaultPreset === undefined) {
+      const online = isHouseholdActionOnline();
+      toast.error("Could not reset filters", {
+        description: online
+          ? "The saved default is unavailable. Your filters are unchanged."
+          : "Connect to the internet and try again. Your filters are unchanged.",
+        action: online ? { label: "Retry default lookup", onClick: retryDefault } : undefined,
+      });
+      return;
+    }
+    if (defaultPreset === null) resetFilters();
+    else applyFilters(presetToTransactionFilters(defaultPreset.filters));
+  }, [getConfirmedDefault, retryDefault, applyFilters, resetFilters]);
 
   return { ...base, applyFilters, resetFilters: resetToDefault };
 }

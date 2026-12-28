@@ -47,7 +47,7 @@ export function CommandPalette() {
   const { setTheme, theme } = useTheme();
   const { data: accounts } = useAccounts();
   const { data: categoriesData } = useCategories();
-  const { data: filterPresets } = useFilterPresets("transactions");
+  const { data: filterPresets, read: presetRead } = useFilterPresets("transactions");
   const { toggleSidebar } = useSettings();
 
   const categories = categoriesData?.categories || [];
@@ -189,14 +189,15 @@ export function CommandPalette() {
               {filterPresets.map((preset) => (
                 <CommandItem
                   key={preset.id}
-                  onSelect={() =>
+                  onSelect={() => {
+                    if (!presetRead.isCurrent(preset)) return;
                     runCommand(() => {
                       // Navigate via the shared URL contract (R8). The preset's
                       // JSON is read with the same parser the page uses (R11),
                       // so dates and invalid values round-trip safely.
                       setLocation(buildTransactionsUrl(presetToTransactionFilters(preset.filters)));
-                    })
-                  }
+                    });
+                  }}
                 >
                   <Bookmark className="mr-2 h-4 w-4" />
                   {preset.name}

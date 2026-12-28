@@ -1,9 +1,7 @@
 /**
  * Filter-preset mutations must carry x-csrf-token.
  *
- * These hooks go through apiRequest (lib/queryClient.ts), not apiCall, and the
- * server enforces double-submit CSRF on all mutating routes — without the
- * header preset save/update/delete is rejected 403.
+ * The server enforces double-submit CSRF on all mutating routes.
  */
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -56,14 +54,22 @@ describe("filter-preset mutations send x-csrf-token", () => {
           return jsonResponse({ csrfToken: "test-csrf" });
         }
         calls.push({ url, init });
+        if (init?.method === "DELETE") return new Response(null, { status: 204 });
         return jsonResponse({
           success: true,
           data: {
             id: "preset-1",
+            householdId: "household",
+            userId: "actor",
+            name: "My preset",
             context: "transactions",
+            filters: {},
             isDefault: false,
+            isShared: false,
+            createdAt: "2026-11-01T12:00:00Z",
+            updatedAt: "2026-11-01T12:00:00Z",
           },
-        });
+        }, 201);
       }),
     );
   });
