@@ -65,17 +65,21 @@ function fetchFailureReason(error: unknown): string {
     /ECONNREFUSED/i.test(message) ? "connection-refused" : "fetch-failed";
 }
 
+/** The built client's hashed scripts and styles (Vite's default assets folder). */
+const BUILT_ASSET_PATH = /^\/assets\/[^/]+\.(?:js|css)$/;
+
 function routeKindOf(route: Route): string {
   const pathname = new URL(route.request().url()).pathname;
   return pathname === "/@vite/client" ? "vite-client" :
     pathname.startsWith("/@fs/") ? "vite-file" :
     pathname.startsWith("/src/") ? "source-module" :
+    BUILT_ASSET_PATH.test(pathname) ? "built-asset" :
     pathname.startsWith("/api/") ? "api" : "other";
 }
 
 const IDEMPOTENT_METHODS = new Set(["GET", "HEAD"]);
-/** Dev-server module routes; never "api" or "other". */
-const RETRYABLE_ROUTE_KINDS = new Set(["vite-client", "vite-file", "source-module"]);
+/** Static client code, from the dev server or the build; never "api" or "other" (documents). */
+const RETRYABLE_ROUTE_KINDS = new Set(["vite-client", "vite-file", "source-module", "built-asset"]);
 
 function isRetryableReset(route: Route, error: unknown): boolean {
   return fetchFailureReason(error) === "connection-reset" &&
@@ -92,7 +96,7 @@ function surfaceRetry(routeKind: string): void {
   const detail = JSON.stringify({ routeKind, reason: "connection-reset" });
   console.error("TEST BROWSER FETCH RETRIED", detail);
   if (process.env.GITHUB_ACTIONS === "true") {
-    process.stdout.write(`\n::warning title=E2E dev-module fetch retried::A ${routeKind} GET was reset once and retried\n`);
+    process.stdout.write(`\n::warning title=E2E client-code fetch retried::A ${routeKind} request was reset once and retried\n`);
   }
   let testInfo;
   try {
@@ -110,12 +114,14 @@ function surfaceRetry(routeKind: string): void {
  * interception for later redirect hops, so ordinary foundation tests refuse
  * redirects (maxRedirects 0) instead of following them.
  *
- * A connection reset on a dev-server module GET is retried once: the fetch
- * can pick up a pooled keep-alive socket the dev server has just closed after
- * an idle gap between tests, and denying a module request for that leaves the
- * app unmounted (a blank page). An API request is never retried, so an API
- * reset still fails the gate; a write is never retried; a second reset is
- * denied like any other failure.
+ * A connection reset on a client-code GET (a dev-server module or a built
+ * script or style) is retried once: the fetch can pick up a pooled keep-alive
+ * socket the server has just closed after an idle gap between tests. Denying a
+ * module for that leaves the app unmounted (a blank page); denying a built
+ * chunk makes the app reload itself (client/src/lib/chunkReload.ts), which
+ * cancels the test's own navigation with net::ERR_ABORTED. A document or an
+ * API request is never retried, so its reset still fails the gate; a write is
+ * never retried; a second reset is denied like any other failure.
  */
 async function fetchAllowed(route: Route) {
   try {

@@ -93,6 +93,16 @@ async function verifySignIn(page: Page, code: string, isBackup: boolean): Promis
   return response;
 }
 
+/**
+ * Signed in and on the mounted dashboard. The address changes before the lazy
+ * dashboard chunks arrive, and a page.goto started in that window can be
+ * cancelled by the app's own stale-chunk reload.
+ */
+async function expectDashboard(page: Page): Promise<void> {
+  await expect(page).toHaveURL("/");
+  await expect(page.getByRole("heading", { name: "Dashboard", level: 1 })).toBeVisible();
+}
+
 /** Gives the context a fresh client address, so a later step starts a new strictLimiter bucket. */
 async function moveTo(context: BrowserContext, lastOctet: number): Promise<void> {
   await context.setExtraHTTPHeaders({ "X-Forwarded-For": `203.0.113.${lastOctet}` });
@@ -186,7 +196,7 @@ test("enrol with a mailed code, sign in with a backup code once, then turn it of
   const signInCode = await nextCode(request, fixture.email, "login", 2);
   await second.page.getByRole("button", { name: "Use verification code instead", exact: true }).click();
   expect((await verifySignIn(second.page, signInCode, false)).status()).toBe(200);
-  await expect(second.page).toHaveURL("/");
+  await expectDashboard(second.page);
 
   // Turn off: password, a fresh mailed code, and the step-up this new session has not done yet.
   await second.page.goto("/settings/security");
@@ -310,7 +320,7 @@ test.describe("backup code regeneration", () => {
       const loginCode = await nextCode(request, fixture.email, "login", 1);
       const signedIn = await privateMfaInteraction("verify sign-in with its mailed code", () => verifySignIn(page, loginCode, false));
       expect(signedIn.status()).toBe(200);
-      await expect(page).toHaveURL("/");
+      await expectDashboard(page);
       await moveTo(context, 113);
       await page.goto("/settings/security");
       await expect(page.getByText(`${BACKUP_CODE_COUNT} backup codes left`, { exact: true })).toBeVisible();
@@ -376,7 +386,7 @@ test.describe("backup code regeneration", () => {
     await withMfaSignIn(browser, 117, fixture, async (page) => {
       const accepted = await privateMfaInteraction("sign in with a replacement backup code", () => verifySignIn(page, newCodes[0], true));
       expect(accepted.status()).toBe(200);
-      await expect(page).toHaveURL("/");
+      await expectDashboard(page);
       expect((await page.request.get("/api/accounts")).status()).toBe(200);
       expect(await backupRotationRow(fixture.userId)).toMatchObject({ remaining: BACKUP_CODE_COUNT - 1, regenerations: 1, issued_at: rotated.issued_at });
       await page.goto("/settings/security");
