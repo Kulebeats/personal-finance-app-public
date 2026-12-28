@@ -244,6 +244,7 @@ describe("CompositeReportRepository", () => {
 
       expect(result.comparison).toBeDefined();
       expect(result.comparison?.incomeChangePct).toBe(20); // (6000-5000)/5000 = 20%
+      expect(result.comparison?.noBasis).toEqual(["debtPaid"]); // nothing paid last year
     });
   });
 

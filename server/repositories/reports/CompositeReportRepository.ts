@@ -43,6 +43,7 @@ import type {
   ReportsSankeyQuery,
 } from "../../modules/reports/reports.validation";
 import type { QueryWithUser } from "./types";
+import { compareAnnualFigures, recordedYearEndNetWorth } from "./annualComparison";
 import { capturedMonthlyChange, latestCapturesByMonth } from "./annualNetWorthCaptures";
 import {
   moneyFromDto,
@@ -90,6 +91,8 @@ export class CompositeReportRepository extends BaseReportRepository {
 
     const from = `${year}-01-01`;
     const to = `${year}-12-31`;
+    // The totals, their breakdowns and last year's totals count the same rows.
+    const countedRows = { includePending, includeTransfers, timezone };
 
     // Get cashflow data using injected repository
     const cashflowData = await this.cashflow.getCashflow(householdId, {
@@ -97,10 +100,8 @@ export class CompositeReportRepository extends BaseReportRepository {
       to,
       interval: "month",
       scope,
-      includePending,
-      includeTransfers,
       userId,
-      timezone,
+      ...countedRows,
     });
     // Cashflow counts started household months, including months with no activity.
     // Keep the annual report's minimum divisor for a wholly future year.
@@ -251,6 +252,7 @@ export class CompositeReportRepository extends BaseReportRepository {
         type: "income",
         scope,
         userId,
+        ...countedRows,
       }
     );
 
@@ -263,98 +265,27 @@ export class CompositeReportRepository extends BaseReportRepository {
         type: "expense",
         scope,
         userId,
+        ...countedRows,
       }
     );
 
-    // Handle comparison year (if provided)
-    let comparison:
-      | {
-          incomeChangePct: number;
-          expensesChangePct: number;
-          savingsContributionsChangePct: number;
-          netSavingsChangePct: number;
-          debtPaidChangePct: number;
-          netWorthChangePct: number;
-        }
-      | undefined;
-
+    let comparison: ReportsAnnualResponse["comparison"];
     if (compareYear) {
-      const prevFrom = `${compareYear}-01-01`;
-      const prevTo = `${compareYear}-12-31`;
-
-      const prevCashflow = await this.cashflow.getCashflow(householdId, {
-        from: prevFrom,
-        to: prevTo,
-        interval: "month",
-        scope,
-        userId,
+      const previousYear = { from: `${compareYear}-01-01`, to: `${compareYear}-12-31`, interval: "month" as const, scope, userId };
+      const previousCashflow = await this.cashflow.getCashflow(householdId, { ...previousYear, ...countedRows });
+      const previousNetWorth = await this.netWorth.getNetWorth(householdId, previousYear);
+      const previousIncome = moneyFromDto(previousCashflow.totals.income, baseCurrency);
+      const previousExpenses = moneyFromDto(previousCashflow.totals.expenses, baseCurrency);
+      comparison = compareAnnualFigures({
+        income: incomeTotal, expenses: expensesTotal, savingsContributions: savingsTotal,
+        netSavings: netSavingsTotal, debtPaid: debtTotal, netWorth: endingNetWorth,
+      }, {
+        income: previousIncome, expenses: previousExpenses,
+        savingsContributions: moneyFromDto(previousCashflow.totals.savings, baseCurrency),
+        netSavings: previousIncome.subtract(previousExpenses),
+        debtPaid: moneyFromDto(previousCashflow.totals.debt, baseCurrency),
+        netWorth: recordedYearEndNetWorth(previousNetWorth, baseCurrency),
       });
-
-      const prevNetWorth = await this.netWorth.getNetWorth(householdId, {
-        from: prevFrom,
-        to: prevTo,
-        interval: "month",
-        scope,
-        userId,
-      });
-
-      const prevNwSeries = prevNetWorth.series[0]?.data || [];
-      const prevEndingNetWorth =
-        prevNwSeries[prevNwSeries.length - 1]?.y
-          ? moneyFromDto(
-              prevNwSeries[prevNwSeries.length - 1].y as MoneyDto,
-              baseCurrency
-            )
-          : prevNwSeries[0]?.y
-          ? moneyFromDto(prevNwSeries[0].y as MoneyDto, baseCurrency)
-          : endingNetWorth;
-
-      comparison = {
-        incomeChangePct: percentOf(
-          incomeTotal.subtract(
-            moneyFromDto(prevCashflow.totals.income, baseCurrency)
-          ),
-          moneyFromDto(prevCashflow.totals.income, baseCurrency),
-          2
-        ),
-        expensesChangePct: percentOf(
-          expensesTotal.subtract(
-            moneyFromDto(prevCashflow.totals.expenses, baseCurrency)
-          ),
-          moneyFromDto(prevCashflow.totals.expenses, baseCurrency),
-          2
-        ),
-        savingsContributionsChangePct: percentOf(
-          savingsTotal.subtract(
-            moneyFromDto(prevCashflow.totals.savings, baseCurrency)
-          ),
-          moneyFromDto(prevCashflow.totals.savings, baseCurrency),
-          2
-        ),
-        netSavingsChangePct: percentOf(
-          netSavingsTotal.subtract(
-            moneyFromDto(prevCashflow.totals.income, baseCurrency).subtract(
-              moneyFromDto(prevCashflow.totals.expenses, baseCurrency)
-            )
-          ),
-          moneyFromDto(prevCashflow.totals.income, baseCurrency).subtract(
-            moneyFromDto(prevCashflow.totals.expenses, baseCurrency)
-          ),
-          2
-        ),
-        debtPaidChangePct: percentOf(
-          debtTotal.subtract(
-            moneyFromDto(prevCashflow.totals.debt, baseCurrency)
-          ),
-          moneyFromDto(prevCashflow.totals.debt, baseCurrency),
-          2
-        ),
-        netWorthChangePct: percentOf(
-          endingNetWorth.subtract(prevEndingNetWorth),
-          prevEndingNetWorth,
-          2
-        ),
-      };
     }
 
     return {

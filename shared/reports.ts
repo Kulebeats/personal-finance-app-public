@@ -23,6 +23,9 @@ export type ReportsBreakdownGroupBy =
 
 export type ReportsCompareMode = "previous_period" | "previous_year" | "none";
 
+export type AnnualComparedFigure =
+  | "income" | "expenses" | "savingsContributions" | "netSavings" | "debtPaid" | "netWorth";
+
 export type ReportsAnnualResponse = {
   year: number;
   compareYear?: number;
@@ -48,6 +51,11 @@ export type ReportsAnnualResponse = {
     netSavingsChangePct: number;
     debtPaidChangePct: number;
     netWorthChangePct: number;
+    /**
+     * Figures with nothing recorded last year. Their percentage above stays 0 for
+     * browser tabs loaded before this field; show no change for them.
+     */
+    noBasis?: AnnualComparedFigure[];
   };
 
   monthly: Array<{

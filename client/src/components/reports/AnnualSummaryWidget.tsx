@@ -11,6 +11,7 @@ import {
 import { useReportsAnnual, useCurrentYearRange } from "@/hooks/use-reports";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { userErrorMessage } from "@/lib/errorCopy";
+import { annualChangePct } from "@/lib/annualComparison";
 import { toMoneyNumber } from "@/lib/money";
 import { AnnualSummaryCard } from "./AnnualSummaryCard";
 import {
@@ -86,7 +87,7 @@ export default function AnnualSummaryWidget() {
       title: "Total Income",
       value: totalsValue.income,
       subtitle: `Avg ${formatCurrency(totalsValue.income / monthsInRange)} / mo`,
-      changePct: comparison?.incomeChangePct,
+      changePct: annualChangePct(comparison, "income"),
       icon: <Wallet className="w-5 h-5 text-emerald-500" />,
       accentColor: INCOME_COLOR,
       sparklineData: sparklines.income,
@@ -95,7 +96,7 @@ export default function AnnualSummaryWidget() {
       title: "Total Expenses",
       value: totalsValue.expenses,
       subtitle: `Avg ${formatCurrency(totalsValue.expenses / monthsInRange)} / mo`,
-      changePct: comparison?.expensesChangePct,
+      changePct: annualChangePct(comparison, "expenses"),
       invertChange: true,
       icon: <TrendingDown className="w-5 h-5 text-rose-500" />,
       accentColor: EXPENSE_COLOR,
@@ -105,7 +106,7 @@ export default function AnnualSummaryWidget() {
       title: "Savings",
       value: totalsValue.savingsContributions,
       subtitle: `${totalsValue.savingsRate.toFixed(1)}% savings rate`,
-      changePct: comparison?.savingsContributionsChangePct,
+      changePct: annualChangePct(comparison, "savingsContributions"),
       icon: <PiggyBank className="w-5 h-5 text-blue-500" />,
       accentColor: NET_WORTH_COLOR,
       sparklineData: sparklines.savings,
@@ -114,7 +115,7 @@ export default function AnnualSummaryWidget() {
       title: "Debt Paid",
       value: totalsValue.debtPaid,
       subtitle: `Avg ${formatCurrency(totalsValue.debtPaid / monthsInRange)} / mo`,
-      changePct: comparison?.debtPaidChangePct,
+      changePct: annualChangePct(comparison, "debtPaid"),
       icon: <CreditCard className="w-5 h-5 text-orange-500" />,
       accentColor: PRIMARY_CHART_COLOR,
       sparklineData: sparklines.debt,
@@ -125,7 +126,7 @@ export default function AnnualSummaryWidget() {
       subtitle: `${
         totalsValue.totalNetWorthChange >= 0 ? "+" : ""
       }${formatCurrency(totalsValue.totalNetWorthChange)} YTD`,
-      changePct: comparison?.netWorthChangePct,
+      changePct: annualChangePct(comparison, "netWorth"),
       icon: <Landmark className="w-5 h-5 text-violet-500" />,
       accentColor: NET_WORTH_COLOR,
       sparklineData: sparklines.netWorth,

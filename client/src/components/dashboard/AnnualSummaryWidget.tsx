@@ -2,6 +2,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { TrendingUp, TrendingDown, Loader2 } from "lucide-react";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { useReportsAnnual } from "@/hooks/use-reports";
+import { annualChangePct } from "@/lib/annualComparison";
 import { toMoneyNumber } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { useCalendarYearMonth } from "@/lib/calendarZone";
@@ -58,12 +59,7 @@ export default function AnnualSummaryWidget() {
   const incomeValue = toMoneyNumber(income);
   const expensesValue = toMoneyNumber(expenses);
   const savingsValue = toMoneyNumber(savingsContributions);
-  const { incomeChangePct, expensesChangePct, savingsContributionsChangePct } =
-    annualData?.comparison ?? {
-      incomeChangePct: 0,
-      expensesChangePct: 0,
-      savingsContributionsChangePct: 0,
-    };
+  const comparison = annualData?.comparison;
 
   const formatPercent = (val: number) => {
     const absVal = Math.abs(val);
@@ -76,7 +72,7 @@ export default function AnnualSummaryWidget() {
     {
       label: "Income",
       value: incomeValue,
-      change: incomeChangePct,
+      change: annualChangePct(comparison, "income"),
       isPositiveGood: true,
       colorClass: "text-[hsl(var(--widget-income))]",
       bgClass: "bg-[hsl(var(--widget-income-light))]",
@@ -86,7 +82,7 @@ export default function AnnualSummaryWidget() {
     {
       label: "Expenses",
       value: expensesValue,
-      change: expensesChangePct,
+      change: annualChangePct(comparison, "expenses"),
       isPositiveGood: false,
       colorClass: "text-[hsl(var(--widget-expense))]",
       bgClass: "bg-[hsl(var(--widget-expense-light))]",
@@ -96,7 +92,7 @@ export default function AnnualSummaryWidget() {
     {
       label: "Saved",
       value: savingsValue,
-      change: savingsContributionsChangePct,
+      change: annualChangePct(comparison, "savingsContributions"),
       isPositiveGood: true,
       colorClass: "text-[hsl(var(--widget-savings))]",
       bgClass: "bg-[hsl(var(--widget-savings-light))]",
@@ -125,9 +121,8 @@ export default function AnnualSummaryWidget() {
 
       <CardContent className="flex-1 px-5 pb-5 flex flex-col justify-between gap-3">
         {metrics.map((metric, index) => {
-          const isGood = metric.isPositiveGood
-            ? metric.change >= 0
-            : metric.change <= 0;
+          const change = metric.change;
+          const isGood = change !== undefined && (metric.isPositiveGood ? change >= 0 : change <= 0);
 
           return (
             <div
@@ -168,8 +163,8 @@ export default function AnnualSummaryWidget() {
                     {formatCurrency(metric.value)}
                   </span>
 
-                  {/* Change indicator */}
-                  <div
+                  {/* Change indicator, only against a recorded last year */}
+                  {change !== undefined && <div
                     className={cn(
                       "flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-body font-medium",
                       isGood
@@ -182,8 +177,8 @@ export default function AnnualSummaryWidget() {
                     ) : (
                       <TrendingDown className="w-3 h-3" />
                     )}
-                    <span>{formatPercent(metric.change)}</span>
-                  </div>
+                    <span>{formatPercent(change)}</span>
+                  </div>}
                 </div>
               </div>
             </div>

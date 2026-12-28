@@ -75,6 +75,17 @@ afterEach(() => {
   fetchReport.mockReset();
 });
 
+it("shows no change for a figure last year has nothing to compare with", async () => {
+  const report = annual(4, [120, 360, 480, 240], 0);
+  fetchReport.mockResolvedValueOnce(success({ ...report, comparison: {
+    ...report.comparison, expensesChangePct: -20, noBasis: ["income", "savingsContributions", "debtPaid", "netWorth"],
+  } }));
+
+  mount();
+  expect(await screen.findByRole("heading", { name: "ZMW 1200.00" })).toBeInTheDocument();
+  expect(screen.getAllByText(/%$/).map((badge) => badge.textContent)).toEqual(["-20.0%"]);
+});
+
 it("withholds warm summary values, badges and sparklines through a same-key refusal and retries", async () => {
   const initial = annual(4, [120, 360, 480, 240], 37.5);
   const latest = annual(5, [30, 80, 180, 35, 275], -15);
