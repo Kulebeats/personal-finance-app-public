@@ -316,13 +316,18 @@ async function prepareRecapEmail(
     const grant = await readDeliveryGrant(userId, householdId, email);
     if (grant.outcome !== "ready") return { outcome: grant.outcome };
     if (!grant.currency) throw new RecapCurrencyMissingError();
-    if (scheduledAt) await captureRecapPeriod(householdId, userId, { from: weekStart, to: weekEnd },
-      { kind: "scheduled", now: scheduledAt, email });
+    const capture = async () => scheduledAt !== undefined && captureRecapPeriod(householdId, userId,
+      { from: weekStart, to: weekEnd }, { kind: "scheduled", now: scheduledAt, email });
+    const lacksSpending = await capture();
     const actor = await requireRecapRecipient(householdId, userId);
     // OPS-007: excluded upcoming bills are never read for the digest.
     const { includeRecurring } = await getWeeklyRecapSettings(userId);
     const billsWindow = bills ?? { from: weekStart, to: weekEnd };
-    const release = await readDigestRelease(actor, email, weekStart, weekEnd, grant.currency, { includeRecurring, bills: billsWindow });
+    const { currency } = grant;
+    const readRelease = () => readDigestRelease(actor, email, weekStart, weekEnd, currency, { includeRecurring, bills: billsWindow });
+    let release = await readRelease();
+    // The release stays the last access check, so read it again after a late capture.
+    if (release.outcome === "ready" && lacksSpending) release = await capture().then(readRelease);
     if (release.outcome !== "ready") return { outcome: release.outcome };
     return { outcome: "ready", html: generateEmailTemplate(release.data, grant.currency) };
   } catch (error) {

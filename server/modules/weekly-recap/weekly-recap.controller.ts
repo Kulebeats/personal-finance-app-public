@@ -199,11 +199,14 @@ export const weeklyRecapController = {
       const { weekOf } = parseResult.data;
       const { today, firstDay } = await readRecapCalendar(householdId, userId);
       const { from, to } = weekContaining(weekOf, firstDay);
-      if (to < today) await captureRecapPeriod(householdId, userId, { from, to }, { kind: "explicit" });
+      const capture = () => captureRecapPeriod(householdId, userId, { from, to }, { kind: "explicit" });
+      const lacksSpending = to < today && await capture();
 
       const recap = await readPublishedRecap(householdId, userId, { from, to }, {
         kind: "generate",
         audit: async () => {
+          // Runs after the live figures are read and before the final access check.
+          if (lacksSpending) await capture();
           try {
             await businessAuditService.log({
               householdId,

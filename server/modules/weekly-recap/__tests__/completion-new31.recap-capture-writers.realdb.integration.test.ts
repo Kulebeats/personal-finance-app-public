@@ -3,7 +3,7 @@ import { eq, inArray } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  accounts, auditLogs, categories, categoryGroups, householdMembers, households, netWorthSnapshots, notificationDeliveries, securityAuditLogs,
+  accounts, auditLogs, categories, categoryGroups, householdMembers, households, netWorthSnapshots, notificationDeliveries, providerFxQuotes, securityAuditLogs,
   transactions, transactionSplits, userDisplaySettings, userNotificationPreferences, users, weeklyRecapPeriodCaptures,
 } from "@shared/schema";
 import { getTestApp } from "../../../__tests__/fixtures";
@@ -12,6 +12,7 @@ import { db, pool } from "../../../db";
 import { patchWeeklyRecapSettings } from "../../../repositories/UserDisplayPreferences";
 import { sendEmail } from "../../../services/emailService";
 import * as visibility from "../../reports/reportExportVisibility";
+import * as captureWriter from "../recap-period-capture.writer";
 import * as schedule from "../recap-schedule";
 import { processWeeklyRecapEmails, sendWeeklyRecapEmail } from "../weekly-recap.email.service";
 
@@ -274,6 +275,30 @@ describe("NEW-31 recap capture writers", () => {
     expect(await captures()).toMatchObject([{
       ...period, version: 1, sections: { spending: { status: "unavailable", reason: "MISSING_FX_RATE" } },
     }]);
+  });
+
+  it("saves the spending it emails when the rate arrives during the scheduled attempt", async () => {
+    await expense("QZY", period.periodStart, "10.00");
+    onlyDeliverToFixtureRecipient();
+    const quoteId = randomUUID(), effectiveDate = period.periodStart;
+    const save = captureWriter.captureRecapPeriod;
+    vi.spyOn(captureWriter, "captureRecapPeriod").mockImplementationOnce(async (...args) => {
+      const lacksSpending = await save(...args);
+      expect(await captures()).toMatchObject([{ sections: { spending: { status: "unavailable", reason: "MISSING_FX_RATE" } } }]);
+      await db.insert(providerFxQuotes).values({ id: quoteId, fromCurrency: "QZY", toCurrency: "ZMW", rate: "2.5",
+        provider: "yahoo_finance", quotedAt: new Date(`${effectiveDate}T00:00:00Z`), effectiveDate, validThrough: effectiveDate });
+      return lacksSpending;
+    });
+    try {
+      await processWeeklyRecapEmails(monday);
+      expect(vi.mocked(sendEmail)).toHaveBeenCalledOnce();
+      expect(vi.mocked(sendEmail).mock.calls[0][0].html).toMatch(/Spending<\/div>\s*<div class="metric-value">ZMW\s+25\.00<\/div>/);
+      expect(await captures()).toMatchObject([{ ...period, sections: { spending: {
+        status: "available", facts: { totalMoney: { amount: "25.00", currency: "ZMW" } },
+      } } }]);
+    } finally {
+      await db.delete(providerFxQuotes).where(eq(providerFxQuotes.id, quoteId));
+    }
   });
 
   it("captures through the scheduled attempt and does not reopen a settled delivery after a day shift", async () => {
