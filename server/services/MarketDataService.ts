@@ -7,6 +7,7 @@ import { readProviderFxObservation } from "./providerFxObservation";
 import { logger } from "../utils/logger";
 import { businessAuditService } from "./BusinessAuditService";
 import { withTransaction } from "../utils/withTransaction";
+import { assertJobRunCurrent, isRunFenced } from "../core/scheduling/jobRunFence";
 
 const yahooFinance = new YahooFinance({ suppressNotices: ["yahooSurvey"] });
 
@@ -109,6 +110,8 @@ export class MarketDataService {
       const rate = await db.transaction(async tx => {
         // Serialize both the observation and the compatibility write for this pair.
         await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('provider-fx:USD:ZMW', 0))`);
+        // OPS-013: a scheduled run replaced while it waited for its quote writes nothing.
+        await assertJobRunCurrent(tx);
         const [inserted] = await tx.insert(providerFxQuotes).values(quote).onConflictDoNothing().returning();
         if (!inserted) {
           const prior = await tx.query.providerFxQuotes.findFirst({ where: and(
@@ -201,6 +204,7 @@ export class MarketDataService {
       });
       return { success: true, rate };
     } catch (err) {
+      if (isRunFenced(err)) throw err;
       logger.error("Critical failure updating FX rates", {}, err as Error);
     }
     return { success: false, rate: null };

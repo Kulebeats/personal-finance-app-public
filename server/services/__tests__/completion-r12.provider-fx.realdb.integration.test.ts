@@ -1,6 +1,9 @@
 import { and, eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { fxRates, providerFxQuotes } from "@shared/schema";
+import { fxRates, jobs, providerFxQuotes } from "@shared/schema";
+import { SCHEDULED_RUN_PREFIX } from "../../core/scheduling/jobJournal";
+import { SCHEDULED_JOBS } from "../../core/scheduling/jobRegistry";
+import { defaultJobRunDependencies, runScheduledJob, type JobRunDependencies } from "../../core/scheduling/scheduledJob";
 import { db } from "../../db";
 import { providerFlowRate } from "../../repositories/reports/providerFxQuote";
 import { marketDataService } from "../MarketDataService";
@@ -57,6 +60,39 @@ it("uses the provider date through its third calendar day, preserves a legacy re
   expect(await refresh()).toEqual({ success: false, rate: null });
   expect(Number(await read(monday))).toBe(20);
 });
+
+it("writes nothing for a scheduled refresh that a newer run replaced while it waited for its quote (OPS-013)", async () => {
+  const job = SCHEDULED_JOBS.find(({ name }) => name === "market.fx-refresh")!;
+  const journal = and(eq(jobs.name, SCHEDULED_RUN_PREFIX + job.name), eq(jobs.idempotencyKey, `${job.name}@1988-03-03T00:30:00.000Z`));
+  // Both runs hold "the lock", as when the older one lost it; the journal and every write are real.
+  const unlocked: JobRunDependencies = { ...defaultJobRunDependencies,
+    withLock: async (_request, work) => ({ acquired: true, result: await work({ isLost: () => false, onRenewed: () => undefined }) }) };
+  let release!: () => void;
+  const released = new Promise<void>(resolve => { release = resolve; });
+  const waiting = new Promise<void>(resolve => {
+    quote.mockImplementationOnce(async () => {
+      resolve();
+      await released;
+      return { symbol: "USDZMW=X", regularMarketTime: new Date(monday + "T13:00:00Z"), regularMarketPrice: 21 };
+    });
+  });
+  const older = runScheduledJob(job, unlocked, new Date());
+  try {
+    await Promise.race([waiting, older.then(() => { throw new Error("the older run ended before it asked for a quote"); })]);
+    expect(await runScheduledJob(job, unlocked, new Date())).toEqual({ status: "completed", summary: { refreshed: 1, failed: 0 } });
+    const settled = { quotes: await db.select().from(providerFxQuotes).where(identity), mirror: await db.select().from(fxRates).where(legacy) };
+    expect(settled).toMatchObject({ quotes: [{ quotedAt: observed }], mirror: [{ rate: "20.0000" }] });
+
+    release();
+    // No summary: it was refused at its write, not only when it reported its result.
+    expect(await older).toEqual({ status: "failed", errorCode: "RUN_SUPERSEDED", summary: null });
+    expect({ quotes: await db.select().from(providerFxQuotes).where(identity), mirror: await db.select().from(fxRates).where(legacy) }).toEqual(settled);
+  } finally {
+    release();
+    await Promise.allSettled([older]);
+    await db.delete(jobs).where(journal);
+  }
+}, 30_000);
 
 it("accepts a dated fallback response when Yahoo gives no observed instant", async () => {
   quote.mockResolvedValue({ symbol: "USDZMW=X", regularMarketPrice: 99 });
