@@ -65,9 +65,9 @@ const HELD_ROUTES: readonly string[] = Object.freeze(["market-data"]);
  */
 type DoorSkip = { readonly status: "skipped"; readonly reason: "WINDOW_CLOSED" };
 /**
- * periodCompleted, on a RUN_SUPERSEDED run only: whether the newer run that
- * fenced this one off completed the same period (OPS-013). Absent when the
- * journal could not say.
+ * periodCompleted, on a RUN_SUPERSEDED run only: whether another run completed
+ * this period (OPS-013). A newer run of a different period also fences this one
+ * off, and then this period is still to do. Absent when the journal could not say.
  */
 type DoorRunResult = JobRunOutcome & { readonly periodCompleted?: boolean };
 type DoorJobResult = { readonly name: string } & (DoorRunResult | DoorSkip);

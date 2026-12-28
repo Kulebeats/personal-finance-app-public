@@ -226,7 +226,7 @@ const scenarios = [
   { label: "returns 200 when the same period has already completed", day: "2003-05-11", completed: true },
   { label: "returns 500 while the same-period replacement is running", day: "2003-05-15", completed: false },
   {
-    label: "returns 500 when only a different period has completed", day: "2003-05-22", completed: false,
+    label: "returns 500 when a run of a different period took over, and a retry books once", day: "2003-05-22", completed: false,
     otherDay: "2003-05-19",
   },
 ];
@@ -287,7 +287,14 @@ describe("POST /api/cron/recurring late loser (OPS-013, real Postgres)", () => {
         };
 
         if (otherDay) {
-          // Both attempts are paused. The earlier slot can book its own rule only.
+          const retired = [superseded, { ...replacementRow, status: "failed", lastError: "RUN_SUPERSEDED",
+            completedAt: expect.any(Date), updatedAt: expect.any(Date) }];
+          const expectRetired = async () => {
+            const journal = await period.read();
+            expect(journal).toHaveLength(2);
+            expect(journal).toEqual(expect.arrayContaining(retired));
+          };
+          // Both attempts are paused. The other slot retires them and books its own rule only.
           await inPeriod(otherDay, async (otherPeriod, otherFixture, otherBaseline) => {
             const other = await runScheduledJob(recurringJob, unlocked, otherPeriod.now);
             expect(other).toEqual({ status: "completed", summary: { processed: 1, failed: 0 } });
@@ -296,7 +303,7 @@ describe("POST /api/cron/recurring late loser (OPS-013, real Postgres)", () => {
             expect(otherPeriod.key).not.toBe(period.key);
             expectPeriodRow(otherPeriod, otherRows[0], "completed", null);
             const otherBooked = await expectBooked(otherFixture, otherBaseline);
-            expect(await period.read()).toEqual(takeover);
+            await expectRetired();
             expect(await fixture.read()).toEqual(baseline);
 
             // Read the earlier completion while the HTTP run resumes on its own due day.
@@ -304,9 +311,22 @@ describe("POST /api/cron/recurring late loser (OPS-013, real Postgres)", () => {
             await expectLateLoser(false);
             expect(await otherPeriod.read()).toEqual(otherRows);
             expect(await otherFixture.read()).toEqual(otherBooked);
-            expect(await period.read()).toEqual(takeover);
+            await expectRetired();
             expect(await fixture.read()).toEqual(baseline);
+
+            // The replacement never lost its lease flag; only the other period's start fences it.
+            replacement.release();
+            expect(await winner).toEqual({ status: "failed", errorCode: "RUN_SUPERSEDED", summary: null });
+            await expectRetired();
+            expect(await fixture.read()).toEqual(baseline);
+            expect(await otherFixture.read()).toEqual(otherBooked);
           });
+
+          // This period is still to do: a retry books its occurrence once.
+          const retry = await signedPost().expect(200);
+          expect(retry.body).toMatchObject({ success: true, jobs: [{ name: JOB_NAME, status: "completed" }] });
+          await expectBooked(fixture, baseline);
+          return;
         } else {
           if (completed) {
             replacement.release();

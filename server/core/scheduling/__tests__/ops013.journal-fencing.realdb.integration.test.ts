@@ -43,6 +43,43 @@ it("rejects a stale run's late close once a newer run of the same period has sta
   expect(journal.find((row) => row.id === current)).toMatchObject({ status: "completed", lastError: null });
 });
 
+it("retires every open run of the job when a run of another period starts, and nothing else", async () => {
+  const name = jobName("cross");
+  const slot = (day: string): ScheduledPeriod => {
+    const scheduledFor = new Date(`${day}T01:00:00.000Z`);
+    return { identity: `${name}@${scheduledFor.toISOString()}`, scheduledFor };
+  };
+  const done = await startJobRun(name, slot("2026-11-22"));
+  await finishJobRun(done!, OK);
+  const stale = await startJobRun(name, slot("2026-11-23"));
+  const otherJob = await startJobRun(jobName("cross-other"), period("cross-other"));
+
+  const current = await startJobRun(name, slot("2026-11-24"));
+
+  await expect(finishJobRun(stale!, OK)).rejects.toMatchObject({ code: "RUN_SUPERSEDED" });
+  await finishJobRun(current!, OK);
+  const journal = await rows("cross");
+  expect(journal).toHaveLength(3);
+  expect(journal).toEqual(expect.arrayContaining([
+    { id: done, status: "completed", lastError: null },
+    { id: stale, status: "failed", lastError: "RUN_SUPERSEDED" },
+    { id: current, status: "completed", lastError: null },
+  ]));
+  expect(await rows("cross-other")).toEqual([{ id: otherJob, status: "running", lastError: null }]);
+  // The retired period is still to do, so a later run of it may start.
+  expect(await startJobRun(name, slot("2026-11-23"))).toEqual(expect.any(String));
+});
+
+it("leaves one open run when two periods of a job start at the same moment", async () => {
+  const name = jobName("together");
+  const started = await Promise.all(["2026-11-23", "2026-11-24", "2026-11-25"].map((day) => {
+    const scheduledFor = new Date(`${day}T01:00:00.000Z`);
+    return startJobRun(name, { identity: `${name}@${scheduledFor.toISOString()}`, scheduledFor });
+  }));
+  expect(new Set(started).size).toBe(3);
+  expect((await rows("together")).map((row) => row.status).sort()).toEqual(["failed", "failed", "running"]);
+});
+
 it("does not start a run of a period that has already completed", async () => {
   const first = await startJobRun(jobName("done"), period("done"));
   await finishJobRun(first!, OK);

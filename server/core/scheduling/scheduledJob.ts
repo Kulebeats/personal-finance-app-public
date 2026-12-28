@@ -128,8 +128,8 @@ async function runJournaled(
     });
   } catch (journalError) {
     if (isSuperseded(journalError)) {
-      // Fenced off: a newer run of this period took over while this one worked.
-      logger.error("Scheduled job finished after a newer run of its period took over; its result is not recorded", {
+      // Fenced off: a newer run of this job took over while this one worked.
+      logger.error("Scheduled job finished after a newer run took over; its result is not recorded", {
         jobName: job.name, runId, runStatus: outcome.status,
       });
       return { status: "failed", errorCode: RUN_SUPERSEDED, summary: outcome.summary };

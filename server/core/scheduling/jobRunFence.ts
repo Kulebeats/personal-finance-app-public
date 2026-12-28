@@ -13,18 +13,18 @@ import { RunSupersededError } from "./jobJournal";
  * the exchange-rate refresh call `assertJobRunCurrent` in their own transactions
  * after taking their domain locks and before writing. Only a running journal
  * row passes the `FOR KEY SHARE` read. The assertion checks the lease again
- * after acquiring the row lock. A newer run of the same period (startJobRun)
- * acquires `FOR UPDATE` before closing that row, waiting for writes already
- * holding the fence. The assertion rejects writes that arrive after closure.
+ * after acquiring the row lock. The job's next run, of the same period or
+ * another (startJobRun), acquires `FOR UPDATE` before closing that row, waiting
+ * for writes already holding the fence. The assertion rejects writes that arrive after closure.
  *
  * What this guarantees, and what it does not. A write admitted before the lease
  * was lost, or before the takeover took the row, can still finish while the
- * same-period takeover waits for it; the fence stops later writes, it does not
- * undo an admitted one. A run superseded by a newer run of the SAME period, or
- * one that lost its lease, commits no further fenced write. A later run of a
- * different period selects different journal rows, so this is not the durable
- * cross-period generation counter or late-commit guarantee of R14.2; that stays
- * open, and the occurrence idempotency of the write itself stays in force.
+ * takeover waits for it; the fence stops later writes, it does not undo an
+ * admitted one. A run superseded by a newer run of its job, whatever the period,
+ * or one that lost its lease, commits no further fenced write. The run row is
+ * the generation of R14.2: a job has one running row, and only its run may
+ * write. Writes that do not call the assertion are not covered, and the
+ * occurrence idempotency of the write itself stays in force.
  * The goal reconciliation after a committed recurring occurrence
  * (syncGoalsAfterCreate) runs in its own deliberately unfenced transaction.
  * Making it recoverable after a commit remains open.

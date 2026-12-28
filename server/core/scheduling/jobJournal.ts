@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, min } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, min, or, sql } from "drizzle-orm";
 import { jobs } from "@shared/schema";
 import { db } from "../../db";
 import { isPostgresError } from "../../utils/postgresError";
@@ -16,8 +16,9 @@ import { withTransaction } from "../../utils/withTransaction";
  * A row carries its scheduled period (OPS-013): `run_at` is the slot and
  * `idempotency_key` is `<job>@<slot>`. Runs of one job are serialised by its
  * advisory lock. A run that loses its lock cannot be stopped, so the journal
- * fences it: a newer run of the period supersedes its row, and its late close
- * is rejected. Unique indexes (migration 0060) keep at most one running and one
+ * fences it: the job's next run, of this period or another, supersedes its row,
+ * and its late close is rejected. A job therefore has at most one running row.
+ * Unique indexes (migration 0060) also keep at most one running and one
  * completed row per period. While a run holds its lock the heartbeat renews
  * `updated_at`, so a `running` row with an old `updated_at` is a run that died
  * without closing.
@@ -47,7 +48,7 @@ export interface ScheduledJobStatus {
 
 const journalName = (jobName: string): string => `${SCHEDULED_RUN_PREFIX}${jobName}`;
 
-/** A run whose period a newer run took over: its close is rejected (OPS-013 fencing). */
+/** A run that a newer run of its job took over from: its close is rejected (OPS-013 fencing). */
 export const RUN_SUPERSEDED = "RUN_SUPERSEDED";
 export const SCHEDULED_RUNNING_INDEX = "idx_jobs_scheduled_period_running";
 const SCHEDULED_COMPLETED_INDEX = "idx_jobs_scheduled_period_completed";
@@ -56,27 +57,34 @@ export class RunSupersededError extends Error {
   readonly code = RUN_SUPERSEDED;
 
   constructor(readonly runId: string) {
-    super("A newer run of this period took over; this run's result is not recorded");
+    super("A newer run of this job took over; this run's result is not recorded");
     this.name = "RunSupersededError";
   }
 }
 
-const periodRows = (jobName: string, identity: string) =>
-  and(eq(jobs.name, journalName(jobName)), eq(jobs.idempotencyKey, identity));
-
 /**
  * Start a run of the period, or return null when the period already completed.
- * The caller holds the period's advisory locks, so a `running` row of this
- * period belongs to a run that lost them: it is closed as RUN_SUPERSEDED, and
- * its own late close is then rejected. The rows are locked first, so a close
- * racing this start either lands before it (and the period is done) or is
- * rejected after it.
+ * The caller holds the job's advisory lock, so any `running` row of this job,
+ * whatever its period, belongs to a run that lost it: it is closed as
+ * RUN_SUPERSEDED, its later fenced writes are refused and its own late close is
+ * rejected. The rows are locked first, so a close racing this start either
+ * lands before it or is rejected after it, and a fenced write already admitted
+ * finishes before this run starts.
+ *
+ * A run can lose its lock just before it starts here. Starts of one job
+ * therefore take turns and the last one wins, so two runs are never both
+ * current. If that late start displaces a healthy run, that run fails as
+ * superseded instead of writing beside it.
  */
 export async function startJobRun(jobName: string, period: ScheduledPeriod): Promise<string | null> {
   return withTransaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`scheduler-start:${jobName}`}, 0))`);
     const open = await tx.select({ id: jobs.id, status: jobs.status }).from(jobs)
-      .where(and(periodRows(jobName, period.identity), inArray(jobs.status, ["running", "completed"])))
-      .for("update");
+      .where(and(eq(jobs.name, journalName(jobName)), or(
+        eq(jobs.status, "running"),
+        and(eq(jobs.status, "completed"), eq(jobs.idempotencyKey, period.identity)),
+      )))
+      .orderBy(jobs.id).for("update");
     if (open.some((row) => row.status === "completed")) return null;
     const now = new Date();
     if (open.length > 0) {

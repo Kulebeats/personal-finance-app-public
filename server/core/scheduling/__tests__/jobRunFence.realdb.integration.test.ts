@@ -1,6 +1,6 @@
 /**
- * OPS-013: the financial write fence against real Postgres. A newer run of a
- * period blocks on the journal row a fenced write is holding, proceeds once that
+ * OPS-013: the financial write fence against real Postgres. A newer run of the
+ * same period, or of the next one, blocks on the journal row a fenced write is holding, proceeds once that
  * write ends, and afterwards the superseded run's next write is rejected.
  */
 import { randomUUID } from "node:crypto";
@@ -14,6 +14,8 @@ import { SCHEDULED_RUN_PREFIX, startJobRun, type ScheduledPeriod } from "../jobJ
 const tag = randomUUID().slice(0, 8);
 const NAME = `test.ops013-fence-inflight-${tag}`;
 const SLOT = new Date("2026-11-17T01:00:00.000Z");
+const NEXT_SLOT = new Date("2026-11-18T01:00:00.000Z");
+const periodAt = (slot: Date): ScheduledPeriod => ({ identity: `${NAME}@${slot.toISOString()}`, scheduledFor: slot });
 const BLOCK_DEADLINE_MS = 5000;
 const POLL_MS = 20;
 
@@ -34,8 +36,11 @@ async function isBlockedBy(writerPid: number): Promise<boolean> {
 /** The contender's settlement, captured the moment it starts so a failure is never unhandled. */
 type Contender = { readonly runId: string | null; readonly error?: unknown };
 
-it("blocks a newer run of the period on a fenced write already in flight, then rejects the old run's next write", async () => {
-  const period: ScheduledPeriod = { identity: `${NAME}@${SLOT.toISOString()}`, scheduledFor: SLOT };
+it.each([
+  ["the same period", SLOT],
+  ["the next period", NEXT_SLOT],
+])("blocks a newer run of %s on a fenced write already in flight, then rejects the old run's next write", async (_label, newerSlot) => {
+  const period = periodAt(SLOT);
   const oldRun = await startJobRun(NAME, period);
   expect(oldRun).toBeTruthy();
   const fence = { runId: oldRun!, isLeaseLost: () => false };
@@ -47,7 +52,7 @@ it("blocks a newer run of the period on a fenced write already in flight, then r
     await runUnderFence(fence, () => db.transaction(async (tx) => {
       const { rows: [backend] } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
       await assertJobRunCurrent(tx);
-      contender = startJobRun(NAME, period)
+      contender = startJobRun(NAME, periodAt(newerSlot))
         .then((runId): Contender => ({ runId }), (error: unknown): Contender => ({ runId: null, error }))
         .finally(() => { isContenderSettled = true; });
       // Observe the newer run's backend waiting on the lock this write holds, not a fixed delay.
