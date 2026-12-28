@@ -261,15 +261,15 @@ export class CashflowReportRepository extends CashflowSeriesRepository {
     }
 
     const { actuals, categoryAverages } = await db.transaction(async tx => {
-      const actuals = await this.readCashflow(tx, householdId, query);
+      const { report: actuals, today } = await this.readCashflow(tx, householdId, query);
       // The actual series counts its started prefix once, including months with no activity.
       const monthCount = actuals.range.elapsedPeriods ?? 0;
       const firstUnstartedMonth = actuals.series[monthCount];
+      const lastStartedDay = firstUnstartedMonth ? shiftCalendarDate(firstUnstartedMonth.periodStart, -1) : query.to;
       const categoryAverages = query.userId && monthCount > 0
         ? await this.getCategoryAverages(tx, householdId, query.userId, {
           from: query.from,
-          to: await actualsThrough(tx, householdId,
-            firstUnstartedMonth ? shiftCalendarDate(firstUnstartedMonth.periodStart, -1) : query.to),
+          to: lastStartedDay < today ? lastStartedDay : today,
           monthCount,
           currency: actuals.range.baseCurrency,
         })

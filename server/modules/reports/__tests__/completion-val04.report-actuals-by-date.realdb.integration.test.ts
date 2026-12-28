@@ -108,6 +108,16 @@ describe("VAL-04 a posting counts in reports only once its date arrives for the 
     ]);
   }, 30_000);
 
+  it("keeps one household date for the actuals and the averages when midnight passes during a forecast", async () => {
+    // The clock reaches October 22 right after its first reading; that day's postings must stay out of both parts.
+    vi.mocked(calendarClock.now).mockReturnValue(startOf("2026-10-22")).mockReturnValueOnce(startOf("2026-10-21"));
+    const { body } = await report("/cashflow", { interval: "month", includeForecast: "true", forecastMonths: "1" }).expect(200);
+    expect(body.data.totals).toMatchObject({ income: zmw("1002.00"), expenses: zmw("40.00") });
+    expect(body.data.series.filter((point: { isForecast?: boolean }) => point.isForecast)).toMatchObject([
+      { periodStart: "2026-12-01", income: zmw("1000.00"), expenses: zmw("40.00") },
+    ]);
+  }, 30_000);
+
   it("asks for a posting's rate from its own date, in every reader", async () => {
     vi.mocked(calendarClock.now).mockReturnValue(startOf("2026-11-06"));
     const refusals = [

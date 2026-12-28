@@ -61,7 +61,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
     householdId: string,
     query: QueryWithUser<ReportsCashflowQuery>,
   ): Promise<ReportsCashflowResponse> {
-    return db.transaction(tx => this.readCashflow(tx, householdId, query),
+    return db.transaction(async tx => (await this.readCashflow(tx, householdId, query)).report,
       { isolationLevel: "repeatable read", accessMode: "read only" });
   }
 
@@ -76,9 +76,10 @@ export class CashflowSeriesRepository extends BaseReportRepository {
     return units;
   }
 
+  /** The report with the household date it counted to, so a caller reading more never asks the clock again. */
   protected async readCashflow(
     tx: TransactionType, householdId: string, query: QueryWithUser<ReportsCashflowQuery>,
-  ): Promise<ReportsCashflowResponse> {
+  ): Promise<{ report: ReportsCashflowResponse; today: string }> {
     const {
       from,
       to,
@@ -290,7 +291,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
       }
     }
 
-    return {
+    const report: ReportsCashflowResponse = {
       range: { from, to, interval, baseCurrency: currency, elapsedPeriods: elapsed.periods },
       elapsedTotals: {
         income: toMoneyValue(elapsed.income),
@@ -311,5 +312,6 @@ export class CashflowSeriesRepository extends BaseReportRepository {
         generatedAt: new Date().toISOString(),
       },
     };
+    return { report, today };
   }
 }
