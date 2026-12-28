@@ -19,7 +19,6 @@ import {
   merchants,
 } from "@shared/schema";
 import { eq, and, gte, lte, desc, sql } from "drizzle-orm";
-import { format } from "date-fns";
 import { householdMonthRange, LEGACY_HOUSEHOLD_CALENDAR_ZONE, shiftCalendarDate } from "@shared/household-calendar";
 import type {
   SpendingByCategoryResult,
@@ -36,10 +35,12 @@ import type {
 } from "./ai.types";
 import { logger } from "../../utils/logger";
 import { readCurrentCategoryBudgetLimits } from "../../repositories/BudgetCurrentLimitRepository";
+import { upcomingDatePredicate } from "../../repositories/RecurringRepository";
 import { readBudgetMoney } from "../../core/money/budget-denomination";
 import { visibleAccountPredicate } from "../../core/authz/transaction-visibility";
 import { couponCashDescriptionFields } from "../../services/grz/couponCashDescription";
 import { visibleRulePredicate } from "../../services/recurring/RecurringAudienceQuery";
+import { verifiedRecurringCurrencySql } from "../../services/recurring/RecurringDenomination";
 import { householdToday } from "../../services/householdCalendarToday";
 import {
   requireFinancialReadActor,
@@ -105,18 +106,16 @@ export class AIAnalyticsService {
     days: number = 30,
   ): Promise<UpcomingRecurringResult[]> {
     try {
-      const { householdId, currency } = context;
       const actor = requireFinancialReadActor(context);
-      const endDate = format(
-        new Date(Date.now() + days * 24 * 60 * 60 * 1000),
-        "yyyy-MM-dd",
-      );
+      const { householdId } = actor;
+      const today = await householdToday(db, householdId);
 
       const rules = await db
         .select({
           id: recurringTransactions.id,
           name: recurringTransactions.name,
           amount: recurringTransactions.amount,
+          currency: verifiedRecurringCurrencySql(),
           nextDueDate: recurringTransactions.nextDueDate,
           frequency: recurringTransactions.frequency,
           categoryName: categories.name,
@@ -130,7 +129,8 @@ export class AIAnalyticsService {
           and(
             ...recurringPrivacyFilters(householdId),
             visibleRulePredicate(actor),
-            lte(recurringTransactions.nextDueDate, endDate),
+            eq(recurringTransactions.isPaused, false),
+            upcomingDatePredicate(today, days),
           ),
         )
         .orderBy(recurringTransactions.nextDueDate);
@@ -138,7 +138,7 @@ export class AIAnalyticsService {
       return rules.map((rule) => ({
         ruleId: rule.id,
         description: rule.name,
-        amount: Money.from(rule.amount, currency),
+        amount: rule.currency ? Money.from(rule.amount, rule.currency) : null,
         nextDate: rule.nextDueDate,
         frequency: rule.frequency,
         category: rule.categoryName || null,

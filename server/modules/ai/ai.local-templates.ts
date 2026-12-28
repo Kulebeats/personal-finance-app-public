@@ -59,12 +59,14 @@ const RENDERERS: readonly Renderer[] = [
       "Recent transactions:",
       rows(data.transactions).map((txn) => `${text(txn.date)}: ${text(txn.description)} - ${money(cur, txn.amount)}`),
     ),
-  (data, cur) =>
+  (data) =>
     section(
       "Upcoming recurring payments:",
-      rows(data.recurring).map(
-        (item) => `${text(item.nextDate)}: ${text(item.description)} - ${money(cur, item.amount)} (${text(item.frequency)})`,
-      ),
+      rows(data.recurring).map((item) => {
+        const currency = text(item.currency);
+        const amount = currency && item.amount != null ? money(currency, item.amount) : "amount unavailable";
+        return `${text(item.nextDate)}: ${text(item.description)} - ${amount} (${text(item.frequency)})`;
+      }),
     ),
   (data, cur) =>
     section(

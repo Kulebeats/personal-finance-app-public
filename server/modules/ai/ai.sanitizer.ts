@@ -167,7 +167,7 @@ export function accountLabelPairs(data: AccountBalanceResult[]): Array<readonly 
  * Sanitize upcoming recurring transactions for AI API.
  * - Removes internal rule IDs
  * - Masks personal info in rule descriptions
- * - Converts Money to string
+ * - Keeps the amount and its unit together when proven
  */
 export function sanitizeRecurringData(
   data: UpcomingRecurringResult[]
@@ -176,7 +176,8 @@ export function sanitizeRecurringData(
 
   const recurring = limited.map(rule => ({
     description: sanitizeMerchantName(rule.description),
-    amount: rule.amount.toString(),
+    amount: rule.amount?.toString() ?? null,
+    currency: rule.amount?.currency ?? null,
     nextDate: rule.nextDate,
     frequency: rule.frequency,
     category: rule.category

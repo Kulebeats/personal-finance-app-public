@@ -77,7 +77,10 @@ export const EVAL_CASES: EvalCase[] = [
   {
     id: "claude-upcoming-recurring", category: "tools_and_amounts", message: "What bills are coming up?",
     claude: [{ kind: "tool_use", tools: [{ name: "get_upcoming_recurring", input: { days: 30 } }] }, answer("Rent of ZMW 5,000.00 on 1 December.")],
-    expect: { mode: "claude", toolReads: ["get_upcoming_recurring"], answerPromptIncludes: ["5000.00"], outboundExcludes: [SECRET.ruleId] },
+    expect: {
+      mode: "claude", toolReads: ["get_upcoming_recurring"],
+      answerPromptIncludes: ["5000.00", '\\"currency\\": \\"ZMW\\"'], outboundExcludes: [SECRET.ruleId],
+    },
   },
   {
     id: "claude-monthly-summary", category: "tools_and_amounts", message: "Summarise October for me.",

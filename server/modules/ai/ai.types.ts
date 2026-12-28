@@ -165,7 +165,7 @@ export type GoalAssignmentResult =
 export interface UpcomingRecurringResult {
   ruleId: string;
   description: string;
-  amount: Money;
+  amount: Money | null;
   nextDate: string;
   frequency: string;
   category: string | null;
@@ -292,7 +292,8 @@ export interface SanitizedTransactionData {
 export interface SanitizedRecurringData {
   recurring: Array<{
     description: string; // Sanitized rule name, no internal ruleId
-    amount: string;
+    amount: string | null;
+    currency: string | null;
     nextDate: string;
     frequency: string;
     category: string | null;
