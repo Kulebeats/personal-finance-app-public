@@ -159,7 +159,7 @@ export function HoldingsList({
                         <AlertTriangle className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
                       </div>
                     )}
-                  {/* A stored price has at most 15 digits, which a number holds exactly. */}
+                  {/* A stored price has at most 15 digits, so a number shows its four decimal places unchanged. */}
                   {h.security?.currentPrice == null ? <span className="text-muted-foreground text-xs">No price</span> : formatCurrency(
                     Number(h.security.currentPrice),
                     h.security.currency ?? displayCurrency,
