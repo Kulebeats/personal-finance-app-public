@@ -206,3 +206,89 @@ test("a signed member recovers the roster after the first load fails", async ({ 
   await expect(page.getByRole("button", { name: "Add Member", exact: true })).toHaveCount(0);
   await expect(page).toHaveURL(settingsUrl);
 });
+
+test("an owner undoes member removal and a later confirmation removes the member once", async ({ page }) => {
+  const owner = await createCompletionFixture();
+  const member = await createUser("undo-removal");
+  await withFixtureClient((client) => client.query(
+    "INSERT INTO household_members (household_id, user_id, role) VALUES ($1, $2, 'member')",
+    [owner.householdId, member.id]));
+
+  const readState = () => withFixtureClient(async (client) => ({
+    roster: (await client.query(`SELECT id, user_id, role, joined_at FROM household_members WHERE household_id = $1 ORDER BY user_id`,
+      [owner.householdId])).rows,
+    removals: (await client.query(`SELECT user_id, entity_id, details FROM audit_logs
+      WHERE household_id = $1 AND entity_type = 'user' AND action = 'DELETE'`, [owner.householdId])).rows,
+  }));
+  const before = await readState();
+  expect(before.roster).toHaveLength(2);
+  expect(before.roster).toEqual(expect.arrayContaining([
+    expect.objectContaining({ user_id: owner.userId, role: "owner" }),
+    expect.objectContaining({ user_id: member.id, role: "member" }),
+  ]));
+  expect(before.removals).toEqual([]);
+
+  await page.clock.install();
+  await signInAs(page, owner);
+  await page.goto("/settings/members");
+  const trigger = page.getByRole("button", { name: `Remove ${member.name} from household`, exact: true });
+  const dialog = page.getByRole("alertdialog", { name: "Remove Member", exact: true });
+  const undo = page.getByRole("button", { name: "Undo", exact: true });
+  const confirmRemoval = async () => {
+    await trigger.click();
+    await expect(dialog).toContainText(member.name);
+    await dialog.getByRole("button", { name: "Remove Member", exact: true }).click();
+  };
+  const membersPath = "/api/household/members";
+  const removal: SubmitStep = { name: "household-member-removal", method: "DELETE", path: `${membersPath}/${member.id}` };
+  const deletes: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "DELETE" && path.startsWith(`${membersPath}/`)) deletes.push(path);
+  });
+
+  await expect(trigger).toBeEnabled();
+  const undoWindowMs = 5_000;
+  // Pause after the signed roster loads. Advance the browser's timers while using the real controls.
+  await page.clock.pauseAt(await page.evaluate(() => Date.now()) + 10_000);
+  await confirmRemoval();
+  await page.clock.runFor(50);
+  await undo.click();
+  await page.clock.runFor(50);
+  await expect(page.getByText("Removal cancelled", { exact: true })).toBeVisible();
+  await page.clock.runFor(undoWindowMs);
+  await expect(trigger).toBeEnabled();
+  await expect(undo).toHaveCount(0);
+  expect(await readState()).toEqual(before);
+  expect(deletes).toEqual([]);
+
+  const expiresAt = (await page.evaluate(() => Date.now())) + undoWindowMs;
+  const removed = await submitStep(page, removal, async () => {
+    await confirmRemoval();
+    await page.clock.runFor(undoWindowMs - 1);
+    await expect(undo).toBeVisible();
+    expect(deletes).toEqual([]);
+    await page.clock.runFor(1);
+  });
+  // The real DELETE must answer while browser time is still at the five-second deadline.
+  expect(await page.evaluate(() => Date.now())).toBe(expiresAt);
+  await page.clock.resume();
+  const ownerContext = { "x-capital-subject": owner.userId, "x-capital-household": owner.householdId };
+  expect(removed.request().headers()).toMatchObject(ownerContext);
+  expect(removed.request().postData()).toBeNull();
+  expect(removed.status()).toBe(200);
+  expect(await removed.json()).toEqual({ success: true, data: null });
+  await expect(undo).toHaveCount(0);
+  expect(await readState()).toEqual({
+    roster: before.roster.filter((row) => row.user_id === owner.userId),
+    removals: [{ user_id: owner.userId, entity_id: member.id, details: { oldValue: { role: "member" }, action: "member_removed" } }],
+  });
+
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Add Member", exact: true })).toBeVisible();
+  await expect(page.getByText(member.name, { exact: true })).toHaveCount(0);
+  const roster = await page.request.get(membersPath, { headers: ownerContext });
+  expect(roster.status()).toBe(200);
+  expect((await roster.json()).data.members).toEqual([expect.objectContaining({ userId: owner.userId, role: "owner" })]);
+  expect(deletes).toEqual([removal.path]);
+});
