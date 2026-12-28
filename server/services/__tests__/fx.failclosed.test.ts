@@ -287,7 +287,7 @@ describe("FX fail-closed (SCP-321 follow-up)", () => {
       await expect(attempt).rejects.toMatchObject({ code: "MISSING_FX_RATE" });
       expect(mockDb.transaction).toHaveBeenCalledOnce();
       expect(fixture.publication).toHaveBeenCalledOnce(); // One fresh final SQL cut.
-      expect(fixture.tx.selectDistinctOn).toHaveBeenCalledOnce();
+      expect(fixture.tx.selectDistinctOn).toHaveBeenCalledTimes(2); // The household's own rate, then the provider's (R12.1).
       expect(getLatestFxRates).not.toHaveBeenCalled();
       expect(mockDb.insert).not.toHaveBeenCalled();
     });
