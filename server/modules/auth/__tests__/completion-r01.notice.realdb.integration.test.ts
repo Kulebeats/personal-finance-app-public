@@ -5,6 +5,7 @@ import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { and, eq, sql } from "drizzle-orm";
 import { db, pool } from "../../../db";
 import { auditLogs, outboxEvents, securityAuditLogs, userNotificationPreferences, userQuietHours, users } from "@shared/schema";
@@ -13,6 +14,7 @@ import { getTestApp } from "../../../__tests__/fixtures";
 import { outboxEventService } from "../../../core/events/outbox";
 import { processEvents } from "../../../core/events/processor";
 import * as mail from "../../../services/emailService";
+import { dispatchSecurityNotice } from "../../../services/security-notice-dispatch";
 
 vi.mock("../../../services/emailService", async (original) => ({
   ...await original<typeof import("../../../services/emailService")>(),
@@ -204,4 +206,127 @@ describe("R01 atomic sanitized security notices", () => {
       await db.delete(auditLogs).where(eq(auditLogs.userId, user.id));
     }
   }, 30_000);
+
+  it("releases the same signed password notice when the saved quiet hours end", async () => {
+    const user = await fixture();
+    const journal = await mkdtemp(join(tmpdir(), "pfa-signed-notice-release-"));
+    const readNotices = () => db.select().from(outboxEvents).where(and(
+      eq(outboxEvents.eventType, "security.notice.requested"),
+      sql`${outboxEvents.payload}->>'userId' = ${user.id}`,
+    ));
+    const readQuietHours = () => db.select().from(userQuietHours).where(eq(userQuietHours.userId, user.id));
+    const readAudits = () => db.select().from(securityAuditLogs).where(and(
+      eq(securityAuditLogs.userId, user.id), eq(securityAuditLogs.eventType, "PASSWORD_CHANGE"),
+    ));
+    const readDatabaseTime = async () => {
+      const { rows: [{ epoch_ms }] } = await pool.query<{ epoch_ms: string }>(
+        "SELECT extract(epoch FROM clock_timestamp()) * 1000 AS epoch_ms",
+      );
+      return Number(epoch_ms);
+    };
+    vi.stubEnv("AUTHORITY_LOG_DIR", journal);
+    vi.mocked(mail.isEmailServiceConfigured).mockReturnValue(true);
+    vi.mocked(mail.sendEmail).mockClear();
+    try {
+      await db.insert(userNotificationPreferences).values({
+        userId: user.id, notificationType: "password_changed", inAppEnabled: true, emailEnabled: true,
+      });
+      expect(await readNotices()).toEqual([]);
+      const [profile] = await db.select({ timezone: users.timezone }).from(users).where(eq(users.id, user.id));
+      expect(profile.timezone).toBe("Africa/Lusaka");
+
+      // Leave at least 30 seconds for the signed writes, deferral and early retry.
+      // Tokyo is seven hours ahead of the profile zone year-round.
+      const minuteMs = 60_000;
+      const setupMarginMs = 30_000;
+      const endsAt = Math.ceil((await readDatabaseTime() + setupMarginMs) / minuteMs) * minuteMs;
+      const tokyoTime = (instant: number) => new Date(instant + 9 * 3_600_000).toISOString().slice(11, 16);
+      const settings = {
+        enabled: true, startTime: tokyoTime(endsAt - 4 * minuteMs), endTime: tokyoTime(endsAt), timezone: "Asia/Tokyo",
+      };
+      const saved = await request(app).put("/api/notifications/quiet-hours").set("Cookie", user.cookie).send(settings).expect(200);
+      expect(saved.body.data).toEqual(settings);
+      const quietHours = await readQuietHours();
+      expect(quietHours).toEqual([expect.objectContaining({
+        ...settings, startTime: settings.startTime + ":00", endTime: settings.endTime + ":00",
+      })]);
+
+      await change(user).expect(200);
+      const audits = await readAudits();
+      expect(audits).toHaveLength(1);
+      const [audit] = audits;
+      const events = await readNotices();
+      expect(events).toHaveLength(1);
+      const [event] = events;
+      const identity = { id: event.id, aggregateType: "security_audit", aggregateId: audit.id };
+      const unclaimed = { retryCount: 0, dispatchGeneration: 0, dispatchStartedAt: null, processedAt: null };
+      expect(event).toMatchObject({ ...identity, ...unclaimed, status: "pending", lastError: null, nextRetryAt: null });
+      expect(event.payload).toEqual({
+        version: 1, userId: user.id, kind: "password_changed", channel: "email",
+        recipient: user.email, occurredAt: audit.createdAt?.toISOString(),
+      });
+      expect(mail.sendEmail).not.toHaveBeenCalled();
+
+      // Give the real selector room for the whole queue, then dispatch only this fixture.
+      const selectFixtureEvent = async () => {
+        const { rows: [{ count }] } = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM outbox_events");
+        return (await outboxEventService.getPendingEvents(count + 1)).filter(({ id }) => id === event.id);
+      };
+      expect(await selectFixtureEvent()).toEqual([event]);
+      expect(await dispatchSecurityNotice(event.id)).toBe(false);
+      const deferredEvents = await readNotices();
+      expect(deferredEvents).toHaveLength(1);
+      const [deferred] = deferredEvents;
+      expect(deferred).toMatchObject({
+        ...identity, ...unclaimed, status: "pending", lastError: "quiet_hours_deferred",
+        nextRetryAt: new Date(endsAt), dispatchClaimToken: null, dispatchLeaseUntil: null,
+      });
+      expect(deferred.payload).toEqual(event.payload);
+      expect(mail.sendEmail).not.toHaveBeenCalled();
+      expect(await selectFixtureEvent()).toEqual([]);
+      expect(await dispatchSecurityNotice(event.id)).toBe(false);
+      expect(await readNotices()).toEqual(deferredEvents);
+      expect(mail.sendEmail).not.toHaveBeenCalled();
+
+      // The DB clock still precedes the stored retry time after the early checks.
+      const retryAt = deferred.nextRetryAt!;
+      const remainingMs = retryAt.getTime() - await readDatabaseTime();
+      expect(remainingMs).toBeGreaterThan(0);
+      expect(remainingMs).toBeLessThanOrEqual(minuteMs + setupMarginMs);
+      await pause(remainingMs + 250);
+      expect(await readDatabaseTime()).toBeGreaterThanOrEqual(retryAt.getTime());
+
+      const ready = await selectFixtureEvent();
+      expect(ready).toEqual(deferredEvents);
+      expect(mail.sendEmail).not.toHaveBeenCalled();
+      expect(await dispatchSecurityNotice(ready[0].id)).toBe(true);
+      const completedEvents = await readNotices();
+      expect(completedEvents).toHaveLength(1);
+      const [completed] = completedEvents;
+      expect(completed).toMatchObject({
+        ...identity, status: "completed", retryCount: 0, lastError: null, nextRetryAt: null,
+        dispatchGeneration: 1, processedAt: expect.any(Date),
+      });
+      expect(completed.payload).toEqual(event.payload);
+      expect(completed.dispatchStartedAt?.getTime()).toBeGreaterThanOrEqual(retryAt.getTime());
+      expect(mail.sendEmail).toHaveBeenCalledTimes(1);
+      expect(mail.sendEmail).toHaveBeenCalledWith(expect.objectContaining({ to: user.email, subject: "Password changed" }));
+
+      expect(await selectFixtureEvent()).toEqual([]);
+      expect(await dispatchSecurityNotice(event.id)).toBe(false);
+      expect(await readNotices()).toEqual(completedEvents);
+      expect(await readAudits()).toEqual(audits);
+      expect(await readQuietHours()).toEqual(quietHours);
+      expect(mail.sendEmail).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.mocked(mail.isEmailServiceConfigured).mockReturnValue(false);
+      vi.mocked(mail.sendEmail).mockClear();
+      vi.unstubAllEnvs();
+      try {
+        await db.delete(auditLogs).where(eq(auditLogs.userId, user.id));
+      } finally {
+        await rm(journal, { recursive: true, force: true });
+      }
+    }
+  }, 120_000);
 });
