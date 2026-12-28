@@ -116,6 +116,47 @@ describe("R05 settings guards with actual signed sessions", () => {
     });
   });
 
+  describe("NEW-37 household details", () => {
+    const malformedCurrency = { name: "Synthetic R05 new", currency: "123" };
+    const blankName = { name: "   ", currency: BASE };
+
+    it.each([
+      ["a malformed currency", malformedCurrency],
+      ["a blank name", blankName],
+      ["a fractional fiscal month", { fiscalYearStartMonth: 1.5 }],
+    ])("refuses %s on an update and writes nothing", async (_case, body) => {
+      const before = await snapshot();
+      await putGeneral("owner", body).expect(400);
+      expect(await snapshot()).toEqual(before);
+    });
+
+    it("refuses a malformed currency and a blank name for a new household, then creates a valid one", async () => {
+      const id = randomUUID();
+      const email = `r05-${id}@example.invalid`;
+      await db.insert(users).values({ id, email, username: `r05-${id}`, passwordHash: await hashPassword(password), emailVerified: true });
+      const login = await request(app).post("/api/auth/login").send({ email, password }).expect(200);
+      const session = (login.headers["set-cookie"] as unknown as string[]).join("; ");
+      const create = (body: object) => request(app).post("/api/household").set("Cookie", session).send(body);
+      const memberships = () => db.select().from(householdMembers).where(eq(householdMembers.userId, id));
+      try {
+        await create(malformedCurrency).expect(400);
+        await create(blankName).expect(400);
+        expect(await memberships()).toEqual([]);
+
+        const created = await create({ name: "Synthetic R05 new" }).expect(201);
+        expect(created.body.data.household).toMatchObject({ name: "Synthetic R05 new", currency: BASE });
+      } finally {
+        for (const { householdId: ownId } of await memberships()) {
+          if (!ownId) continue;
+          await db.delete(auditLogs).where(eq(auditLogs.householdId, ownId));
+          await db.delete(households).where(eq(households.id, ownId));
+        }
+        await pool.query('DELETE FROM "session" WHERE sess->>\'userId\' = $1', [id]);
+        await db.delete(users).where(eq(users.id, id));
+      }
+    }, 30_000);
+  });
+
   describe("NEW-16 auto rollover budget", () => {
     it.each(roles)("PUT autoRolloverBudget by %s has the capability outcome", async (role) => {
       const before = await snapshot();

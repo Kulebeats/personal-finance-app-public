@@ -3494,24 +3494,29 @@ components:
       type: object
       required:
         - name
-        - currency
       properties:
         name:
           type: string
+          minLength: 1
           maxLength: 255
+          pattern: '\S'
         currency:
           type: string
-          minLength: 3
-          maxLength: 3
+          pattern: '^[A-Z]{3}$'
+          default: ZMW
     HouseholdUpdateRequest:
       type: object
       properties:
         name:
           type: string
+          minLength: 1
+          maxLength: 255
+          pattern: '\S'
         currency:
           type: string
+          pattern: '^[A-Z]{3}$'
         fiscalYearStartMonth:
-          type: number
+          type: integer
           minimum: 1
           maximum: 12
     HouseholdMember:

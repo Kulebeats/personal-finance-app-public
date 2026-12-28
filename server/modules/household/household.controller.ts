@@ -19,6 +19,7 @@ import {
   NotFoundError,
   HouseholdNotFoundError,
 } from "../../core/errors";
+import { isCurrencyCode } from "@shared/denomination";
 import { businessAuditService } from "../../services/BusinessAuditService";
 import { updateHouseholdGeneral } from "./household.general.service";
 
@@ -30,15 +31,19 @@ import { invitationsController } from "./invitations.controller";
 export { membersController, invitationsController };
 
 // Schemas
+const householdNameSchema = z.string().min(1).max(255)
+  .refine(name => name.trim().length > 0, "Enter a household name");
+const householdCurrencySchema = z.string().refine(isCurrencyCode, "Use a three-letter currency code, such as ZMW");
+
 const createHouseholdSchema = z.object({
-  name: z.string().min(1).max(255),
-  currency: z.string().length(3).default("ZMW"),
+  name: householdNameSchema,
+  currency: householdCurrencySchema.default("ZMW"),
 });
 
 const updateHouseholdSchema = z.object({
-  name: z.string().min(1).max(255).optional(),
-  currency: z.string().length(3).optional(),
-  fiscalYearStartMonth: z.number().min(1).max(12).optional(),
+  name: householdNameSchema.optional(),
+  currency: householdCurrencySchema.optional(),
+  fiscalYearStartMonth: z.number().int().min(1).max(12).optional(),
 });
 
 export const householdController = {
