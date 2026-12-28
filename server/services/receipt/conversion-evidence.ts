@@ -58,8 +58,11 @@ export async function lockedConversionResult(
 
 export async function requireVisibleReceiptPosting(
   tx: TransactionType, actor: NonNullable<Awaited<ReturnType<typeof lockTransactionCreateGrant>>>, transactionId: string,
-): Promise<{ postingCurrency: string | null; accountCurrency: string }> {
-  const [visible] = await tx.select({ postingCurrency: transactions.currency, accountCurrency: accounts.currency }).from(transactions)
+) {
+  const [visible] = await tx.select({
+    postingCurrency: transactions.currency, accountCurrency: accounts.currency,
+    postingIsPrivate: transactions.isPrivate, accountIsPrivate: accounts.isPrivate,
+  }).from(transactions)
     .innerJoin(accounts, eq(accounts.id, transactions.accountId))
     .where(and(eq(transactions.id, transactionId), visibleTransactionPredicate(actor), visibleAccountPredicate(actor)))
     .for("share");

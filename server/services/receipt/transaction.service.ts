@@ -122,7 +122,8 @@ export class ReceiptTransactionService {
         date: transactions.date, type: transactions.type, name: transactions.name })
         .from(transactions).where(and(eq(transactions.id, transactionId), eq(transactions.householdId, householdId))).for("update");
       if (!posting) throw new NotFoundError("Transaction not found");
-      const { accountCurrency, postingCurrency } = await requireVisibleReceiptPosting(tx, actor, transactionId);
+      const { accountCurrency, postingCurrency, postingIsPrivate, accountIsPrivate } =
+        await requireVisibleReceiptPosting(tx, actor, transactionId);
       const ocrData = locked.ocrData;
       if (options?.origin) {
         const terms = readAutomaticReceiptTerms(locked, visibilityUserId);
@@ -171,7 +172,8 @@ export class ReceiptTransactionService {
       await this.addReceiptImportTagWithTx(tx, transactionId, householdId);
       // The link audit is part of the match, so a failed audit undoes the link.
       await businessAuditService.log({
-        tx, userId: auditUserId, householdId, action: "LINK", entityType: "receipt", entityId: receiptId,
+        tx, userId: auditUserId, householdId: postingIsPrivate || accountIsPrivate ? null : householdId,
+        action: "LINK", entityType: "receipt", entityId: receiptId,
         details: { transactionId, ...source }, ipAddress: options?.ipAddress,
       });
       return true;
@@ -277,8 +279,11 @@ export class ReceiptTransactionService {
       await tx.insert(receiptConversionRecords).values({
         receiptId, householdId, transactionId: transaction.id, requestVersion: 1, requestHash,
       });
+      // The create writer holds the destination account lock through this audit.
+      const privateAudit = await isPrivateTransactionAudit(tx, transaction);
       await businessAuditService.log({
-        tx, userId, householdId, action: "LINK", entityType: "receipt", entityId: receiptId,
+        tx, userId, householdId: privateAudit ? null : householdId,
+        action: "LINK", entityType: "receipt", entityId: receiptId,
         details: { transactionId: transaction.id, method: "create" }, ipAddress: auditContext?.ipAddress,
       });
       return { transactionId: transaction.id, replayed: false };

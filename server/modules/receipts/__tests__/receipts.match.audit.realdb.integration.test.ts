@@ -28,22 +28,26 @@ let receiptId: string;
 let transactionId: string;
 
 async function clean() {
+  // Private scheduler audits have no household or user FK. Use fixture IDs while the rows exist.
+  await pool.query(`delete from audit_logs where household_id=$1
+    or (entity_type='transaction' and entity_id in (select id from transactions where household_id=$1))
+    or (entity_type='receipt' and entity_id in (select id from pending_receipts where household_id=$1))`, [a]);
   await pool.query("delete from receipt_conversion_records where household_id=$1", [a]);
   await db.delete(pendingReceipts).where(eq(pendingReceipts.householdId, a));
   await db.delete(transactions).where(eq(transactions.householdId, a));
   await db.delete(merchants).where(eq(merchants.householdId, a));
-  // A private system audit names neither a household nor a user.
-  await pool.query("delete from audit_logs where household_id=$1 or (entity_type='transaction' and entity_id=$2)",
-    [a, transactionId ?? null]);
   await db.delete(outboxEvents).where(eq(outboxEvents.householdId, a));
 }
 
-async function seed(ocrMerchant: string | undefined, uploader: "owner" | "member" = "owner") {
+async function seed(
+  ocrMerchant: string | undefined, uploader: "owner" | "member" = "owner",
+  posting?: { accountId?: string; isPrivate?: boolean },
+) {
   merchantId = randomUUID(); receiptId = randomUUID(); transactionId = randomUUID();
   await db.insert(merchants).values({ id: merchantId, householdId: a, name: MERCHANT_NAME });
   await db.insert(transactions).values({
     id: transactionId, householdId: a, accountId: ids.sharedAccount, ownerUserId: actors.get("owner")!.id,
-    date: "2026-11-10", name: BANK_NAME, amount: "25.00", currency: "ZMW", type: "expense", isPrivate: false,
+    date: "2026-11-10", name: BANK_NAME, amount: "25.00", currency: "ZMW", type: "expense", isPrivate: false, ...posting,
   });
   await db.insert(pendingReceipts).values({
     id: receiptId, householdId: a, uploadedBy: actors.get(uploader)!.id, filename: "r.png", originalFilename: "r.png",
@@ -101,7 +105,7 @@ async function refuseAuditInsert(
     await pool.query("create function " + trigger + "() returns trigger language plpgsql as $$ " +
       "begin raise exception 'synthetic receipt audit refusal'; end; $$");
     await pool.query("create trigger " + trigger + " before insert on audit_logs for each row " +
-      "when (new.household_id = '" + a + "'::uuid and (" + matches + ")) execute function " + trigger + "()");
+      "when ((new.household_id = '" + a + "'::uuid or new.household_id is null) and (" + matches + ")) execute function " + trigger + "()");
     await run();
   } finally {
     await pool.query("drop trigger if exists " + trigger + " on audit_logs");
@@ -136,27 +140,38 @@ describe("FIN-16 and NEW-32 receipt match audit (real HTTP/DB)", () => {
     expect(events.rowCount).toBe(1);
   });
 
-  it("writes exactly one receipt LINK row, in the same transaction as the link", async () => {
-    await seed(undefined);
+  it.each([
+    { purchase: "shared posting", privatePosting: false, privateAccount: false },
+    { purchase: "private posting", privatePosting: true, privateAccount: false },
+    { purchase: "posting on a private account", privatePosting: false, privateAccount: true },
+  ])("writes one signed receipt LINK for a $purchase with the purchase audience", async ({ privatePosting, privateAccount }) => {
+    await seed(undefined, "member", {
+      isPrivate: privatePosting, accountId: privateAccount ? ids.privateAccount : ids.sharedAccount,
+    });
     await signed(request(app).post(`/api/receipts/${receiptId}/match`)).send({ transactionId }).expect(200);
 
-    const links = await auditRows("receipt", receiptId);
-    expect(links).toHaveLength(1);
-    expect(links[0].action).toBe("LINK");
-    expect(links[0].details.transactionId).toBe(transactionId);
+    expect(await storedReceipt(receiptId)).toMatchObject({ matchStatus: "matched", matchedTransactionId: transactionId });
+    expect(await auditRows("receipt", receiptId)).toMatchObject([{
+      action: "LINK", household_id: privatePosting || privateAccount ? null : a,
+      user_id: actors.get("owner")!.id, details: { transactionId },
+    }]);
     // Nothing about the transaction changed, so no transaction UPDATE row.
     expect(await auditRows("transaction", transactionId)).toHaveLength(0);
   });
 
-  it("writes one LINK and one OCR UPDATE when OCR results automatically match a posting", async () => {
-    await seed(undefined);
-    await optInToReceiptAutomation(actors.get("owner")!.id);
+  it.each([false, true])("writes one signed LINK and one OCR UPDATE on an automatic match (private: %s)", async isPrivate => {
+    await seed(undefined, "owner", { isPrivate });
+    const ownerId = actors.get("owner")!.id;
+    await optInToReceiptAutomation(ownerId);
     const response = await signed(request(app).post(`/api/receipts/${receiptId}/ocr-results`))
       .send({ ...qualifiedOcr("25.00", "2026-11-10"), merchantName: BANK_NAME }).expect(200);
     expect(response.body.data).toMatchObject({ autoMatched: true, matchedTransactionId: transactionId });
     const audits = await auditRows("receipt", receiptId);
     expect(audits.map(row => row.action).sort()).toEqual(["LINK", "UPDATE"]);
-    expect(audits.find(row => row.action === "LINK")?.details).toMatchObject({ transactionId, method: "auto" });
+    expect(audits.find(row => row.action === "LINK")).toMatchObject({
+      household_id: isPrivate ? null : a, user_id: ownerId, details: { transactionId, method: "auto" },
+    });
+    expect(audits.find(row => row.action === "UPDATE")).toMatchObject({ household_id: a, user_id: ownerId });
   });
 
   it.each(["wrong merchant", "multiple exact expenses"])("withholds after-OCR and explicit retry effects for %s", async reason => {
@@ -258,14 +273,17 @@ describe("FIN-16 and NEW-32 receipt match audit (real HTTP/DB)", () => {
       household_id: isPrivate ? null : a,
       details: { receiptId, source: "receipts.match" },
     });
+    expect(await auditRows("receipt", receiptId)).toMatchObject([{
+      action: "LINK", user_id: null, household_id: isPrivate ? null : a,
+      details: { transactionId, source: "receipts.match" },
+    }]);
   });
 
-  it("rolls the match back when the audit insert fails", async () => {
-    await seed(MERCHANT_NAME);
-    await refuseAuditInsert([
-      { entityType: "receipt", id: receiptId, action: "LINK" },
-      { entityType: "transaction", id: transactionId, action: "UPDATE" },
-    ], async () => {
+  it.each(["transaction audit", "private link audit"] as const)("rolls the match back when its %s fails", async refused => {
+    await seed(MERCHANT_NAME, "owner", { isPrivate: refused === "private link audit" });
+    await refuseAuditInsert(refused === "private link audit"
+      ? [{ entityType: "receipt", id: receiptId, action: "LINK" }]
+      : [{ entityType: "transaction", id: transactionId, action: "UPDATE" }], async () => {
       const res = await signed(request(app).post("/api/receipts/" + receiptId + "/match")).send({ transactionId });
       expect(res.status).toBeGreaterThanOrEqual(500);
       const [receipt] = await db.select().from(pendingReceipts).where(eq(pendingReceipts.id, receiptId));
@@ -274,6 +292,8 @@ describe("FIN-16 and NEW-32 receipt match audit (real HTTP/DB)", () => {
       const [transaction] = await db.select().from(transactions).where(eq(transactions.id, transactionId));
       expect(transaction.merchantId).toBeNull();
       expect(transaction.name).toBe("raw bank text 0042");
+      expect(await auditRows("receipt", receiptId)).toEqual([]);
+      expect(await auditRows("transaction", transactionId)).toEqual([]);
     });
   });
 

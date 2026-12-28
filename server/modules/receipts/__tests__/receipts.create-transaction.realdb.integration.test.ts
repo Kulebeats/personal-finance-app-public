@@ -3,8 +3,9 @@
  * a negative amount. Real HTTP request against real Postgres; the receipt row is the only seed.
  */
 import { randomUUID } from "node:crypto";
+import { Client } from "pg";
 import request from "supertest";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { pendingReceipts, transactions, userPreferences } from "@shared/schema";
 import { db, pool } from "../../../db";
@@ -44,6 +45,12 @@ async function state(receiptId: string, accountId: string) {
     receipt: (await pool.query("SELECT match_status, matched_transaction_id FROM pending_receipts WHERE id=$1", [receiptId])).rows[0],
     conversions: (await pool.query("SELECT transaction_id FROM receipt_conversion_records WHERE receipt_id=$1", [receiptId])).rows,
   };
+}
+
+async function receiptLinks(receiptId: string) {
+  return (await pool.query(
+    "SELECT id, household_id, user_id, details FROM audit_logs WHERE entity_type='receipt' AND entity_id=$1 AND action='LINK'",
+    [receiptId])).rows;
 }
 
 // Side effects a conversion would leave. The receipt LINK audit is keyed by the receipt id.
@@ -87,8 +94,8 @@ describe("NEW-18 receipt create-transaction (real Postgres)", () => {
     expect((await state(receiptId, accountId)).postings).toHaveLength(1);
   });
 
-  it("charges once: an identical replay returns the same posting and a changed repeat is refused with 409", async () => {
-    const accountId = await insertAccount(fx);
+  it.each([false, true])("charges once on replay and audits with the account audience (private account: %s)", async isPrivate => {
+    const accountId = await insertAccount(fx, { isPrivate });
     const receiptId = await insertReceipt();
 
     const first = await convert(receiptId, accountId, "25.00");
@@ -99,6 +106,10 @@ describe("NEW-18 receipt create-transaction (real Postgres)", () => {
     expect(posted.postings).toEqual([{ id: transactionId, amount: "25.00", type: "expense", source: "receipt_scan" }]);
     expect(posted.receipt).toEqual({ match_status: "matched", matched_transaction_id: transactionId });
     expect(posted.conversions).toEqual([{ transaction_id: transactionId }]);
+    const links = await receiptLinks(receiptId);
+    expect(links).toMatchObject([{
+      household_id: isPrivate ? null : fx.householdId, user_id: fx.userId, details: { transactionId, method: "create" },
+    }]);
 
     const replay = await convert(receiptId, accountId, "25.00");
     expect(replay.status).toBe(200);
@@ -108,6 +119,40 @@ describe("NEW-18 receipt create-transaction (real Postgres)", () => {
     const changed = await convert(receiptId, accountId, "30.00");
     expect(changed.status).toBe(409);
     expect(await state(receiptId, accountId)).toEqual(posted);
+    expect(await receiptLinks(receiptId)).toEqual(links);
+  });
+
+  it("rolls back a private-account conversion when its receipt LINK audit fails", async () => {
+    const accountId = await insertAccount(fx, { isPrivate: true });
+    const receiptId = await insertReceipt();
+    const before = await state(receiptId, accountId);
+    const trail = await conversionTrail(receiptId, accountId);
+    const query = Client.prototype.query;
+    let insertedLink = false;
+    const intercept = function (this: Client, ...args: unknown[]) {
+      const command = args[0];
+      const text = typeof command === "string" ? command
+        : command && typeof command === "object" && "text" in command ? command.text : undefined;
+      const values = args[1];
+      if (typeof text === "string" && /^insert into "audit_logs"/i.test(text) &&
+        Array.isArray(values) && values.includes(receiptId) && values.includes("LINK")) {
+        return Promise.resolve(Reflect.apply(query, this, args)).then(() => {
+          insertedLink = true;
+          throw new Error("Synthetic receipt LINK audit failure");
+        });
+      }
+      return Reflect.apply(query, this, args);
+    };
+    const spy = vi.spyOn(Client.prototype, "query").mockImplementation(intercept as typeof Client.prototype.query);
+    try {
+      await convert(receiptId, accountId, "25.00").expect(500);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(insertedLink).toBe(true);
+    expect(await state(receiptId, accountId)).toEqual(before);
+    expect(await conversionTrail(receiptId, accountId)).toEqual(trail);
+    expect(await receiptLinks(receiptId)).toEqual([]);
   });
 
   it("serializes two concurrent conversions of one receipt: exactly one posting wins, the other gets 409", async () => {

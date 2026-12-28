@@ -34,7 +34,7 @@ import * as fs from "fs/promises";
 import * as path from "path";
 import { randomUUID } from "crypto";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import { db } from "../../../db";
 import {
   users,
@@ -74,6 +74,7 @@ interface SeededHousehold {
   userEmail: string;
   accountId: string;
   transactionId: string;
+  receiptId: string;
   merchantId: string;
   paths: UploadFixturePaths;
 }
@@ -207,7 +208,8 @@ async function seedHouseholdWithUploads(
   });
 
   // Transaction + attachment (AttachmentService.ts convention: absolute path).
-  const transactionId = randomUUID();
+  // Include a hex letter so the uppercase audit fixture always differs from the stored UUID.
+  const transactionId = `a${randomUUID().slice(1)}`;
   await db.insert(transactions).values({
     id: transactionId,
     householdId,
@@ -284,6 +286,7 @@ async function seedHouseholdWithUploads(
     userEmail: testUser.email,
     accountId,
     transactionId,
+    receiptId,
     merchantId,
     paths: {
       goalImagePath,
@@ -340,6 +343,7 @@ async function cleanupHousehold(seed: SeededHousehold): Promise<void> {
 describe("Right-to-Erasure Disk File Cleanup (R13 / audit v2 finding D2)", () => {
   let erased: SeededHousehold;
   let bystander: SeededHousehold;
+  const auditFixtureIds: string[] = [];
   const label = `${Date.now()}`;
 
   beforeAll(async () => {
@@ -360,6 +364,7 @@ describe("Right-to-Erasure Disk File Cleanup (R13 / audit v2 finding D2)", () =>
   });
 
   afterAll(async () => {
+    if (auditFixtureIds.length) await db.delete(auditLogs).where(inArray(auditLogs.id, auditFixtureIds));
     await cleanupHousehold(erased);
     await cleanupHousehold(bystander);
     // Preserve any files outside this fixture; remove only an empty directory.
@@ -380,6 +385,32 @@ describe("Right-to-Erasure Disk File Cleanup (R13 / audit v2 finding D2)", () =>
       householdId: erased.householdId, receiptId: receipt.id, transactionId: erased.transactionId,
       requestVersion: 1, requestHash: "0".repeat(64),
     });
+    const linkAudit = (entityId: string, transactionId: string, overrides: Partial<Pick<typeof auditLogs.$inferInsert,
+      "action" | "entityType" | "householdId" | "userId">> = {}) => ({
+      id: randomUUID(), householdId: null, userId: null, entityType: "receipt", action: "LINK", entityId,
+      details: { transactionId }, ...overrides,
+    });
+    const purgedAudits = [
+      linkAudit(receipt.id, erased.transactionId, { userId: erased.userId }),
+      // A deleted receipt can still have a surviving posting, and an older posting can already be gone.
+      linkAudit(randomUUID(), erased.transactionId),
+      linkAudit(randomUUID(), erased.transactionId.toUpperCase(), { userId: erased.userId }),
+      linkAudit(receipt.id, randomUUID()),
+      linkAudit(receipt.id, erased.transactionId, { householdId: erased.householdId, userId: erased.userId }),
+    ];
+    const retainedAudits = [
+      linkAudit(bystander.receiptId, bystander.transactionId, { userId: bystander.userId }),
+      linkAudit(randomUUID(), bystander.transactionId),
+      linkAudit(bystander.receiptId, erased.transactionId),
+      linkAudit(receipt.id, erased.transactionId, { householdId: bystander.householdId }),
+      linkAudit(randomUUID(), "not-a-uuid", { userId: erased.userId }),
+      linkAudit(receipt.id, erased.transactionId, { action: "UPDATE" }),
+      linkAudit(receipt.id, erased.transactionId, { entityType: "transaction" }),
+    ];
+    const fixtureAudits = [...purgedAudits, ...retainedAudits];
+    auditFixtureIds.push(...fixtureAudits.map(({ id }) => id));
+    await db.insert(auditLogs).values(fixtureAudits);
+
     const result = await eraseAccount({
       userId: erased.userId,
       householdId: erased.householdId,
@@ -389,6 +420,8 @@ describe("Right-to-Erasure Disk File Cleanup (R13 / audit v2 finding D2)", () =>
 
     expect(result.householdDeleted).toBe(true);
     expect(await db.select().from(receiptConversionRecords).where(eq(receiptConversionRecords.receiptId, receipt.id))).toEqual([]);
+    const remainingAudits = await db.select({ id: auditLogs.id }).from(auditLogs).where(inArray(auditLogs.id, auditFixtureIds));
+    expect(remainingAudits.map(({ id }) => id).sort()).toEqual(retainedAudits.map(({ id }) => id).sort());
 
     // ---- Erased household/user: every covered category is gone from disk ----
     expect(await fileExists(erased.paths.goalImagePath)).toBe(false);

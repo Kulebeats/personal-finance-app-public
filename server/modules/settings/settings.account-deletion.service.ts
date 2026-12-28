@@ -46,6 +46,7 @@ import {
   recordErasedFileFailures,
 } from "./settings.account-deletion.files";
 import { drainErasurePurgeItems, recordPurgeItems } from "./settings.account-deletion.purge";
+import { deleteHouseholdPrivateReceiptLinks } from "./settings.account-deletion.receipt-audits";
 import { lockUserMembership } from "../../repositories/householdMembershipLock";
 import { recordAuthorityCommitted, recordAuthorityIntent } from "../../core/restore/authorityLog";
 import {
@@ -108,7 +109,6 @@ import {
   grzTBills,
   pensionHoldings,
   pensionContributions,
-  // user-scoped
 } from "@shared/schema";
 
 export interface AccountDeletionContext {
@@ -260,7 +260,7 @@ async function deleteHouseholdFinancialData(
     .where(inArray(budgetPeriods.budgetId, byHH(budgets)));
   await tx.delete(budgets).where(eq(budgets.householdId, householdId));
 
-  // Last-member erasure removes conversion proof and receipt links before postings.
+  await deleteHouseholdPrivateReceiptLinks(tx, householdId);
   await tx.execute(sql`SELECT set_config('app.erasing_household', ${householdId}, true)`);
   await tx.delete(receiptConversionRecords).where(eq(receiptConversionRecords.householdId, householdId));
   await tx
