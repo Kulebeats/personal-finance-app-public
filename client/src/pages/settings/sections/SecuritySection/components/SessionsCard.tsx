@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useSyncExternalStore } from "react";
+import { onlineManager } from "@tanstack/react-query";
 import { SettingsCard } from "@/features/settings/components/SettingsCard";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -28,6 +29,9 @@ import {
   useRevokeAllOtherSessions,
 } from "@/hooks/useSecurity";
 
+const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
+const readOnline = () => onlineManager.isOnline();
+
 const formatDate = (dateStr: string) =>
   new Date(dateStr).toLocaleDateString("en-US", {
     month: "short",
@@ -48,9 +52,13 @@ const getDeviceIcon = (deviceType: string | null) => {
 };
 
 export function SessionsCard() {
-  const { data: sessions, isLoading, isError, isFetching, refetch } = useSessions();
+  const { data: sessions, isLoading, isError, isFetching, fetchStatus, refetch } = useSessions();
   const revokeSession = useRevokeSession();
   const revokeAllOther = useRevokeAllOtherSessions();
+  const isOnline = useSyncExternalStore(subscribeOnline, readOnline, readOnline);
+  const isPaused = fetchStatus === "paused";
+  const readInProgress = isFetching || isPaused;
+  const canRevoke = isOnline && !isError && !readInProgress;
 
   if (isLoading) {
     return (
@@ -72,7 +80,7 @@ export function SessionsCard() {
       title="Active Sessions"
       description="Manage your logged-in devices"
       action={
-        !isError && sessions && sessions.length > 1 ? (
+        canRevoke && sessions && sessions.length > 1 ? (
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <Button variant="outline" size="sm">
@@ -91,7 +99,7 @@ export function SessionsCard() {
               <AlertDialogFooter>
                 <AlertDialogCancel>Cancel</AlertDialogCancel>
                 <AlertDialogAction
-                  onClick={() => revokeAllOther.mutate()}
+                  onClick={() => { if (onlineManager.isOnline()) revokeAllOther.mutate(); }}
                   className="bg-destructive hover:bg-destructive/90"
                 >
                   Revoke All
@@ -102,14 +110,19 @@ export function SessionsCard() {
         ) : null
       }
     >
+      {(isPaused || !isOnline) && (
+        <p role="status" className="py-4 text-sm text-muted-foreground">
+          {isPaused ? "Waiting for a connection to load active sessions." : "You're offline. Reconnect to revoke sessions."}
+        </p>
+      )}
       {isError ? (
         <div className="space-y-2">
           <p role="alert" className="text-sm text-destructive">Active sessions could not be loaded.</p>
-          <Button variant="outline" size="sm" disabled={isFetching} onClick={() => { void refetch(); }}>
+          <Button variant="outline" size="sm" disabled={readInProgress} onClick={() => { void refetch({ cancelRefetch: false }); }}>
             Retry loading sessions
           </Button>
         </div>
-      ) : !sessions || sessions.length === 0 ? (
+      ) : isPaused ? null : !sessions || sessions.length === 0 ? (
         <p className="text-sm text-muted-foreground py-4">
           No active sessions found.
         </p>
@@ -147,12 +160,12 @@ export function SessionsCard() {
                   Trusted
                 </Badge>
               )}
-              {session.isCurrent === false && (
+              {canRevoke && session.isCurrent === false && (
                 <Button
                   variant="ghost"
                   size="sm"
                   aria-label={`Revoke session for ${session.browser || "Unknown Browser"} on ${session.os || "Unknown OS"}`}
-                  onClick={() => revokeSession.mutate(session.id)}
+                  onClick={() => { if (onlineManager.isOnline()) revokeSession.mutate(session.id); }}
                   disabled={revokeSession.isPending}
                 >
                   <LogOut className="w-4 h-4" />

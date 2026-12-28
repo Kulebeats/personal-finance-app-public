@@ -235,7 +235,7 @@ const NOT_MUTATED = {
     writes: [LOGIN_FORM, w('POST', '/api/weekly-recap/generate', { weekOf: 'picks which finished week is saved; the spec looks for its amount under that exact week' })] },
   'e2e/completion-new37-browser.spec.ts': { reason: 'read-only: data is seeded in the database; it reads the clipboard, the greeting, transfer labels and two CSV downloads, and its goal-wizard check asserts that nothing is sent',
     writes: [LOGIN_FORM] },
-  'e2e/completion-r01.spec.ts': { reason: 'its device writes are a step-up password, refused if changed, and a revoke DELETE with no body; both go through ledgerRequest',
+  'e2e/completion-r01.spec.ts': { reason: 'its device writes are a step-up password, refused if changed, and a revoke DELETE with no body; direct API writes use ledgerRequest and mounted writes use the protected browser ledger',
     writes: [LOGIN_FORM, STEP_UP, w('DELETE', /^\/api\/settings\/security\/sessions\/[^/]+$/, {})] },
   'e2e/completion-r04-recurring-lifecycle.spec.ts': { reason: 'pause sends no body; skip sends only occurrenceDate, which is never stored (a changed date is a no-op or a 409)', writes: [
     LOGIN_FORM,

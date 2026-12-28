@@ -1,3 +1,4 @@
+import type { BrowserContext, Response } from "@playwright/test";
 import { test, expect, type Page } from "./protected-test";
 import { createCompletionFixture, type CompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
@@ -6,6 +7,8 @@ import { ledgerRequest } from "./utils/write-ledger";
 const securityPath = "/settings/security";
 const sessionsPath = "/api/settings/security/sessions";
 const historyPath = "/api/settings/security/login-history";
+const stepUpPath = "/api/settings/security/step-up";
+const revokeAction = /^Revoke session for /;
 type SessionIdentity = { id: string; isCurrent: boolean };
 type SessionRow = SessionIdentity & { browser: string | null; os: string | null };
 type LoginHistoryRow = { id: string; success: boolean };
@@ -38,6 +41,26 @@ async function persistedLoginHistory(userId: string) {
   )).rows);
 }
 
+function expectSigned(response: Response, fixture: CompletionFixture) {
+  const headers = response.request().headers();
+  expect(headers["x-capital-subject"]).toBe(fixture.userId);
+  expect(headers["x-capital-household"]).toBe(fixture.householdId);
+}
+
+const securityCard = (page: Page, name: string) => page.locator("div.rounded-xl.bg-card").filter({
+  has: page.getByRole("heading", { name, exact: true, level: 2 }),
+});
+
+async function closeContexts(...contexts: BrowserContext[]) {
+  // Close pages with guards installed, then drain their in-flight handlers
+  // before disposing the request contexts that own fetched response bodies.
+  for (const context of contexts) {
+    for (const page of context.pages()) await page.close();
+    await context.unrouteAll({ behavior: "wait" });
+    await context.close();
+  }
+}
+
 async function expectSecurityCards(
   page: Page, securityUrl: string, fixture: CompletionFixture, navigate: () => Promise<unknown>,
   expectedSessions: SessionIdentity[], expectedHistory: LoginHistoryRow[],
@@ -52,9 +75,7 @@ async function expectSecurityCards(
   await expect(page).toHaveURL(securityUrl);
   for (const response of [sessionsResponse, historyResponse]) {
     expect(response.status()).toBe(200);
-    const headers = response.request().headers();
-    expect(headers["x-capital-subject"]).toBe(fixture.userId);
-    expect(headers["x-capital-household"]).toBe(fixture.householdId);
+    expectSigned(response, fixture);
   }
 
   const sessionsBody: { success: boolean; data: { sessions: SessionRow[] } } = await sessionsResponse.json();
@@ -68,12 +89,8 @@ async function expectSecurityCards(
   expect(history).toHaveLength(expectedHistory.length);
   expect(history.map(({ id, success }) => ({ id, success }))).toEqual(expect.arrayContaining(expectedHistory));
 
-  const card = (name: string) => page.locator("div.rounded-xl.bg-card").filter({
-    has: page.getByRole("heading", { name, exact: true, level: 2 }),
-  });
-  const sessionsCard = card("Active Sessions");
+  const sessionsCard = securityCard(page, "Active Sessions");
   const rows = sessionsCard.locator("div.rounded-lg");
-  const revokeAction = /^Revoke session for /;
   await expect(rows).toHaveCount(sessions.length);
   await expect(sessionsCard.getByText("Current", { exact: true })).toHaveCount(1);
   await expect(sessionsCard.getByRole("button", { name: revokeAction })).toHaveCount(sessions.length - 1);
@@ -93,7 +110,7 @@ async function expectSecurityCards(
   if (sessions.length > 1) await expect(revokeAll).toBeVisible();
   else await expect(revokeAll).toHaveCount(0);
 
-  const loginHistoryCard = card("Login History");
+  const loginHistoryCard = securityCard(page, "Login History");
   await expect(loginHistoryCard.getByText("Successful login", { exact: true }).filter({ visible: true })).toHaveCount(2);
   await expect(loginHistoryCard.getByText("Failed login attempt", { exact: true })).toHaveCount(0);
 }
@@ -150,12 +167,109 @@ test("two browser jars revoke only the selected authenticated device", async ({ 
     await expectSecurityCards(securityPage, securityUrl, fixture,
       () => securityPage.reload({ waitUntil: "domcontentloaded" }), [preservedSession], loginHistory);
   } finally {
-    // Close pages with guards installed, then drain their in-flight handlers
-    // before disposing the request contexts that own fetched response bodies.
-    for (const context of [second, first]) {
-      for (const page of context.pages()) await page.close();
-      await context.unrouteAll({ behavior: "wait" });
-      await context.close();
-    }
+    await closeContexts(second, first);
+  }
+});
+
+test("revokes another device from Active Sessions after password step-up", async ({ browser, baseURL }) => {
+  expect(baseURL).toBeTruthy();
+  const fixture = await createCompletionFixture();
+  const first = await browser.newContext({ baseURL, timezoneId: "Africa/Lusaka" });
+  const second = await browser.newContext({ baseURL, timezoneId: "Africa/Lusaka" });
+  try {
+    const securityPage = await first.newPage();
+    const secondPage = await second.newPage();
+    await signIn(securityPage, fixture);
+    const firstList = await first.request.get(sessionsPath);
+    expect(firstList.status()).toBe(200);
+    const initial: SessionRow[] = (await firstList.json()).data.sessions;
+    expect(initial).toMatchObject([{ isCurrent: true }]);
+    const preservedId = initial[0].id;
+
+    await signIn(secondPage, fixture);
+    const secondList = await second.request.get(sessionsPath);
+    expect(secondList.status()).toBe(200);
+    const secondSessions: SessionRow[] = (await secondList.json()).data.sessions;
+    expect(secondSessions).toHaveLength(2);
+    const other = secondSessions.filter(row => row.isCurrent === true);
+    expect(other).toHaveLength(1);
+    const selectedId = other[0].id;
+    expect(selectedId).not.toBe(preservedId);
+    expect(secondSessions.find(row => row.id === preservedId)?.isCurrent).toBe(false);
+
+    const preserved = { id: preservedId, isCurrent: true };
+    const before = { tracking: [preservedId, selectedId].sort(), stored: 2, revoked: 0, generation: 0 };
+    expect(await persistedSessions(fixture.userId)).toEqual(before);
+    const history = await persistedLoginHistory(fixture.userId);
+    expect(history.map(entry => entry.success)).toEqual([true, true]);
+    const securityUrl = new URL(securityPath, baseURL).href;
+    await expectSecurityCards(securityPage, securityUrl, fixture,
+      () => securityPage.goto(securityPath, { waitUntil: "domcontentloaded" }),
+      [preserved, { id: selectedId, isCurrent: false }], history);
+
+    const matches = (response: Response, method: string, path: string) =>
+      response.request().method() === method && response.url() === new URL(path, securityUrl).href;
+    const revokePath = `${sessionsPath}/${selectedId}`;
+    const sessionsCard = securityCard(securityPage, "Active Sessions");
+    const [refused] = await Promise.all([
+      securityPage.waitForResponse(response => matches(response, "DELETE", revokePath)),
+      sessionsCard.getByRole("button", { name: revokeAction }).click(),
+    ]);
+    expectSigned(refused, fixture);
+    expect(refused.request().postData() === null).toBe(true);
+    expect(refused.status()).toBe(401);
+    expect(await refused.json()).toMatchObject({
+      success: false, requiresStepUp: true, level: "SETTINGS", error: { code: "STEP_UP_REQUIRED" },
+    });
+
+    const dialog = securityPage.getByRole("dialog", { name: "Confirm it's you", exact: true });
+    await expect(dialog).toBeVisible();
+    expect(await persistedSessions(fixture.userId)).toEqual(before);
+    expect((await second.request.get(sessionsPath)).status()).toBe(200);
+
+    await dialog.getByLabel("Password", { exact: true }).fill(fixture.password);
+    // The mounted card can refetch as soon as the replay commits.
+    const mountedRead = securityPage.waitForResponse(async response => {
+      if (!matches(response, "GET", sessionsPath) || response.status() !== 200) return false;
+      const body = await response.json().catch(() => null);
+      const rows = body?.data?.sessions;
+      return body?.success === true && Array.isArray(rows) && rows.length === 1 &&
+        rows[0].id === preservedId && rows[0].isCurrent === true;
+    });
+    void mountedRead.catch(() => undefined);
+    const [verified, replayed] = await Promise.all([
+      securityPage.waitForResponse(response => matches(response, "POST", stepUpPath)),
+      securityPage.waitForResponse(response => matches(response, "DELETE", revokePath)),
+      dialog.getByRole("button", { name: "Confirm", exact: true }).click(),
+    ]);
+    expectSigned(verified, fixture);
+    expect(verified.status()).toBe(200);
+    expect(Object.keys(verified.request().postDataJSON() ?? {})).toEqual(["password"]);
+    expect((await verified.json()).success).toBe(true);
+    expectSigned(replayed, fixture);
+    expect(replayed.request().postData() === null).toBe(true);
+    expect(replayed.status()).toBe(200);
+    expect((await replayed.json()).success).toBe(true);
+    expectSigned(await mountedRead, fixture);
+
+    await expect(dialog).toBeHidden();
+    await expect(securityPage).toHaveURL(securityUrl);
+    await expect(sessionsCard.locator("div.rounded-lg")).toHaveCount(1);
+    await expect(sessionsCard.getByText("Current", { exact: true })).toBeVisible();
+    await expect(sessionsCard.getByRole("button", { name: revokeAction })).toHaveCount(0);
+    await expect(sessionsCard.getByRole("button", { name: "Revoke All Others", exact: true })).toHaveCount(0);
+    expect(await persistedSessions(fixture.userId)).toEqual({ tracking: [preservedId], stored: 1, revoked: 1, generation: 0 });
+
+    const denied = await second.request.get(sessionsPath);
+    expect(denied.status()).toBe(401);
+    expect((await denied.json()).error.code).toBe("UNAUTHORIZED");
+    const retained = await first.request.get("/api/auth/me");
+    expect(retained.status()).toBe(200);
+    expect((await retained.json()).data.user.id).toBe(fixture.userId);
+    await secondPage.reload();
+    await expect(secondPage).toHaveURL(/\/login(?:\?|$)/);
+    await expect(secondPage.getByRole("button", { name: /sign in/i })).toBeVisible();
+  } finally {
+    await closeContexts(second, first);
   }
 });
