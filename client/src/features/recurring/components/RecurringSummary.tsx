@@ -7,8 +7,11 @@
 import { Check } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { formatCurrency } from "@/lib/money";
+import { isCurrencyCode } from "@shared/denomination";
 import type { RecurringTransaction } from "@/hooks/useRecurring";
 import type { MoneyDto } from "@shared/money";
+import type { UpcomingBillsStatus } from "../hooks/useRecurringPageData";
+import { hasConfirmedUpcomingBills, UpcomingBillDate, UpcomingBillsFeedback } from "./UpcomingBillsDisplay";
 
 interface RecurringSummaryProps {
   totalRecurring: MoneyDto;
@@ -19,6 +22,8 @@ interface RecurringSummaryProps {
   monthName: string;
   currency: string;
   upcomingBills: RecurringTransaction[];
+  upcomingStatus?: UpcomingBillsStatus;
+  onRetryUpcoming?: () => void;
   recurringCount: number;
   onViewAll: () => void;
 }
@@ -31,39 +36,54 @@ export function RecurringSummary({
   monthName,
   currency,
   upcomingBills,
+  upcomingStatus = "ready",
+  onRetryUpcoming,
   recurringCount,
   onViewAll,
 }: RecurringSummaryProps) {
+  const hasCurrency = isCurrencyCode(currency);
+  const confirmedUpcoming = hasConfirmedUpcomingBills(upcomingStatus);
+
   return (
     <div className="space-y-6">
+      <p className="text-sm text-muted-foreground">Selected calendar month {monthName}</p>
+
       {/* Total Card */}
       <Card className="p-6 bg-primary/5 border-primary/20 shadow-sm">
         <h3 className="text-sm font-medium text-muted-foreground uppercase tracking-wider mb-2">
           Total Recurring
         </h3>
-        <div className="text-3xl font-bold text-foreground mb-1">
-          {formatCurrency(totalRecurring)}
-        </div>
-        <div className="text-sm text-muted-foreground">
-          Estimated for {monthName}
-        </div>
-        {excludedCount > 0 && (
-          <p className="mt-2 text-xs text-muted-foreground">
-            {excludedCount === 1
-              ? `1 rule is not included because its amount is not confirmed in ${currency}.`
-              : `${excludedCount} rules are not included because their amounts are not confirmed in ${currency}.`}
+        {hasCurrency ? (
+          <>
+            <div className="text-3xl font-bold text-foreground mb-1">
+              {formatCurrency(totalRecurring)}
+            </div>
+            <div className="text-sm text-muted-foreground">
+              One amount per rule, regardless of payment frequency.
+            </div>
+            {excludedCount > 0 && (
+              <p className="mt-2 text-xs text-muted-foreground">
+                {excludedCount === 1
+                  ? `1 rule is not included because its amount is not confirmed in ${currency}.`
+                  : `${excludedCount} rules are not included because their amounts are not confirmed in ${currency}.`}
+              </p>
+            )}
+            <div className="mt-4 pt-4 border-t border-primary/10 flex justify-between text-sm">
+              <span className="text-muted-foreground">Bills</span>
+              <span className="font-medium">{formatCurrency(billsTotal)}</span>
+            </div>
+            <div className="mt-2 flex justify-between text-sm">
+              <span className="text-muted-foreground">Income</span>
+              <span className="font-medium text-chart-income">
+                {formatCurrency(incomeTotal)}
+              </span>
+            </div>
+          </>
+        ) : (
+          <p role="status" className="text-sm text-muted-foreground">
+            Totals are unavailable until the household currency is available.
           </p>
         )}
-        <div className="mt-4 pt-4 border-t border-primary/10 flex justify-between text-sm">
-          <span className="text-muted-foreground">Bills</span>
-          <span className="font-medium">{formatCurrency(billsTotal)}</span>
-        </div>
-        <div className="mt-2 flex justify-between text-sm">
-          <span className="text-muted-foreground">Income</span>
-          <span className="font-medium text-chart-income">
-            {formatCurrency(incomeTotal)}
-          </span>
-        </div>
       </Card>
 
       {/* Upcoming Bills */}
@@ -71,30 +91,29 @@ export function RecurringSummary({
         <div className="p-4 border-b border-border bg-muted/30 flex justify-between items-center">
           <h3 className="font-semibold text-foreground">Upcoming Bills</h3>
           <button
+            type="button"
             onClick={onViewAll}
-            className="text-xs text-primary font-medium hover:underline"
+            disabled={!confirmedUpcoming}
+            className="text-xs text-primary font-medium enabled:hover:underline disabled:opacity-50"
           >
             View All
           </button>
         </div>
-        <div className="divide-y divide-border/50" data-testid="upcoming-bills-list">
-          {upcomingBills.slice(0, 4).map((item) => {
-            const dueDate = new Date(item.nextDueDate);
-            return (
+        {!confirmedUpcoming ? (
+          <UpcomingBillsFeedback status={upcomingStatus} onRetry={onRetryUpcoming} />
+        ) : (
+          <div className="divide-y divide-border/50" data-testid="upcoming-bills-list">
+            {upcomingBills.slice(0, 4).map((item) => (
               <div
                 key={item.id}
                 data-testid="upcoming-bill-item"
                 className="p-4 flex items-center justify-between hover:bg-muted/20 group"
               >
                 <div className="flex items-center gap-3">
-                  <div className="flex flex-col items-center justify-center w-10 h-10 bg-card dark:bg-slate-800 border border-border rounded text-xs font-bold shadow-sm group-hover:border-primary/40 transition-colors">
-                    <span className="text-chart-expense uppercase text-[9px]">
-                      {dueDate.toLocaleDateString("en-US", { month: "short" })}
-                    </span>
-                    <span className="text-lg leading-none">
-                      {dueDate.getDate()}
-                    </span>
-                  </div>
+                  <UpcomingBillDate
+                    date={item.nextDueDate}
+                    className="bg-card shadow-sm transition-colors group-hover:border-primary/40 dark:bg-slate-800"
+                  />
                   <div>
                     <div className="font-medium text-foreground">
                       {item.name}
@@ -108,14 +127,14 @@ export function RecurringSummary({
                   {formatCurrency(item.amount)}
                 </div>
               </div>
-            );
-          })}
-          {upcomingBills.length === 0 && (
-            <div className="p-4 text-center text-muted-foreground">
-              No upcoming bills
-            </div>
-          )}
-        </div>
+            ))}
+            {upcomingBills.length === 0 && (
+              <div className="p-4 text-center text-muted-foreground">
+                No upcoming bills
+              </div>
+            )}
+          </div>
+        )}
       </Card>
 
       {/* Status Card */}

@@ -64,8 +64,9 @@ test("recurring page shows each household member only their visible upcoming pay
       await expect(list.getByTestId("upcoming-bill-item")).toHaveCount(viewer.ids.length);
       await expect(list.getByText("Shared fare", { exact: true })).toBeVisible();
       await expect(list.getByText("Private dues", { exact: true })).toHaveCount(viewer.ids.includes(privateRule) ? 1 : 0);
-      const header = viewer.page.getByText(/upcoming payments totaling/);
-      await expect(header).toContainText(`${viewer.ids.length} upcoming payments totaling`);
+      const paymentSummary = `${viewer.ids.length} upcoming ${viewer.ids.length === 1 ? "payment" : "payments"} totaling`;
+      const header = viewer.page.getByText(paymentSummary);
+      await expect(header).toContainText(paymentSummary);
       await expect(header).toContainText(viewer.total);
     }
   } finally {

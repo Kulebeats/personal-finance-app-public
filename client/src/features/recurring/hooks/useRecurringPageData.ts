@@ -6,9 +6,12 @@
  * ideally come from server API per enterprise patterns.
  */
 
-import { useState, useCallback, useEffect, useRef, type SetStateAction } from "react";
+import { useState, useCallback, useEffect, useRef, useSyncExternalStore, type SetStateAction } from "react";
+import { isHouseholdActionOnline, subscribeHouseholdConnectivity } from "@/hooks/household-action-online";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { useHouseholdCalendarTimeZone } from "@/lib/calendarZone";
+import { isParsableMoneyString } from "@/lib/money";
+import { isCurrencyCode } from "@shared/denomination";
 import { householdCalendarDate } from "@shared/household-calendar";
 import { sumInCurrency } from "../recurringTotals";
 import {
@@ -53,6 +56,15 @@ function getEditUpdates(item: RecurringTransaction, form: RecurringEditForm): Up
   return updates;
 }
 
+export type UpcomingBillsStatus = "loading" | "offline" | "error" | "ready" | "last-saved";
+
+function isUpcomingBill(row: RecurringTransaction) {
+  return !!row && typeof row.id === "string" && typeof row.name === "string"
+    && typeof row.nextDueDate === "string" && typeof row.frequency === "string" && typeof row.type === "string"
+    && typeof row.amount?.amount === "string" && isParsableMoneyString(row.amount.amount)
+    && (row.amount.currency === null || isCurrencyCode(row.amount.currency));
+}
+
 export function useRecurringPageData() {
   const [viewMode, setViewMode] = useState<"calendar" | "list">("calendar");
   const [selectedMonth, setSelectedMonth] = useState<Date | null>(null);
@@ -75,8 +87,32 @@ export function useRecurringPageData() {
   const { currency: defaultCurrency } = useFormatters();
 
   // API hooks
-  const { data: recurringData, isLoading, error, refetch: refetchRecurring } = useRecurring();
-  const { data: upcomingBills } = useUpcomingBills(30);
+  const {
+    data: recurringData, isLoading, error, fetchStatus: rulesFetchStatus, refetch: refetchRecurring,
+  } = useRecurring();
+  const upcomingQuery = useUpcomingBills(30);
+  const online = useSyncExternalStore(
+    subscribeHouseholdConnectivity, isHouseholdActionOnline, isHouseholdActionOnline,
+  );
+  const recurringInitialOffline = !Array.isArray(recurringData) && (!online || rulesFetchStatus === "paused");
+  const upcomingPaused = !online || upcomingQuery.fetchStatus === "paused";
+  const upcomingFailed = upcomingQuery.isError || Boolean(upcomingQuery.error);
+  const upcomingRows = upcomingQuery.data;
+  // A failed refetch can retain its old data throughout a retry.
+  const upcomingBills = !upcomingFailed && Array.isArray(upcomingRows) && upcomingRows.every(isUpcomingBill)
+    ? upcomingRows
+    : undefined;
+  const upcomingStatus: UpcomingBillsStatus = (() => {
+    if (upcomingBills) return upcomingPaused ? "last-saved" : "ready";
+    if (upcomingPaused) return "offline";
+    if (upcomingQuery.fetchStatus === "fetching") return "loading";
+    return upcomingFailed || upcomingQuery.isSuccess ? "error" : "loading";
+  })();
+  const retryUpcoming = () => {
+    if (upcomingStatus === "error" && isHouseholdActionOnline()) {
+      void upcomingQuery.refetch({ cancelRefetch: false });
+    }
+  };
   const deleteRecurring = useDeleteRecurring();
   const pauseRecurring = usePauseRecurring();
   const updateRecurring = useUpdateRecurring();
@@ -98,7 +134,7 @@ export function useRecurringPageData() {
   const monthKey = `${String(year).padStart(4, "0")}-${String(month + 1).padStart(2, "0")}`;
   const calendar = useRecurringCalendar(
     { from: `${monthKey}-01`, to: `${monthKey}-${daysInMonth}` },
-    viewMode === "calendar" && !isLoading && !error,
+    viewMode === "calendar" && !isLoading && !error && !recurringInitialOffline,
   );
   const calendarItems: CalendarItem[] = (calendar.data ?? []).map(({ id, date, rule, amount, status }) => ({
     id, day: Number(date.slice(8)), name: rule.name, amount, status, isPaused: rule.isPaused, raw: rule,
@@ -181,7 +217,10 @@ export function useRecurringPageData() {
     recurringData,
     isLoading,
     error,
+    recurringInitialOffline,
     upcomingBills,
+    upcomingStatus,
+    retryUpcoming,
     calendarItems,
     calendarLoading: calendar.isLoading,
     calendarUnavailable: calendar.isError,

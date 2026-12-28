@@ -28,8 +28,10 @@ import {
 } from "@/components/ui/alert-dialog";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useSettings } from "@/contexts/SettingsContext";
-import { formatCurrency } from "@/lib/format";
-import { parseMoney } from "@/lib/utils";
+import { formatCurrency } from "@/lib/money";
+import {
+  hasConfirmedUpcomingBills, UpcomingBillDate, UpcomingBillsFeedback, UpcomingBillsOfflineNotice,
+} from "@/features/recurring/components/UpcomingBillsDisplay";
 
 // Feature module imports
 import {
@@ -70,6 +72,16 @@ export default function Recurring() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlSearch, data.recurringData]);
 
+  if (data.recurringInitialOffline) {
+    return (
+      <Layout>
+        <Card className="p-6">
+          <p role="status">Connect to the internet to load recurring transactions.</p>
+        </Card>
+      </Layout>
+    );
+  }
+
   // Loading state
   if (data.isLoading) {
     return (
@@ -98,6 +110,7 @@ export default function Recurring() {
           upcomingCount={data.upcomingCount}
           upcomingTotal={data.upcomingTotal}
           upcomingExcluded={data.upcomingExcluded}
+          upcomingStatus={data.upcomingStatus}
           currency={currency}
           viewMode={data.viewMode}
           setViewMode={data.setViewMode}
@@ -169,6 +182,8 @@ export default function Recurring() {
             monthName={data.monthName}
             currency={currency}
             upcomingBills={data.upcomingBills || []}
+            upcomingStatus={data.upcomingStatus}
+            onRetryUpcoming={data.retryUpcoming}
             recurringCount={data.recurringData?.length || 0}
             onViewAll={() => data.setShowAllUpcoming(true)}
           />
@@ -185,25 +200,19 @@ export default function Recurring() {
             <DialogTitle>All Upcoming Bills</DialogTitle>
             <DialogDescription>Bills due in the next 30 days</DialogDescription>
           </DialogHeader>
-          <div className="divide-y divide-border overflow-y-auto max-h-[50vh]">
-            {data.upcomingBills?.map((item) => {
-              const dueDate = new Date(item.nextDueDate);
-              return (
+          {data.upcomingStatus === "last-saved" && <UpcomingBillsOfflineNotice />}
+          {!hasConfirmedUpcomingBills(data.upcomingStatus) ? (
+            <UpcomingBillsFeedback status={data.upcomingStatus} onRetry={data.retryUpcoming} />
+          ) : (
+            <div className="divide-y divide-border overflow-y-auto max-h-[50vh]">
+              {data.upcomingBills?.map((item) => (
                 <div
                   key={item.id}
-                  className="py-3 flex items-center justify-between"
+                  data-testid="upcoming-bill-item"
+                  className="flex items-center justify-between gap-3 py-3"
                 >
                   <div className="flex items-center gap-3">
-                    <div className="flex flex-col items-center justify-center w-10 h-10 bg-muted border border-border rounded text-xs font-bold">
-                      <span className="text-rose-500 uppercase text-[9px]">
-                        {dueDate.toLocaleDateString("en-US", {
-                          month: "short",
-                        })}
-                      </span>
-                      <span className="text-lg leading-none">
-                        {dueDate.getDate()}
-                      </span>
-                    </div>
+                    <UpcomingBillDate date={item.nextDueDate} className="bg-muted" />
                     <div>
                       <div className="font-medium">{item.name}</div>
                       <div className="text-xs text-muted-foreground">
@@ -212,17 +221,17 @@ export default function Recurring() {
                     </div>
                   </div>
                   <div className="font-semibold">
-                    {formatCurrency(parseMoney(item.amount), currency)}
+                    {formatCurrency(item.amount)}
                   </div>
                 </div>
-              );
-            })}
-            {(!data.upcomingBills || data.upcomingBills.length === 0) && (
-              <div className="py-8 text-center text-muted-foreground">
-                No upcoming bills
-              </div>
-            )}
-          </div>
+              ))}
+              {!data.upcomingBills?.length && (
+                <div className="py-8 text-center text-muted-foreground">
+                  No upcoming bills
+                </div>
+              )}
+            </div>
+          )}
         </DialogContent>
       </Dialog>
 

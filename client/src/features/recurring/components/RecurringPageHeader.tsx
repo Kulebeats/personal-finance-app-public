@@ -7,15 +7,19 @@
 import { Calendar as CalendarIcon, List, Plus, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatCurrency } from "@/lib/money";
+import { isCurrencyCode } from "@shared/denomination";
 import { AddTransactionModal } from "@/components/transactions/AddTransactionModal";
 import { RecurringPatternsModal } from "./RecurringPatternsModal";
 import type { MoneyDto } from "@shared/money";
+import type { UpcomingBillsStatus } from "../hooks/useRecurringPageData";
+import { hasConfirmedUpcomingBills, UpcomingBillsOfflineNotice } from "./UpcomingBillsDisplay";
 
 interface RecurringPageHeaderProps {
   upcomingCount: number;
   upcomingTotal: MoneyDto;
   /** Upcoming payments left out of the total: amount not confirmed in `currency` (FIN-05). */
   upcomingExcluded: number;
+  upcomingStatus?: UpcomingBillsStatus;
   currency: string;
   viewMode: "calendar" | "list";
   setViewMode: (mode: "calendar" | "list") => void;
@@ -25,23 +29,42 @@ export function RecurringPageHeader({
   upcomingCount,
   upcomingTotal,
   upcomingExcluded,
+  upcomingStatus = "ready",
   currency,
   viewMode,
   setViewMode,
 }: RecurringPageHeaderProps) {
+  const hasCurrency = isCurrencyCode(currency);
+  const confirmedUpcoming = hasConfirmedUpcomingBills(upcomingStatus);
+
   return (
     <div className="flex items-center justify-between">
       <div>
         <h1 className="text-2xl font-bold text-foreground">Recurring</h1>
-        <p className="text-muted-foreground">
-          You have{" "}
-          <span className="font-bold text-foreground">{upcomingCount}</span>{" "}
-          upcoming payments totaling{" "}
-          <span className="font-bold text-foreground">
-            {formatCurrency(upcomingTotal)}
-          </span>
-        </p>
-        {upcomingExcluded > 0 && (
+        {confirmedUpcoming ? (
+          <p className="text-muted-foreground">
+            You have{" "}
+            <span className="font-bold text-foreground">{upcomingCount}</span>{" "}
+            {upcomingCount === 1 ? "upcoming payment" : "upcoming payments"}
+            {hasCurrency ? " totaling " : "."}
+            {hasCurrency && (
+              <span className="font-bold text-foreground">
+                {formatCurrency(upcomingTotal)}
+              </span>
+            )}
+          </p>
+        ) : (
+          <p className="text-muted-foreground">
+            {upcomingStatus === "loading" ? "Loading upcoming payments…" : "Upcoming payments are unavailable."}
+          </p>
+        )}
+        {upcomingStatus === "last-saved" && <UpcomingBillsOfflineNotice className="text-xs" />}
+        {confirmedUpcoming && !hasCurrency && (
+          <p role="status" className="text-xs text-muted-foreground">
+            Upcoming total unavailable until the household currency is available.
+          </p>
+        )}
+        {confirmedUpcoming && hasCurrency && upcomingExcluded > 0 && (
           <p className="text-xs text-muted-foreground">
             {upcomingExcluded === 1
               ? `1 payment is not included because its amount is not confirmed in ${currency}.`
