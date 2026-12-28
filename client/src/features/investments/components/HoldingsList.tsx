@@ -58,7 +58,9 @@ export function HoldingsList({
           comparison = parseMoneyString(a.quantity).comparedTo(parseMoneyString(b.quantity));
           break;
         case "price":
-          comparison = parseMoneyString(a.security?.currentPrice).comparedTo(parseMoneyString(b.security?.currentPrice));
+          if (a.security?.currentPrice == null) return b.security?.currentPrice == null ? 0 : 1;
+          if (b.security?.currentPrice == null) return -1;
+          comparison = parseMoneyString(a.security.currentPrice).comparedTo(parseMoneyString(b.security.currentPrice));
           break;
         case "change":
           if (a.gainLossPercent == null) return b.gainLossPercent == null ? 0 : 1;
@@ -157,9 +159,10 @@ export function HoldingsList({
                         <AlertTriangle className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
                       </div>
                     )}
-                  {formatCurrency(
-                    Number(h.security?.currentPrice ?? "0"),
-                    h.security?.currency ?? displayCurrency,
+                  {/* A stored price has at most 15 digits, which a number holds exactly. */}
+                  {h.security?.currentPrice == null ? <span className="text-muted-foreground text-xs">No price</span> : formatCurrency(
+                    Number(h.security.currentPrice),
+                    h.security.currency ?? displayCurrency,
                     UNIT_PRICE_DIGITS,
                   )}
                 </div>
@@ -173,7 +176,8 @@ export function HoldingsList({
                 {new Intl.NumberFormat(undefined, { maximumFractionDigits: QUANTITY_DIGITS }).format(h.quantity as `${number}`)}
               </td>
               <td className="px-6 py-4 text-right font-medium tabular-nums">
-                {formatCurrency(toMoneyNumber(h.currentValue ?? "0"), h.currentValue?.currency ?? h.baseCurrency ?? displayCurrency)}
+                {h.currentValue ? formatCurrency(toMoneyNumber(h.currentValue), h.currentValue.currency)
+                  : <span className="text-muted-foreground text-xs">Unavailable</span>}
               </td>
               <td className="px-6 py-4 text-right font-medium tabular-nums">
                 {h.gainLossPercent == null ? <span className="text-muted-foreground text-xs">Unavailable</span> : <span

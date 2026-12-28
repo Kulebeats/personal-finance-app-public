@@ -147,6 +147,24 @@ describe("HoldingsList", () => {
     expect(rows[2]).toHaveTextContent("123,456,789.12345677");
   });
 
+  it("says a holding has no price instead of showing zero, and sorts it after priced ones", () => {
+    const row = (id: string, symbol: string, currentPrice: string | null): Holding =>
+      ({ ...datedHolding, id, security: { ...datedHolding.security!, symbol, currentPrice } });
+    const emptied: Holding = { ...row("none", "NONE", null), quantity: "0", currentValue: { amount: "0.00", currency: "ZMW" } };
+    render(
+      <TestWrapper>
+        <HoldingsList holdings={[emptied, row("free", "FREE", "0.0000"), row("top", "TOP", "99999999999.9999")]} displayCurrency="ZMW"
+          formatCurrency={(amount, currency, digits) => formatCurrency(amount, currency, "US", digits)} />
+      </TestWrapper>,
+    );
+    for (const symbols of [["TOP", "FREE", "NONE"], ["FREE", "TOP", "NONE"]]) {
+      fireEvent.click(screen.getByText("Price"));
+      expect(screen.getAllByRole("row").slice(1).map((line) => symbols.find((symbol) => line.textContent?.includes(symbol)))).toEqual(symbols);
+    }
+    expect(screen.getAllByText("No price")).toHaveLength(1);
+    expect(screen.getByText("K99,999,999,999.9999")).toBeInTheDocument();
+  });
+
   it("sorts by value by default (descending)", () => {
     render(
       <TestWrapper>

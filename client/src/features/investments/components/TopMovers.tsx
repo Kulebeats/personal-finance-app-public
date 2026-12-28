@@ -35,9 +35,9 @@ export function TopMovers({
                 <div>
                   <div className="font-bold">{h.security?.symbol ?? "N/A"}</div>
                   <div className="text-xs text-muted-foreground">
-                    {formatCurrency(
-                      Number(h.security?.currentPrice ?? "0"),
-                      h.security?.currency ?? displayCurrency,
+                    {h.security?.currentPrice == null ? "No price" : formatCurrency(
+                      Number(h.security.currentPrice),
+                      h.security.currency ?? displayCurrency,
                       UNIT_PRICE_DIGITS
                     )}
                   </div>
