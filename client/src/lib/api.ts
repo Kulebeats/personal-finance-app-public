@@ -197,7 +197,8 @@ export interface NetWorthSummary {
   scope?: "visible_account_linked";
   complete?: false;
   valuationDate?: string;
-  fxPolicy?: "trusted_same_day_only";
+  /** An older server sends "trusted_same_day_only". */
+  fxPolicy?: "household_rate_then_same_day" | "trusted_same_day_only";
 }
 
 export interface BalanceHistoryPoint {

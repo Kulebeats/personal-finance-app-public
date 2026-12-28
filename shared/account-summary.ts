@@ -8,5 +8,6 @@ export interface AccountWealthSummary {
   scope: typeof ACCOUNT_WEALTH_SCOPE;
   complete: false;
   valuationDate: string;
-  fxPolicy: "trusted_same_day_only";
+  /** The household's own rate covering the date, else a provider's same-day observation. */
+  fxPolicy: "household_rate_then_same_day";
 }

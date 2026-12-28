@@ -100,7 +100,8 @@ describe("R04 current account wealth uses a trusted same-day as-of quote", () =>
   });
   it.each(kinds)("values %s with the household's own rate covering the day, before and without a provider's", async kind => {
     await prepare(kind); await ownRate(kind, "2.5");
-    expect((await summary().expect(200)).body.data).toMatchObject({ totalAssets: 250, netWorth: 250 });
+    expect((await summary().expect(200)).body.data)
+      .toMatchObject({ totalAssets: 250, netWorth: 250, fxPolicy: "household_rate_then_same_day" });
     await quote(kind);
     expect((await summary().expect(200)).body.data).toMatchObject({ totalAssets: 250, netWorth: 250 });
   });

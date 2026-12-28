@@ -103,7 +103,7 @@ async function valueInputs(tx: SummaryTransaction, householdId: string, input: I
   const totals = await valueWealth(tx, householdId, input);
   return { totalAssets: totals.assets.toNumber(), totalLiabilities: totals.liabilities.toNumber(), netWorth: netWorthOf(totals).toNumber(),
     currency: totals.assets.currency, scope: ACCOUNT_WEALTH_SCOPE, complete: false,
-    valuationDate: input.asOf.toISOString().slice(0, 10), fxPolicy: "trusted_same_day_only" };
+    valuationDate: input.asOf.toISOString().slice(0, 10), fxPolicy: "household_rate_then_same_day" };
 }
 
 async function valueWealth(tx: SummaryTransaction, householdId: string, input: Inputs): Promise<WealthTotals> {
