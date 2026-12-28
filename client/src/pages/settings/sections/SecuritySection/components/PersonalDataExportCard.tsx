@@ -35,11 +35,11 @@ const formatDate = (iso: string | null) =>
 
 interface ExportRowProps {
   item: PersonalExportItem;
-  isDownloading: boolean;
+  downloadDisabled: boolean;
   onDownload: (item: PersonalExportItem) => void;
 }
 
-function ExportRow({ item, isDownloading, onDownload }: Readonly<ExportRowProps>) {
+function ExportRow({ item, downloadDisabled, onDownload }: Readonly<ExportRowProps>) {
   return (
     <li className="flex items-center gap-3 p-3 rounded-lg bg-muted/50">
       <FileJson className="w-5 h-5 text-muted-foreground shrink-0" aria-hidden="true" />
@@ -55,7 +55,7 @@ function ExportRow({ item, isDownloading, onDownload }: Readonly<ExportRowProps>
         <Button
           size="sm"
           variant="outline"
-          disabled={isDownloading}
+          disabled={downloadDisabled}
           onClick={() => onDownload(item)}
           aria-label={`Download the export requested ${formatDate(item.createdAt)}`}
         >
@@ -69,16 +69,18 @@ function ExportRow({ item, isDownloading, onDownload }: Readonly<ExportRowProps>
 
 /** Request and download a copy of your own data (DPA right of access). */
 export function PersonalDataExportCard() {
-  const { data: exports, isLoading, isError } = usePersonalExports();
+  const { data: exports, isPending, isError, errorUpdateCount, fetchStatus, needsRefresh, refetch } = usePersonalExports();
   const requestExport = useRequestPersonalExport();
-  const download = useDownloadPersonalExport();
+  const { isPending: isDownloading, download } = useDownloadPersonalExport();
+  // Retrying the first read returns the query to pending until the GET settles.
+  const listFailed = isError || (isPending && errorUpdateCount > 0);
 
   return (
     <SettingsCard
       title="Your data"
       description="Download a copy of your profile and the household data you can see as one ZIP file: a JSON document plus a CSV sheet for each section, covering accounts, transactions, categories, goals, budgets, recurring rules, investment holdings and activity, government bonds and treasury bills, receipt details, tags, saved views, your assistant conversations and your weekly recap feedback. Other members' private data is never included. Each file can be downloaded for 7 days."
       action={
-        <Button onClick={() => requestExport.mutate()} disabled={requestExport.isPending}>
+        <Button onClick={requestExport.request} disabled={requestExport.isPending || needsRefresh}>
           {requestExport.isPending ? (
             <Loader2 className="w-4 h-4 mr-2 animate-spin" aria-hidden="true" />
           ) : (
@@ -88,12 +90,16 @@ export function PersonalDataExportCard() {
         </Button>
       }
     >
-      {isLoading ? (
+      {listFailed ? (
+        <div className="flex flex-wrap items-center gap-2 py-2 text-sm text-destructive" role="alert">
+          <span>Your previous exports could not be loaded.</span>
+          <Button type="button" size="sm" variant="outline" disabled={fetchStatus !== "idle"}
+            onClick={() => { void refetch({ cancelRefetch: false }); }}>
+            Retry
+          </Button>
+        </div>
+      ) : isPending && !exports ? (
         <Skeleton className="h-12 w-full" />
-      ) : isError && !exports ? (
-        <p className="text-sm text-destructive py-2" role="alert">
-          Your previous exports could not be loaded.
-        </p>
       ) : !exports || exports.length === 0 ? (
         <p className="text-sm text-muted-foreground py-2">You have not exported your data yet.</p>
       ) : (
@@ -102,8 +108,8 @@ export function PersonalDataExportCard() {
             <ExportRow
               key={item.id}
               item={item}
-              isDownloading={download.isPending && download.variables?.id === item.id}
-              onDownload={(selected) => download.mutate(selected)}
+              downloadDisabled={isDownloading || needsRefresh}
+              onDownload={download}
             />
           ))}
         </ul>
