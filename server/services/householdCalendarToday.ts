@@ -35,6 +35,11 @@ export async function householdToday(reader: CalendarReader, householdId: string
   return householdCalendarDate(calendarClock.now(), await householdCalendarZone(reader, householdId));
 }
 
+/** The calendar date (YYYY-MM-DD) that `instant` falls on for a household with this stored zone. */
+export function householdDateAt(instant: Date, storedZone: string | null | undefined): string {
+  return householdCalendarDate(instant, storedHouseholdCalendarZone(storedZone));
+}
+
 /** The last zone on Earth to begin a day is twelve hours behind UTC. */
 const LAST_ZONE_LAG_MS = 12 * 60 * 60 * 1000;
 

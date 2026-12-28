@@ -483,6 +483,23 @@ describe("F4: goal notices count only the goals each recipient can see", () => {
     ));
     expect(reminders.map(({ userId }) => userId)).toEqual([alice.id]);
   });
+
+  it("a deadline reminder counts the days from the household's own date (NEW-15)", async () => {
+    const goalId = await sharedGoal("10.00", { targetDate: "2026-03-08" });
+    await keepOnlyActive([goalId]);
+    const reminders = () => db.select({ body: notifications.body }).from(notifications).where(and(
+      eq(notifications.userId, alice.id), like(notifications.dedupeKey, `goal:${goalId}:deadline:%`)));
+    await db.update(households).set({ timeZone: "America/Los_Angeles" }).where(eq(households.id, householdId));
+    try {
+      // 28 February there: eight days away, one more than the reminder window.
+      await runGoalDeadlineReminders(new Date("2026-03-01T06:15:00Z"));
+      expect(await reminders()).toEqual([]);
+      await runGoalDeadlineReminders(new Date("2026-03-02T06:15:00Z"));
+      expect(await reminders()).toEqual([{ body: expect.stringContaining("is due in 7 days.") }]);
+    } finally {
+      await db.update(households).set({ timeZone: null }).where(eq(households.id, householdId));
+    }
+  });
 });
 
 describe("#245 Astra round 3: a member removed while earlier notices are still going out hears nothing", () => {

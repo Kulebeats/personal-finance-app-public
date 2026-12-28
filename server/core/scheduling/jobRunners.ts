@@ -162,10 +162,14 @@ function noticeClock(period: ScheduledPeriod, days: number): () => Date {
   };
 }
 
-/** Bill reminders from reminderDays before the due date through the due date. */
+/**
+ * Bill reminders from reminderDays before the due date through the due date.
+ * Household dates are judged at the period's slot, so a late retry serves the same bills.
+ */
 export async function runRecurringReminders(period: ScheduledPeriod): Promise<JobSummary> {
-  const now = noticeClock(period, 1);
-  return processRecurringReminders(now(), now);
+  const assertWindow = noticeClock(period, 1);
+  assertWindow();
+  return processRecurringReminders(period.scheduledFor, assertWindow);
 }
 
 /** One budget review per notifiable member and month; deduplicated by its monthly claim. */
@@ -180,10 +184,12 @@ export async function runGoalWeeklyReport(period: ScheduledPeriod): Promise<JobS
   return { households: result.households, notificationsSent: result.notificationsSent, failed: result.failed };
 }
 
+/** Household dates are judged at the period's slot, as for bill reminders. */
 export async function runGoalDeadlines(period: ScheduledPeriod): Promise<JobSummary> {
   const { runGoalDeadlineReminders } = await import("../../jobs/goalReminderWorker");
-  const now = noticeClock(period, 1);
-  const result = await runGoalDeadlineReminders(now(), now);
+  const assertWindow = noticeClock(period, 1);
+  assertWindow();
+  const result = await runGoalDeadlineReminders(period.scheduledFor, assertWindow);
   return { remindersSent: result.remindersSent, failed: result.failed };
 }
 

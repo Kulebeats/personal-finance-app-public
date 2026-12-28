@@ -180,7 +180,7 @@ export function sameContent(a: RecurringNoticeContent, b: RecurringNoticeContent
 
 function buildMessage(ref: RecurringNoticeRef, userId: string, rule: RecurringNoticeContent): RecurringNoticeMessage {
   const formattedAmount = new Money(rule.amount, rule.currency).format();
-  const formattedDate = new Date(ref.dueDate).toLocaleDateString("en-ZM", { month: "short", day: "numeric" });
+  const formattedDate = new Date(ref.dueDate).toLocaleDateString("en-ZM", { month: "short", day: "numeric", timeZone: "UTC" });
   return {
     title: `Upcoming: ${rule.name}`,
     body: `${rule.name} for ${formattedAmount} is due on ${formattedDate}`,

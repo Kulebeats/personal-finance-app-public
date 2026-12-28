@@ -1,10 +1,12 @@
 import { db } from "../db";
-import { goals } from "@shared/schema";
+import { calendarDaysBetween } from "@shared/household-calendar";
+import { goals, households } from "@shared/schema";
 import { and, eq, isNotNull } from "drizzle-orm";
 import { notificationService, type NotifyData } from "../services/NotificationService";
 import { NOTIFICATION_TYPES } from "@shared/notificationTypes";
 import { logger } from "../utils/logger";
 import { goalsVisibleToMemberNow, notifiableMembers } from "../services/notification/audience";
+import { calendarClock, householdDateAt } from "../services/householdCalendarToday";
 import { hasRetryableChannelFailure, type ChannelResult } from "../services/notification/delivery";
 import type { HouseholdContext } from "../middleware/householdGuard";
 import type { TransactionType } from "../utils/withTransaction";
@@ -16,7 +18,6 @@ type PublishTotals = { readonly sent: number; readonly failed: number };
 const NOTHING: PublishTotals = { sent: 0, failed: 0 };
 const addTotals = (a: PublishTotals, b: PublishTotals): PublishTotals => ({ sent: a.sent + b.sent, failed: a.failed + b.failed });
 
-const DAY_MS = 1000 * 60 * 60 * 24;
 const NOT_VISIBLE: ChannelResult = { status: "suppressed", reason: "not_visible" };
 const CONTENT_CHANGED: ChannelResult = { status: "suppressed", reason: "content_changed" };
 
@@ -172,9 +173,9 @@ export async function runWeeklyGoalReport(now: Date = new Date(), assertWindow?:
 }
 
 /** The reminder for a goal due within the window, from that goal's row; none outside it. */
-function deadlineReminder(goal: GoalRow, todayStart: Date, reminderDays: number): GoalNotice | undefined {
+function deadlineReminder(goal: GoalRow, today: string, reminderDays: number): GoalNotice | undefined {
   if (!goal.targetDate) return undefined;
-  const daysAway = Math.ceil((new Date(goal.targetDate).getTime() - todayStart.getTime()) / DAY_MS);
+  const daysAway = calendarDaysBetween(today, goal.targetDate);
   if (daysAway <= 0 || daysAway > reminderDays) return undefined;
   return {
     title: "Goal deadline approaching",
@@ -190,21 +191,22 @@ function deadlineReminder(goal: GoalRow, todayStart: Date, reminderDays: number)
  * so only the members who can see that progress hear (goals QA F4).
  */
 async function sendDeadlineReminders(
-  members: readonly HouseholdContext[], householdGoals: GoalRow[], todayStart: Date, reminderDays: number, assertWindow?: () => void,
+  members: readonly HouseholdContext[], householdGoals: GoalRow[], today: string, reminderDays: number, assertWindow?: () => void,
 ): Promise<PublishTotals> {
   let totals = NOTHING;
   for (const goal of householdGoals) {
     for (const member of members) {
       totals = addTotals(totals, await publishToMember(member, async (tx) => {
         const [current] = await goalsVisibleToMemberNow(member, [goal.id], DEADLINE_GOALS, tx);
-        return current && deadlineReminder(current, todayStart, reminderDays);
+        return current && deadlineReminder(current, today, reminderDays);
       }, assertWindow));
     }
   }
   return totals;
 }
 
-export async function runGoalDeadlineReminders(today: Date = new Date(), assertWindow?: () => void) {
+/** Days to a deadline are counted from each household's own date at `at` (NEW-15). */
+export async function runGoalDeadlineReminders(at: Date = calendarClock.now(), assertWindow?: () => void) {
   const reminderDaysRaw = Number(
     process.env.GOAL_DEADLINE_REMINDER_DAYS ?? 7
   );
@@ -212,19 +214,26 @@ export async function runGoalDeadlineReminders(today: Date = new Date(), assertW
     ? reminderDaysRaw
     : 7;
 
-  const candidates = await db.select().from(goals).where(DEADLINE_GOALS);
+  const candidates = await db.select({ goal: goals, timeZone: households.timeZone }).from(goals)
+    .innerJoin(households, eq(households.id, goals.householdId)).where(DEADLINE_GOALS);
   assertWindow?.();
-
-  const todayStart = new Date(
-    Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())
-  );
+  const zones = new Map(candidates.map(({ goal, timeZone }) => [goal.householdId, timeZone]));
 
   let totals = NOTHING;
 
-  const dueByHousehold = groupByHousehold(candidates.filter(goal => deadlineReminder(goal, todayStart, reminderDays)));
-  for (const [householdId, householdGoals] of dueByHousehold) {
+  for (const [householdId, householdGoals] of groupByHousehold(candidates.map(({ goal }) => goal))) {
+    let today: string;
+    try {
+      today = householdDateAt(at, zones.get(householdId));
+    } catch (error) {
+      logger.error("Goal deadlines not checked: the household has no usable calendar date", { householdId, error });
+      totals = addTotals(totals, { sent: 0, failed: 1 });
+      continue;
+    }
+    const due = householdGoals.filter(goal => deadlineReminder(goal, today, reminderDays));
+    if (due.length === 0) continue;
     totals = addTotals(totals, await withNoticeMembers(householdId,
-      members => sendDeadlineReminders(members, householdGoals, todayStart, reminderDays, assertWindow)));
+      members => sendDeadlineReminders(members, due, today, reminderDays, assertWindow)));
   }
 
   logger.info("Goal deadline reminders sent", {

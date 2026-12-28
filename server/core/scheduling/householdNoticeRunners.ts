@@ -7,15 +7,14 @@
  * re-sending a delivered or uncertain notice.
  */
 import { and, eq, gte, lte } from "drizzle-orm";
-import { householdCalendarDate } from "@shared/household-calendar";
+import { calendarDaysBetween, shiftCalendarDate } from "@shared/household-calendar";
 import { accounts, households, householdMembers, recurringTransactions } from "@shared/schema";
 import { db } from "../../db";
 import { isHouseholdRole } from "../authz/capabilities";
-import { calendarClock, storedHouseholdCalendarZone } from "../../services/householdCalendarToday";
+import { calendarClock, householdDateAt } from "../../services/householdCalendarToday";
 import { notificationService } from "../../services/NotificationService";
 import { logger } from "../../utils/logger";
 
-const DAY_MS = 1000 * 60 * 60 * 24;
 /** The recurring create and update schemas allow up to 30 calendar days. */
 const MAX_REMINDER_WINDOW_DAYS = 30;
 const DEFAULT_REMINDER_DAYS = 3;
@@ -24,34 +23,40 @@ const BUDGET_ALERT_EXCLUDED_ROLES: readonly string[] = ["view_only", "profession
 
 export type RecurringReminderTotals = { readonly checked: number; readonly sent: number; readonly failed: number };
 
-/** Reminds each rule within its reminder window (default 3 days), including the due date. */
+/**
+ * Reminds each rule within its reminder window (default 3 days), including the
+ * due date. The days are counted from the household's own date at `at` (NEW-15).
+ */
 export async function processRecurringReminders(
-  today: Date = new Date(), assertWindow?: () => void,
+  at: Date = calendarClock.now(), assertWindow?: () => void,
 ): Promise<RecurringReminderTotals> {
-  const todayStr = today.toISOString().slice(0, 10);
-  const todayUtc = Date.parse(todayStr);
-  const maxDateStr = new Date(todayUtc + MAX_REMINDER_WINDOW_DAYS * DAY_MS).toISOString().slice(0, 10);
+  // A household's date is at most one day from the UTC one; the loop applies its own window.
+  const utcDate = at.toISOString().slice(0, 10);
 
   // Active, non-paused rules with an upcoming due date; the account join keeps
   // only rules whose destination account exists.
   const upcomingRules = await db
-    .select({ rule: recurringTransactions })
+    .select({ rule: recurringTransactions, timeZone: households.timeZone })
     .from(recurringTransactions)
     .innerJoin(accounts, eq(accounts.id, recurringTransactions.accountId))
+    .innerJoin(households, eq(households.id, recurringTransactions.householdId))
     .where(and(
       eq(recurringTransactions.isActive, true),
       eq(recurringTransactions.isPaused, false),
-      gte(recurringTransactions.nextDueDate, todayStr),
-      lte(recurringTransactions.nextDueDate, maxDateStr),
+      gte(recurringTransactions.nextDueDate, shiftCalendarDate(utcDate, -1)),
+      lte(recurringTransactions.nextDueDate, shiftCalendarDate(utcDate, MAX_REMINDER_WINDOW_DAYS + 1)),
     ));
   assertWindow?.();
 
+  let checked = 0;
   let sent = 0;
   let failed = 0;
-  for (const { rule } of upcomingRules) {
-    const daysUntilDue = (Date.parse(rule.nextDueDate) - todayUtc) / DAY_MS;
-    if (daysUntilDue > (rule.reminderDays ?? DEFAULT_REMINDER_DAYS)) continue;
+  for (const { rule, timeZone } of upcomingRules) {
     try {
+      const daysUntilDue = calendarDaysBetween(householdDateAt(at, timeZone), rule.nextDueDate);
+      if (daysUntilDue < 0 || daysUntilDue > MAX_REMINDER_WINDOW_DAYS) continue;
+      checked++;
+      if (daysUntilDue > (rule.reminderDays ?? DEFAULT_REMINDER_DAYS)) continue;
       assertWindow?.();
       // Identifiers only: each recipient's content is read under their own authorization.
       const delivered = await notificationService.triggerRecurringDue({
@@ -63,7 +68,7 @@ export async function processRecurringReminders(
       logger.error("Failed to send recurring reminder", { ruleId: rule.id, error });
     }
   }
-  return { checked: upcomingRules.length, sent, failed };
+  return { checked, sent, failed };
 }
 
 export type BudgetAlertTotals = {
@@ -87,7 +92,7 @@ export async function processBudgetAlerts(now: Date = calendarClock.now()): Prom
   let failed = 0;
   for (const household of allHouseholds) {
     try {
-      const [year, month] = householdCalendarDate(now, storedHouseholdCalendarZone(household.timeZone)).split("-").map(Number);
+      const [year, month] = householdDateAt(now, household.timeZone).split("-").map(Number);
       const members = await db.select({ userId: householdMembers.userId, role: householdMembers.role }).from(householdMembers)
         .where(eq(householdMembers.householdId, household.id));
       for (const member of members) {
