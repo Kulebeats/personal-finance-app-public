@@ -1,8 +1,7 @@
 /**
  * One household member row: avatar, name, email (managers and self only),
  * role badge, join date, the role select, ownership transfer and remove.
- * Extracted verbatim from MemberList.tsx (client LOC limit); the role and
- * remove mutations, the removal timer and the confirm dialog stay in MemberList.
+ * MemberList owns authority, mutation state and the removal confirmation.
  */
 
 import {
@@ -63,11 +62,11 @@ interface MemberRowProps {
   currentUserId: string | undefined;
   canManageRoles: boolean;
   isActorOwner: boolean;
+  canEditRole: boolean;
   isRolePending: boolean;
-  isRemovePending: boolean;
-  removingMemberId: string | null;
+  removalBlocked: boolean;
   handleRoleChange: (userId: string, newRole: HouseholdRole) => void;
-  handleRemoveMember: (userId: string, name: string) => void;
+  handleRemoveMember: (member: HouseholdMember, trigger: HTMLButtonElement) => void;
 }
 
 export function MemberRow({
@@ -75,18 +74,15 @@ export function MemberRow({
   currentUserId,
   canManageRoles,
   isActorOwner,
+  canEditRole,
   isRolePending,
-  isRemovePending,
-  removingMemberId,
+  removalBlocked,
   handleRoleChange,
   handleRemoveMember,
 }: MemberRowProps) {
   const Icon = roleIcons[member.role as keyof typeof roleIcons];
   const isCurrentUser = member.userId === currentUserId;
   const isOwner = member.role === "owner";
-  const canEditRole =
-    canManageRoles && !isCurrentUser && !isOwner && (isActorOwner || member.role !== "admin");
-  const canRemove = canEditRole;
 
   return (
     <div
@@ -189,17 +185,13 @@ export function MemberRow({
           <TransferOwnershipAction memberUserId={member.userId} memberName={member.name} />
         )}
 
-        {canRemove && (
+        {canEditRole && (
           <Button
             variant="ghost"
             size="sm"
-            onClick={() =>
-              handleRemoveMember(member.userId, member.name)
-            }
-            disabled={
-              isRemovePending && removingMemberId === member.userId
-            }
-            className="text-destructive hover:text-destructive"
+            onClick={(event) => handleRemoveMember(member, event.currentTarget)}
+            aria-disabled={removalBlocked}
+            className="text-destructive hover:text-destructive aria-disabled:opacity-50"
             aria-label={`Remove ${member.name} from household`}
           >
             <Trash2 className="w-4 h-4" aria-hidden="true" />

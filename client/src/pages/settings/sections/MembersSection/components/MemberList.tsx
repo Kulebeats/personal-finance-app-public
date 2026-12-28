@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -9,11 +10,14 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { ToastAction } from "@/components/ui/toast";
 import { useUpdateMemberRole, useRemoveMember } from "@/hooks/use-settings";
 import type { HouseholdMember } from "@/hooks/use-settings";
 import type { HouseholdRole } from "@shared/household-members";
-import { useToast } from "@/hooks/use-toast";
+import {
+  captureOperationLifetime,
+  subscribeOperationLifetimeRetirement,
+  type OperationLifetime,
+} from "@/lib/operation-lifetime";
 import { MemberRow } from "./MemberRow";
 
 interface MemberListProps {
@@ -21,91 +25,150 @@ interface MemberListProps {
   currentUserId: string | undefined;
 }
 
+interface RemovalIntent {
+  actor: HouseholdMember;
+  target: HouseholdMember;
+  operation: OperationLifetime | null;
+}
+
+interface ReviewRemoval {
+  phase: "review";
+  intent: RemovalIntent;
+}
+
+interface WaitingRemoval {
+  phase: "waiting";
+  intent: RemovalIntent;
+  timer: ReturnType<typeof setTimeout>;
+  toastId: ReturnType<typeof toast>;
+}
+
+type Removal =
+  | ReviewRemoval
+  | WaitingRemoval
+  | { phase: "submitting"; intent: RemovalIntent };
+
+const removalDelay = 5000;
+
+function canManageMember(actor: HouseholdMember | undefined, target: HouseholdMember) {
+  if (!actor || actor.userId === target.userId || target.role === "owner") return false;
+  return actor.role === "owner" || (actor.role === "admin" && target.role !== "admin");
+}
+
+function sameMembership(expected: HouseholdMember, actual: HouseholdMember | undefined) {
+  return actual?.userId === expected.userId && actual.role === expected.role && actual.joinedAt === expected.joinedAt;
+}
+
+function stopWaiting(removal: Removal | null) {
+  if (removal?.phase !== "waiting") return;
+  clearTimeout(removal.timer);
+  toast.dismiss(removal.toastId);
+}
+
 export function MemberList({ members, currentUserId }: MemberListProps) {
   const updateRole = useUpdateMemberRole();
   const removeMember = useRemoveMember();
-  const { toast } = useToast();
-  const [removingMemberId, setRemovingMemberId] = useState<string | null>(null);
-  const [memberToRemove, setMemberToRemove] = useState<{
-    userId: string;
-    name: string;
+  const [removal, setRemoval] = useState<Removal | null>(null);
+  // Claim transitions synchronously, before React commits the disabled UI.
+  const activeRemoval = useRef<Removal | null>(null);
+  const committedRoster = useRef<{
+    actor: HouseholdMember | undefined;
+    members: HouseholdMember[];
+    operation: OperationLifetime | null;
   } | null>(null);
-  const [announcement, setAnnouncement] = useState("");
-  const pendingRemovalTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const list = useRef<HTMLDivElement | null>(null);
+  const returnFocusTo = useRef<HTMLButtonElement | null>(null);
 
-  const currentUserRole = members.find((m) => m.userId === currentUserId)?.role;
-  const canManageRoles =
-    currentUserRole === "owner" || currentUserRole === "admin";
-  // Spec §A3: granting or removing admin is owner-only.
-  const isActorOwner = currentUserRole === "owner";
+  const actor = members.find((member) => member.userId === currentUserId);
+  const isActorOwner = actor?.role === "owner";
+  const canManageRoles = isActorOwner || actor?.role === "admin";
+  const confirmation = removal?.phase === "review" ? removal : null;
 
-  // Cleanup timer on unmount
-  useEffect(() => {
-    return () => {
-      if (pendingRemovalTimerRef.current) {
-        clearTimeout(pendingRemovalTimerRef.current);
-      }
-    };
+  const clearRemoval = useCallback((entry: Removal) => {
+    if (activeRemoval.current !== entry) return false;
+    activeRemoval.current = null;
+    stopWaiting(entry);
+    setRemoval(null);
+    return true;
   }, []);
+
+  useLayoutEffect(() => {
+    const unsubscribe = subscribeOperationLifetimeRetirement((operation) => {
+      const entry = activeRemoval.current;
+      if (entry && entry.phase !== "submitting" && entry.intent.operation === operation) clearRemoval(entry);
+    });
+    return () => {
+      unsubscribe();
+      committedRoster.current = null;
+      const entry = activeRemoval.current;
+      activeRemoval.current = null;
+      stopWaiting(entry);
+    };
+  }, [clearRemoval]);
+
+  useLayoutEffect(() => {
+    const operation = captureOperationLifetime();
+    committedRoster.current = { actor, members, operation };
+    const entry = activeRemoval.current;
+    if (!entry || entry.phase === "submitting") return;
+
+    const target = members.find((member) => member.userId === entry.intent.target.userId);
+    if (operation !== entry.intent.operation ||
+        !sameMembership(entry.intent.actor, actor) || !sameMembership(entry.intent.target, target)) {
+      clearRemoval(entry);
+    }
+  }, [actor, members, clearRemoval]);
 
   const handleRoleChange = (userId: string, newRole: HouseholdRole) => {
     updateRole.mutate({ userId, role: newRole });
   };
 
-  const handleRemoveMember = (
-    userId: string,
-    name: string,
-  ) => {
-    setMemberToRemove({ userId, name });
-    setAnnouncement(`Remove member confirmation dialog opened for ${name}`);
+  const handleRemoveMember = (member: HouseholdMember, trigger: HTMLButtonElement) => {
+    const roster = committedRoster.current;
+    if (activeRemoval.current || !roster?.actor || roster.operation !== captureOperationLifetime()) return;
+    const target = roster.members.find(({ userId }) => userId === member.userId);
+    if (!target || !sameMembership(member, target) || !canManageMember(roster.actor, target)) return;
+
+    returnFocusTo.current = trigger;
+    const entry: Removal = { phase: "review", intent: { actor: roster.actor, target, operation: roster.operation } };
+    activeRemoval.current = entry;
+    setRemoval(entry);
   };
 
-  const executeRemoval = (userId: string) => {
-    setRemovingMemberId(userId);
-    removeMember.mutate(userId, {
-      onSettled: () => {
-        setRemovingMemberId(null);
-        pendingRemovalTimerRef.current = null;
-      },
+  const isCurrent = (entry: Removal) =>
+    activeRemoval.current === entry && entry.intent.operation === captureOperationLifetime();
+
+  const executeRemoval = (waiting: WaitingRemoval) => {
+    if (!isCurrent(waiting)) return;
+    const submitting: Removal = { phase: "submitting", intent: waiting.intent };
+    activeRemoval.current = submitting;
+    stopWaiting(waiting);
+    setRemoval(submitting);
+    removeMember.mutate(waiting.intent.target.userId, {
+      onSettled: () => { clearRemoval(submitting); },
     });
   };
 
-  const cancelPendingRemoval = () => {
-    if (pendingRemovalTimerRef.current) {
-      clearTimeout(pendingRemovalTimerRef.current);
-      pendingRemovalTimerRef.current = null;
-      toast({
-        title: "Removal cancelled",
-        description: "Member removal has been cancelled",
-      });
-    }
-  };
-
-  const confirmRemoveMember = () => {
-    if (!memberToRemove) return;
-
-    // Close the dialog
-    setMemberToRemove(null);
-
-    // Show toast with undo action and start 5-second timer
-    const timerId = setTimeout(() => {
-      executeRemoval(memberToRemove.userId);
-    }, 5000);
-
-    pendingRemovalTimerRef.current = timerId;
-
-    toast({
-      title: "Member will be removed",
-      description: `${memberToRemove.name} will be removed in 5 seconds`,
-      action: (
-        <ToastAction
-          altText="Undo member removal"
-          onClick={cancelPendingRemoval}
-        >
-          Undo
-        </ToastAction>
-      ),
-    });
+  const confirmRemoveMember = (entry: ReviewRemoval) => {
+    if (!isCurrent(entry)) return;
+    const waiting: WaitingRemoval = {
+      phase: "waiting",
+      intent: entry.intent,
+      timer: setTimeout(() => executeRemoval(waiting), removalDelay),
+      toastId: toast("Member will be removed", {
+        description: `${entry.intent.target.name} will be removed in 5 seconds`,
+        duration: removalDelay,
+        action: {
+          label: "Undo",
+          onClick: () => {
+            if (!isCurrent(waiting) || !clearRemoval(waiting)) return;
+            toast("Removal cancelled");
+          },
+        },
+      }),
+    };
+    activeRemoval.current = waiting;
+    setRemoval(waiting);
   };
 
   if (members.length === 0) {
@@ -117,7 +180,7 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
   }
 
   return (
-    <div className="space-y-3">
+    <div ref={list} tabIndex={-1} className="space-y-3">
       {/* Screen reader announcements */}
       <div
         role="status"
@@ -125,7 +188,7 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
         aria-atomic="true"
         className="sr-only"
       >
-        {announcement}
+        {confirmation && `Remove member confirmation dialog opened for ${confirmation.intent.target.name}`}
       </div>
 
       {members.map((member) => (
@@ -135,37 +198,47 @@ export function MemberList({ members, currentUserId }: MemberListProps) {
           currentUserId={currentUserId}
           canManageRoles={canManageRoles}
           isActorOwner={isActorOwner}
+          canEditRole={canManageMember(actor, member)}
           isRolePending={updateRole.isPending}
-          isRemovePending={removeMember.isPending}
-          removingMemberId={removingMemberId}
+          removalBlocked={removal !== null}
           handleRoleChange={handleRoleChange}
           handleRemoveMember={handleRemoveMember}
         />
       ))}
 
       <AlertDialog
-        open={!!memberToRemove}
+        open={!!confirmation}
         onOpenChange={(open) => {
-          if (!open) {
-            setMemberToRemove(null);
-            setAnnouncement("");
-          }
+          if (!open && confirmation) clearRemoval(confirmation);
         }}
       >
-        <AlertDialogContent>
+        <AlertDialogContent onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          if (activeRemoval.current?.phase === "review") return;
+          const trigger = returnFocusTo.current;
+          (trigger?.isConnected ? trigger : list.current)?.focus();
+          returnFocusTo.current = null;
+        }}>
           <AlertDialogHeader>
             <AlertDialogTitle>Remove Member</AlertDialogTitle>
             <AlertDialogDescription>
               Are you sure you want to remove{" "}
-              <span className="font-semibold">{memberToRemove?.name}</span> from
-              the household? They will lose access immediately and won't be able
-              to view any household data.
+              <span className="font-semibold">{confirmation?.intent.target.name}</span> from
+              the household? Removing them revokes their access to household data.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel onClick={(event) => {
+              event.preventDefault();
+              if (confirmation) clearRemoval(confirmation);
+            }}>
+              Cancel
+            </AlertDialogCancel>
             <AlertDialogAction
-              onClick={confirmRemoveMember}
+              onClick={(event) => {
+                event.preventDefault();
+                if (confirmation) confirmRemoveMember(confirmation);
+              }}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               Remove Member

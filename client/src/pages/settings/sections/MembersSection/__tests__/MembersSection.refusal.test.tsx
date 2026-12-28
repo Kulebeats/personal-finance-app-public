@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Toaster } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
 import type { HouseholdMemberDto } from "@shared/household-members";
 import type { SessionStatus } from "@shared/session-status";
@@ -36,10 +37,11 @@ function SignedMembers({ onClient }: { onClient: (client: QueryClient) => void }
   return <QueryClientProvider client={lifetime.client}><MembersSection /></QueryClientProvider>;
 }
 
-function mountMembers({ role = "owner", rosterRole = role, invitations = [] }: {
+function mountMembers({ role = "owner", rosterRole = role, invitations = [], showToast = false }: {
   role?: "owner" | "admin";
   rosterRole?: string;
   invitations?: Array<{ id: string; email: string; role: string; invitedBy: string; createdAt: string; expiresAt: string }>;
+  showToast?: boolean;
 } = {}) {
   window.history.replaceState({}, "", "/settings/members");
   const client = Promise.withResolvers<QueryClient>();
@@ -90,7 +92,7 @@ function mountMembers({ role = "owner", rosterRole = role, invitations = [] }: {
         throw new Error(`Unexpected Members read: ${url}`);
     }
   }));
-  render(<SessionProvider><SignedMembers onClient={client.resolve} /></SessionProvider>);
+  render(<>{showToast && <Toaster />}<SessionProvider><SignedMembers onClient={client.resolve} /></SessionProvider></>);
   return { client: client.promise, sessionRefresh, warmRead, retryRead, recoveryRead, roleWrite, writes, rosterRequests,
     sessionRequests: () => sessionRequests, invitationReads: () => invitationReads };
 }
@@ -116,8 +118,48 @@ function expectRosterWithheld() {
 afterEach(() => {
   cleanup();
   clearCsrfToken();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   window.history.replaceState({}, "", "/");
+});
+
+it.each([503, 404])("handles a warm roster %s during the real Undo window", async (status) => {
+  const user = userEvent.setup();
+  const fixture = mountMembers({ showToast: true });
+  const removeName = `Remove ${previousPeer.name} from household`;
+  const open = await screen.findByRole("button", { name: removeName });
+  const client = await fixture.client;
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  const cancelledTimers = vi.spyOn(globalThis, "clearTimeout");
+  await user.click(open);
+  const confirmation = screen.getByRole("alertdialog", { name: "Remove Member" });
+  await user.click(within(confirmation).getByRole("button", { name: "Remove Member" }));
+  const undo = await screen.findByRole("button", { name: "Undo" });
+  const index = timers.mock.calls.findIndex(([, delay]) => delay === 5000);
+  const expire = timers.mock.calls[index]?.[0];
+  if (typeof expire !== "function") throw new Error("Expected a pending removal callback");
+  const pendingTimer = timers.mock.results[index]?.value;
+
+  startRosterRefresh(client);
+  await waitFor(() => expect(fixture.rosterRequests).toHaveLength(2));
+  await act(async () => fixture.warmRead.resolve(failure(status, status === 404 ? "NOT_FOUND" : "UNAVAILABLE")));
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  if (status === 404) {
+    expect(screen.queryByRole("button", { name: removeName })).not.toBeInTheDocument();
+    await user.click(retry);
+    await waitFor(() => expect(fixture.rosterRequests).toHaveLength(3));
+    await act(async () => fixture.retryRead.resolve(success({ members: [ownerRow, previousPeer] })));
+    expect(await screen.findByRole("button", { name: removeName })).not.toHaveAttribute("aria-disabled", "true");
+  } else {
+    expect(screen.getByRole("button", { name: "Undo" })).toBe(undo);
+    expect(cancelledTimers).not.toHaveBeenCalledWith(pendingTimer);
+    await user.click(undo);
+  }
+  expect(cancelledTimers).toHaveBeenCalledWith(pendingTimer);
+  act(() => { expire(); });
+  expect(client.isMutating()).toBe(0);
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument());
+  expect(fixture.writes).toEqual([]);
 });
 
 it("withdraws the roster and open invite during a delayed session check and recovers only from Retry", async () => {
