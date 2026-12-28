@@ -186,6 +186,12 @@ export async function runGoalDeadlines(period: ScheduledPeriod): Promise<JobSumm
   return { remindersSent: result.remindersSent, failed: result.failed };
 }
 
+/** Goal status and forecast on each household's own date (OPS-003). */
+export async function runGoalStatus(): Promise<JobSummary> {
+  const { runGoalStatusRecalculation } = await import("../../jobs/goalStatusWorker");
+  return runGoalStatusRecalculation();
+}
+
 /** Uses the custody and delivery guards on the existing stale-price service (A-57). */
 export async function runStalePriceAlerts(): Promise<JobSummary> {
   const { priceAlertService } = await import("../../services/PriceAlertService");

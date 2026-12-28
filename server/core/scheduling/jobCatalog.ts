@@ -6,8 +6,6 @@
  * snapshot that reads them. The stale-price check uses the A-57 custody guard
  * before delivery. Hold market.price-refresh until it validates quotes, and
  * market.price-alerts until it checks the recipient's custody (R6-03).
- * goals.status stays held until its scheduling is approved; its writes are
- * locked, audited and fenced like the other jobs' (OPS-013).
  * Names match the durable catalog
  * (server/core/jobs/durable/catalog.ts), except cleanup.merchant-logos,
  * cleanup.personal-exports and security.mfa-reminders, which postdate that frozen R14 list. Lock keys are fixed forever: changing
@@ -41,6 +39,8 @@ export const SCHEDULED_JOB_SPECS = Object.freeze([
   // OPS-003: daily, the shortest shape the slot parser supports; uploads still match at once.
   // Lock key 119 belongs to security.mfa-reminders.
   { name: "receipts.match", cron: "0 4 * * *", lockKey: 120, intervalMs: DAY_MS },
+  // Before the goal notices, which read the saved status.
+  { name: "goals.status", cron: "0 5 * * *", lockKey: 121, intervalMs: DAY_MS },
   { name: "recurring.remind", cron: "0 6 * * *", lockKey: 114, intervalMs: DAY_MS },
   { name: "goals.deadlines", cron: "15 6 * * *", lockKey: 115, intervalMs: DAY_MS },
   { name: "budget.alerts", cron: "30 6 * * *", lockKey: 116, intervalMs: DAY_MS },

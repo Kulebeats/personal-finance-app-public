@@ -37,6 +37,7 @@ const REQUIRED_FINANCIAL_JOBS = [
 const REQUIRED_NOTICE_JOBS = [
   "recurring.remind",
   "budget.alerts",
+  "goals.status",
   "goals.deadlines",
   "goals.weekly-report",
   "market.stale-price-alerts",
@@ -44,7 +45,7 @@ const REQUIRED_NOTICE_JOBS = [
   "security.mfa-reminders",
 ];
 // Jobs held outside the automatic schedule (see jobCatalog.ts).
-const HELD_BACK_JOBS = ["goals.status", "market.price-refresh", "market.price-alerts"];
+const HELD_BACK_JOBS = ["market.price-refresh", "market.price-alerts"];
 
 beforeEach(() => {
   vi.resetModules();

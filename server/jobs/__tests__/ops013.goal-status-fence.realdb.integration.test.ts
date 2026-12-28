@@ -3,6 +3,7 @@
  * run replaced, or that lost its lease, writes no further goal, activity or audit
  * row; a write already admitted still finishes. The job reads every household, so
  * the cases compare their own goals, and counts against a run made just before.
+ * OPS-003: the scheduled job goals.status journals a failing goal and retries it.
  */
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
@@ -11,16 +12,22 @@ import { auditLogs, goalActivityLog, goals, households, jobs } from "@shared/sch
 import { createSignedHousehold, type SignedHousehold } from "../../__tests__/signed-household-fixture";
 import { runUnderFence } from "../../core/scheduling/jobRunFence";
 import { SCHEDULED_RUN_PREFIX, startJobRun, type ScheduledPeriod } from "../../core/scheduling/jobJournal";
+import { SCHEDULED_JOBS } from "../../core/scheduling/jobRegistry";
+import { runScheduledJob } from "../../core/scheduling/scheduledJob";
 import { db } from "../../db";
 import { businessAuditService } from "../../services/BusinessAuditService";
 import { runGoalStatusRecalculation } from "../goalStatusWorker";
 
-const SLOT = new Date("2026-11-17T05:00:00.000Z");
+/** A slot of goals.status that no other test or real schedule uses. */
+const SLOT = new Date("2001-03-14T05:00:00.000Z");
 let actor: SignedHousehold;
 let jobName: string;
 
+const identity = () => `${jobName}@${SLOT.toISOString()}`;
+const journalRows = () => and(eq(jobs.name, `${SCHEDULED_RUN_PREFIX}${jobName}`), eq(jobs.idempotencyKey, identity()));
+
 async function startRun(): Promise<string> {
-  const period: ScheduledPeriod = { identity: `${jobName}@${SLOT.toISOString()}`, scheduledFor: SLOT };
+  const period: ScheduledPeriod = { identity: identity(), scheduledFor: SLOT };
   const runId = await startJobRun(jobName, period);
   if (!runId) throw new Error("Expected a new run of the period");
   return runId;
@@ -53,7 +60,7 @@ beforeAll(async () => { actor = await createSignedHousehold("ops013-goal-fence",
 afterEach(async () => {
   vi.restoreAllMocks();
   await db.delete(goals).where(eq(goals.householdId, actor.householdId));
-  await db.delete(jobs).where(eq(jobs.name, `${SCHEDULED_RUN_PREFIX}${jobName}`));
+  await db.delete(jobs).where(journalRows());
 });
 afterAll(() => actor.cleanup());
 
@@ -110,5 +117,32 @@ describe("goal status job under the run fence", () => {
     } finally {
       await db.update(households).set({ timeZone }).where(eq(households.id, actor.householdId));
     }
+  }, 30_000);
+});
+
+describe("goals.status under the scheduler", () => {
+  it("journals a failing goal as a partial failure, updates the others, and a retry of the period completes it", async () => {
+    jobName = "goals.status";
+    const job = SCHEDULED_JOBS.find((candidate) => candidate.name === jobName);
+    if (!job) throw new Error("goals.status is not registered with the scheduler");
+    const [failingId, otherId] = await insertReachedGoals(2);
+    const before = await effectsOf(failingId);
+    const log = businessAuditService.log.bind(businessAuditService);
+    const fault = vi.spyOn(businessAuditService, "log").mockImplementation(async (entry) => {
+      await log(entry);
+      if (entry.entityId === failingId) throw new Error("Synthetic audit failure");
+    });
+
+    expect(await runScheduledJob(job, undefined, SLOT)).toMatchObject({ status: "failed", errorCode: "PARTIAL_FAILURE" });
+    expect(await effectsOf(failingId)).toEqual(before);
+    expect(await effectsOf(otherId)).toMatchObject(DONE);
+
+    fault.mockRestore();
+    expect(await runScheduledJob(job, undefined, SLOT)).toMatchObject({ status: "completed", summary: { failed: 0 } });
+    expect(await allEffects([failingId, otherId])).toMatchObject([DONE, DONE]);
+    expect(await runScheduledJob(job, undefined, SLOT)).toEqual({ status: "skipped", reason: "PERIOD_DONE" });
+    const runs = await db.select({ status: jobs.status, lastError: jobs.lastError }).from(jobs)
+      .where(journalRows()).orderBy(jobs.startedAt);
+    expect(runs).toEqual([{ status: "failed", lastError: "PARTIAL_FAILURE" }, { status: "completed", lastError: null }]);
   }, 30_000);
 });

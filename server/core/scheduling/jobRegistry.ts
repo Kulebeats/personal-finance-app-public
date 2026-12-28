@@ -1,7 +1,7 @@
 import { SCHEDULED_JOB_SPECS, type ScheduledJobName, type ScheduledJobSpec } from "./jobCatalog";
 import {
-  runBudgetAlerts, runBudgetRollover, runDailySecurityReport, runFxRefresh, runGoalDeadlines, runGoalWeeklyReport,
-  runMerchantLogoCleanup, runNotificationCleanup, runPersonalExportCleanup, runRecurringMaterialization,
+  runBudgetAlerts, runBudgetRollover, runDailySecurityReport, runFxRefresh, runGoalDeadlines, runGoalStatus,
+  runGoalWeeklyReport, runMerchantLogoCleanup, runNotificationCleanup, runPersonalExportCleanup, runRecurringMaterialization,
   runMfaGraceReminders, runRecurringReminders, runSipCatchUp, runSnapshots, runStalePriceAlerts, runTBillMaturities,
   runWeeklyRecap,
 } from "./jobRunners";
@@ -13,6 +13,7 @@ const RUNNERS: Readonly<Record<ScheduledJobName, ScheduledJobDefinition["run"]>>
   "market.fx-refresh": runFxRefresh,
   "market.stale-price-alerts": runStalePriceAlerts,
   "recurring.remind": runRecurringReminders,
+  "goals.status": runGoalStatus,
   "goals.deadlines": runGoalDeadlines,
   "budget.alerts": runBudgetAlerts,
   "goals.weekly-report": runGoalWeeklyReport,

@@ -1789,17 +1789,14 @@ paths:
   /api/cron/goals-status:
     post:
       tags: [Cron]
-      summary: Refused - goals.status is held back from the scheduler
+      summary: Recalculate goal status and forecasts (goals.status)
       operationId: runGoalsStatusCron
       security:
         - cronSecret: []
       responses:
-        "409":
-          description: JOB_HELD - the job is held back from the scheduler and never runs through the door
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
+        "200": { $ref: "#/components/responses/CronDoor" }
+        "409": { $ref: "#/components/responses/CronDoor" }
+        "500": { $ref: "#/components/responses/CronDoorFailure" }
         default: { $ref: "#/components/responses/Error" }
   /api/cron/market-data:
     post:

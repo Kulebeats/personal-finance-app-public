@@ -44,6 +44,7 @@ export const DOOR_ROUTES: Readonly<Record<string, readonly ScheduledJobName[]>> 
   "recurring-reminders": ["recurring.remind"],
   "budget-rollover": ["budget.rollover"],
   "budget-alerts": ["budget.alerts"],
+  "goals-status": ["goals.status"],
   "goals-weekly": ["goals.weekly-report"],
   "goals-deadlines": ["goals.deadlines"],
   // Maturities (cash in) before recurring purchases (cash out), as the schedule orders them.
@@ -51,11 +52,11 @@ export const DOOR_ROUTES: Readonly<Record<string, readonly ScheduledJobName[]>> 
 });
 
 /**
- * Routes whose work is held back from the scheduler: goals.status, and the
- * price refresh and price alerts inside market-data (jobCatalog.ts). FX and
- * stale-price alerts run on the scheduler.
+ * Routes whose work is held back from the scheduler: the price refresh and price
+ * alerts inside market-data (jobCatalog.ts). FX and stale-price alerts run on
+ * the scheduler.
  */
-const HELD_ROUTES: readonly string[] = Object.freeze(["goals-status", "market-data"]);
+const HELD_ROUTES: readonly string[] = Object.freeze(["market-data"]);
 
 /**
  * WINDOW_CLOSED: the job's latest slot is past its recovery window (before

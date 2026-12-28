@@ -388,7 +388,7 @@ describe("the cron door shares the scheduler's lock and journal", () => {
     }
   }, 60_000);
 
-  it.each(["goals-status", "market-data"])("refuses the held-back job behind POST /api/cron/%s", async (route) => {
+  it.each(["market-data"])("refuses the held-back job behind POST /api/cron/%s", async (route) => {
     vi.stubEnv("CRON_SECRET", CRON_SECRET);
 
     const response = await post(route);

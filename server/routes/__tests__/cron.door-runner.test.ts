@@ -81,13 +81,14 @@ const ROUTES: readonly (readonly [string, readonly string[]])[] = [
   ["recurring-reminders", ["recurring.remind"]],
   ["budget-rollover", ["budget.rollover"]],
   ["budget-alerts", ["budget.alerts"]],
+  ["goals-status", ["goals.status"]],
   ["goals-weekly", ["goals.weekly-report"]],
   ["goals-deadlines", ["goals.deadlines"]],
   ["investment-automation", ["investments.tbill-maturity", "investments.recurring-purchase"]],
 ];
 
 /** Routes whose work is held back from the scheduler (jobCatalog.ts). */
-const HELD_ROUTES = ["goals-status", "market-data"] as const;
+const HELD_ROUTES = ["market-data"] as const;
 
 function expectNoDirectWork(): void {
   for (const [name, spy] of Object.entries(work)) expect(spy, name).not.toHaveBeenCalled();
@@ -290,7 +291,7 @@ describe("the cron door refuses jobs held back from the scheduler", () => {
 
   it("the scheduler's catalog has none of the held jobs, and leaves their lock keys 112 and 113 unused", () => {
     const names = SCHEDULED_JOB_SPECS.map((spec) => spec.name);
-    for (const held of ["goals.status", "market.price-refresh", "market.price-alerts"]) expect(names).not.toContain(held);
+    for (const held of ["market.price-refresh", "market.price-alerts"]) expect(names).not.toContain(held);
     const keys = SCHEDULED_JOB_SPECS.map((spec) => spec.lockKey);
     for (const key of [112, 113]) expect(keys).not.toContain(key);
   });
