@@ -26,15 +26,23 @@ it("retains a local edit across refetch and saves no stale sibling fields or inj
 });
 
 it("keeps a failed modal open with its draft and supports an explicit retry", async () => {
-  const close = vi.fn(); const save = vi.fn().mockRejectedValueOnce(new Error("Could not save layout")).mockResolvedValueOnce(preferences);
+  const diagnostic = "Private layout persistence diagnostic";
+  const close = vi.fn();
+  const save = vi.fn().mockRejectedValueOnce(Object.assign(new Error(diagnostic), { status: 503 }))
+    .mockResolvedValueOnce(preferences);
   render(<CustomizeDashboardModal {...baseProps} onOpenChange={close} onSave={save} />);
   fireEvent.click(screen.getByText("monthlyTrends:true"));
   await act(async () => { fireEvent.click(screen.getByText("Save Changes")); });
-  expect(screen.getByRole("alert")).toHaveTextContent("Could not save layout");
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    /^We couldn't confirm the dashboard save\. Check the current layout before retrying\.$/,
+  );
+  expect(screen.queryByText(diagnostic)).not.toBeInTheDocument();
   expect(close).not.toHaveBeenCalled();
+  expect(save).toHaveBeenCalledTimes(1);
   expect(screen.getByText("monthlyTrends:false")).toBeInTheDocument();
   await act(async () => { fireEvent.click(screen.getByText("Retry Save")); });
   expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenNthCalledWith(2, { optionalWidgets: { monthlyTrends: { enabled: false } } });
   expect(close).toHaveBeenCalledWith(false);
 });
 
@@ -68,12 +76,17 @@ it("omits a reverted default field and closes after the remaining edits are ackn
 
 it("awaits reset acknowledgement, preserves the draft on failure, and retries explicitly", async () => {
   let resolve!: (prefs: ReportWidgetPreferences) => void;
-  const reset = vi.fn().mockRejectedValueOnce(new Error("Reset failed")).mockReturnValueOnce(new Promise<ReportWidgetPreferences>(yes => { resolve = yes; }));
+  const diagnostic = "Private layout reset diagnostic";
+  const reset = vi.fn().mockRejectedValueOnce(Object.assign(new Error(diagnostic), { status: 503 }))
+    .mockReturnValueOnce(new Promise<ReportWidgetPreferences>(yes => { resolve = yes; }));
   const close = vi.fn(); const save = vi.fn();
   render(<CustomizeDashboardModal {...baseProps} onReset={reset} onOpenChange={close} onSave={save} />);
   fireEvent.click(screen.getByText("monthlyTrends:true"));
   await act(async () => { fireEvent.click(screen.getByText("Reset Defaults")); });
-  expect(screen.getByRole("alert")).toHaveTextContent("Reset failed");
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    /^We couldn't confirm the dashboard reset\. Check the current layout before retrying\.$/,
+  );
+  expect(screen.queryByText(diagnostic)).not.toBeInTheDocument();
   expect(screen.getByText("monthlyTrends:false")).toBeInTheDocument();
   expect(screen.getByText(/custom charts.*retained/i)).toBeInTheDocument();
   expect(close).not.toHaveBeenCalled();

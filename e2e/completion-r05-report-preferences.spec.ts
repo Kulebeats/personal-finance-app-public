@@ -264,6 +264,7 @@ testWithMutants("browser-injected report save HTTP 503 retains the layout draft 
   expect(before?.optionalWidgets.monthlyTrends.enabled).toBe(true);
 
   const exactUrl = `${ownedOrigin}${preferencesPath}`;
+  const diagnostic = "Synthetic report save failure";
   let intercepted = 0;
   const handler = async (route: Route) => {
     const request = route.request();
@@ -274,7 +275,7 @@ testWithMutants("browser-injected report save HTTP 503 retains the layout draft 
     intercepted++;
     // Synthetic failure is fulfilled before dispatch; no write reaches the server.
     await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({
-      success: false, error: { code: "SYNTHETIC_R05_FAILURE", message: "Synthetic report save failure" },
+      success: false, error: { code: "SYNTHETIC_R05_FAILURE", message: diagnostic },
     }) });
   };
   await page.route(exactUrl, handler);
@@ -284,7 +285,8 @@ testWithMutants("browser-injected report save HTTP 503 retains the layout draft 
     const response = await rejected;
     expect(response.status()).toBe(503);
     expect(response.request().postDataJSON()).toEqual({ optionalWidgets: { monthlyTrends: { enabled: false } } });
-    await expect(editor.getByRole("alert")).toHaveText("Synthetic report save failure");
+    await expect(editor.getByRole("alert")).toHaveText("We couldn't confirm the dashboard save. Check the current layout before retrying.");
+    await expect(page.getByText(diagnostic)).toHaveCount(0);
     await expect(editor).toBeVisible();
     await expect(monthly).not.toBeChecked();
     await expect(editor.getByRole("button", { name: "Retry Save", exact: true })).toBeEnabled();

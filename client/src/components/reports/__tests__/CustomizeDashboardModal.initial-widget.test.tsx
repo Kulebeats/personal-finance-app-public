@@ -41,7 +41,10 @@ it("keeps the actual form draft open after a malformed PATCH acknowledgement and
   render(<QueryClientProvider client={client}><Driver /></QueryClientProvider>);
   fireEvent.click(screen.getByRole("checkbox", { name: "Enable Monthly Trends" }));
   fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
-  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/invalid widget preferences/i));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    /^We couldn't confirm the dashboard save\. Check the current layout before retrying\.$/,
+  );
+  expect(screen.queryByText("Invalid widget preferences response. Please retry.")).not.toBeInTheDocument();
   expect(close).not.toHaveBeenCalled();
   expect(screen.getByRole("checkbox", { name: "Enable Monthly Trends" })).not.toBeChecked();
   expect(client.getQueryData(["settings", "report-widgets"])).toEqual(preferences);

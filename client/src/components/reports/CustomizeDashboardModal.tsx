@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
+import { reportPreferenceActionError } from "@/hooks/use-report-preference-action";
 import { assertOperationLifetime, captureOperationLifetime } from "@/lib/operation-lifetime";
 import { identifyWidgetPreferences } from "@/lib/report-preference-response";
 import {
@@ -16,10 +17,7 @@ import {
   useSensors,
   type DragEndEvent,
 } from "@dnd-kit/core";
-import {
-  arrayMove,
-  sortableKeyboardCoordinates,
-} from "@dnd-kit/sortable";
+import { arrayMove, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 
 import {
   CORE_WIDGET_METADATA,
@@ -208,7 +206,7 @@ export function CustomizeDashboardModal({
     } catch (error) {
       if (started !== generation.current) return;
       try { assertOperationLifetime(operation.current); } catch { return; }
-      setSaveError(error instanceof Error ? error.message : "Unable to save dashboard preferences");
+      setSaveError(reportPreferenceActionError(error, "save"));
     } finally {
       try { assertOperationLifetime(operation.current); } catch { return; }
       if (started === generation.current) { pending.current = false; setSaving(false); }
@@ -230,7 +228,7 @@ export function CustomizeDashboardModal({
       if (started !== generation.current) return;
       try { assertOperationLifetime(operation.current); } catch { return; }
       setFailedReset(true);
-      setSaveError(error instanceof Error ? error.message : "Unable to reset dashboard preferences. Please retry.");
+      setSaveError(reportPreferenceActionError(error, "reset"));
     } finally {
       try { assertOperationLifetime(operation.current); } catch { return; }
       if (started === generation.current) { pending.current = false; setSaving(false); setResetting(false); }
