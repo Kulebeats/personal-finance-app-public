@@ -3,6 +3,13 @@ import { createCompletionFixture, type CompletionFixture } from "../server/testi
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { ledgerRequest } from "./utils/write-ledger";
 
+const securityPath = "/settings/security";
+const sessionsPath = "/api/settings/security/sessions";
+const historyPath = "/api/settings/security/login-history";
+type SessionIdentity = { id: string; isCurrent: boolean };
+type SessionRow = SessionIdentity & { browser: string | null; os: string | null };
+type LoginHistoryRow = { id: string; success: boolean };
+
 async function signIn(page: Page, fixture: CompletionFixture) {
   await page.goto("/login");
   await page.getByLabel(/email/i).fill(fixture.email);
@@ -23,6 +30,72 @@ async function persistedSessions(userId: string) {
       security_generation AS generation FROM users WHERE id = $1::uuid`, [userId]);
     return { tracking: tracking.map(row => row.id), ...counts };
   });
+}
+
+async function persistedLoginHistory(userId: string) {
+  return withFixtureClient(async client => (await client.query<LoginHistoryRow>(
+    "SELECT id, success FROM user_login_history WHERE user_id = $1", [userId],
+  )).rows);
+}
+
+async function expectSecurityCards(
+  page: Page, securityUrl: string, fixture: CompletionFixture, navigate: () => Promise<unknown>,
+  expectedSessions: SessionIdentity[], expectedHistory: LoginHistoryRow[],
+) {
+  const waitForGet = (path: string) => {
+    const url = new URL(path, securityUrl).href;
+    return page.waitForResponse(response => response.url() === url && response.request().method() === "GET");
+  };
+  const [sessionsResponse, historyResponse] = await Promise.all([
+    waitForGet(sessionsPath), waitForGet(historyPath), navigate(),
+  ]);
+  await expect(page).toHaveURL(securityUrl);
+  for (const response of [sessionsResponse, historyResponse]) {
+    expect(response.status()).toBe(200);
+    const headers = response.request().headers();
+    expect(headers["x-capital-subject"]).toBe(fixture.userId);
+    expect(headers["x-capital-household"]).toBe(fixture.householdId);
+  }
+
+  const sessionsBody: { success: boolean; data: { sessions: SessionRow[] } } = await sessionsResponse.json();
+  expect(sessionsBody.success).toBe(true);
+  const { sessions } = sessionsBody.data;
+  expect(sessions).toHaveLength(expectedSessions.length);
+  expect(sessions.map(({ id, isCurrent }) => ({ id, isCurrent }))).toEqual(expect.arrayContaining(expectedSessions));
+  const historyBody: { success: boolean; data: { history: LoginHistoryRow[] } } = await historyResponse.json();
+  expect(historyBody.success).toBe(true);
+  const { history } = historyBody.data;
+  expect(history).toHaveLength(expectedHistory.length);
+  expect(history.map(({ id, success }) => ({ id, success }))).toEqual(expect.arrayContaining(expectedHistory));
+
+  const card = (name: string) => page.locator("div.rounded-xl.bg-card").filter({
+    has: page.getByRole("heading", { name, exact: true, level: 2 }),
+  });
+  const sessionsCard = card("Active Sessions");
+  const rows = sessionsCard.locator("div.rounded-lg");
+  const revokeAction = /^Revoke session for /;
+  await expect(rows).toHaveCount(sessions.length);
+  await expect(sessionsCard.getByText("Current", { exact: true })).toHaveCount(1);
+  await expect(sessionsCard.getByRole("button", { name: revokeAction })).toHaveCount(sessions.length - 1);
+  // The card renders rows in response order, including devices with identical display names.
+  for (const [index, session] of sessions.entries()) {
+    const row = rows.nth(index);
+    const device = `${session.browser || "Unknown Browser"} on ${session.os || "Unknown OS"}`;
+    await expect(row.getByText(device, { exact: true })).toBeVisible();
+    if (session.isCurrent) {
+      await expect(row.getByText("Current", { exact: true })).toBeVisible();
+      await expect(row.getByRole("button", { name: revokeAction })).toHaveCount(0);
+    } else {
+      await expect(row.getByRole("button", { name: `Revoke session for ${device}`, exact: true })).toBeVisible();
+    }
+  }
+  const revokeAll = sessionsCard.getByRole("button", { name: "Revoke All Others", exact: true });
+  if (sessions.length > 1) await expect(revokeAll).toBeVisible();
+  else await expect(revokeAll).toHaveCount(0);
+
+  const loginHistoryCard = card("Login History");
+  await expect(loginHistoryCard.getByText("Successful login", { exact: true }).filter({ visible: true })).toHaveCount(2);
+  await expect(loginHistoryCard.getByText("Failed login attempt", { exact: true })).toHaveCount(0);
 }
 
 test("two browser jars revoke only the selected authenticated device", async ({ browser, baseURL }) => {
@@ -49,6 +122,15 @@ test("two browser jars revoke only the selected authenticated device", async ({ 
     expect(await persistedSessions(fixture.userId)).toEqual({
       tracking: [preservedId, selected[0].id].sort(), stored: 2, revoked: 0, generation: 0,
     });
+    const loginHistory = await persistedLoginHistory(fixture.userId);
+    expect(loginHistory.map(entry => entry.success)).toEqual([true, true]);
+    const securityPage = await first.newPage();
+    const securityUrl = new URL(securityPath, baseURL).href;
+    const preservedSession = { id: preservedId, isCurrent: true };
+    await expectSecurityCards(securityPage, securityUrl, fixture,
+      () => securityPage.goto(securityPath, { waitUntil: "domcontentloaded" }),
+      [preservedSession, { id: selected[0].id, isCurrent: false }], loginHistory);
+
     const firstWrites = ledgerRequest(first.request);
     const stepUp = await firstWrites.post("/api/settings/security/step-up", { data: { password: fixture.password } });
     expect(stepUp.status()).toBe(200);
@@ -65,6 +147,8 @@ test("two browser jars revoke only the selected authenticated device", async ({ 
     await expect(firstPage).toHaveURL("/");
     await expect(firstPage.getByRole("heading", { name: "Dashboard", exact: true })).toBeVisible();
     expect((await first.request.get("/api/auth/me")).status()).toBe(200);
+    await expectSecurityCards(securityPage, securityUrl, fixture,
+      () => securityPage.reload({ waitUntil: "domcontentloaded" }), [preservedSession], loginHistory);
   } finally {
     // Close pages with guards installed, then drain their in-flight handlers
     // before disposing the request contexts that own fetched response bodies.
