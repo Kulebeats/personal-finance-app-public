@@ -1,7 +1,7 @@
 /**
  * OPS-003 (R14.3): the outbox has no row in the job journal, so a security
  * e-mail that failed for good showed nowhere. GET /api/admin/jobs now counts
- * what is due, undeliverable, unresolved or abandoned. Real HTTP and Postgres.
+ * what is due, undeliverable, unresolved or stalled. Real HTTP and Postgres.
  */
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -81,21 +81,26 @@ describe("OPS-003 operator view of the outbox", () => {
       { status: "unknown", dispatchStartedAt: new Date() },
     );
     expect(await readOutbox()).toMatchObject({
-      due: before.due, undeliverable: before.undeliverable, outcomeUnknown: before.outcomeUnknown, abandoned: before.abandoned,
+      due: before.due, undeliverable: before.undeliverable, outcomeUnknown: before.outcomeUnknown, stalled: before.stalled,
     });
 
     await queue(
       { status: "pending", createdAt: ago(YEAR_MS) },
       { status: "failed", nextRetryAt: ago(10 * MINUTE_MS) },
       { status: "processing", dispatchLeaseUntil: ago(10 * MINUTE_MS) },
+      // The worker ignores a retry time on a pending generic event.
+      { status: "pending", eventType: "transaction.created", nextRetryAt: new Date(Date.now() + 30 * MINUTE_MS) },
       { status: "dead_letter" },
       { status: "unknown", dispatchStartedAt: ago(10 * MINUTE_MS) },
+      // None of these is ever selected again: a lost claim, no retry time, and a send already started.
       { status: "processing", eventType: "transaction.created", updatedAt: ago(10 * MINUTE_MS) },
+      { status: "failed", eventType: "transaction.created", updatedAt: ago(10 * MINUTE_MS) },
+      { status: "failed", dispatchStartedAt: ago(10 * MINUTE_MS), updatedAt: ago(10 * MINUTE_MS) },
     );
     const after = await readOutbox();
     expect(after).toMatchObject({
-      due: before.due + 3, delayed: true, undeliverable: before.undeliverable + 1,
-      outcomeUnknown: before.outcomeUnknown + 1, abandoned: before.abandoned + 1,
+      due: before.due + 4, delayed: true, undeliverable: before.undeliverable + 1,
+      outcomeUnknown: before.outcomeUnknown + 1, stalled: before.stalled + 3,
     });
     expect(after.oldestDueSeconds).toBeGreaterThanOrEqual(YEAR_MS / 1000 - 60);
   });
