@@ -1,13 +1,14 @@
 /**
  * OPS-013: the goal status job under the scheduled-run fence. A run that a newer
  * run replaced, or that lost its lease, writes no further goal, activity or audit
- * row; a write already admitted still finishes. The job reads every household, so
- * the cases compare their own goals, and counts against a run made just before.
- * OPS-003: the scheduled job goals.status journals a failing goal and retries it.
+ * row; a write already admitted still finishes. The worklist is narrowed to this
+ * test's household.
+ * OPS-003: the scheduled job goals.status journals a failing goal, and the same
+ * period can be run again by hand (the job has no automatic recovery window).
  */
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { auditLogs, goalActivityLog, goals, households, jobs } from "@shared/schema";
 import { createSignedHousehold, type SignedHousehold } from "../../__tests__/signed-household-fixture";
 import { runUnderFence } from "../../core/scheduling/jobRunFence";
@@ -16,7 +17,7 @@ import { SCHEDULED_JOBS } from "../../core/scheduling/jobRegistry";
 import { runScheduledJob } from "../../core/scheduling/scheduledJob";
 import { db } from "../../db";
 import { businessAuditService } from "../../services/BusinessAuditService";
-import { runGoalStatusRecalculation } from "../goalStatusWorker";
+import { goalStatusWorklist, runGoalStatusRecalculation } from "../goalStatusWorker";
 
 /** A slot of goals.status that no other test or real schedule uses. */
 const SLOT = new Date("2001-03-14T05:00:00.000Z");
@@ -57,6 +58,11 @@ const allEffects = (goalIds: string[]) => Promise.all(goalIds.map(effectsOf));
 const DONE = { goal: { status: "completed", isCompleted: true }, activities: 1, audits: 1 };
 
 beforeAll(async () => { actor = await createSignedHousehold("ops013-goal-fence", "ZMW"); }, 30_000);
+beforeEach(() => {
+  vi.spyOn(goalStatusWorklist, "read").mockImplementation(() =>
+    db.select({ id: goals.id, householdId: goals.householdId }).from(goals)
+      .where(and(eq(goals.isArchived, false), eq(goals.householdId, actor.householdId))));
+});
 afterEach(async () => {
   vi.restoreAllMocks();
   await db.delete(goals).where(eq(goals.householdId, actor.householdId));
@@ -105,14 +111,13 @@ describe("goal status job under the run fence", () => {
 
   it("counts a goal it leaves as saved because the household's zone is unusable", async () => {
     jobName = `test.ops013-goals-${randomUUID().slice(0, 8)}`;
-    const { skipped, failed } = await runGoalStatusRecalculation();
     const [goalId] = await insertReachedGoals(1);
     const before = await effectsOf(goalId);
     const [{ timeZone }] = await db.select({ timeZone: households.timeZone }).from(households)
       .where(eq(households.id, actor.householdId));
     await db.update(households).set({ timeZone: "Invalid/Zone" }).where(eq(households.id, actor.householdId));
     try {
-      expect(await runGoalStatusRecalculation()).toMatchObject({ skipped: skipped + 1, failed });
+      expect(await runGoalStatusRecalculation()).toMatchObject({ totalGoals: 1, skipped: 1, failed: 0 });
       expect(await effectsOf(goalId)).toEqual(before);
     } finally {
       await db.update(households).set({ timeZone }).where(eq(households.id, actor.householdId));
@@ -121,7 +126,7 @@ describe("goal status job under the run fence", () => {
 });
 
 describe("goals.status under the scheduler", () => {
-  it("journals a failing goal as a partial failure, updates the others, and a retry of the period completes it", async () => {
+  it("journals a failing goal as a partial failure, updates the others, and a second run of the period completes it", async () => {
     jobName = "goals.status";
     const job = SCHEDULED_JOBS.find((candidate) => candidate.name === jobName);
     if (!job) throw new Error("goals.status is not registered with the scheduler");

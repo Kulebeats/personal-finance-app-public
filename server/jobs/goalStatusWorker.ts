@@ -133,6 +133,11 @@ async function recalculateGoal(goalId: string, householdId: string, today: strin
   });
 }
 
+/** The goals one run works through; tests narrow it to their own, as every household shares the database. */
+export const goalStatusWorklist = {
+  read: () => db.select({ id: goals.id, householdId: goals.householdId }).from(goals).where(eq(goals.isArchived, false)),
+};
+
 /**
  * Recomputes every active goal. One goal's failure is logged and counted, and the
  * rest still run, so a scheduled run can journal a partial failure (A-21). A run
@@ -140,10 +145,7 @@ async function recalculateGoal(goalId: string, householdId: string, today: strin
  * saved because their household's time zone is unusable.
  */
 export async function runGoalStatusRecalculation() {
-  const activeGoals = await db
-    .select({ id: goals.id, householdId: goals.householdId })
-    .from(goals)
-    .where(eq(goals.isArchived, false));
+  const activeGoals = await goalStatusWorklist.read();
 
   let updatedCount = 0;
   let statusChanges = 0;
