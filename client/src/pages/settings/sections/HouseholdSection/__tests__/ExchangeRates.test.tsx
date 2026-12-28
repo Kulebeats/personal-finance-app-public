@@ -1,10 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ExchangeRates } from "../components/ExchangeRates";
 
 const mocks = vi.hoisted(() => ({ apiCall: vi.fn(), role: "owner" }));
+let client: QueryClient;
 vi.mock("@/lib/api", () => ({ apiCall: mocks.apiCall }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@/lib/calendarZone", () => ({ useHouseholdCalendarToday: () => "2026-12-28" }));
@@ -14,12 +16,12 @@ vi.mock("@/hooks/use-settings", () => ({
 }));
 
 const december = {
-  id: "saved", fromCurrency: "USD", toCurrency: "ZMW", rate: "27.10", date: "2026-12-01", validThrough: "2026-12-15",
+  id: "saved", fromCurrency: "USD", toCurrency: "ZMW", rate: "27.10", date: "2026-12-01", validThrough: "2026-12-15", scope: "household",
 };
 const currencies = [{ code: "ZMW", name: "Zambian Kwacha" }, { code: "USD", name: "US Dollar" }];
 
 function open() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={client}><ExchangeRates householdCurrency="ZMW" currencies={currencies} /></QueryClientProvider>);
   return userEvent.setup();
 }
@@ -27,6 +29,7 @@ const posts = () => mocks.apiCall.mock.calls.filter(([, init]) => init?.method =
 
 beforeEach(() => {
   mocks.role = "owner";
+  vi.mocked(toast.error).mockClear();
   mocks.apiCall.mockReset().mockImplementation(async (_path: string, init?: RequestInit) => ({ data: init ? december : [december] }));
 });
 
@@ -65,6 +68,48 @@ it.each([
   expect(await screen.findByRole("alert")).toHaveTextContent(reason);
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   expect(posts()).toHaveLength(0);
+});
+
+it("leaves out the market rates that a server from before this screen also lists", async () => {
+  const market = { ...december, id: "market", rate: "26.00", date: "2026-12-20", validThrough: null, scope: "shared" };
+  mocks.apiCall.mockImplementation(async () => ({ data: [december, market] }));
+  open();
+  expect(await screen.findByText("1 USD = 27.10 ZMW")).toBeInTheDocument();
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+});
+
+it("closes the confirmation and stops adding when the saved rates can no longer be read", async () => {
+  const user = open();
+  await screen.findByText("1 USD = 27.10 ZMW");
+  await user.type(screen.getByLabelText("1 USD in ZMW"), "27.50");
+  await user.click(screen.getByRole("button", { name: "Add rate" }));
+  await screen.findByRole("alertdialog");
+
+  mocks.apiCall.mockRejectedValue(Object.assign(new Error("refused"), { status: 403 }));
+  await act(() => client.invalidateQueries());
+
+  expect(await screen.findByText("Your saved rates could not be loaded.")).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+  expect(screen.queryByText("1 USD = 27.10 ZMW")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Add rate" })).toBeDisabled();
+  expect(posts()).toHaveLength(0);
+});
+
+it.each([
+  ["a lost reply", new TypeError("Failed to fetch"), "We couldn't confirm whether the rate was saved"],
+  ["a refusal", Object.assign(new Error("overlap"), { status: 409, code: "CONFLICT" }), "The exchange rate was not saved"],
+])("says what is known after %s", async (_case, failure, title) => {
+  const user = open();
+  await screen.findByText("1 USD = 27.10 ZMW");
+  mocks.apiCall.mockImplementation(async (_path: string, init?: RequestInit) => {
+    if (init) throw failure;
+    return { data: [december] };
+  });
+  await user.type(screen.getByLabelText("1 USD in ZMW"), "27.50");
+  await user.click(screen.getByRole("button", { name: "Add rate" }));
+  await user.click(await screen.findByRole("button", { name: "Save rate" }));
+
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(title, expect.anything()));
 });
 
 it("shows a member the saved rates without the form", async () => {

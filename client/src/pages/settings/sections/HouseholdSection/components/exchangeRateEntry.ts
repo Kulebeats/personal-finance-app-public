@@ -12,6 +12,15 @@ export interface HouseholdRate extends RateEntry {
   id: string;
 }
 
+/** A row of the rate list. The shared market rates have no last day. */
+export type ListedRate = Omit<HouseholdRate, "validThrough"> & { scope: "household" | "shared"; validThrough: string | null };
+
+/** The household's own rates. A server from before `scope=household` still lists the shared ones too. */
+export function householdRates(rows: readonly ListedRate[]): HouseholdRate[] {
+  return rows.flatMap(({ scope, validThrough, ...rate }) =>
+    scope === "household" && validThrough !== null ? [{ ...rate, validThrough }] : []);
+}
+
 // The server's limits: below 100,000,000,000, with at most eight decimal places.
 const RATE_FORMAT = /^\d{1,11}(?:\.\d{1,8})?$/;
 

@@ -14,10 +14,10 @@ import { SettingsCard } from "@/features/settings/components/SettingsCard";
 import { investmentKeys } from "@/hooks/investments/keys";
 import { useHouseholdMembers, useProfile } from "@/hooks/use-settings";
 import { toastActionError } from "@/lib/actionErrorToast";
-import { apiCall } from "@/lib/api";
+import { apiCall, type ApiError } from "@/lib/api";
 import { useHouseholdCalendarToday } from "@/lib/calendarZone";
 import { formatDisplayDate } from "@/lib/dates";
-import { checkRateEntry, type HouseholdRate, type RateEntry } from "./exchangeRateEntry";
+import { checkRateEntry, householdRates, type ListedRate, type RateEntry } from "./exchangeRateEntry";
 
 const RATES_PATH = "/investments/fx-rates";
 
@@ -44,15 +44,18 @@ export function ExchangeRates({ householdCurrency, currencies }: Readonly<Exchan
 
   const saved = useQuery({
     queryKey: [...investmentKeys.fxRates(), "household", householdCurrency],
-    queryFn: async () => (await apiCall<{ data: HouseholdRate[] }>(
-      `${RATES_PATH}?scope=household&to=${householdCurrency}`)).data,
+    queryFn: async () => householdRates((await apiCall<{ data: ListedRate[] }>(
+      `${RATES_PATH}?scope=household&to=${householdCurrency}`)).data),
   });
   const {
     data: members, isError: rosterError, isFetching: rosterFetching, refetch: retryRoster,
   } = useHouseholdMembers();
   const { data: profile } = useProfile();
   const role = members?.find(({ userId }) => userId === profile?.id)?.role;
-  const canEdit = role === "owner" || role === "admin";
+  const canEdit = !rosterError && (role === "owner" || role === "admin");
+  // A failed read leaves the last list behind: it no longer says which days are taken.
+  const rates = saved.isError ? undefined : saved.data;
+  if (confirming && !(canEdit && rates)) setConfirming(null);
 
   const save = useMutation({
     mutationFn: (entry: RateEntry) => apiCall(RATES_PATH, { method: "POST", body: JSON.stringify(entry) }),
@@ -60,7 +63,11 @@ export function ExchangeRates({ householdCurrency, currencies }: Readonly<Exchan
       setRate("");
       toast.success("Exchange rate saved");
     },
-    onError: (error: Error) => toastActionError("The exchange rate was not saved", error),
+    onError: (error: ApiError) => {
+      if (error.status !== undefined && error.status < 500) return toastActionError("The exchange rate was not saved", error);
+      // Without the server's own refusal the rate may be stored, and a stored rate can't be removed.
+      toast.error("We couldn't confirm whether the rate was saved", { description: "Check the saved rates before you add it again." });
+    },
     // Any converted figure on any screen may use the new rate.
     onSettled: () => { void queryClient.invalidateQueries(); },
   });
@@ -68,9 +75,16 @@ export function ExchangeRates({ householdCurrency, currencies }: Readonly<Exchan
   const review = (event: FormEvent) => {
     event.preventDefault();
     const entry = { fromCurrency, toCurrency: householdCurrency, rate: rate.trim(), date, validThrough };
-    const found = checkRateEntry(entry, saved.data ?? []);
+    const found = checkRateEntry(entry, rates ?? []);
     setProblem(found);
     if (!found) setConfirming(entry);
+  };
+  const confirm = () => {
+    if (!confirming || !rates) return;
+    // The list may have been read again since the dialog opened.
+    const found = checkRateEntry(confirming, rates);
+    setProblem(found);
+    if (!found) save.mutate(confirming);
   };
 
   return (
@@ -85,10 +99,10 @@ export function ExchangeRates({ householdCurrency, currencies }: Readonly<Exchan
           <Button variant="outline" size="sm" disabled={saved.isFetching} onClick={() => void saved.refetch()}>Try again</Button>
         </div>
       )}
-      {saved.data?.length === 0 && <p className="text-sm text-muted-foreground">No rates saved yet.</p>}
-      {!!saved.data?.length && (
+      {rates?.length === 0 && <p className="text-sm text-muted-foreground">No rates saved yet.</p>}
+      {!!rates?.length && (
         <ul aria-label="Saved exchange rates" className="max-h-64 divide-y divide-border overflow-y-auto text-sm">
-          {saved.data.map((row) => (
+          {rates.map((row) => (
             <li key={row.id} className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-2">
               <span className="font-medium">1 {row.fromCurrency} = {row.rate} {row.toCurrency}</span>
               <span className="text-muted-foreground">{period(row)}</span>
@@ -98,7 +112,7 @@ export function ExchangeRates({ householdCurrency, currencies }: Readonly<Exchan
       )}
 
       {rosterError && <HouseholdRosterRetry onRetry={retryRoster} isRetrying={rosterFetching} />}
-      {role && !canEdit && <p className="mt-4 text-xs text-muted-foreground">Only owners and admins can add a rate.</p>}
+      {role && !rosterError && !canEdit && <p className="mt-4 text-xs text-muted-foreground">Only owners and admins can add a rate.</p>}
       {canEdit && (
         <form onSubmit={review} noValidate className="mt-6 max-w-md space-y-4 border-t border-border pt-6">
           <div className="grid gap-4 sm:grid-cols-2">
@@ -125,8 +139,8 @@ export function ExchangeRates({ householdCurrency, currencies }: Readonly<Exchan
             </div>
           </div>
           {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
-          {/* Saved days cannot be entered twice, so the list has to be known first. */}
-          <Button type="submit" disabled={!saved.data || save.isPending}>{save.isPending ? "Saving…" : "Add rate"}</Button>
+          {/* Saved days cannot be entered twice, so the list has to be known, and current, first. */}
+          <Button type="submit" disabled={!rates || saved.isFetching || save.isPending}>{save.isPending ? "Saving…" : "Add rate"}</Button>
         </form>
       )}
 
@@ -141,7 +155,7 @@ export function ExchangeRates({ householdCurrency, currencies }: Readonly<Exchan
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Go back</AlertDialogCancel>
-            <AlertDialogAction onClick={() => { if (confirming) save.mutate(confirming); }}>Save rate</AlertDialogAction>
+            <AlertDialogAction onClick={confirm}>Save rate</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

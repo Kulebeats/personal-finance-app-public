@@ -136,7 +136,7 @@ it("withholds warm summary values, badges and sparklines through a same-key refu
   await waitFor(() => expect(fetchReport).toHaveBeenCalledTimes(3));
   expectWithheld();
   await act(async () => failedRetry.resolve(refusal(422, "MISSING_FX_RATE")));
-  expect(await screen.findByText("An exchange rate this needs isn't available yet. An owner or admin can add one in Settings, under Household.")).toBeInTheDocument();
+  expect(await screen.findByText("An exchange rate this needs isn't available yet. If it converts into your household's currency, an owner or admin can add it in Settings, under Household.")).toBeInTheDocument();
   expect(container).not.toHaveTextContent(privateMessage);
   expect(container).not.toHaveTextContent(privateDetail);
   expectWithheld();

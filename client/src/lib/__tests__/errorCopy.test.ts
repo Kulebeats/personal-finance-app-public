@@ -21,7 +21,7 @@ describe("userErrorMessage", () => {
     ["REFUND_PRIVACY_MISMATCH", "The refund and the expense must both be private to you, or both be shared with the household."],
     ["FORBIDDEN", "You don't have permission to do this in this household."],
     ["UNAUTHORIZED", "Your session has ended. Sign in again to continue."],
-    ["MISSING_FX_RATE", "An exchange rate this needs isn't available yet. An owner or admin can add one in Settings, under Household."],
+    ["MISSING_FX_RATE", "An exchange rate this needs isn't available yet. If it converts into your household's currency, an owner or admin can add it in Settings, under Household."],
     ["INTERNAL_ERROR", "Something went wrong on our side. Try again in a moment."],
   ])("maps the %s code to plain copy", (code, copy) => {
     expect(userErrorMessage(apiError({ code, status: 418 }), FALLBACK)).toBe(copy);
