@@ -109,7 +109,7 @@ describe("goal status job under the run fence", () => {
       .toEqual(before.filter(({ goal }) => goal.id !== written[0].goal.id));
   }, 30_000);
 
-  it("counts a goal it leaves as saved because the household's zone is unusable", async () => {
+  it("leaves a goal as saved and counts it as failed when the household's zone is unusable", async () => {
     jobName = `test.ops013-goals-${randomUUID().slice(0, 8)}`;
     const [goalId] = await insertReachedGoals(1);
     const before = await effectsOf(goalId);
@@ -117,7 +117,7 @@ describe("goal status job under the run fence", () => {
       .where(eq(households.id, actor.householdId));
     await db.update(households).set({ timeZone: "Invalid/Zone" }).where(eq(households.id, actor.householdId));
     try {
-      expect(await runGoalStatusRecalculation()).toMatchObject({ totalGoals: 1, skipped: 1, failed: 0 });
+      expect(await runGoalStatusRecalculation()).toMatchObject({ totalGoals: 1, updatedCount: 0, failed: 1 });
       expect(await effectsOf(goalId)).toEqual(before);
     } finally {
       await db.update(households).set({ timeZone }).where(eq(households.id, actor.householdId));

@@ -26,6 +26,7 @@ import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
 import { textWithoutIds } from "../../../__tests__/hidden-number-fixture";
 import { runGoalDeadlineReminders, runWeeklyGoalReport } from "../../../jobs/goalReminderWorker";
+import { runGoalDeadlines } from "../../../core/scheduling/jobRunners";
 import { runGoalStatusRecalculation } from "../../../jobs/goalStatusWorker";
 import { linkGoalsToTransaction } from "../../../services/rule/actions";
 import { businessAuditService } from "../../../services/BusinessAuditService";
@@ -495,8 +496,40 @@ describe("F4: goal notices count only the goals each recipient can see", () => {
       await runGoalDeadlineReminders(new Date("2026-03-01T06:15:00Z"));
       expect(await reminders()).toEqual([]);
       await runGoalDeadlineReminders(new Date("2026-03-02T06:15:00Z"));
-      expect(await reminders()).toEqual([{ body: expect.stringContaining("is due in 7 days.") }]);
+      expect(await reminders()).toEqual([{ body: expect.stringContaining("is due on 8 Mar.") }]);
     } finally {
+      await db.update(households).set({ timeZone: null }).where(eq(households.id, householdId));
+    }
+  });
+
+  it("a deadline reminder retried after the household's midnight still states the right date, once (NEW-15)", async () => {
+    const goalId = await sharedGoal("10.00", { targetDate: "2026-03-01" });
+    await keepOnlyActive([goalId]);
+    const reminders = () => db.select({ body: notifications.body, metadata: notifications.metadata }).from(notifications).where(and(
+      eq(notifications.userId, alice.id), like(notifications.dedupeKey, `goal:${goalId}:deadline:%`)));
+    const period = { identity: "goals.deadlines@2026-03-01T06:15:00.000Z", scheduledFor: new Date("2026-03-01T06:15:00Z") };
+    const create = notificationRepository.createInTransaction.bind(notificationRepository);
+    const write = vi.spyOn(notificationRepository, "createInTransaction").mockImplementation(async (tx, row) => {
+      if (row.userId === alice.id) throw new Error("Synthetic first attempt failure");
+      return create(tx, row);
+    });
+    await db.update(households).set({ timeZone: "America/Los_Angeles" }).where(eq(households.id, householdId));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(period.scheduledFor); // 28 February there
+      expect(await runGoalDeadlines(period)).toMatchObject({ failed: 1 });
+      expect(await reminders()).toEqual([]);
+      write.mockRestore();
+
+      vi.setSystemTime(new Date("2026-03-01T09:00:00Z")); // 1 March there, the deadline itself
+      const sent = [{ body: expect.stringContaining("is due on 1 Mar."), metadata: { goalId, targetDate: "2026-03-01" } }];
+      expect(await runGoalDeadlines(period)).toMatchObject({ failed: 0 });
+      expect(await reminders()).toEqual(sent);
+      await runGoalDeadlines(period);
+      expect(await reminders()).toEqual(sent);
+    } finally {
+      vi.useRealTimers();
+      write.mockRestore();
       await db.update(households).set({ timeZone: null }).where(eq(households.id, householdId));
     }
   });

@@ -8,6 +8,7 @@ import { logger } from "../utils/logger";
 import { goalsVisibleToMemberNow, notifiableMembers } from "../services/notification/audience";
 import { calendarClock, householdDateAt } from "../services/householdCalendarToday";
 import { hasRetryableChannelFailure, type ChannelResult } from "../services/notification/delivery";
+import { noticeDate } from "../services/notification/notice-date";
 import type { HouseholdContext } from "../middleware/householdGuard";
 import type { TransactionType } from "../utils/withTransaction";
 
@@ -179,9 +180,9 @@ function deadlineReminder(goal: GoalRow, today: string, reminderDays: number): G
   if (daysAway <= 0 || daysAway > reminderDays) return undefined;
   return {
     title: "Goal deadline approaching",
-    body: `${goal.name} is due in ${daysAway} day${daysAway === 1 ? "" : "s"}.`,
+    body: `${goal.name} is due on ${noticeDate(goal.targetDate)}.`,
     actionUrl: `/goals/${goal.id}`,
-    metadata: { goalId: goal.id, daysAway, targetDate: goal.targetDate },
+    metadata: { goalId: goal.id, targetDate: goal.targetDate },
     dedupeKey: `goal:${goal.id}:deadline:${goal.targetDate}`,
   };
 }

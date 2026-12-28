@@ -141,15 +141,14 @@ export const goalStatusWorklist = {
 /**
  * Recomputes every active goal. One goal's failure is logged and counted, and the
  * rest still run, so a scheduled run can journal a partial failure (A-21). A run
- * that a newer run replaced stops at once. `skipped` counts the goals left as
- * saved because their household's time zone is unusable.
+ * that a newer run replaced stops at once. A goal left as saved because its
+ * household's time zone is unusable counts as failed.
  */
 export async function runGoalStatusRecalculation() {
   const activeGoals = await goalStatusWorklist.read();
 
   let updatedCount = 0;
   let statusChanges = 0;
-  let skipped = 0;
   let failed = 0;
   const todayFor = householdDates();
 
@@ -158,7 +157,7 @@ export async function runGoalStatusRecalculation() {
       // The household's calendar date, never the host's or UTC's (NEW-15).
       const today = await todayFor(goal.householdId);
       if (today === null) {
-        skipped += 1;
+        failed += 1;
         continue;
       }
       const result = await recalculateGoal(goal.id, goal.householdId, today);
@@ -176,9 +175,8 @@ export async function runGoalStatusRecalculation() {
     totalGoals: activeGoals.length,
     updatedCount,
     statusChanges,
-    skipped,
     failed,
   });
 
-  return { totalGoals: activeGoals.length, updatedCount, statusChanges, skipped, failed };
+  return { totalGoals: activeGoals.length, updatedCount, statusChanges, failed };
 }

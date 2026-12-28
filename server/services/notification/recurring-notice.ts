@@ -33,6 +33,7 @@ import type { TransactionType } from "../../utils/withTransaction";
 import { visibleRulePredicate } from "../recurring/RecurringAudienceQuery";
 import { HOUSEHOLD_NOTIFICATION_EXCLUDED_ROLES } from "./audience";
 import type { ChannelResult } from "./delivery";
+import { noticeDate } from "./notice-date";
 
 /** Which notice: the content is never carried, only read under authorization. */
 export interface RecurringNoticeRef {
@@ -180,10 +181,9 @@ export function sameContent(a: RecurringNoticeContent, b: RecurringNoticeContent
 
 function buildMessage(ref: RecurringNoticeRef, userId: string, rule: RecurringNoticeContent): RecurringNoticeMessage {
   const formattedAmount = new Money(rule.amount, rule.currency).format();
-  const formattedDate = new Date(ref.dueDate).toLocaleDateString("en-ZM", { month: "short", day: "numeric", timeZone: "UTC" });
   return {
     title: `Upcoming: ${rule.name}`,
-    body: `${rule.name} for ${formattedAmount} is due on ${formattedDate}`,
+    body: `${rule.name} for ${formattedAmount} is due on ${noticeDate(ref.dueDate)}`,
     actionUrl: "/recurring",
     metadata: { recurringId: ref.recurringId, amount: rule.amount, currency: rule.currency, dueDate: ref.dueDate },
     dedupeKey: recurringNoticeDedupeKey(ref, userId),
