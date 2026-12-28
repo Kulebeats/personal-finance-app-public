@@ -3,6 +3,7 @@ import { ErrorBoundary } from '@/features/settings/components/ErrorBoundary';
 import { LoadingSection } from '@/features/settings/components/LoadingSection';
 import { NotificationsForm } from './NotificationsForm';
 import { PushNotificationSetup } from './PushNotificationSetup';
+import { QuietHoursForm } from './QuietHoursForm';
 
 export default function NotificationsSection() {
   return (
@@ -11,6 +12,7 @@ export default function NotificationsSection() {
         <div className="space-y-6">
           <PushNotificationSetup />
           <NotificationsForm />
+          <QuietHoursForm />
         </div>
       </Suspense>
     </ErrorBoundary>
