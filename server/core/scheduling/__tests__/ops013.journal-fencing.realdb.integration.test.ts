@@ -9,7 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { and, eq, like, sql } from "drizzle-orm";
-import { afterAll, expect, it } from "vitest";
+import { afterAll, expect, it, vi } from "vitest";
 import { jobs } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { getPostgresError } from "../../../utils/postgresError";
@@ -78,6 +78,46 @@ it("leaves one open run when two periods of a job start at the same moment", asy
   }));
   expect(new Set(started).size).toBe(3);
   expect((await rows("together")).map((row) => row.status).sort()).toEqual(["failed", "failed", "running"]);
+});
+
+it("sees a run another start committed while it waited, even when sessions default to repeatable read", async () => {
+  const name = jobName("isolation");
+  const at = (day: string) => new Date(`${day}T01:00:00.000Z`);
+  const first = await pool.connect();
+  const witness = await pool.connect();
+  // The next transaction, the start below, gets this session and releases it.
+  const raised = await pool.connect();
+  await raised.query("SET default_transaction_isolation TO 'repeatable read'");
+  const raise = vi.spyOn(pool, "connect").mockImplementationOnce(async () => raised);
+  let second: Promise<string | null> | undefined;
+  try {
+    const { rows: [backend] } = await first.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+    // Another start of this job, at an earlier period, holding its turn until it commits.
+    await first.query("BEGIN");
+    await first.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`scheduler-start:${name}`]);
+    second = startJobRun(name, { identity: `${name}@${at("2026-11-24").toISOString()}`, scheduledFor: at("2026-11-24") });
+    void second.catch(() => undefined);
+    await vi.waitFor(async () => {
+      const { rows: [wait] } = await witness.query<{ blocked: boolean }>(`SELECT EXISTS (
+        SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))) AS blocked`, [backend.pid]);
+      expect(wait.blocked).toBe(true);
+    }, { timeout: 5_000, interval: 20 });
+    await first.query(`INSERT INTO jobs (name, status, idempotency_key, run_at, started_at) VALUES ($1, 'running', $2, $3, now())`,
+      [`${SCHEDULED_RUN_PREFIX}${name}`, `${name}@${at("2026-11-23").toISOString()}`, at("2026-11-23")]);
+    await first.query("COMMIT");
+    expect(await second).toEqual(expect.any(String));
+  } finally {
+    await first.query("ROLLBACK");
+    await second?.catch(() => undefined);
+    expect(raise).toHaveBeenCalledOnce();
+    raise.mockRestore();
+    await raised.query("RESET default_transaction_isolation");
+    first.release();
+    witness.release();
+  }
+  expect((await rows("isolation")).map((row) => [row.status, row.lastError]).sort()).toEqual([
+    ["failed", "RUN_SUPERSEDED"], ["running", null],
+  ]);
 });
 
 it("does not start a run of a period that has already completed", async () => {

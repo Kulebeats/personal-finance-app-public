@@ -1,20 +1,18 @@
 import { logger } from "../../utils/logger";
 import { getPostgresError, isPostgresError } from "../../utils/postgresError";
-import { withJobAdvisoryLock, type JobLease, type JobLockRequest, type LockOutcome, type LockSkipReason } from "./advisoryLock";
+import { withJobAdvisoryLock, type JobLease, type JobLockRequest, type LockOutcome, type LockProof, type LockSkipReason } from "./advisoryLock";
 import {
-  finishJobRun, hasCompletedPeriod, renewJobRun, RUN_SUPERSEDED, startJobRun, type JobRunFinish, type JobSummary, type ScheduledPeriod,
+  finishJobRun, hasCompletedPeriod, JobLockLostError, LOCK_LOST, renewJobRun, RUN_SUPERSEDED, startJobRun, type JobRunFinish, type JobSummary, type ScheduledPeriod,
   SCHEDULED_RUNNING_INDEX,
 } from "./jobJournal";
 import { runUnderFence } from "./jobRunFence";
 import { periodIdentity, scheduledSlotAtOrBefore } from "./schedulePeriod";
 
 export type { JobSummary } from "./jobJournal";
-export { RUN_SUPERSEDED } from "./jobJournal";
+export { LOCK_LOST, RUN_SUPERSEDED } from "./jobJournal";
 
 /** A summary with `failed > 0` closes the run as failed with this code. */
 export const PARTIAL_FAILURE = "PARTIAL_FAILURE";
-/** The run's lock was lost while it worked; exclusivity was not guaranteed. */
-export const LOCK_LOST = "LOCK_LOST";
 /** The work ran, but the journal row could not be closed: its outcome is not recorded. */
 export const JOB_OUTCOME_UNKNOWN = "JOB_OUTCOME_UNKNOWN";
 
@@ -60,8 +58,8 @@ export type JobRunOutcome =
 export interface JobRunDependencies {
   readonly withLock: <T>(request: JobLockRequest, work: (lease: JobLease) => Promise<T>) => Promise<LockOutcome<T>>;
   readonly hasCompletedPeriod: (jobName: string, identity: string) => Promise<boolean>;
-  /** Null when the period completed meanwhile (see startJobRun). */
-  readonly startRun: (jobName: string, period: ScheduledPeriod) => Promise<string | null>;
+  /** Null when the period completed meanwhile; throws JobLockLostError when the lock is gone (see startJobRun). */
+  readonly startRun: (jobName: string, period: ScheduledPeriod, holdsLock?: LockProof) => Promise<string | null>;
   readonly renewRun: (runId: string) => Promise<void>;
   readonly finishRun: (runId: string, finish: JobRunFinish) => Promise<void>;
 }
@@ -97,6 +95,8 @@ async function attempt(job: ScheduledJobDefinition, period: ScheduledPeriod): Pr
 const isSuperseded = (error: unknown): boolean =>
   typeof error === "object" && error !== null && (error as { code?: unknown }).code === RUN_SUPERSEDED;
 
+const LOST_BEFORE_WORK: Attempt = { outcome: { status: "failed", errorCode: LOCK_LOST, summary: null } };
+
 function closeLost(result: Attempt, lease: JobLease): Attempt {
   if (!lease.isLost()) return result;
   return { outcome: { status: "failed", errorCode: LOCK_LOST, summary: result.outcome.summary }, error: result.error };
@@ -107,10 +107,11 @@ async function runJournaled(
 ): Promise<JobRunOutcome> {
   // Read under both locks: no other runner of this job can be between this check and the insert.
   if (await deps.hasCompletedPeriod(job.name, period.identity)) return { status: "skipped", reason: "PERIOD_DONE" };
+  if (lease.isLost()) throw new JobLockLostError(job.name);
   const startedAt = Date.now();
   let runId: string | null;
   try {
-    runId = await deps.startRun(job.name, period);
+    runId = await deps.startRun(job.name, period, lease.holdsLock);
   } catch (error) {
     if (isPostgresError(error, "23505", SCHEDULED_RUNNING_INDEX)) return { status: "skipped", reason: "JOB_BUSY" };
     throw error;
@@ -119,7 +120,8 @@ async function runJournaled(
   lease.onRenewed(() => deps.renewRun(runId));
   // The run's financial writes check this scope, so a superseded run cannot commit them (OPS-013).
   const fence = { runId, isLeaseLost: lease.isLost };
-  const { outcome, error } = closeLost(await runUnderFence(fence, () => attempt(job, period)), lease);
+  const worked = lease.isLost() ? LOST_BEFORE_WORK : await runUnderFence(fence, () => attempt(job, period));
+  const { outcome, error } = closeLost(worked, lease);
   try {
     await deps.finishRun(runId, {
       isOk: outcome.status === "completed",

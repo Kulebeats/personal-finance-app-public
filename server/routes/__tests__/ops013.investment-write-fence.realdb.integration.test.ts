@@ -83,11 +83,12 @@ function unlocked(isLost: () => boolean): JobRunDependencies {
 }
 
 async function expectLostLease(label: string, work: () => Promise<JobSummary>, untouched: () => Promise<void>) {
-  const run = jobFor(label + "-lease", work);
+  let hasWorkStarted = false;
   let checks = 0;
+  const run = jobFor(label + "-lease", () => { hasWorkStarted = true; return work(); });
   try {
-    // The first check succeeds; the check after locking the running journal row fails.
-    const outcome = await runScheduledJob(run.job, unlocked(() => ++checks > 1), SLOT);
+    // The work's first check succeeds; the check after locking the running journal row fails.
+    const outcome = await runScheduledJob(run.job, unlocked(() => hasWorkStarted && ++checks > 1), SLOT);
     expect(outcome).toEqual({ status: "failed", errorCode: "LOCK_LOST", summary: null });
     expect(await run.read()).toMatchObject([{ status: "failed", lastError: "LOCK_LOST", result: null }]);
     await untouched();

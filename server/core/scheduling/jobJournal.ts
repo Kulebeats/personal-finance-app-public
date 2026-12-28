@@ -2,8 +2,8 @@ import { and, desc, eq, inArray, isNotNull, min, or, sql } from "drizzle-orm";
 import { jobs } from "@shared/schema";
 import { db } from "../../db";
 import { isPostgresError } from "../../utils/postgresError";
+import type { LockProof } from "./advisoryLock";
 import { SCHEDULED_JOB_SPECS } from "./jobCatalog";
-import { withTransaction } from "../../utils/withTransaction";
 
 /**
  * Run journal for scheduled jobs, kept in the existing `jobs` table.
@@ -50,6 +50,8 @@ const journalName = (jobName: string): string => `${SCHEDULED_RUN_PREFIX}${jobNa
 
 /** A run that a newer run of its job took over from: its close is rejected (OPS-013 fencing). */
 export const RUN_SUPERSEDED = "RUN_SUPERSEDED";
+/** The run's lock was lost; exclusivity is no longer guaranteed. */
+export const LOCK_LOST = "LOCK_LOST";
 export const SCHEDULED_RUNNING_INDEX = "idx_jobs_scheduled_period_running";
 const SCHEDULED_COMPLETED_INDEX = "idx_jobs_scheduled_period_completed";
 
@@ -62,6 +64,16 @@ export class RunSupersededError extends Error {
   }
 }
 
+/** The run lost its lock before it started: it ran nothing and wrote no journal row. */
+export class JobLockLostError extends Error {
+  readonly code = LOCK_LOST;
+
+  constructor(readonly jobName: string) {
+    super(`Scheduled job ${jobName} lost its lock before it started`);
+    this.name = "JobLockLostError";
+  }
+}
+
 /**
  * Start a run of the period, or return null when the period already completed.
  * The caller holds the job's advisory lock, so any `running` row of this job,
@@ -71,13 +83,14 @@ export class RunSupersededError extends Error {
  * lands before it or is rejected after it, and a fenced write already admitted
  * finishes before this run starts.
  *
- * A run can lose its lock just before it starts here. Starts of one job
- * therefore take turns and the last one wins, so two runs are never both
- * current. If that late start displaces a healthy run, that run fails as
- * superseded instead of writing beside it.
+ * A run can lose its lock just before it starts here, so starts of one job take
+ * turns and each proves, once every wait is over, that it still holds the lock:
+ * a lost run changes nothing. If the lock goes after that proof, the next
+ * holder's start waits its turn and then supersedes this row. READ COMMITTED is
+ * pinned because a start must see the rows its predecessor committed while it waited.
  */
-export async function startJobRun(jobName: string, period: ScheduledPeriod): Promise<string | null> {
-  return withTransaction(async (tx) => {
+export async function startJobRun(jobName: string, period: ScheduledPeriod, holdsLock?: LockProof): Promise<string | null> {
+  return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`scheduler-start:${jobName}`}, 0))`);
     const open = await tx.select({ id: jobs.id, status: jobs.status }).from(jobs)
       .where(and(eq(jobs.name, journalName(jobName)), or(
@@ -85,6 +98,7 @@ export async function startJobRun(jobName: string, period: ScheduledPeriod): Pro
         and(eq(jobs.status, "completed"), eq(jobs.idempotencyKey, period.identity)),
       )))
       .orderBy(jobs.id).for("update");
+    if (holdsLock && !await holdsLock(tx)) throw new JobLockLostError(jobName);
     if (open.some((row) => row.status === "completed")) return null;
     const now = new Date();
     if (open.length > 0) {
@@ -97,7 +111,7 @@ export async function startJobRun(jobName: string, period: ScheduledPeriod): Pro
       payload: { scheduledFor: period.scheduledFor.toISOString() },
     }).returning({ id: jobs.id });
     return row.id;
-  });
+  }, { isolationLevel: "read committed" });
 }
 
 /** Heartbeat renewal of a run that still holds its lock. */

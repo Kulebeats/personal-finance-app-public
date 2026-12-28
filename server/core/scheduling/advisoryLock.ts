@@ -1,6 +1,8 @@
+import { sql } from "drizzle-orm";
 import type { Pool, PoolClient } from "pg";
 import { pool } from "../../db";
 import { logger } from "../../utils/logger";
+import type { TransactionType } from "../../utils/withTransaction";
 
 /**
  * Postgres advisory locks for scheduled jobs (OPS-003, OPS-013).
@@ -62,7 +64,16 @@ export interface JobLease {
   readonly isLost: () => boolean;
   /** Called after every heartbeat that confirmed both locks. */
   readonly onRenewed: (listener: () => Promise<void>) => void;
+  /**
+   * Whether this run's own lock connection holds the job lock now, as Postgres
+   * sees it. `isLost` only knows what the last heartbeat saw; this is the proof
+   * a run start needs. Absent only from a lease that stands in for a real lock.
+   */
+  readonly holdsLock?: LockProof;
 }
+
+/** Read on another connection than the lock's own, inside the transaction that relies on it. */
+export type LockProof = (tx: Pick<TransactionType, "execute">) => Promise<boolean>;
 
 export type LockSkipReason = "PERIOD_HELD" | "JOB_BUSY";
 
@@ -74,7 +85,7 @@ type LockPool = Pick<Pool, "connect">;
 
 const PERIOD_LOCK_SQL = "SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS acquired";
 const PERIOD_UNLOCK_SQL = "SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS released";
-const JOB_LOCK_SQL = "SELECT pg_try_advisory_lock($1, $2) AS acquired";
+const JOB_LOCK_SQL = "SELECT pg_try_advisory_lock($1, $2) AS acquired, pg_backend_pid() AS pid";
 const JOB_UNLOCK_SQL = "SELECT pg_advisory_unlock($1, $2) AS released";
 // This connection is dedicated to the run and takes no other advisory lock.
 const HEARTBEAT_SQL =
@@ -108,13 +119,32 @@ async function unlock(client: PoolClient, text: string, values: readonly unknown
   }
 }
 
-async function waitForJobLock(client: PoolClient, lockKey: number, timing: JobLockTiming): Promise<boolean> {
+interface JobLockGrant {
+  /** The database session that holds the lock. */
+  readonly pid: number;
+}
+
+async function waitForJobLock(client: PoolClient, lockKey: number, timing: JobLockTiming): Promise<JobLockGrant | null> {
   const deadline = Date.now() + timing.maxWaitMs;
   for (;;) {
-    if (await tryLock(client, JOB_LOCK_SQL, [SCHEDULER_LOCK_NAMESPACE, lockKey])) return true;
-    if (Date.now() + timing.pollMs > deadline) return false;
+    const { rows: [lock] } = await client.query<{ acquired: boolean; pid: number }>(JOB_LOCK_SQL, [SCHEDULER_LOCK_NAMESPACE, lockKey]);
+    if (lock?.acquired === true) return { pid: lock.pid };
+    if (Date.now() + timing.pollMs > deadline) return null;
     await timing.sleep(timing.pollMs);
   }
+}
+
+/** A session's locks end with it, so a row here proves no other runner can hold this job. */
+function jobLockProof(lockKey: number, { pid }: JobLockGrant): LockProof {
+  return async (tx) => {
+    const { rows: [proof] } = await tx.execute<{ held: boolean }>(sql`
+      SELECT EXISTS (
+        SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid = ${pid}::int
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+          AND classid = ${SCHEDULER_LOCK_NAMESPACE}::int::oid AND objid = ${lockKey}::int::oid AND objsubid = 2
+      ) AS held`);
+    return proof?.held === true;
+  };
 }
 
 interface Heartbeat {
@@ -122,7 +152,7 @@ interface Heartbeat {
   readonly stop: () => Promise<void>;
 }
 
-function startHeartbeat(client: PoolClient, lockKey: number, timing: JobLockTiming): Heartbeat {
+function startHeartbeat(client: PoolClient, lockKey: number, timing: JobLockTiming, grant: JobLockGrant): Heartbeat {
   let isLost = false;
   let inFlight: Promise<void> = Promise.resolve();
   const listeners: Array<() => Promise<void>> = [];
@@ -151,7 +181,9 @@ function startHeartbeat(client: PoolClient, lockKey: number, timing: JobLockTimi
   }, timing.heartbeatMs);
   client.on("error", onError);
   return {
-    lease: { isLost: () => isLost, onRenewed: (listener) => { listeners.push(listener); } },
+    lease: {
+      isLost: () => isLost, onRenewed: (listener) => { listeners.push(listener); }, holdsLock: jobLockProof(lockKey, grant),
+    },
     stop: async () => {
       clearInterval(timer);
       await inFlight;
@@ -197,7 +229,7 @@ async function holdAndRun<T>(
     logger.warn("Scheduled job period waited out its bound; an earlier period still holds the job", { lockKey: request.lockKey });
     return { outcome: { acquired: false, reason: "JOB_BUSY" }, isClean: await releasePeriod() };
   }
-  const heartbeat = startHeartbeat(client, request.lockKey, timing);
+  const heartbeat = startHeartbeat(client, request.lockKey, timing, waited.value);
   const settled = await settle(() => work(heartbeat.lease));
   await heartbeat.stop();
   const jobReleased = await unlock(client, JOB_UNLOCK_SQL, [SCHEDULER_LOCK_NAMESPACE, request.lockKey], request.lockKey);

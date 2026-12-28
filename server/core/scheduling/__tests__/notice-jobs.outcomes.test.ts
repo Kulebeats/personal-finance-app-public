@@ -42,7 +42,7 @@ describe("installed market jobs", () => {
     expect(startRun).toHaveBeenCalledWith(stale.name, {
       identity: "market.stale-price-alerts@2026-11-22T00:55:00.000Z",
       scheduledFor: new Date("2026-11-22T00:55:00.000Z"),
-    });
+    }, undefined);
     expect(finishRun).toHaveBeenCalledWith("synthetic-run", { isOk: true, errorCode: null, summary: { triggered: 2 } });
 
     expect(await runScheduledJob(fx, deps, new Date("2026-11-22T00:30:01.000Z")))

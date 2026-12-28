@@ -85,7 +85,7 @@ describe("runScheduledJob", () => {
     await runScheduledJob(job(async () => ({ processed: 1 })), deps, new Date("2026-11-17T01:09:30.000Z"));
 
     expect(withLock).toHaveBeenCalledWith({ lockKey: 999, periodIdentity: `synthetic.job@${SLOT}` }, expect.any(Function));
-    expect(deps.startRun).toHaveBeenCalledWith("synthetic.job", { identity: `synthetic.job@${SLOT}`, scheduledFor: new Date(SLOT) });
+    expect(deps.startRun).toHaveBeenCalledWith("synthetic.job", { identity: `synthetic.job@${SLOT}`, scheduledFor: new Date(SLOT) }, undefined);
   });
 
   it("skips a delayed tick whose period another instance already completed", async () => {
@@ -105,7 +105,7 @@ describe("runScheduledJob", () => {
     const next = await runScheduledJob(job(run), deps, new Date("2026-11-18T01:00:00.100Z"));
 
     expect(next).toEqual({ status: "completed", summary: { processed: 1 } });
-    expect(deps.startRun).toHaveBeenCalledWith("synthetic.job", expect.objectContaining({ identity: "synthetic.job@2026-11-18T01:00:00.000Z" }));
+    expect(deps.startRun).toHaveBeenCalledWith("synthetic.job", expect.objectContaining({ identity: "synthetic.job@2026-11-18T01:00:00.000Z" }), undefined);
   });
 
   it("renews the journal row on every heartbeat that confirmed the lock", async () => {
@@ -127,14 +127,36 @@ describe("runScheduledJob", () => {
   it("closes a run whose lock was lost mid-run as LOCK_LOST, even when the work returned, so it never counts as a success", async () => {
     const { deps, finished, leases } = fakeLockDependencies();
     const { gate, release } = deferred();
-    const outcome = runScheduledJob(job(async () => { await gate; return { processed: 4 }; }), deps, NOW);
-    await vi.waitFor(() => expect(leases).toHaveLength(1));
+    const run = vi.fn(async () => { await gate; return { processed: 4 }; });
+    const outcome = runScheduledJob(job(run), deps, NOW);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
 
     leases[0].lose();
     release();
 
     expect(await outcome).toEqual({ status: "failed", errorCode: LOCK_LOST, summary: { processed: 4 } });
     expect(finished[0].finish).toEqual({ isOk: false, errorCode: LOCK_LOST, summary: { processed: 4 } });
+  });
+
+  it("starts and runs nothing when the lock is already lost before the run starts (OPS-013)", async () => {
+    const { deps, finished, leases } = fakeLockDependencies();
+    const run = vi.fn(async () => ({ processed: 1 }));
+    const hasCompletedPeriod = vi.fn(async () => { leases[0].lose(); return false; });
+
+    await expect(runScheduledJob(job(run), { ...deps, hasCompletedPeriod }, NOW)).rejects.toMatchObject({ code: LOCK_LOST });
+    expect(deps.startRun).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+    expect(finished).toEqual([]);
+  });
+
+  it("closes the run without working when the lock is lost while it starts (OPS-013)", async () => {
+    const { deps, finished, leases } = fakeLockDependencies();
+    const run = vi.fn(async () => ({ processed: 1 }));
+    const startRun = vi.fn(async () => { leases[0].lose(); return "run-1"; });
+
+    expect(await runScheduledJob(job(run), { ...deps, startRun }, NOW)).toEqual({ status: "failed", errorCode: LOCK_LOST, summary: null });
+    expect(run).not.toHaveBeenCalled();
+    expect(finished).toEqual([{ runId: "run-1", finish: { isOk: false, errorCode: LOCK_LOST, summary: null } }]);
   });
 
   it("journals a summary with failures as a failed run", async () => {

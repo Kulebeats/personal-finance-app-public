@@ -6,7 +6,7 @@ import { db, pool } from "../../../db";
 import * as mail from "../../../services/emailService";
 import { outboxEventService } from "../../events/outbox";
 import { DEFAULT_LOCK_TIMING, withJobAdvisoryLock, type JobLockTiming } from "../advisoryLock";
-import { listScheduledJobStatus, SCHEDULED_RUN_PREFIX, SCHEDULER_START_MARKER } from "../jobJournal";
+import { listScheduledJobStatus, SCHEDULED_RUN_PREFIX, SCHEDULER_START_MARKER, startJobRun } from "../jobJournal";
 import { defaultJobRunDependencies, LOCK_LOST, runScheduledJob, type JobRunDependencies, type ScheduledJobDefinition } from "../scheduledJob";
 import { initScheduler, stopScheduler } from "../../../scheduler";
 
@@ -201,6 +201,42 @@ describe("scheduler against real Postgres", () => {
     const [status] = await listScheduledJobStatus([jobName("lost")]);
     expect(status).toMatchObject({ lastStatus: "failed", lastErrorCode: LOCK_LOST, lastSuccessAt: null });
   });
+
+  it("refuses a run that lost its lock before starting, and leaves the healthy run of the next period alone (OPS-013)", async () => {
+    const loserStart = deferred();
+    const winnerWork = deferred();
+    const loserWork = vi.fn(async () => ({ processed: 1 }));
+    const startRun = vi.fn(async (...args: Parameters<typeof startJobRun>) => { await loserStart.gate; return startJobRun(...args); });
+    // The loser never notices the loss itself: only the proof inside its start can refuse it.
+    const unaware: JobRunDependencies = { ...defaultJobRunDependencies, startRun,
+      withLock: (request, work) => withJobAdvisoryLock(request, (lease) => work({ ...lease, isLost: () => false })) };
+
+    const loser = runScheduledJob(definition("displaced", 8, loserWork), unaware, new Date("2026-11-17T01:00:00.000Z"))
+      .then(() => null, (error: unknown) => error);
+    await vi.waitFor(() => expect(startRun).toHaveBeenCalledOnce());
+    const [holder] = await heldBy(8);
+    await pool.query("SELECT pg_terminate_backend($1)", [holder]);
+    await vi.waitFor(async () => expect(await heldBy(8)).toEqual([]));
+
+    const winnerRun = vi.fn(async () => { await winnerWork.gate; return { processed: 2 }; });
+    const winner = runScheduledJob(definition("displaced", 8, winnerRun), undefined, new Date("2026-11-18T01:00:00.000Z"));
+    try {
+      await vi.waitFor(() => expect(winnerRun).toHaveBeenCalledOnce());
+      const healthy = await journal("displaced");
+      expect(healthy).toMatchObject([{ status: "running", idempotencyKey: `${jobName("displaced")}@2026-11-18T01:00:00.000Z` }]);
+
+      loserStart.release();
+      expect(await loser).toMatchObject({ code: LOCK_LOST });
+      expect(loserWork).not.toHaveBeenCalled();
+      expect(await journal("displaced")).toEqual(healthy);
+    } finally {
+      loserStart.release();
+      winnerWork.release();
+      await Promise.allSettled([loser, winner]);
+    }
+    expect(await winner).toEqual({ status: "completed", summary: { processed: 2 } });
+    expect((await journal("displaced")).map((row) => [row.status, row.lastError])).toEqual([["completed", null]]);
+  }, 20_000);
 
   it("starts the outbox processor with the production scheduler, which delivers a queued security notice and marks it sent, and records the start", async () => {
     const notice = await queueSecurityNotice();

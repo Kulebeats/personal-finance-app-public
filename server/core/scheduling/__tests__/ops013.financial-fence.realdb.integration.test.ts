@@ -188,17 +188,20 @@ describe("OPS-013 financial write fencing (real Postgres)", () => {
     const fixture = await seedFixture("lease");
     // The fence's first lease read finds it held; every read after that (the one
     // made once the journal row is locked) finds it lost.
+    let hasWorkStarted = false;
     let leaseReads = 0;
     const lostDuringRead: JobRunDependencies = {
       ...defaultJobRunDependencies,
       withLock: async (_request, work) => ({
-        acquired: true, result: await work({ isLost: () => ++leaseReads > 1, onRenewed: () => undefined }),
+        acquired: true, result: await work({ isLost: () => hasWorkStarted && ++leaseReads > 1, onRenewed: () => undefined }),
       }),
     };
 
     try {
       expectSeededBaseline(fixture);
-      const outcome = await runScheduledJob(materializeAfter(fixture, name, LOCK_KEY_BASE + 1, Promise.resolve()), lostDuringRead, SLOT);
+      const job = materializeAfter(fixture, name, LOCK_KEY_BASE + 1, Promise.resolve());
+      const run: typeof job.run = (period) => { hasWorkStarted = true; return job.run(period); };
+      const outcome = await runScheduledJob({ ...job, run }, lostDuringRead, SLOT);
       expect(outcome).toEqual({ status: "failed", errorCode: "LOCK_LOST", summary: null });
       await expectUntouched(fixture);
     } finally {
