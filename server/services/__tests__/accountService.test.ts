@@ -414,8 +414,9 @@ describe("AccountService", () => {
       summaryDb.execute.mockImplementation(fixture.publication);
       const result = await accountService.getNetWorthSummary(testHouseholdId, testUserId);
       expect(result).toMatchObject({ totalAssets: 200, totalLiabilities: 40, netWorth: 160, currency: "ZMW" });
-      expect(fixture.tx.selectDistinctOn).toHaveBeenCalledOnce();
-      const predicates = fixture.tx.selectDistinctOn.mock.results.map(selection => {
+      // The household's own rate is looked up first (R12.1); these are the provider's.
+      expect(fixture.tx.selectDistinctOn).toHaveBeenCalledTimes(2);
+      const predicates = fixture.tx.selectDistinctOn.mock.results.slice(1).map(selection => {
         expect(selection.value.from).toHaveBeenCalledWith(providerFxQuotes);
         const query = selection.value.from.mock.results[0].value;
         expect(query.where).toHaveBeenCalledOnce();
@@ -430,7 +431,7 @@ describe("AccountService", () => {
       expect(fixture.publication).toHaveBeenCalledOnce();
       const final = new PgDialect().sqlToQuery(fixture.publication.mock.calls[0][0]);
       expect(final.sql).toContain('"provider_fx_quotes"');
-      expect(final.sql).toMatch(/q\.quoted_at\s*<=/);
+      expect(final.sql).toMatch(/p\.quoted_at\s*<=/);
       expect(final.params).toContain(result.valuationDate);
       expect(final.params).toContain(predicates[0].params[4]);
       const input = final.params.find(value => typeof value === "string" && value.startsWith('{"currency":'));

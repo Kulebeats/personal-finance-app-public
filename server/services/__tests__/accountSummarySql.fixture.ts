@@ -6,7 +6,7 @@ export type SummaryAccountInput = Pick<Account, "id" | "balance" | "isAsset" | "
 type Rows = readonly unknown[];
 function query(rows: Rows) {
   const builder = {
-    where: vi.fn((_predicate: SQL) => builder), innerJoin: vi.fn(() => builder), orderBy: vi.fn(() => builder),
+    where: vi.fn((_predicate: SQL) => builder), innerJoin: vi.fn(() => builder), leftJoin: vi.fn(() => builder), orderBy: vi.fn(() => builder),
     limit: vi.fn(() => builder),
     then: (resolve: (rows: Rows) => unknown, reject?: (reason: unknown) => unknown) => Promise.resolve(rows).then(resolve, reject),
   };
