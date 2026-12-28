@@ -22,15 +22,23 @@ const currencies = [{ code: "ZMW", name: "Zambian Kwacha" }, { code: "USD", name
 
 function open() {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["householdMembers"], [{ userId: "me", role: mocks.role }]);
+  client.setQueryData(["profile"], { id: "me" });
   render(<QueryClientProvider client={client}><ExchangeRates householdCurrency="ZMW" currencies={currencies} /></QueryClientProvider>);
   return userEvent.setup();
 }
+type BeforeSend = (phase: "send") => void;
+/** The server's answer to a save: the stored row, whose first day is named effectiveDate. */
+const storedReply = (init: RequestInit) => {
+  const { date: effectiveDate, ...row } = JSON.parse(String(init.body));
+  return { success: true, data: { ...row, effectiveDate } };
+};
 const posts = () => mocks.apiCall.mock.calls.filter(([, init]) => init?.method === "POST");
 
 beforeEach(() => {
   mocks.role = "owner";
   vi.mocked(toast.error).mockClear();
-  mocks.apiCall.mockReset().mockImplementation(async (_path: string, init?: RequestInit) => ({ data: init ? december : [december] }));
+  mocks.apiCall.mockReset().mockImplementation(async (_path: string, init?: RequestInit) => init ? storedReply(init) : { data: [december] });
 });
 
 it("saves a household rate only after the owner confirms it, then reads the list again", async () => {
@@ -101,8 +109,11 @@ it.each([
 ])("says what is known after %s", async (_case, failure, title) => {
   const user = open();
   await screen.findByText("1 USD = 27.10 ZMW");
-  mocks.apiCall.mockImplementation(async (_path: string, init?: RequestInit) => {
-    if (init) throw failure;
+  mocks.apiCall.mockImplementation(async (_path: string, init?: RequestInit, _stepUp?: boolean, _csrf?: boolean, _operation?: unknown, beforeSend?: BeforeSend) => {
+    if (init) {
+      beforeSend?.("send");
+      throw failure;
+    }
     return { data: [december] };
   });
   await user.type(screen.getByLabelText("1 USD in ZMW"), "27.50");

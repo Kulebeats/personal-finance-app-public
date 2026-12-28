@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
+import { useQuery } from "@tanstack/react-query";
 import { HouseholdRosterRetry } from "@/components/HouseholdRosterRetry";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -11,15 +10,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SettingsCard } from "@/features/settings/components/SettingsCard";
-import { investmentKeys } from "@/hooks/investments/keys";
+import { useHouseholdActionConfirmation } from "@/hooks/household-action-online";
 import { useHouseholdMembers, useProfile } from "@/hooks/use-settings";
-import { toastActionError } from "@/lib/actionErrorToast";
-import { apiCall, type ApiError } from "@/lib/api";
+import { apiCall } from "@/lib/api";
 import { useHouseholdCalendarToday } from "@/lib/calendarZone";
 import { formatDisplayDate } from "@/lib/dates";
-import { checkRateEntry, householdRates, type ListedRate, type RateEntry } from "./exchangeRateEntry";
-
-const RATES_PATH = "/investments/fx-rates";
+import { checkRateEntry, householdRates, type ListedRate } from "./exchangeRateEntry";
+import { householdRatesKey, RATES_PATH, useSaveExchangeRate } from "./useSaveExchangeRate";
 
 interface ExchangeRatesProps {
   householdCurrency: string;
@@ -32,7 +29,6 @@ const period = ({ date, validThrough }: { date: string; validThrough: string }) 
 
 /** R12.1 (NEW-13): the household's own exchange rates, used before the market rate on the days they cover. */
 export function ExchangeRates({ householdCurrency, currencies }: Readonly<ExchangeRatesProps>) {
-  const queryClient = useQueryClient();
   const today = useHouseholdCalendarToday();
   const foreign = currencies.filter(({ code }) => code !== householdCurrency);
   const [fromCurrency, setFromCurrency] = useState(foreign[0].code);
@@ -40,10 +36,9 @@ export function ExchangeRates({ householdCurrency, currencies }: Readonly<Exchan
   const [date, setDate] = useState(today);
   const [validThrough, setValidThrough] = useState(today);
   const [problem, setProblem] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState<RateEntry | null>(null);
 
   const saved = useQuery({
-    queryKey: [...investmentKeys.fxRates(), "household", householdCurrency],
+    queryKey: householdRatesKey(householdCurrency),
     queryFn: async () => householdRates((await apiCall<{ data: ListedRate[] }>(
       `${RATES_PATH}?scope=household&to=${householdCurrency}`)).data),
   });
@@ -55,36 +50,23 @@ export function ExchangeRates({ householdCurrency, currencies }: Readonly<Exchan
   const canEdit = !rosterError && (role === "owner" || role === "admin");
   // A failed read leaves the last list behind: it no longer says which days are taken.
   const rates = saved.isError ? undefined : saved.data;
-  if (confirming && !(canEdit && rates)) setConfirming(null);
-
-  const save = useMutation({
-    mutationFn: (entry: RateEntry) => apiCall(RATES_PATH, { method: "POST", body: JSON.stringify(entry) }),
-    onSuccess: () => {
-      setRate("");
-      toast.success("Exchange rate saved");
-    },
-    onError: (error: ApiError) => {
-      if (error.status !== undefined && error.status < 500) return toastActionError("The exchange rate was not saved", error);
-      // Without the server's own refusal the rate may be stored, and a stored rate can't be removed.
-      toast.error("We couldn't confirm whether the rate was saved", { description: "Check the saved rates before you add it again." });
-    },
-    // Any converted figure on any screen may use the new rate.
-    onSettled: () => { void queryClient.invalidateQueries(); },
-  });
+  const entry = { fromCurrency, toCurrency: householdCurrency, rate: rate.trim(), date, validThrough };
+  // The confirmation is for exactly this rate. A lost connection, role or list withdraws it.
+  const confirmation = useHouseholdActionConfirmation(canEdit && rates ? JSON.stringify(entry) : null);
+  const { save, isPending } = useSaveExchangeRate(() => setRate(""));
 
   const review = (event: FormEvent) => {
     event.preventDefault();
-    const entry = { fromCurrency, toCurrency: householdCurrency, rate: rate.trim(), date, validThrough };
     const found = checkRateEntry(entry, rates ?? []);
     setProblem(found);
-    if (!found) setConfirming(entry);
+    if (!found) confirmation.setOpen(true);
   };
   const confirm = () => {
-    if (!confirming || !rates) return;
+    if (!confirmation.claim() || !rates) return;
     // The list may have been read again since the dialog opened.
-    const found = checkRateEntry(confirming, rates);
+    const found = checkRateEntry(entry, rates);
     setProblem(found);
-    if (!found) save.mutate(confirming);
+    if (!found) save(entry);
   };
 
   return (
@@ -115,10 +97,11 @@ export function ExchangeRates({ householdCurrency, currencies }: Readonly<Exchan
       {role && !rosterError && !canEdit && <p className="mt-4 text-xs text-muted-foreground">Only owners and admins can add a rate.</p>}
       {canEdit && (
         <form onSubmit={review} noValidate className="mt-6 max-w-md space-y-4 border-t border-border pt-6">
-          <div className="grid gap-4 sm:grid-cols-2">
+          {/* Until the reply is in, the form shows the rate that was sent. */}
+          <fieldset disabled={isPending} className="grid min-w-0 gap-4 sm:grid-cols-2">
             <div className="space-y-2">
               <Label htmlFor="rate-currency">Currency</Label>
-              <Select value={fromCurrency} onValueChange={setFromCurrency}>
+              <Select value={fromCurrency} onValueChange={setFromCurrency} disabled={isPending}>
                 <SelectTrigger id="rate-currency"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {foreign.map(({ code, name }) => <SelectItem key={code} value={code}>{name} ({code})</SelectItem>)}
@@ -137,19 +120,20 @@ export function ExchangeRates({ householdCurrency, currencies }: Readonly<Exchan
               <Label htmlFor="rate-through">Last day</Label>
               <Input id="rate-through" type="date" value={validThrough} onChange={(e) => setValidThrough(e.target.value)} />
             </div>
-          </div>
+          </fieldset>
           {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
           {/* Saved days cannot be entered twice, so the list has to be known, and current, first. */}
-          <Button type="submit" disabled={!rates || saved.isFetching || save.isPending}>{save.isPending ? "Saving…" : "Add rate"}</Button>
+          {!confirmation.online && <p role="status" className="text-sm text-muted-foreground">You're offline. Reconnect to add a rate.</p>}
+          <Button type="submit" disabled={!confirmation.online || !rates || saved.isFetching || isPending}>{isPending ? "Saving…" : "Add rate"}</Button>
         </form>
       )}
 
-      <AlertDialog open={confirming !== null} onOpenChange={(open) => { if (!open) setConfirming(null); }}>
+      <AlertDialog open={confirmation.open} onOpenChange={confirmation.setOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Save this exchange rate?</AlertDialogTitle>
             <AlertDialogDescription>
-              {confirming && `1 ${confirming.fromCurrency} = ${confirming.rate} ${confirming.toCurrency} ${period(confirming)}. `}
+              {confirmation.open && `1 ${entry.fromCurrency} = ${entry.rate} ${entry.toCurrency} ${period(entry)}. `}
               A saved rate can't be changed or removed.
             </AlertDialogDescription>
           </AlertDialogHeader>
