@@ -16,6 +16,7 @@ vi.mock("@/hooks/use-settings", () => ({
 }));
 
 const rosterKey = ["householdMembers"];
+const generalKey = ["householdGeneral"];
 const entry = { fromCurrency: "USD", toCurrency: "ZMW", rate: "27.50", date: "2026-12-28", validThrough: "2026-12-28" };
 const stored = { fromCurrency: "USD", toCurrency: "ZMW", rate: "27.5", effectiveDate: "2026-12-28", validThrough: "2026-12-28" };
 const token = () => Response.json({ csrfToken: "token" });
@@ -129,6 +130,34 @@ it.each([
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The exchange rate was not saved", expect.anything()));
   expect(writes).toEqual([]);
   expect(screen.getByLabelText("1 USD in ZMW")).toHaveValue("27.50");
+});
+
+it.each([
+  ["the household read is refused", () => client.fetchQuery({
+    queryKey: generalKey, queryFn: () => Promise.reject(Object.assign(new Error("refused"), { status: 403 })),
+  }).catch(() => undefined)],
+  ["the household now uses another currency", () => client.setQueryData(generalKey, { household: { id: "home", currency: "USD" } })],
+  ["the member leaves the page", () => cleanup()],
+])("sends nothing when %s before the request leaves", async (_case, change) => {
+  const held = holdToken();
+  const user = await open();
+  client.setQueryData(generalKey, { household: { id: "home", currency: "ZMW" } });
+  await user.click(await askToSave(user));
+  await waitFor(() => expect(csrf).toHaveBeenCalledTimes(1));
+  await act(async () => { await change(); });
+  await act(async () => { held.resolve(token()); });
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The exchange rate was not saved", {
+    description: "The household settings changed or were closed first. Open them, then add the rate again.",
+  }));
+  expect(writes).toEqual([]);
+});
+
+it("does not say a rate is unsaved when the request timed out after it was sent", async () => {
+  reply = () => Response.json({ success: false, error: { code: "TIMEOUT", message: "late" } }, { status: 408 });
+  const user = await open();
+  await user.click(await askToSave(user));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("We couldn't confirm whether the rate was saved", expect.anything()));
+  expect(writes).toHaveLength(1);
 });
 
 it.each([
