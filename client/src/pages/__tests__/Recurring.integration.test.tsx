@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { RecurringTransaction } from "@/hooks/useRecurring";
 import Recurring from "@/pages/Recurring";
 import { setCalendarTimeZone, setHouseholdCalendarTimeZone } from "@/lib/calendarZone";
 
@@ -345,6 +346,144 @@ describe("Recurring Page Integration", () => {
       // Should have multiple buttons for view toggle
       const buttons = screen.getAllByRole("button");
       expect(buttons.length).toBeGreaterThan(3);
+    });
+  });
+
+  describe("Reminder timing", () => {
+    async function openReminderEdit(
+      reminderDays: number | null | undefined,
+      reminderEmail: boolean | null | undefined,
+      overrides: Partial<RecurringTransaction> = {},
+    ) {
+      vi.setSystemTime(new Date("2026-11-22T12:00:00Z"));
+      let rule = {
+        ...createMockRecurring({ id: "reminder-rule", name: "Reminder bill", nextDueDate: "2026-11-24" }),
+        ...(reminderDays === undefined ? {} : { reminderDays }),
+        ...(reminderEmail === undefined ? {} : { reminderEmail }),
+        ...overrides,
+      };
+      const writes: Array<Record<string, unknown>> = [];
+      mockCalendarRequest.mockImplementation(async (path: string, options?: RequestInit) => {
+        if (path === "/recurring/reminder-rule" && options?.method === "PUT") {
+          const data = JSON.parse(String(options.body));
+          writes.push(data);
+          rule = { ...rule, ...data };
+          return { success: true, data: rule };
+        }
+        if (!path.startsWith("/recurring/calendar?")) throw new Error(`Unexpected request: ${path}`);
+        return { success: true, data: [{ id: rule.id, date: rule.nextDueDate, status: "upcoming", rule, amount: rule.amount }] };
+      });
+
+      renderWithProviders(<Recurring />);
+      fireEvent.click(await screen.findByRole("button", { name: /Reminder bill.*Upcoming/ }));
+      const dialog = within(screen.getByRole("dialog", { name: "Edit Recurring Transaction" }));
+      return {
+        dialog,
+        writes,
+        days: dialog.getByLabelText("Days before due date"),
+        save: dialog.getByRole("button", { name: "Save Changes" }),
+        changeStoredRule: (updates: Partial<RecurringTransaction>) => { rule = { ...rule, ...updates }; },
+      };
+    }
+
+    it.each([
+      { stored: null, shown: "3", email: null },
+      { stored: undefined, shown: "3", email: undefined },
+      { stored: 0, shown: "0", email: false },
+      { stored: 7, shown: "7", email: false },
+      { stored: 30, shown: "30", email: true },
+    ])("preserves stored timing $stored and email $email on unrelated edits", async ({ stored, shown, email }) => {
+      const { dialog, days, save, writes } = await openReminderEdit(stored, email);
+      expect(days).toHaveValue(shown);
+      expect(dialog.getByRole("switch", { name: "Email Reminders" })).toHaveAttribute("aria-checked", String(email ?? false));
+      fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "Renamed bill" } });
+      fireEvent.click(save);
+
+      await waitFor(() => expect(writes).toHaveLength(1));
+      expect(writes[0]).toMatchObject({ name: "Renamed bill" });
+      expect(writes[0]).not.toHaveProperty("reminderDays");
+      expect(writes[0]).not.toHaveProperty("reminderEmail");
+      fireEvent.click(await screen.findByRole("button", { name: /Renamed bill.*Upcoming/ }));
+      expect(screen.getByLabelText("Days before due date")).toHaveValue(shown);
+      expect(screen.getByRole("switch", { name: "Email Reminders" })).toHaveAttribute("aria-checked", String(email ?? false));
+    });
+
+    it.each([null, undefined, false, true])("writes the changed email switch from %s without resending timing", async (email) => {
+      const user = userEvent.setup();
+      const { dialog, save, writes } = await openReminderEdit(0, email);
+      const nextEmail = !(email ?? false);
+      await user.click(dialog.getByRole("switch", { name: "Email Reminders" }));
+      await user.click(save);
+      await waitFor(() => expect(writes).toHaveLength(1));
+      expect(writes[0]).toHaveProperty("reminderEmail", nextEmail);
+      expect(writes[0]).not.toHaveProperty("reminderDays");
+    });
+
+    it("does not write when the user returns both reminder fields to their effective defaults", async () => {
+      const user = userEvent.setup();
+      const { dialog, days, save, writes } = await openReminderEdit(null, null);
+      const emailSwitch = dialog.getByRole("switch", { name: "Email Reminders" });
+      await user.click(emailSwitch);
+      expect(emailSwitch).toHaveAttribute("aria-checked", "true");
+      await user.click(emailSwitch);
+      fireEvent.change(days, { target: { value: "0" } });
+      fireEvent.change(days, { target: { value: "3" } });
+      await user.click(save);
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(writes).toEqual([]);
+    });
+
+    it("sends only the changed timing for a custom rule and retains newer amount and schedule data", async () => {
+      const { days, save, writes, changeStoredRule } = await openReminderEdit(7, true, {
+        frequency: "custom",
+        intervalUnit: "weeks",
+        intervalValue: 2,
+        amount: { amount: "15.99", currency: "ZMW" },
+        verifiedCurrency: "ZMW",
+      });
+      expect(screen.getByLabelText("Amount")).toHaveValue(15.99);
+      expect(screen.getByLabelText("Next Due Date")).toHaveValue("2026-11-24");
+      changeStoredRule({ amount: { amount: "21.50", currency: "ZMW" }, nextDueDate: "2026-11-27" });
+      fireEvent.change(days, { target: { value: "0" } });
+      fireEvent.click(save);
+
+      await waitFor(() => expect(writes).toEqual([{ reminderDays: 0 }]));
+      const refreshed = await waitFor(() => within(screen.getByRole("gridcell", { name: /^Day 27,/ }))
+        .getByRole("button", { name: /Reminder bill.*Upcoming/ }));
+      fireEvent.click(refreshed);
+      expect(screen.getByLabelText("Amount")).toHaveValue(21.5);
+      expect(screen.getByLabelText("Next Due Date")).toHaveValue("2026-11-27");
+      expect(screen.getByLabelText("Days before due date")).toHaveValue("0");
+    });
+
+    it.each([{ stored: null, nextDays: 0 }, { stored: 7, nextDays: 30 }])("keeps invalid drafts and saves the corrected boundary $nextDays as a number", async ({ stored, nextDays }) => {
+      const user = userEvent.setup();
+      const { dialog, days, save, writes } = await openReminderEdit(stored, false);
+      const name = dialog.getByLabelText("Name");
+      fireEvent.change(name, { target: { value: "Draft bill" } });
+      await user.clear(days);
+      for (const invalid of ["", "-1", "31", "2.5", "abc"]) {
+        if (invalid !== "") fireEvent.change(days, { target: { value: invalid } });
+        expect(days).toHaveValue(invalid);
+        expect(days).toHaveAttribute("aria-invalid", "true");
+        expect(days).toHaveAccessibleDescription(/enter a whole number from 0 to 30/i);
+        expect(dialog.getByRole("alert")).toHaveTextContent(/enter a whole number from 0 to 30/i);
+        expect(save).toBeDisabled();
+        await user.click(save);
+        expect(writes).toEqual([]);
+        expect(name).toHaveValue("Draft bill");
+      }
+
+      await user.clear(days);
+      await user.type(days, String(nextDays));
+      expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
+      expect(save).toBeEnabled();
+      await user.click(save);
+      await waitFor(() => expect(writes).toHaveLength(1));
+      expect(writes[0]).toMatchObject({ name: "Draft bill", reminderDays: nextDays });
+      expect(writes[0]).not.toHaveProperty("reminderEmail");
+      await user.click(await screen.findByRole("button", { name: /Draft bill.*Upcoming/ }));
+      expect(screen.getByLabelText("Days before due date")).toHaveValue(String(nextDays));
     });
   });
 

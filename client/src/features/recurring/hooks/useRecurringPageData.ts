@@ -20,8 +20,38 @@ import {
   useUpdateRecurring,
   useSkipRecurring,
   type RecurringTransaction,
+  type UpdateRecurringInput,
 } from "@/hooks/useRecurring";
-import { type CalendarItem, type RecurringEditForm } from "../types";
+import { DEFAULT_REMINDER_DAYS, parseReminderDays, type CalendarItem, type RecurringEditForm } from "../types";
+
+function getEditUpdates(item: RecurringTransaction, form: RecurringEditForm): UpdateRecurringInput | undefined {
+  const initialReminderDays = item.reminderDays ?? DEFAULT_REMINDER_DAYS;
+  const reminderDays = parseReminderDays(form.reminderDays ?? String(initialReminderDays));
+  if (reminderDays === undefined) return;
+  const reminderEmail = form.reminderEmail;
+  const nextDueDate = form.nextDueDate?.split("T")[0];
+  const endDate = form.endDate?.split("T")[0] || null;
+  const notes = form.notes || null;
+  const updates: UpdateRecurringInput = {};
+
+  if (form.name !== item.name) updates.name = form.name;
+  if (form.frequency && form.frequency !== item.frequency) updates.frequency = form.frequency;
+  if (nextDueDate !== undefined && nextDueDate !== item.nextDueDate.split("T")[0]) updates.nextDueDate = nextDueDate;
+  if (endDate !== (item.endDate?.split("T")[0] || null)) updates.endDate = endDate;
+  if (notes !== (item.notes || null)) updates.notes = notes;
+  if (reminderDays !== initialReminderDays) updates.reminderDays = reminderDays;
+  if (reminderEmail !== undefined && reminderEmail !== (item.reminderEmail ?? false)) updates.reminderEmail = reminderEmail;
+
+  if (form.confirmDenomination) {
+    if (!form.amount || !form.expectedDefinition) return;
+    updates.confirmDenomination = true;
+    updates.expectedDefinition = form.expectedDefinition;
+    updates.amount = { amount: form.amount, currency: "ZMW" };
+  } else if (item.verifiedCurrency === "ZMW" && form.amount !== item.amount.amount) {
+    updates.amount = { amount: form.amount, currency: "ZMW" };
+  }
+  return updates;
+}
 
 export function useRecurringPageData() {
   const [viewMode, setViewMode] = useState<"calendar" | "list">("calendar");
@@ -110,34 +140,23 @@ export function useRecurringPageData() {
       nextDueDate: item.nextDueDate,
       endDate: item.endDate || undefined,
       notes: item.notes || undefined,
-      reminderDays: item.reminderDays || undefined,
-      reminderEmail: item.reminderEmail || false,
+      reminderDays: String(item.reminderDays ?? DEFAULT_REMINDER_DAYS),
+      reminderEmail: item.reminderEmail ?? false,
     });
     setEditItem(item);
   };
   const handleSaveEdit = () => {
     if (!editItem) return;
+    const data = getEditUpdates(editItem, editForm);
+    if (!data) return;
+    if (Object.keys(data).length === 0) {
+      setEditItem(null);
+      return;
+    }
     const saveVersion = ++editVersion.current;
     const isCurrentEdit = () => editVersion.current === saveVersion;
-    const resolvedFrequency = editForm.frequency || editItem.frequency;
     updateRecurring.mutate(
-      {
-        id: editItem.id,
-        data: {
-          name: editForm.name,
-          ...(editForm.confirmDenomination ? { confirmDenomination: true, expectedDefinition: editForm.expectedDefinition } : {}),
-          ...(editForm.confirmDenomination || editItem.verifiedCurrency === "ZMW" ? { amount: {
-            amount: editForm.amount,
-            currency: "ZMW",
-          } } : {}),
-          frequency: resolvedFrequency,
-          nextDueDate: editForm.nextDueDate,
-          endDate: editForm.endDate || null,
-          notes: editForm.notes || null,
-          reminderDays: editForm.reminderDays,
-          reminderEmail: editForm.reminderEmail,
-        },
-      },
+      { id: editItem.id, data },
       { onSuccess: () => { if (isCurrentEdit()) setEditItem(null); }, onError: () => {
         if (!isCurrentEdit() || !editForm.confirmDenomination) return;
         setEditForm(current => ({ ...current, amount: "", confirmDenomination: false, expectedDefinition: undefined }));

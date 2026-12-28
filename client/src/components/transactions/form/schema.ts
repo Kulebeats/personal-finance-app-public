@@ -1,6 +1,10 @@
 import { z } from "zod";
 
-export const transactionFormSchema = z
+const reminderDaysError = "Enter a whole number from 0 to 30.";
+const reminderDaysSchema = z.number({ invalid_type_error: reminderDaysError })
+  .int(reminderDaysError).min(0, reminderDaysError).max(30, reminderDaysError);
+
+const transactionFieldsSchema = z
   .object({
     type: z.enum(["income", "expense", "transfer"]),
     amount: z.string().refine((val) => !isNaN(Number(val)) && Number(val) > 0, {
@@ -37,7 +41,7 @@ export const transactionFormSchema = z
     recurringEndDate: z.date().optional(),
     recurringAmountType: z.enum(["fixed", "variable"]).optional(),
     recurringAmountTolerance: z.coerce.number().int().min(0).max(50).optional(),
-    recurringReminderDays: z.coerce.number().int().min(0).max(30).optional(),
+    recurringReminderDays: reminderDaysSchema.optional(),
     recurringReminderEmail: z.boolean().optional(),
     recurringReminderPush: z.boolean().optional(),
     recurringReminderInApp: z.boolean().optional(),
@@ -111,6 +115,21 @@ export const transactionFormSchema = z
     }
   });
 
+export const transactionFormSchema = z.preprocess((input) => {
+  if (typeof input !== "object" || input === null || !("recurringReminderDays" in input)) return input;
+
+  const raw = input.recurringReminderDays;
+  const days = typeof raw === "string" && /^[0-9]+$/.test(raw) ? Number(raw) : raw;
+  const usesReminderDays = "isRecurring" in input && input.isRecurring === true &&
+    !("type" in input && input.type === "transfer");
+
+  // An inactive recurring draft can retain an invalid value after its fields are hidden.
+  return {
+    ...input,
+    recurringReminderDays: usesReminderDays || reminderDaysSchema.safeParse(days).success ? days : undefined,
+  };
+}, transactionFieldsSchema);
+
 export type TransactionFormValues = z.infer<typeof transactionFormSchema>;
 
 /** Human names for the invalid-submit alert. */
@@ -121,4 +140,5 @@ export const TRANSACTION_FIELD_LABELS = {
   accountId: "Account",
   toAccountId: "To Account",
   fxRate: "Exchange rate",
+  recurringReminderDays: "Reminder Days",
 };

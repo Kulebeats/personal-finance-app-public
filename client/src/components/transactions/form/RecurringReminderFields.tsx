@@ -1,4 +1,4 @@
-import { UseFormReturn } from "react-hook-form";
+import type { UseFormReturn } from "react-hook-form";
 import {
   FormControl,
   FormDescription,
@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/form";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { TransactionFormValues } from "./schema";
+import type { TransactionFormValues } from "./schema";
 
 /**
  * RecurringReminderFields - Extracted from RecurringSettingsSection (Rule 2 LOC)
@@ -30,22 +30,16 @@ export function RecurringReminderFields({ form }: RecurringReminderFieldsProps) 
             <FormLabel>Reminder Days</FormLabel>
             <FormControl>
               <Input
-                type="number"
-                min={0}
-                max={30}
+                inputMode="numeric"
                 placeholder="e.g. 3"
                 {...field}
-                onChange={(e) =>
-                  field.onChange(
-                    e.target.value ? parseInt(e.target.value, 10) : ""
-                  )
-                }
+                value={field.value ?? ""}
               />
             </FormControl>
             <FormDescription>
-              Days before due date to send reminders.
+              Enter 0 to send reminders on the due date, or up to 30 calendar days before it.
             </FormDescription>
-            <FormMessage />
+            <FormMessage role="alert" />
           </FormItem>
         )}
       />

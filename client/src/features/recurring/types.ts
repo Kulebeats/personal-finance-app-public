@@ -36,8 +36,16 @@ export interface RecurringEditForm {
   nextDueDate?: string;
   endDate?: string;
   notes?: string;
-  reminderDays?: number;
+  reminderDays?: string;
   reminderEmail?: boolean;
+}
+
+export const DEFAULT_REMINDER_DAYS = 3;
+
+export function parseReminderDays(draft: string): number | undefined {
+  if (!/^[0-9]+$/.test(draft)) return undefined;
+  const days = Number(draft);
+  return days <= 30 ? days : undefined;
 }
 
 /**

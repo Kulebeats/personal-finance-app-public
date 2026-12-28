@@ -24,7 +24,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type { RecurringEditForm } from "../types";
+import { DEFAULT_REMINDER_DAYS, parseReminderDays, type RecurringEditForm } from "../types";
 
 interface RecurringEditModalProps {
   isOpen: boolean;
@@ -47,6 +47,9 @@ export function RecurringEditModal({
   isSaving,
   verifiedCurrency,
 }: RecurringEditModalProps) {
+  const reminderDays = form.reminderDays ?? String(DEFAULT_REMINDER_DAYS);
+  const reminderDaysInvalid = parseReminderDays(reminderDays) === undefined;
+
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
       <DialogContent className="max-w-md">
@@ -168,22 +171,28 @@ export function RecurringEditModal({
               />
             </div>
 
-            {form.reminderEmail && (
-              <div className="space-y-2">
-                <Label htmlFor="reminder-days">Days Before</Label>
-                <Input
-                  id="reminder-days"
-                  type="number"
-                  min="1"
-                  max="30"
-                  value={form.reminderDays || 1}
-                  onChange={(e) =>
-                    onFormChange({ reminderDays: Number(e.target.value) })
-                  }
-                  className="w-24"
-                />
-              </div>
-            )}
+            <div className="space-y-2">
+              <Label htmlFor="edit-recurring-reminder-days">Days before due date</Label>
+              <Input
+                id="edit-recurring-reminder-days"
+                inputMode="numeric"
+                value={reminderDays}
+                onChange={(e) => onFormChange({ reminderDays: e.target.value })}
+                aria-invalid={reminderDaysInvalid || undefined}
+                aria-describedby={reminderDaysInvalid
+                  ? "edit-recurring-reminder-hint edit-recurring-reminder-error"
+                  : "edit-recurring-reminder-hint"}
+                className="w-24 max-w-full"
+              />
+              <p id="edit-recurring-reminder-hint" className="text-xs text-muted-foreground">
+                Use 0 to be reminded on the due date.
+              </p>
+              {reminderDaysInvalid && (
+                <p id="edit-recurring-reminder-error" role="alert" className="text-sm text-destructive">
+                  Enter a whole number from 0 to 30.
+                </p>
+              )}
+            </div>
           </div>
 
           {/* Notes */}
@@ -202,7 +211,10 @@ export function RecurringEditModal({
           <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={onSave} disabled={isSaving || (form.confirmDenomination === true && (!form.amount || !form.expectedDefinition))}>
+          <Button
+            onClick={onSave}
+            disabled={isSaving || reminderDaysInvalid || (form.confirmDenomination === true && (!form.amount || !form.expectedDefinition))}
+          >
             {isSaving ? "Saving..." : "Save Changes"}
           </Button>
         </DialogFooter>
