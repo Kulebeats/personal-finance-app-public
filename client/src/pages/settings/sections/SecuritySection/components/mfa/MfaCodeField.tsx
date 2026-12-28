@@ -11,11 +11,11 @@ interface MfaCodeFieldProps {
   onSend: () => void;
   isSending: boolean;
   hasSent: boolean;
-  disabled?: boolean;
+  sendDisabled?: boolean;
 }
 
 /** Six-digit emailed-code input with its own send / resend control. */
-export function MfaCodeField({ id, value, onChange, onSend, isSending, hasSent, disabled }: MfaCodeFieldProps) {
+export function MfaCodeField({ id, value, onChange, onSend, isSending, hasSent, sendDisabled }: MfaCodeFieldProps) {
   const hintId = `${id}-hint`;
   return (
     <div className="space-y-2">
@@ -30,10 +30,9 @@ export function MfaCodeField({ id, value, onChange, onSend, isSending, hasSent, 
           value={value}
           onChange={(event) => onChange(event.target.value.replace(/\D/g, "").slice(0, 6))}
           aria-describedby={hintId}
-          disabled={disabled}
           placeholder="123456"
         />
-        <Button type="button" variant="outline" onClick={onSend} disabled={isSending || disabled}>
+        <Button type="button" variant="outline" onClick={onSend} disabled={isSending || sendDisabled}>
           {isSending ? "Sending..." : hasSent ? "Resend code" : "Send code"}
         </Button>
       </div>

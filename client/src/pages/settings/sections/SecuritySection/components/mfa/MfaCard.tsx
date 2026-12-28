@@ -1,31 +1,72 @@
-import React, { useState } from "react";
+import React, { useCallback, useState, useSyncExternalStore } from "react";
+import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import { SettingsCard } from "@/features/settings/components/SettingsCard";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { ShieldCheck, ShieldOff } from "lucide-react";
-import { useMfaStatus } from "@/hooks/useSecurity";
-import { MfaActionDialog, type MfaAction } from "./MfaActionDialog";
+import { MFA_STATUS_QUERY_KEY } from "@/hooks/useMfaManagement";
+import { useMfaStatus, type MfaStatus } from "@/hooks/useSecurity";
+import { MfaActionDialog, useMfaOnline, type MfaAction } from "./MfaActionDialog";
 import { daysLeftLabel, formatMfaDeadline } from "@/components/session/mfaDeadline";
+
+function isActionEligible(status: MfaStatus | undefined, action: MfaAction): boolean {
+  if (action === "enable") return status?.mfaEnabled === false;
+  if (status?.mfaEnabled !== true) return false;
+  // Older status responses omit canDisable. Honor an explicit permission when present.
+  return action === "regenerate" || status.canDisable === undefined || status.canDisable === true;
+}
 
 /** Security settings panel for email-code two-step verification. */
 export function MfaCard() {
-  const { data: status, isLoading, isError } = useMfaStatus();
+  const { data: status, isSuccess, isPending, isError, errorUpdateCount, fetchStatus, refetch } = useMfaStatus();
+  const queryClient = useQueryClient();
+  const subscribe = useCallback((notify: () => void) => queryClient.getQueryCache().subscribe(notify), [queryClient]);
+  const readInvalidation = useCallback(() => queryClient.getQueryState(MFA_STATUS_QUERY_KEY)?.isInvalidated === true, [queryClient]);
+  const isInvalidated = useSyncExternalStore(subscribe, readInvalidation, readInvalidation);
   const [action, setAction] = useState<MfaAction | null>(null);
-  const isOn = status?.mfaEnabled === true;
-  const policy = status?.policy;
-  const deadline = !isOn && policy && policy.state !== "compliant" ? policy : null;
+  const isOnline = useMfaOnline();
+  const isPaused = fetchStatus === "paused";
+  const hasStatus = typeof status?.mfaEnabled === "boolean";
+  const confirmedStatus = isSuccess && !isInvalidated && fetchStatus === "idle" && hasStatus ? status : undefined;
+  const statusFailed = isError || (isPending && errorUpdateCount > 0) || (isSuccess && !hasStatus);
+  const isOn = confirmedStatus?.mfaEnabled === true;
+  const policy = confirmedStatus?.policy;
+  const deadline = !isOn && (policy?.state === "grace" || policy?.state === "enrolment_required") ? policy : null;
+  const canRunAction = (nextAction: MfaAction) => {
+    // An invalidation can reach the cache before the form has rendered its disabled controls.
+    const current = queryClient.getQueryState<MfaStatus>(MFA_STATUS_QUERY_KEY);
+    return current?.status === "success" && !current.isInvalidated && current.fetchStatus === "idle"
+      && isActionEligible(current.data, nextAction);
+  };
+  const openAction = (nextAction: MfaAction) => {
+    if (onlineManager.isOnline() && canRunAction(nextAction)) setAction(nextAction);
+  };
+  const unverifiedCopy = statusFailed ? "Two-step verification status could not be verified. Close this dialog to retry from settings."
+    : "Waiting for current two-step verification settings.";
+  const blockedReason = !confirmedStatus ? unverifiedCopy
+    : action && !isActionEligible(confirmedStatus, action) ? "This action is no longer available. Check your two-step verification settings."
+    : undefined;
 
   return (
     <SettingsCard
       title="Two-step verification"
       description="Ask for a code from your email as well as your password when you sign in"
-      isLoading={isLoading}
     >
-      {isError ? (
-        <p role="alert" className="text-sm text-destructive">
-          We couldn't load your two-step verification settings. Refresh the page to try again.
+      {(isPaused || !isOnline) && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {isPaused ? "Waiting for a connection to load two-step verification settings."
+            : "You're offline. Reconnect to change two-step verification settings."}
         </p>
-      ) : (
+      )}
+      {statusFailed ? (
+        <div className="space-y-2">
+          <p role="alert" className="text-sm text-destructive">We couldn't load your two-step verification settings.</p>
+          <Button type="button" size="sm" variant="outline" disabled={!isOnline || fetchStatus !== "idle"}
+            onClick={() => { void refetch({ cancelRefetch: false }); }}>
+            Retry loading two-step verification
+          </Button>
+        </div>
+      ) : confirmedStatus ? (
         <div className="space-y-4">
           <div className="flex items-center gap-3 rounded-lg bg-muted/50 p-3">
             {isOn ? (
@@ -37,7 +78,7 @@ export function MfaCard() {
               <p className="font-medium">Email code</p>
               {isOn && (
                 <p className="text-sm text-muted-foreground">
-                  {status.backupCodesRemaining} backup code{status.backupCodesRemaining === 1 ? "" : "s"} left
+                  {confirmedStatus.backupCodesRemaining} backup code{confirmedStatus.backupCodesRemaining === 1 ? "" : "s"} left
                 </p>
               )}
             </div>
@@ -51,25 +92,32 @@ export function MfaCard() {
           <div className="flex flex-wrap gap-2">
             {isOn ? (
               <>
-                <Button variant="outline" onClick={() => setAction("regenerate")}>Create new backup codes</Button>
-                {status.canDisable === false ? (
+                <Button variant="outline" disabled={!isOnline} onClick={() => openAction("regenerate")}>
+                  Create new backup codes
+                </Button>
+                {!isActionEligible(confirmedStatus, "disable") ? (
                   <p className="text-sm text-muted-foreground self-center">
                     Two-step verification is required for every member, so it can't be turned off.
                   </p>
                 ) : (
-                  <Button variant="outline" className="text-destructive" onClick={() => setAction("disable")}>
+                  <Button variant="outline" className="text-destructive" disabled={!isOnline} onClick={() => openAction("disable")}>
                     Turn off
                   </Button>
                 )}
               </>
             ) : (
-              <Button onClick={() => setAction("enable")}>Turn on two-step verification</Button>
+              <Button disabled={!isOnline} onClick={() => openAction("enable")}>Turn on two-step verification</Button>
             )}
           </div>
         </div>
+      ) : isOnline && !isPaused && (
+        <p role="status" className="text-sm text-muted-foreground">Checking your two-step verification settings.</p>
       )}
-      {/* Unmounted when closed, so no observer keeps a secret-bearing mutation alive. */}
-      {action && <MfaActionDialog key={action} action={action} onClose={() => setAction(null)} />}
+      {/* Status reads only replace the summary. The dialog keeps its one-time codes until closed. */}
+      {action && (
+        <MfaActionDialog key={action} action={action} onClose={() => setAction(null)}
+          settingsAccess={{ blockedReason, canRun: canRunAction }} />
+      )}
     </SettingsCard>
   );
 }

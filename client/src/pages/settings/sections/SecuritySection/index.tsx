@@ -7,19 +7,21 @@ import { MfaWarningBanner } from "./components/MfaWarningBanner";
 import { EmailPasswordCard } from "./components/EmailPasswordCard";
 import { SessionsCard } from "./components/SessionsCard";
 import { MfaCard } from "./components/mfa/MfaCard";
+import { useMfaOnline } from "./components/mfa/MfaActionDialog";
 import { LoginHistoryCard } from "./components/LoginHistoryCard";
 import { PersonalDataExportCard } from "./components/PersonalDataExportCard";
 import { DeleteAccountCard } from "./components/DeleteAccountCard";
 
 export default function SecuritySection() {
-  const { data: mfaStatus } = useMfaStatus();
+  const { data: mfaStatus, isSuccess, fetchStatus } = useMfaStatus();
+  const isOnline = useMfaOnline();
 
   return (
     <ErrorBoundary sectionName="Security">
       <Suspense fallback={<LoadingSection variant="form" />}>
         <div className="space-y-6">
           <SecurityHeader />
-          {mfaStatus?.mfaEnabled && mfaStatus?.lowCodesWarning && (
+          {isOnline && isSuccess && fetchStatus === "idle" && mfaStatus?.mfaEnabled === true && mfaStatus.lowCodesWarning === true && (
             <MfaWarningBanner
               backupCodesRemaining={mfaStatus.backupCodesRemaining}
             />
