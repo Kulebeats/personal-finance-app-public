@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SecurityStatus } from "@/hooks/useSecurity";
 import { clearCsrfToken } from "@/lib/csrf";
+import { activateOperationLifetime, createOperationLifetime, retireOperationLifetime } from "@/lib/operation-lifetime";
 import { EmailPasswordCard } from "../EmailPasswordCard";
 
 const statusUrl = "/api/settings/security";
@@ -69,6 +70,7 @@ describe("EmailPasswordCard security status", () => {
   afterEach(() => {
     cleanup();
     client.clear();
+    retireOperationLifetime();
     clearCsrfToken();
     onlineManager.setOnline(wasOnline);
     focusManager.setFocused(undefined);
@@ -348,5 +350,200 @@ describe("EmailPasswordCard security status", () => {
     expectEmailControlsHidden();
     expect(client.getQueryData(statusKey)).toEqual(verified);
     expectOnlyReads(client, fetcher, 3);
+  });
+
+  it.each([
+    { action: "Cancel change", shown: pending, replacement: { ...pending, pendingEmail: "other-pending@example.test" } },
+    { action: "Resend verification", shown: pending, replacement: { ...pending, email: "other-primary@example.test" } },
+    { action: "Send verification email", shown: { ...verified, emailVerified: false }, replacement: verified },
+  ])("ignores the stale $action button when the cache already holds another status", async ({ action, shown, replacement }) => {
+    const fetcher = interceptReads(statusResponse(shown));
+    mount();
+    const button = await screen.findByRole("button", { name: action });
+    await act(async () => {
+      client.setQueryData(statusKey, replacement);
+      expect(button).toBeEnabled();
+      button.click();
+    });
+    expectOnlyReads(client, fetcher, 1);
+  });
+
+  it("drops an email draft if its displayed address changes before the old submit can run", async () => {
+    const fetcher = interceptReads(statusResponse(pending));
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Edit email" }));
+    const oldDialog = within(screen.getByRole("dialog", { name: dialogName }));
+    await user.type(oldDialog.getByLabelText("New Email"), "old-draft@example.test");
+    await user.type(oldDialog.getByLabelText("Current Password"), "Synthetic-Old-Password-1");
+    await act(async () => {
+      client.setQueryData(statusKey, { ...pending, email: "new-primary@example.test" });
+      const submit = oldDialog.getByRole("button", { name: "Send Verification" });
+      expect(submit).toBeEnabled();
+      submit.click();
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: dialogName })).not.toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: "Edit email" }));
+    const freshDialog = within(screen.getByRole("dialog", { name: dialogName }));
+    expect(freshDialog.getByLabelText("New Email")).toHaveValue("");
+    expect(freshDialog.getByLabelText("Current Password")).toHaveValue("");
+    expectOnlyReads(client, fetcher, 1);
+  });
+
+  it.each([
+    { action: "Resend verification", endpoint: "resend", restoreWhileHeld: true },
+    { action: "Cancel change", endpoint: "cancel", restoreWhileHeld: false },
+    { action: "Edit email", endpoint: "change", restoreWhileHeld: false },
+  ] as const)("requires a fresh $action when the pending address changes during CSRF preparation", async ({
+    action, endpoint, restoreWhileHeld,
+  }) => {
+    const original = pending;
+    const replacement = { ...pending, pendingEmail: "replacement-pending@example.test" };
+    let status = original;
+    const heldToken = Promise.withResolvers<Response>();
+    const requestToken = vi.fn(() => heldToken.promise);
+    const path = `${statusUrl}/email/${endpoint}`;
+    const fetcher = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (url === statusUrl && method === "GET") return statusResponse(status);
+      if (url === "/api/csrf-token" && method === "GET") return requestToken();
+      if (url === path && method === "POST") return Response.json({ success: true, data: { delivery: "accepted" } });
+      throw new Error("Unexpected request");
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const subject = "signed-card-subject";
+    activateOperationLifetime(createOperationLifetime({ subject }));
+    const user = userEvent.setup();
+    const chooseAction = async () => {
+      await user.click(await screen.findByRole("button", { name: action }));
+      if (endpoint !== "change") return;
+      const dialog = within(screen.getByRole("dialog", { name: dialogName }));
+      expect(dialog.getByLabelText("New Email")).toHaveValue("");
+      await user.type(dialog.getByLabelText("New Email"), "chosen@example.test");
+      await user.type(dialog.getByLabelText("Current Password"), "Synthetic-Email-Password-1");
+      await user.click(dialog.getByRole("button", { name: "Send Verification" }));
+    };
+    const posts = () => fetcher.mock.calls.filter(([, init]) => init?.method === "POST");
+
+    mount();
+    await chooseAction();
+    await waitFor(() => expect(requestToken).toHaveBeenCalledOnce());
+    await act(async () => {
+      status = replacement;
+      await client.refetchQueries({ queryKey: statusKey, exact: true });
+      expect(client.getQueryData(statusKey)).toEqual(replacement);
+      if (restoreWhileHeld) {
+        status = original;
+        await client.refetchQueries({ queryKey: statusKey, exact: true });
+        expect(client.getQueryData(statusKey)).toEqual(original);
+      }
+      heldToken.resolve(Response.json({ csrfToken: "held-email-token" }));
+    });
+    const [attempt] = client.getMutationCache().getAll();
+    await waitFor(() => expect(attempt.state.status).toBe("error"));
+    expect(posts()).toEqual([]);
+    expect(await screen.findByText(`Pending: ${status.pendingEmail}`)).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: dialogName })).not.toBeInTheDocument();
+
+    await waitFor(() => expect(screen.getByRole("button", { name: action })).toBeEnabled());
+    await chooseAction();
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    const [[url, init]] = posts();
+    expect(url).toBe(path);
+    const headers = new Headers(init?.headers);
+    expect(headers.get("X-Capital-Subject")).toBe(subject);
+    expect(headers.get("x-csrf-token")).toBe("held-email-token");
+    if (endpoint === "change") {
+      expect(JSON.parse(String(init?.body))).toEqual({ newEmail: "chosen@example.test", password: "Synthetic-Email-Password-1" });
+    } else {
+      expect(init?.body).toBeUndefined();
+    }
+  });
+
+  it.each([
+    { dismissal: "Cancel", retry: false },
+    { dismissal: "Escape", retry: false },
+    { dismissal: "Cancel", retry: true },
+  ])("retires a held email edit when dismissed with $dismissal (CSRF retry: $retry)", async ({ dismissal, retry }) => {
+    const heldToken = Promise.withResolvers<Response>();
+    const requestToken = vi.fn(() => heldToken.promise);
+    const path = `${statusUrl}/email/change`;
+    const post = vi.fn(async (_init?: RequestInit) => Response.json({ success: true, data: { delivery: "accepted" } }));
+    if (retry) {
+      requestToken.mockResolvedValueOnce(Response.json({ csrfToken: "first-email-token" }));
+      post.mockResolvedValueOnce(Response.json({ error: { code: "CSRF_INVALID" } }, { status: 403 }));
+    }
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (url === statusUrl && method === "GET") return statusResponse(verified);
+      if (url === "/api/csrf-token" && method === "GET") return requestToken();
+      if (url === path && method === "POST") return post(init);
+      throw new Error("Unexpected request");
+    }));
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Edit email" }));
+    const oldDialog = within(screen.getByRole("dialog", { name: dialogName }));
+    const dismissedPassword = "Synthetic-Dismissed-Password-1";
+    await user.type(oldDialog.getByLabelText("New Email"), "dismissed@example.test");
+    await user.type(oldDialog.getByLabelText("Current Password"), dismissedPassword);
+    await user.click(oldDialog.getByRole("button", { name: "Send Verification" }));
+    await waitFor(() => expect(requestToken).toHaveBeenCalledTimes(retry ? 2 : 1));
+    const dispatched = retry ? 1 : 0;
+    expect(post).toHaveBeenCalledTimes(dispatched);
+
+    if (dismissal === "Cancel") await user.click(oldDialog.getByRole("button", { name: "Cancel" }));
+    else await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: dialogName })).not.toBeInTheDocument());
+    await user.click(await screen.findByRole("button", { name: "Edit email" }));
+    const reopened = within(screen.getByRole("dialog", { name: dialogName }));
+    expect(reopened.getByLabelText("New Email")).toHaveValue("");
+    expect(reopened.getByLabelText("Current Password")).toHaveValue("");
+    const [attempt] = client.getMutationCache().getAll();
+    expect(JSON.stringify(attempt.state.variables)).not.toContain(dismissedPassword);
+
+    await act(async () => { heldToken.resolve(Response.json({ csrfToken: "released-email-token" })); });
+    await waitFor(() => expect(attempt.state.status).toBe("error"));
+    expect(post).toHaveBeenCalledTimes(dispatched);
+    expect(reopened.getByRole("button", { name: "Send Verification" })).toBeDisabled();
+
+    await user.type(reopened.getByLabelText("New Email"), "fresh@example.test");
+    await user.type(reopened.getByLabelText("Current Password"), "Synthetic-Fresh-Password-2");
+    await user.click(reopened.getByRole("button", { name: "Send Verification" }));
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(dispatched + 1));
+    expect(JSON.parse(String(post.mock.calls.at(-1)?.[0]?.body))).toEqual({
+      newEmail: "fresh@example.test", password: "Synthetic-Fresh-Password-2",
+    });
+  });
+
+  it("uses the response of an already dispatched email edit after dismissal", async () => {
+    const response = Promise.withResolvers<Response>();
+    const post = vi.fn(() => response.promise);
+    let status = verified;
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (url === statusUrl && method === "GET") return statusResponse(status);
+      if (url === "/api/csrf-token" && method === "GET") return Response.json({ csrfToken: "email-token" });
+      if (url === `${statusUrl}/email/change` && method === "POST") return post();
+      throw new Error("Unexpected request");
+    }));
+    const user = userEvent.setup();
+    mount();
+    await user.click(await screen.findByRole("button", { name: "Edit email" }));
+    const dialog = within(screen.getByRole("dialog", { name: dialogName }));
+    await user.type(dialog.getByLabelText("New Email"), "submitted@example.test");
+    await user.type(dialog.getByLabelText("Current Password"), "Synthetic-Submitted-Password-1");
+    await user.click(dialog.getByRole("button", { name: "Send Verification" }));
+    await waitFor(() => expect(post).toHaveBeenCalledOnce());
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: dialogName })).not.toBeInTheDocument());
+
+    await act(async () => {
+      status = { ...verified, pendingEmail: "submitted@example.test" };
+      response.resolve(Response.json({ success: true, data: { delivery: "accepted" } }));
+    });
+    expect(await screen.findByText("Pending: submitted@example.test")).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: dialogName })).not.toBeInTheDocument();
+    expect(post).toHaveBeenCalledOnce();
   });
 });

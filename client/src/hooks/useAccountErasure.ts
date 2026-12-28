@@ -142,12 +142,9 @@ export function useAccountErasure(onErased: () => void = leaveForSignIn) {
       try {
         const response = await apiCall<{ success: true }>("/settings/account/delete",
           { method: "POST", body: JSON.stringify({ password }) }, true, false, attempt.operation, (phase) => {
-            if (phase === "refused") {
-              attempt.post = "refused";
-              return;
-            }
+            if (phase === "refused") attempt.post = "refused";
             checkErasureDispatch(attempt);
-            attempt.post = "outstanding";
+            if (phase === "send") attempt.post = "outstanding";
           },
         );
         if (response?.success !== true) throw new Error("Account erasure response could not be confirmed");

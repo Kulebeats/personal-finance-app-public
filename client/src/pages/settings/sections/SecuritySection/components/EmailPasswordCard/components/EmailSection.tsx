@@ -1,5 +1,5 @@
 // EmailPasswordCard: email address, change dialog and verification actions.
-import { useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -14,35 +14,75 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Mail, CheckCircle, AlertCircle, RefreshCw, X } from "lucide-react";
+import { EmailEditDismissedError } from "@/hooks/useSecurity";
 import type { EmailPasswordCardState } from "../useEmailPasswordCard";
 
+type EmailDraft = { submission?: { password: string } };
+
 function EmailEditDialog({ form, canEdit }: { form: EmailPasswordCardState; canEdit: boolean }) {
-  const { canChangeEmail, changeEmail } = form;
-  const [showEditEmail, setShowEditEmail] = useState(false);
+  const { canChangeEmail, changeEmail, submitEmailAction } = form;
+  const [openDraft, setOpenDraft] = useState<EmailDraft | null>(null);
+  const activeDraft = useRef<EmailDraft | null>(null);
   const [newEmail, setNewEmail] = useState("");
   const [emailPassword, setEmailPassword] = useState("");
 
+  const retireDraft = useCallback(() => {
+    if (activeDraft.current?.submission) activeDraft.current.submission.password = "";
+    activeDraft.current = null;
+  }, []);
+  useLayoutEffect(() => retireDraft, [retireDraft]);
+
+  const closeDialog = () => {
+    retireDraft();
+    setOpenDraft(null);
+    setNewEmail("");
+    setEmailPassword("");
+  };
+
   const handleOpenChange = (open: boolean) => {
-    if (!open || canChangeEmail()) setShowEditEmail(open);
+    if (!open) {
+      closeDialog();
+    } else if (!activeDraft.current && canChangeEmail()) {
+      const draft = {};
+      activeDraft.current = draft;
+      setOpenDraft(draft);
+    }
   };
 
   const handleEmailChange = () => {
-    if (!canChangeEmail()) return;
+    const draft = openDraft;
+    if (!draft || activeDraft.current !== draft || draft.submission || !newEmail || !emailPassword) return;
 
-    changeEmail.mutate(
-      { newEmail, password: emailPassword },
-      {
-        onSuccess: () => {
-          setShowEditEmail(false);
-          setNewEmail("");
-          setEmailPassword("");
-        },
+    submitEmailAction(async consent => {
+      const submission = { password: emailPassword };
+      draft.submission = submission;
+      try {
+        return await changeEmail.mutateAsync({
+          newEmail,
+          takePassword: () => {
+            const password = submission.password;
+            submission.password = "";
+            return password;
+          },
+          consent: {
+            ...consent,
+            assertCurrent: () => {
+              if (activeDraft.current !== draft) throw new EmailEditDismissedError();
+              consent.assertCurrent();
+            },
+          },
+        }, {
+          onSuccess: () => { if (activeDraft.current === draft) closeDialog(); },
+        });
+      } finally {
+        submission.password = "";
+        draft.submission = undefined;
       }
-    );
+    }, true);
   };
 
   return (
-    <Dialog open={showEditEmail} onOpenChange={handleOpenChange}>
+    <Dialog open={openDraft !== null} onOpenChange={handleOpenChange}>
       {canEdit && (
         <DialogTrigger asChild>
           <Button variant="outline" size="sm">
@@ -81,7 +121,7 @@ function EmailEditDialog({ form, canEdit }: { form: EmailPasswordCardState; canE
           {!canEdit && <p role="status" className="text-sm text-muted-foreground">Checking email status…</p>}
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={() => setShowEditEmail(false)}>
+          <Button variant="outline" onClick={closeDialog}>
             Cancel
           </Button>
           <Button
@@ -98,7 +138,7 @@ function EmailEditDialog({ form, canEdit }: { form: EmailPasswordCardState; canE
 
 export function EmailSection({ form }: { form: EmailPasswordCardState }) {
   const {
-    emailStatus: security, hasPassword, keepEmailDraft, canUseEmailActions, resendVerification, cancelEmailChange,
+    emailStatus: security, displayedEmail, hasPassword, keepEmailDraft, submitEmailAction, resendVerification, cancelEmailChange,
   } = form;
   const canEdit = Boolean(security && hasPassword === true);
 
@@ -106,7 +146,7 @@ export function EmailSection({ form }: { form: EmailPasswordCardState }) {
     <div className="space-y-3">
       <div className="flex items-center justify-between">
         <Label className="text-sm font-medium">Email</Label>
-        {(canEdit || keepEmailDraft) && <EmailEditDialog form={form} canEdit={canEdit} />}
+        {(canEdit || keepEmailDraft) && <EmailEditDialog key={displayedEmail} form={form} canEdit={canEdit} />}
       </div>
 
       {security && (
@@ -140,7 +180,7 @@ export function EmailSection({ form }: { form: EmailPasswordCardState }) {
             variant="link"
             size="sm"
             className="h-auto p-0 text-primary"
-            onClick={() => { if (canUseEmailActions()) resendVerification.mutate(); }}
+            onClick={() => submitEmailAction(resendVerification.mutateAsync)}
             disabled={resendVerification.isPending}
           >
             <RefreshCw className="w-3 h-3 mr-1" />
@@ -151,7 +191,7 @@ export function EmailSection({ form }: { form: EmailPasswordCardState }) {
             variant="link"
             size="sm"
             className="h-auto p-0 text-destructive"
-            onClick={() => { if (canUseEmailActions()) cancelEmailChange.mutate(); }}
+            onClick={() => submitEmailAction(cancelEmailChange.mutateAsync)}
             disabled={cancelEmailChange.isPending}
           >
             <X className="w-3 h-3 mr-1" />
@@ -165,7 +205,7 @@ export function EmailSection({ form }: { form: EmailPasswordCardState }) {
           variant="link"
           size="sm"
           className="h-auto p-0"
-          onClick={() => { if (canUseEmailActions()) resendVerification.mutate(); }}
+          onClick={() => submitEmailAction(resendVerification.mutateAsync)}
           disabled={resendVerification.isPending}
         >
           <RefreshCw className="w-3 h-3 mr-1" />

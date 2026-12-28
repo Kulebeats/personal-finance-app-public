@@ -283,6 +283,33 @@ describe("useAccountErasure", () => {
     expect(onErased).not.toHaveBeenCalled();
   });
 
+  it.each(["reset", "unmount"])("does not request step-up if the first POST is refused after %s", async cancel => {
+    const response = Promise.withResolvers<Response>();
+    const requestStepUp = vi.fn(async () => true);
+    registerStepUpHandler(requestStepUp);
+    mockFetch.mockReturnValueOnce(response.promise);
+    const onErased = vi.fn();
+    const original = renderHook(() => useAccountErasure(onErased), { wrapper });
+    act(() => original.result.current.mutate("Synthetic-Erasure-Password"));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledOnce());
+    const [attempt] = client.getMutationCache().getAll();
+    expect(attempt.state.variables).toBeUndefined();
+    if (cancel === "unmount") original.unmount();
+    else act(() => original.result.current.reset());
+
+    const next = renderHook(() => useAccountErasure(onErased), { wrapper });
+    expect(next.result.current.isPending).toBe(true);
+    await act(async () => {
+      response.resolve(Response.json({ error: { code: "STEP_UP_REQUIRED" }, level: "DESTRUCTIVE" }, { status: 401 }));
+    });
+    await waitFor(() => expect(next.result.current.isPending).toBe(false));
+    expect(getAccountErasureRefusalCode(attempt.state.error)).toBe("ERASURE_RETRY_INTERRUPTED");
+    expect(next.result.current.unconfirmed).toBe(false);
+    expect(requestStepUp).not.toHaveBeenCalled();
+    expect(mockFetch).toHaveBeenCalledOnce();
+    expect(onErased).not.toHaveBeenCalled();
+  });
+
   it("does not adopt a new session during mutation preflight", async () => {
     const preflight = Promise.withResolvers<void>();
     const onMutate = vi.fn(() => preflight.promise);

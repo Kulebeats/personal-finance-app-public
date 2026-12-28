@@ -5,6 +5,7 @@ import { toast } from "sonner";
 // apiCall attaches the x-csrf-token header (raw fetch 403s under CSRF
 // enforcement) and self-heals on a stale token.
 import { apiCall, securityApi } from "@/lib/api";
+import type { OperationLifetime } from "@/lib/operation-lifetime";
 import { throwIfResNotOk } from "@/lib/queryClient";
 import { invalidateSession } from "@/lib/session";
 
@@ -102,11 +103,37 @@ export function useMfaStatus() {
   });
 }
 
-// Change email
-interface ChangeEmailData {
-  newEmail: string;
-  password: string;
+export interface EmailActionConsent {
+  operation: OperationLifetime | null;
+  assertCurrent: () => void;
 }
+
+export class EmailStatusChangedError extends Error {
+  constructor() {
+    super("Review the current email status before choosing this action again.");
+  }
+}
+
+export class EmailEditDismissedError extends Error {}
+
+const guardedEmailMutation = { networkMode: "always", retry: false, meta: { suppressErrorToast: true } } as const;
+
+function emailActionRequest<T>(endpoint: string, options: RequestInit, consent: EmailActionConsent | void) {
+  if (!consent) return apiCall<T>(endpoint, options);
+  consent.assertCurrent();
+  return apiCall<T>(endpoint, options, true, false, consent.operation, consent.assertCurrent);
+}
+
+function emailActionError(title: string, error: Error) {
+  if (error instanceof EmailEditDismissedError) return;
+  toastActionError(title, error, error instanceof EmailStatusChangedError ? error.message : undefined);
+}
+
+// Change email
+type ChangeEmailData = { newEmail: string } & (
+  | { password: string; consent?: undefined }
+  | { takePassword: () => string; consent: EmailActionConsent }
+);
 
 interface VerificationRequestResponse {
   data?: { delivery: "accepted" | "unavailable" | "unknown" | "not_required" };
@@ -138,19 +165,20 @@ interface ChangeEmailResponse extends VerificationRequestResponse {
   devMessage?: string;
 }
 
-async function changeEmail(
-  data: ChangeEmailData
-): Promise<ChangeEmailResponse> {
-  return apiCall<ChangeEmailResponse>("/settings/security/email/change", {
+async function changeEmail(data: ChangeEmailData): Promise<ChangeEmailResponse> {
+  const { newEmail, consent } = data;
+  const password = "takePassword" in data ? data.takePassword() : data.password;
+  return emailActionRequest<ChangeEmailResponse>("/settings/security/email/change", {
     method: "POST",
-    body: JSON.stringify(data),
-  });
+    body: JSON.stringify({ newEmail, password }),
+  }, consent);
 }
 
-export function useChangeEmail() {
+export function useChangeEmail(guarded = false) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    ...(guarded ? guardedEmailMutation : {}),
     mutationFn: changeEmail,
     onSuccess: (data) => {
       if (data.devVerifyUrl) {
@@ -165,7 +193,7 @@ export function useChangeEmail() {
       queryClient.invalidateQueries({ queryKey: ["security-status"] });
     },
     onError: (error: Error) => {
-      toastActionError("The email address could not be changed.", error);
+      emailActionError("The email address could not be changed.", error);
     },
   });
 }
@@ -195,36 +223,38 @@ export function useVerifyEmail() {
 }
 
 // Resend verification email
-async function resendVerification(): Promise<VerificationRequestResponse> {
-  return apiCall<VerificationRequestResponse>("/settings/security/email/resend", { method: "POST" });
+async function resendVerification(consent: EmailActionConsent | void): Promise<VerificationRequestResponse> {
+  return emailActionRequest<VerificationRequestResponse>("/settings/security/email/resend", { method: "POST" }, consent);
 }
 
-export function useResendVerification() {
+export function useResendVerification(guarded = false) {
   return useMutation({
+    ...(guarded ? guardedEmailMutation : {}),
     mutationFn: resendVerification,
     onSuccess: acknowledgeVerificationRequest,
     onError: (error: Error) => {
-      toastActionError("The verification email could not be sent.", error);
+      emailActionError("The verification email could not be sent.", error);
     },
   });
 }
 
 // Cancel email change
-async function cancelEmailChange(): Promise<void> {
-  await apiCall("/settings/security/email/cancel", { method: "POST" });
+async function cancelEmailChange(consent: EmailActionConsent | void): Promise<void> {
+  await emailActionRequest("/settings/security/email/cancel", { method: "POST" }, consent);
 }
 
-export function useCancelEmailChange() {
+export function useCancelEmailChange(guarded = false) {
   const queryClient = useQueryClient();
 
   return useMutation({
+    ...(guarded ? guardedEmailMutation : {}),
     mutationFn: cancelEmailChange,
     onSuccess: () => {
       toast.success("Email change cancelled");
       queryClient.invalidateQueries({ queryKey: ["security-status"] });
     },
     onError: (error: Error) => {
-      toastActionError("The email change could not be cancelled.", error);
+      emailActionError("The email change could not be cancelled.", error);
     },
   });
 }

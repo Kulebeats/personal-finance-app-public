@@ -6,9 +6,12 @@ import {
   useChangeEmail,
   useResendVerification,
   useCancelEmailChange,
+  EmailStatusChangedError,
+  type EmailActionConsent,
   type SecurityStatus,
 } from "@/hooks/useSecurity";
 import { useChangePassword, calculatePasswordStrength } from "@/hooks/use-settings";
+import { captureOperationLifetime } from "@/lib/operation-lifetime";
 
 const securityStatusKey = ["security-status"] as const;
 const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
@@ -20,14 +23,20 @@ function hasEmailStatus(security: SecurityStatus | undefined): security is Secur
     (security.pendingEmail === null || typeof security.pendingEmail === "string");
 }
 
+function emailIdentity(security: SecurityStatus) {
+  return JSON.stringify([security.email, security.pendingEmail, security.emailVerified]);
+}
+
 export function useEmailPasswordCard() {
   const queryClient = useQueryClient();
+  const operation = captureOperationLifetime();
   const online = useSyncExternalStore(subscribeOnline, readOnline, readOnline);
   const { data: security, fetchStatus, isSuccess, refetch } = useSecurityStatus();
   const readPaused = !online || fetchStatus === "paused";
   // A resumed or background refetch can expose a cached success until it settles.
   const trustedStatus = online && isSuccess && fetchStatus === "idle" ? security : undefined;
   const emailStatus = hasEmailStatus(trustedStatus) ? trustedStatus : undefined;
+  const displayedEmail = hasEmailStatus(security) ? emailIdentity(security) : undefined;
   const hasPassword = typeof trustedStatus?.hasPassword === "boolean" ? trustedStatus.hasPassword : undefined;
 
   const readCurrentStatus = () => {
@@ -37,9 +46,45 @@ export function useEmailPasswordCard() {
     return latest?.status === "success" && latest.fetchStatus === "idle" ? latest.data : undefined;
   };
 
-  const changeEmail = useChangeEmail();
-  const resendVerification = useResendVerification();
-  const cancelEmailChange = useCancelEmailChange();
+  const matchesDisplayedEmail = (status: SecurityStatus | undefined, needsPassword: boolean) =>
+    emailStatus !== undefined && hasEmailStatus(status) && emailIdentity(status) === displayedEmail &&
+    (!needsPassword || (emailStatus.hasPassword === true && status.hasPassword === true));
+  const canSubmitEmailAction = (needsPassword: boolean) =>
+    operation === captureOperationLifetime() && operation?.active !== false &&
+    matchesDisplayedEmail(readCurrentStatus(), needsPassword);
+
+  function submitEmailAction(send: (consent: EmailActionConsent) => Promise<unknown>, needsPassword = false) {
+    if (!canSubmitEmailAction(needsPassword)) return;
+    const cache = queryClient.getQueryCache();
+    const statusQuery = cache.find({ queryKey: securityStatusKey, exact: true });
+    let retired = false;
+    const unsubscribeStatus = cache.subscribe(event => {
+      if (event.query !== statusQuery) return;
+      const state = queryClient.getQueryState<SecurityStatus>(securityStatusKey);
+      if (event.type === "removed" || state?.status !== "success" || !matchesDisplayedEmail(state.data, needsPassword)) {
+        retired = true;
+      }
+    });
+    const unsubscribeOnline = onlineManager.subscribe(online => { if (!online) retired = true; });
+    const assertCurrent = () => {
+      if (retired || !canSubmitEmailAction(needsPassword)) throw new EmailStatusChangedError();
+    };
+
+    void (async () => {
+      try {
+        await send({ operation, assertCurrent });
+      } catch {
+        // The mutation reports the refusal.
+      } finally {
+        unsubscribeStatus();
+        unsubscribeOnline();
+      }
+    })();
+  }
+
+  const changeEmail = useChangeEmail(true);
+  const resendVerification = useResendVerification(true);
+  const cancelEmailChange = useCancelEmailChange(true);
   const changePassword = useChangePassword();
 
   const [currentPassword, setCurrentPassword] = useState("");
@@ -90,11 +135,9 @@ export function useEmailPasswordCard() {
     emailReadPaused: readPaused,
     emailReadFetching: fetchStatus === "fetching",
     keepEmailDraft: online && isSuccess && fetchStatus === "fetching",
-    canUseEmailActions: () => hasEmailStatus(readCurrentStatus()),
-    canChangeEmail: () => {
-      const latest = readCurrentStatus();
-      return hasEmailStatus(latest) && latest.hasPassword === true;
-    },
+    displayedEmail,
+    canChangeEmail: () => canSubmitEmailAction(true),
+    submitEmailAction,
     retryEmailRead: () => { void refetch({ cancelRefetch: false }); },
     changeEmail,
     resendVerification,
