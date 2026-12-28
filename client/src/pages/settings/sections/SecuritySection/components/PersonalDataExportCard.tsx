@@ -69,7 +69,7 @@ function ExportRow({ item, downloadDisabled, onDownload }: Readonly<ExportRowPro
 
 /** Request and download a copy of your own data (DPA right of access). */
 export function PersonalDataExportCard() {
-  const { data: exports, isPending, isError, errorUpdateCount, fetchStatus, needsRefresh, refetch } = usePersonalExports();
+  const { data: exports, isPending, isError, errorUpdateCount, fetchStatus, needsRefresh, online, refetch } = usePersonalExports();
   const requestExport = useRequestPersonalExport();
   const { isPending: isDownloading, download } = useDownloadPersonalExport();
   // Retrying the first read returns the query to pending until the GET settles.
@@ -80,7 +80,7 @@ export function PersonalDataExportCard() {
       title="Your data"
       description="Download a copy of your profile and the household data you can see as one ZIP file: a JSON document plus a CSV sheet for each section, covering accounts, transactions, categories, goals, budgets, recurring rules, investment holdings and activity, government bonds and treasury bills, receipt details, tags, saved views, your assistant conversations and your weekly recap feedback. Other members' private data is never included. Each file can be downloaded for 7 days."
       action={
-        <Button onClick={requestExport.request} disabled={requestExport.isPending || needsRefresh}>
+        <Button onClick={requestExport.request} disabled={!online || requestExport.isPending || needsRefresh}>
           {requestExport.isPending ? (
             <Loader2 className="w-4 h-4 mr-2 animate-spin" aria-hidden="true" />
           ) : (
@@ -90,6 +90,11 @@ export function PersonalDataExportCard() {
         </Button>
       }
     >
+      {!online && (
+        <p role="status" className="py-2 text-sm text-muted-foreground">
+          Connect to the internet to request or download an export.
+        </p>
+      )}
       {listFailed ? (
         <div className="flex flex-wrap items-center gap-2 py-2 text-sm text-destructive" role="alert">
           <span>Your previous exports could not be loaded.</span>
@@ -101,14 +106,18 @@ export function PersonalDataExportCard() {
       ) : isPending && !exports ? (
         <Skeleton className="h-12 w-full" />
       ) : !exports || exports.length === 0 ? (
-        <p className="text-sm text-muted-foreground py-2">You have not exported your data yet.</p>
+        <p role={needsRefresh && online ? "status" : undefined} className="text-sm text-muted-foreground py-2">
+          {needsRefresh
+            ? (online ? "Checking your exports…" : "Your export list will refresh when you reconnect.")
+            : "You have not exported your data yet."}
+        </p>
       ) : (
         <ul className="space-y-2" aria-label="Your data exports">
           {exports.slice(0, 5).map((item) => (
             <ExportRow
               key={item.id}
               item={item}
-              downloadDisabled={isDownloading || needsRefresh}
+              downloadDisabled={!online || isDownloading || needsRefresh}
               onDownload={download}
             />
           ))}
