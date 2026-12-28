@@ -86,7 +86,8 @@ export function RuleEditorModal({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    // Escape, the X and a click outside ask before dropping changes, as Cancel does.
+    <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : handleClose())}>
       <DialogContent className="max-w-4xl h-[85vh] flex flex-col p-0">
         <DialogHeader className="px-6 py-4 border-b">
           <DialogTitle className="text-lg font-semibold">

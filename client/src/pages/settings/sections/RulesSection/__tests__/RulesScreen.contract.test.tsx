@@ -5,7 +5,7 @@
  * copied from server/modules/rules/rules.controller.ts and
  * server/services/rule/tag-references.ts.
  */
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -319,5 +319,41 @@ describe("add_tags can never submit an empty or foreign id list", () => {
 
     expect(onSave).not.toHaveBeenCalled();
     expect(screen.getByRole("alert")).toHaveTextContent(/choose at least one tag/i);
+  });
+});
+
+describe("Rule editor closing", () => {
+  function openNewRule() {
+    const onOpenChange = vi.fn();
+    // Pre-existing: the editor dialog has no Description.
+    globalThis.expectConsoleMessage?.("warn", /Missing `Description`/);
+    render(
+      <RuleEditorModal open onOpenChange={onOpenChange} onSave={vi.fn()}
+        categories={[]} merchants={[]} accounts={[]} goals={[]} members={[]} />,
+      { wrapper },
+    );
+    return onOpenChange;
+  }
+
+  it.each(["Cancel", "Escape"])("closes an untouched new rule on %s without asking", async (way) => {
+    const user = userEvent.setup();
+    const onOpenChange = openNewRule();
+    if (way === "Escape") await user.keyboard("{Escape}");
+    else await user.click(screen.getByRole("button", { name: way }));
+
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+
+  it("asks before Escape drops a change, and closes only once it is discarded", async () => {
+    const user = userEvent.setup();
+    const onOpenChange = openNewRule();
+    await user.type(screen.getByRole("textbox", { name: "Rule Name" }), "Groceries");
+    await user.keyboard("{Escape}");
+
+    const question = await screen.findByRole("alertdialog", { name: "Unsaved Changes" });
+    expect(onOpenChange).not.toHaveBeenCalled();
+    await user.click(within(question).getByRole("button", { name: "Discard Changes" }));
+    expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false);
   });
 });

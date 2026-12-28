@@ -18,6 +18,19 @@ export interface UseRuleEditorStateProps {
   onOpenChange: (open: boolean) => void;
 }
 
+/** What the editor opens with: the stored rule, or a new rule's defaults. */
+function openingDraft(rule?: Rule | null): RuleEditorSaveData {
+  return {
+    name: rule?.name ?? "",
+    conditions: rule?.conditions ?? [getDefaultCondition("merchant_name")],
+    conditionLogic: rule?.conditionLogic ?? "all",
+    actions: rule?.actions ?? [getDefaultAction("categorize")],
+    enabled: rule?.enabled ?? true,
+    priority: rule?.priority || 0,
+    applyToPast: rule?.applyToPast ?? false,
+  };
+}
+
 /**
  * Custom hook for managing RuleEditorModal form state and actions.
  */
@@ -38,26 +51,19 @@ export function useRuleEditorState({
   const [previewCount, setPreviewCount] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
   const [hasTriedSave, setHasTriedSave] = useState(false);
+  const [opened, setOpened] = useState(() => openingDraft(rule));
 
   // Initialize form when rule changes
   useEffect(() => {
-    if (rule) {
-      setName(rule.name);
-      setConditionLogic(rule.conditionLogic);
-      setConditions(rule.conditions);
-      setActions(rule.actions);
-      setEnabled(rule.enabled);
-      setPriority(rule.priority || 0);
-      setApplyToPast(rule.applyToPast);
-    } else {
-      setName("");
-      setConditionLogic("all");
-      setConditions([getDefaultCondition("merchant_name")]);
-      setActions([getDefaultAction("categorize")]);
-      setEnabled(true);
-      setPriority(0);
-      setApplyToPast(false);
-    }
+    const draft = openingDraft(rule);
+    setOpened(draft);
+    setName(draft.name);
+    setConditionLogic(draft.conditionLogic);
+    setConditions(draft.conditions);
+    setActions(draft.actions);
+    setEnabled(draft.enabled);
+    setPriority(draft.priority);
+    setApplyToPast(draft.applyToPast);
     setPreviewCount(0);
     setHasTriedSave(false);
   }, [rule, open]);
@@ -127,6 +133,8 @@ export function useRuleEditorState({
     ? RULE_OWNER_CHOICE_ERROR
     : hasEmptyTagAction ? EMPTY_TAGS_ERROR : null;
 
+  const draft: RuleEditorSaveData = { name, conditions, conditionLogic, actions, enabled, priority, applyToPast };
+
   const handleSave = async () => {
     if (!name.trim()) return;
     if (actionError) {
@@ -136,15 +144,7 @@ export function useRuleEditorState({
 
     setIsSaving(true);
     try {
-      await onSave({
-        name,
-        conditions,
-        conditionLogic,
-        actions,
-        enabled,
-        priority,
-        applyToPast,
-      });
+      await onSave(draft);
       onOpenChange(false);
     } finally {
       setIsSaving(false);
@@ -175,13 +175,8 @@ export function useRuleEditorState({
     previewCount,
     isSaving,
     saveError: hasTriedSave ? actionError : null,
-    hasUnsavedChanges:
-      name !== (rule?.name || "") ||
-      conditions !== (rule?.conditions || []) ||
-      actions !== (rule?.actions || []) ||
-      enabled !== (rule?.enabled ?? true) ||
-      priority !== (rule?.priority || 0) ||
-      applyToPast !== (rule?.applyToPast || false),
+    // By content: a new rule's default condition and action are not changes.
+    hasUnsavedChanges: JSON.stringify(draft) !== JSON.stringify(opened),
 
     // Computed
     enabledConditions,
