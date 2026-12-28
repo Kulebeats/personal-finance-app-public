@@ -20,6 +20,7 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from ".
 import { visibleReceiptPredicate } from "../core/authz/receipt-visibility";
 import { businessAuditService } from "../services/BusinessAuditService";
 import { lockTransactionCreateGrant } from "./TransactionCreateBoundary";
+import { assertJobRunCurrent } from "../core/scheduling/jobRunFence";
 import type { HouseholdContext } from "../middleware/householdGuard";
 import {
   accounts,
@@ -135,7 +136,7 @@ export class ReceiptRepository {
     explicitRetry?: ExplicitRetryAudit,
     observedOcr?: PendingReceipt,
   ): Promise<void> {
-    const write = (executor: typeof db | TransactionType) => executor.update(pendingReceipts).set({ ...data, updatedAt: new Date() }).where(and(
+    const write = (executor: TransactionType) => executor.update(pendingReceipts).set({ ...data, updatedAt: new Date() }).where(and(
       eq(pendingReceipts.id, id), eq(pendingReceipts.householdId, householdId),
       ne(pendingReceipts.matchStatus, "matched"), isNull(pendingReceipts.matchedTransactionId),
       observedOcr ? sql`${pendingReceipts.ocrData} IS NOT DISTINCT FROM ${JSON.stringify(observedOcr.ocrData)}::jsonb` : undefined,
@@ -143,7 +144,10 @@ export class ReceiptRepository {
         .where(eq(receiptConversionRecords.receiptId, pendingReceipts.id))),
     ));
     if (!actorUserId) {
-      await write(db);
+      await withTransaction(async tx => {
+        await assertJobRunCurrent(tx);
+        await write(tx);
+      });
       return;
     }
     await withTransaction(async tx => {

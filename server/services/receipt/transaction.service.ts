@@ -38,6 +38,7 @@ import { lockAccountForBalanceMutation } from "../../repositories/TransactionBal
 import { auditTransactionUpdate, isPrivateTransactionAudit } from "../transaction/updateAudit";
 import { isPostgresError } from "../../utils/postgresError";
 import { isHouseholdRole } from "../../core/authz/capabilities";
+import { assertJobRunCurrent } from "../../core/scheduling/jobRunFence";
 import { normalizeTagName } from "../../modules/tags/tags.name-guard";
 import { automaticReceiptMerchantMatches, lockAutomaticReceiptConsent, normalizeReceiptAmount, readAutomaticReceiptTerms, readStoredReceiptCurrency,
   sameReceiptOcr, type OcrMatchObservation } from "./automation";
@@ -137,6 +138,7 @@ export class ReceiptTransactionService {
         if (ocrData?.amount && !options?.skipAmountValidation) assertReceiptAmount(ocrData.amount, posting.amount);
       }
 
+      await assertJobRunCurrent(tx);
       if (merchantMatch?.merchant && !posting.merchantId && ocrData?.merchantName === merchantName) {
         if (merchantMatch.aliasCandidate) {
           await ensureMerchantAlias(merchantMatch.merchant.id, merchantMatch.aliasCandidate, tx);

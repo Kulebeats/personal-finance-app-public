@@ -8,6 +8,7 @@
 
 import { receiptRepository } from "../../repositories/ReceiptRepository";
 import { logger } from "../../utils/logger";
+import { isRunFenced } from "../../core/scheduling/jobRunFence";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../utils/errorHandler";
 import { MAX_MATCH_ATTEMPTS, RETRY_DELAY_MINUTES } from "./matching";
 import { automaticReceiptMerchantMatches, readAutomaticReceiptTerms, type OcrMatchObservation } from "./automation";
@@ -127,7 +128,8 @@ export class ReceiptMatchingService {
   /**
    * Process the background matching queue (the scheduled job receipts.match).
    * A receipt whose match attempt throws is counted in `failed`, so the run
-   * reports a partial failure instead of a success.
+   * reports a partial failure instead of a success. A run that lost its lock or
+   * was replaced stops at once.
    */
   async processMatchingQueue(
     attemptMatchCallback: (receiptId: string, householdId: string) => Promise<{ matched: boolean; transactionId?: string }>
@@ -144,6 +146,7 @@ export class ReceiptMatchingService {
         processed++;
         if (result.matched) matched++;
       } catch (err) {
+        if (isRunFenced(err)) throw err;
         failed++;
         logger.error(
           "Failed to process receipt",

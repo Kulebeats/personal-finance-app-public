@@ -85,12 +85,15 @@ it("sees a run another start committed while it waited, even when sessions defau
   const at = (day: string) => new Date(`${day}T01:00:00.000Z`);
   const first = await pool.connect();
   const witness = await pool.connect();
-  // The next transaction, the start below, gets this session and releases it.
+  // The next transaction, the start below, gets this session. The test keeps it
+  // when that transaction gives it back, then destroys it, setting and all.
   const raised = await pool.connect();
-  await raised.query("SET default_transaction_isolation TO 'repeatable read'");
-  const raise = vi.spyOn(pool, "connect").mockImplementationOnce(async () => raised);
+  const handBack = vi.spyOn(raised, "release").mockImplementation(() => undefined);
+  const raise = vi.spyOn(pool, "connect");
   let second: Promise<string | null> | undefined;
   try {
+    await raised.query("SET default_transaction_isolation TO 'repeatable read'");
+    raise.mockImplementationOnce(async () => raised);
     const { rows: [backend] } = await first.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
     // Another start of this job, at an earlier period, holding its turn until it commits.
     await first.query("BEGIN");
@@ -106,12 +109,14 @@ it("sees a run another start committed while it waited, even when sessions defau
       [`${SCHEDULED_RUN_PREFIX}${name}`, `${name}@${at("2026-11-23").toISOString()}`, at("2026-11-23")]);
     await first.query("COMMIT");
     expect(await second).toEqual(expect.any(String));
-  } finally {
-    await first.query("ROLLBACK");
-    await second?.catch(() => undefined);
     expect(raise).toHaveBeenCalledOnce();
+    expect(handBack).toHaveBeenCalledOnce();
+  } finally {
+    await first.query("ROLLBACK").catch(() => undefined);
+    await second?.catch(() => undefined);
     raise.mockRestore();
-    await raised.query("RESET default_transaction_isolation");
+    handBack.mockRestore();
+    raised.release(true);
     first.release();
     witness.release();
   }

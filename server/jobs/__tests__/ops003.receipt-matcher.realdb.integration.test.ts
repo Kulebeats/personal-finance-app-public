@@ -11,7 +11,9 @@ import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { jobs, outboxEvents, pendingReceipts, transactions } from "@shared/schema";
 import { db, pool } from "../../db";
-import { SCHEDULED_RUN_PREFIX } from "../../core/scheduling/jobJournal";
+import { SCHEDULED_RUN_PREFIX, startJobRun } from "../../core/scheduling/jobJournal";
+import { runUnderFence } from "../../core/scheduling/jobRunFence";
+import { runReceiptMatching } from "../receiptMatcher";
 import { SCHEDULED_JOBS } from "../../core/scheduling/jobRegistry";
 import { runScheduledJob } from "../../core/scheduling/scheduledJob";
 import { a, actors, ids, reset, start, stop } from "../../modules/tags/__tests__/completion-r04.tags.fixture";
@@ -97,6 +99,35 @@ describe("receipts.match under the real scheduler runner and journal (OPS-003, r
     expect(await runScheduledJob(receiptJob(), undefined, NOW)).toEqual({ status: "skipped", reason: "PERIOD_DONE" });
     expect(await storedReceipt()).toEqual({ matchStatus: "pending", matchedTransactionId: null });
     expect(await journal()).toHaveLength(1);
+  });
+
+  it.each(["link", "missed attempt"])("leaves the %s to the newer run once the run was replaced (OPS-013)", async (write) => {
+    if (write === "missed attempt") {
+      await db.update(transactions).set({ amount: "26.00" }).where(eq(transactions.id, transactionId));
+    }
+    const jobName = `test.ops013-receipts-${randomUUID().slice(0, 8)}`;
+    const period = { identity: `${jobName}@${NOW.toISOString()}`, scheduledFor: NOW };
+    const read = async () => ({
+      receipt: (await db.select().from(pendingReceipts).where(eq(pendingReceipts.id, receiptId)))[0],
+      audits: (await pool.query("select id from audit_logs where entity_id = any($1::uuid[])", [[receiptId, transactionId]])).rowCount,
+    });
+    const before = await read();
+    try {
+      const replaced = await startJobRun(jobName, period);
+      const winner = await startJobRun(jobName, period);
+      if (!replaced || !winner) throw new Error("the synthetic runs did not start");
+
+      await expect(runUnderFence({ runId: replaced, isLeaseLost: () => false }, runReceiptMatching))
+        .rejects.toMatchObject({ code: "RUN_SUPERSEDED" });
+      expect(await read()).toEqual(before);
+
+      await runUnderFence({ runId: winner, isLeaseLost: () => false }, runReceiptMatching);
+      expect((await read()).receipt).toMatchObject(write === "link"
+        ? { matchStatus: "matched", matchedTransactionId: transactionId }
+        : { matchStatus: "pending", matchedTransactionId: null, matchAttempts: (before.receipt.matchAttempts ?? 0) + 1 });
+    } finally {
+      await db.delete(jobs).where(eq(jobs.name, `${SCHEDULED_RUN_PREFIX}${jobName}`));
+    }
   });
 
   it("journals a receipt whose link fails as a partial failure, and leaves the receipt unmatched", async () => {

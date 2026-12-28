@@ -17,6 +17,7 @@ vi.mock("../../../db", () => ({ db: {}, pool: {} }));
 vi.mock("../../../utils/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 vi.mock("../../../repositories/ReceiptRepository", () => ({ receiptRepository: repo }));
 
+import { RunSupersededError } from "../../../core/scheduling/jobJournal";
 import { ForbiddenError } from "../../../utils/errorHandler";
 import { receiptService } from "../index";
 import { MAX_MATCH_ATTEMPTS } from "../matching";
@@ -60,6 +61,17 @@ describe("receipts.match: a refused link is an unmatched attempt (#14 P2-1)", ()
     await expect(receiptService.processMatchingQueue()).resolves.toEqual({ processed: 1, matched: 0, failed: 0 });
 
     expect(repo.updateUnmatchedReceipt.mock.calls[0][2]).toMatchObject({ matchStatus: "no_match", matchAttempts: MAX_MATCH_ATTEMPTS });
+  });
+
+  it("stops at the first receipt once the run was replaced (OPS-013)", async () => {
+    queueWith(0);
+    const [receipt] = await repo.findForMatching();
+    repo.findForMatching.mockResolvedValue([receipt, receipt]);
+    const link = vi.spyOn(receiptService, "linkReceiptToTransaction").mockRejectedValue(new RunSupersededError("run-1"));
+
+    await expect(receiptService.processMatchingQueue()).rejects.toMatchObject({ code: "RUN_SUPERSEDED" });
+    expect(link).toHaveBeenCalledOnce();
+    expect(repo.updateUnmatchedReceipt).not.toHaveBeenCalled();
   });
 
   it("still counts an unexpected link error as a failed receipt", async () => {
