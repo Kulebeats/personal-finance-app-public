@@ -63,6 +63,7 @@ export async function processBudgetRolloverForAllHouseholds(now: Date = calendar
       createdCount += result.created;
       updatedCount += result.updated;
     } catch (error) {
+      if (isRunFenced(error)) throw error;
       logger.warn("Cron: Budget rollover failed for household", { householdId: household.id, error });
       failed++;
     }

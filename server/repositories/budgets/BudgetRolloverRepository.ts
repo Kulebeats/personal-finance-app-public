@@ -3,6 +3,7 @@ import { budgetPeriods, budgets } from "@shared/schema";
 import type { Money } from "../../core/money";
 import { readBudgetMoney } from "../../core/money/budget-denomination";
 import { ConflictError, NotFoundError } from "../../core/errors";
+import { assertJobRunCurrent } from "../../core/scheduling/jobRunFence";
 import { withTransaction } from "../../utils/withTransaction";
 import { businessAuditService } from "../../services/BusinessAuditService";
 
@@ -11,7 +12,9 @@ type BudgetProgressForRollover = { id: string; amount: string; spent: Money; rol
 /** Housekeeping may refresh shared spend/carry, never a user's manual limit,
  * denomination or optimistic version. Parent locks also serialize absent rows.
  * Every period it creates or updates is audited as a system write in the same
- * transaction (NEW-32), so a failed audit rolls the whole batch back. */
+ * transaction (NEW-32), so a failed audit rolls the whole batch back. A
+ * scheduled run that a newer run replaced writes none of it (OPS-013): its
+ * progress was read before the newer run's. */
 const ROLLOVER_AUDIT = { source: "budget_rollover" } as const;
 export class BudgetRolloverRepository {
   async persistBudgetPeriodRollovers(progresses: BudgetProgressForRollover[], startDate: string, endDate: string,
@@ -27,6 +30,7 @@ export class BudgetRolloverRepository {
         if (progress.rolloverIn.currency !== denomination) throw new ConflictError("Budget denomination changed during rollover");
         let [period] = await tx.select().from(budgetPeriods).where(and(eq(budgetPeriods.budgetId, progress.id),
           eq(budgetPeriods.startDate, startDate), eq(budgetPeriods.endDate, endDate))).for("update");
+        await assertJobRunCurrent(tx);
         if (!period) {
           if (progress.rolloverIn.isZero()) continue;
           if (budget.amount === null) throw new ConflictError("Monthly budget limit changed during rollover");
