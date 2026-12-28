@@ -52,7 +52,7 @@ async function readInputs(tx: SummaryTransaction, actor: Awaited<ReturnType<type
     eq(grzBonds.status, "active"), inArray(grzBonds.accountId, eligible.map(account => account.id)))).orderBy(grzBonds.id);
   const currencies = [...eligible.map(account => account.currency), ...positions.map(row => row.security.currency), ...pensions.map(row => row.currency),
     ...(bills.length || bonds.length ? ["ZMW"] : [])].filter((value): value is string => typeof value === "string");
-  const quotes = await readAccountValuationQuotes(tx, currencies, household?.currency, asOf);
+  const quotes = await readAccountValuationQuotes(tx, currencies, household?.currency, asOf, actor.householdId);
   return { currency: household?.currency, asOf, quotes, accounts, positions, bills, pensions, bonds };
 }
 type Inputs = Awaited<ReturnType<typeof readInputs>>;

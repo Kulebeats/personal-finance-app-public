@@ -59,7 +59,7 @@ function summaryCsv({ accounts, summary }: Parameters<Parameters<typeof publishA
   lines.push(sanitizeCsvRow(["Scope", "Visible account-linked wealth"]));
   lines.push(sanitizeCsvRow(["Base Currency", summary.currency]));
   lines.push(sanitizeCsvRow(["Valuation Date", summary.valuationDate]));
-  lines.push(sanitizeCsvRow(["FX Coverage", "Trusted same-day observations only; older balance-rate policy unresolved"]));
+  lines.push(sanitizeCsvRow(["FX Coverage", "The household's own rate for the date, else a trusted same-day observation; older balance-rate policy unresolved"]));
   lines.push(sanitizeCsvRow(["Coverage", "Legacy instruments without proven account access are not included"]));
 
   return lines.join("\n");

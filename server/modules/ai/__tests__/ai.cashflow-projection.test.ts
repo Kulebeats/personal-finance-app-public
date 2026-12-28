@@ -39,7 +39,7 @@ it("converts the verified ZMW bill at a trusted dated quote", async () => {
   expect(month.outflow?.toString()).toBe("17.32");
   expect(month.projectedEndingBalance?.toString()).toBe("82.68");
   expect(readRules).toHaveBeenCalledWith(actor);
-  expect(readQuotes).toHaveBeenCalledWith(expect.anything(), ["ZMW"], "USD", today);
+  expect(readQuotes).toHaveBeenCalledWith(expect.anything(), ["ZMW"], "USD", today, "household");
 });
 
 it("uses the reciprocal of a trusted same-day quote when the market only publishes the other direction", async () => {
@@ -50,7 +50,7 @@ it("uses the reciprocal of a trusted same-day quote when the market only publish
   const [month] = await usdProjection();
   expect(month.outflow?.toString()).toBe("17.32");
   expect(month.projectedEndingBalance?.toString()).toBe("82.68");
-  expect(readQuotes).toHaveBeenCalledWith(expect.anything(), ["USD"], "ZMW", today);
+  expect(readQuotes).toHaveBeenCalledWith(expect.anything(), ["USD"], "ZMW", today, "household");
 });
 
 it("reports missing verified FX without obscuring zero inflow or restoring an unknown running balance", async () => {

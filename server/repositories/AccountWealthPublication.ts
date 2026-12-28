@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { accounts, grzBonds, grzTBills, holdings, householdMembers, households, pensionHoldings, providerFxQuotes, securities } from "@shared/schema";
+import { accounts, grzBonds, grzTBills, holdings, householdFxRateOverrides, householdMembers, households, pensionHoldings, providerFxQuotes, securities } from "@shared/schema";
 import { db } from "../db";
 import { visibleAccountPredicate } from "../core/authz/transaction-visibility";
 import { ForbiddenError } from "../core/errors";
@@ -8,6 +8,7 @@ import type { CaptureSource, CaptureVersion } from "./AccountCapturedHistory";
 import { accountListFromJson, accountListJsonSql, type AccountListJson } from "./AccountListProjection";
 import { bondCouponStateSql, bondMarketEvidenceSql } from "../services/grz/bondValuationEvidence";
 import { accountExportAuditCte } from "./AccountExportAudit";
+import { HOUSEHOLD_RATE } from "./AccountValuationFx";
 import { householdSecurityPriceProjection } from "../services/investment/householdSecurityPriceRead";
 
 /** One final statement rechecks grant, audience, monetary inputs, dated FX and
@@ -62,11 +63,18 @@ export async function readAccountWealthPublication(
     union select currency from visible_pensions
     union select 'ZMW' where exists(select 1 from visible_bills) or exists(select 1 from visible_bonds)
   ), selected_quotes as (
-    select distinct on(q.from_currency) q.* from ${providerFxQuotes} q cross join base
+    select distinct on(q.from_currency) q.* from (
+      select 0 as source_rank,own.id,own.from_currency,own.to_currency,${HOUSEHOLD_RATE}::text as provider,own.rate::text as rate,
+        null::timestamptz as quoted_at,own.effective_date,own.valid_through
+      from ${householdFxRateOverrides} own where own.household_id=${householdId}::uuid and own.effective_date<=${date}::date
+      union all
+      select 1,p.id,p.from_currency,p.to_currency,p.provider::text,p.rate::text,p.quoted_at,p.effective_date,p.valid_through
+      from ${providerFxQuotes} p where p.effective_date=${date}::date and p.quoted_at<=${asOf.toISOString()}::timestamptz
+    ) q cross join base
     where base.currency ~ '^[A-Z]{3}$' and q.to_currency=base.currency and q.from_currency<>base.currency
       and q.from_currency in (select currency from required_currencies where currency ~ '^[A-Z]{3}$')
-      and q.effective_date=${date}::date and q.valid_through>=${date}::date and q.quoted_at<=${asOf.toISOString()}::timestamptz
-    order by q.from_currency,q.quoted_at desc,q.provider
+      and q.valid_through>=${date}::date
+    order by q.from_currency,q.source_rank,q.quoted_at desc,q.effective_date desc,q.provider
   ), financial_state as (select jsonb_build_object(
     'currency',(select currency from base),
     'quotes',coalesce((select jsonb_agg(jsonb_build_object('id',id::text,'from',from_currency,'to',to_currency,'provider',provider,

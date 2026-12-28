@@ -11,7 +11,7 @@
  *   converted at a trusted as-of quote. A rule with unknown currency makes
  *   its income or expense total unavailable in each month it contributes to.
  * - The opening balance adds each account in its own currency, converted at
- *   the trusted same-day rate the account summary uses. When any account has
+ *   the rate the account summary uses. When any account has
  *   no such rate, the projected balance is unknown (null), never a raw sum.
  *
  * @module ai/ai.cashflow-projection
@@ -38,13 +38,13 @@ export interface CashFlowPoint {
 
 /**
  * The accounts' total in `currency`: each balance in its own currency,
- * converted at the trusted same-day rate. Null when any account has no rate.
+ * converted at the rate the account summary uses. Null when any account has no rate.
  */
-export async function balanceTotalIn(balances: readonly AccountBalanceResult[], currency: string, asOf: Date): Promise<Money | null> {
+export async function balanceTotalIn(balances: readonly AccountBalanceResult[], currency: string, asOf: Date, householdId: string): Promise<Money | null> {
   const foreign = balances.filter((account) => account.currency !== currency);
   const quotes = foreign.length === 0
     ? []
-    : await db.transaction((tx) => readAccountValuationQuotes(tx, foreign.map((account) => account.currency), currency, asOf));
+    : await db.transaction((tx) => readAccountValuationQuotes(tx, foreign.map((account) => account.currency), currency, asOf, householdId));
   const rates = accountValuationRates(quotes, currency, asOf);
   let total = Money.zero(currency);
   for (const account of balances) {
@@ -84,14 +84,14 @@ function forecastInput(rule: ForecastRule, currency: string): RecurringRuleInput
 
 type RecurringFxQuote = { rate: string; reverse: boolean };
 
-async function readRecurringFxQuote(source: string, target: string, asOf: Date): Promise<RecurringFxQuote | null> {
+async function readRecurringFxQuote(source: string, target: string, asOf: Date, householdId: string): Promise<RecurringFxQuote | null> {
   return db.transaction(async (tx) => {
-    const direct = accountValuationRates(await readAccountValuationQuotes(tx, [source], target, asOf), target, asOf).get(source);
+    const direct = accountValuationRates(await readAccountValuationQuotes(tx, [source], target, asOf, householdId), target, asOf).get(source);
     if (direct) return { rate: direct, reverse: false };
 
     // The scheduled market feed publishes USD to ZMW. The reciprocal of that
     // same dated observation can value a ZMW rule in a USD forecast.
-    const opposite = accountValuationRates(await readAccountValuationQuotes(tx, [target], source, asOf), source, asOf).get(target);
+    const opposite = accountValuationRates(await readAccountValuationQuotes(tx, [target], source, asOf, householdId), source, asOf).get(target);
     return opposite ? { rate: opposite, reverse: true } : null;
   });
 }
@@ -126,8 +126,8 @@ export async function projectCashFlow(params: {
   const today = params.today ?? new Date();
   const rules = (await listVisibleRecurringRules(actor)).filter(isIncomeOrExpense);
   const foreign = rules.find(rule => rule.verifiedCurrency && rule.verifiedCurrency !== currency)?.verifiedCurrency;
-  const quote = foreign ? await readRecurringFxQuote(foreign, currency, today) : null;
-  let running = await balanceTotalIn(balances, currency, today);
+  const quote = foreign ? await readRecurringFxQuote(foreign, currency, today, actor.householdId) : null;
+  let running = await balanceTotalIn(balances, currency, today, actor.householdId);
 
   const points: CashFlowPoint[] = [];
   for (let index = 0; index < months; index++) {
