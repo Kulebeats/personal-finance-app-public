@@ -158,8 +158,9 @@ describe("POST /api/cron/budget-rollover late loser (OPS-013, real Postgres)", (
       older.release();
       const response = await loser;
       expect(response.status).toBe(isWinnerDone ? 200 : 500);
+      // No summary: the run was refused at its write, not only when it reported its result.
       expect(response.body).toMatchObject({ success: isWinnerDone,
-        jobs: [{ name: JOB_NAME, status: "failed", errorCode: "RUN_SUPERSEDED", periodCompleted: isWinnerDone }] });
+        jobs: [{ name: JOB_NAME, status: "failed", errorCode: "RUN_SUPERSEDED", summary: null, periodCompleted: isWinnerDone }] });
       expect(await read()).toEqual(beforeLoser);
       expect(await readJournal()).toEqual(journalBeforeLoser);
 
