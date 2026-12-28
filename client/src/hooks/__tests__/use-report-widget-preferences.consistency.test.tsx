@@ -76,6 +76,7 @@ for (const action of ["PATCH", "reset"] as const) {
     expect(mocks.api).toHaveBeenCalledWith(
       action === "PATCH" ? "/settings/report-widgets" : "/settings/report-widgets/reset",
       expect.objectContaining({ method: action === "PATCH" ? "PATCH" : "POST" }),
+      true, false, null, expect.any(Function),
     );
     client.clear();
   });

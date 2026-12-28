@@ -4,8 +4,11 @@ import { protectedFetch } from "@/lib/protected-fetch";
  * React Query hooks for Report Widget Preferences
  */
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type MutateOptions, type UseMutationResult } from "@tanstack/react-query";
 import { useCallback, useRef, useEffect } from "react";
+import {
+  isHouseholdActionOnline, subscribeHouseholdConnectivity, useHouseholdActionMutation,
+} from "./household-action-online";
 import { apiCall } from "@/lib/api";
 import { assertOperationLifetime, captureOperationLifetime } from "@/lib/operation-lifetime";
 import { reportPreferencesPatchResponse, reportPreferencesResetResponse, reportPreferencesResponse } from "@/lib/report-preference-response";
@@ -27,8 +30,10 @@ import {
 
 export type WidgetConfig = WidgetPreference; // Alias for backward compatibility if needed
 
-type ApiResponse<T> = { success: boolean; data: T; message?: string };
 const reportPreferencesKey = ["settings", "report-widgets"] as const;
+const reportPreferencesScope = { id: "report-widget-preferences" };
+type PatchSubmission = { updates: ReportWidgetPreferencesPatch; body: string };
+type PatchCallbacks = MutateOptions<ReportWidgetPreferences, Error, ReportWidgetPreferencesPatch, undefined>;
 
 // ============================================================================
 // HOOKS
@@ -62,18 +67,14 @@ export function useUpdateReportWidgetPreferences() {
   const queryClient = useQueryClient();
   const operation = useRef(captureOperationLifetime());
 
-  return useMutation({
-    scope: { id: "report-widget-preferences" },
-    mutationFn: async (updates: ReportWidgetPreferencesPatch) => {
+  const mutation = useHouseholdActionMutation<ReportWidgetPreferences, PatchSubmission>({
+    scope: reportPreferencesScope,
+    mutationFn: async ({ body }, admission) => {
       assertOperationLifetime(operation.current);
-      const body = JSON.stringify(updates);
-      // Through apiCall so the PATCH carries x-csrf-token.
-      const json = await apiCall<
-        ApiResponse<{ preferences: ReportWidgetPreferences }>
-      >("/settings/report-widgets", {
-        method: "PATCH",
-        body,
-      });
+      const json = await apiCall<unknown>(
+        "/settings/report-widgets", { method: "PATCH", body },
+        true, false, operation.current, admission.assertBeforeSend,
+      );
       assertOperationLifetime(operation.current);
       return reportPreferencesPatchResponse(json, JSON.parse(body) as ReportWidgetPreferencesPatch);
     },
@@ -86,17 +87,36 @@ export function useUpdateReportWidgetPreferences() {
       queryClient.setQueryData(reportPreferencesKey, newPreferences);
     },
   });
+  const { mutateAsync: execute } = mutation;
+  const mutateAsync = useCallback(async (updates: ReportWidgetPreferencesPatch, callbacks?: PatchCallbacks) => {
+    // Freeze the body before the shared mutation scope can make this write wait.
+    const body = JSON.stringify(updates);
+    return execute({ updates, body }, callbacks && {
+      onSuccess: (data, submission, ...rest) => callbacks.onSuccess?.(data, submission.updates, ...rest),
+      onError: (error, submission, ...rest) => callbacks.onError?.(error, submission.updates, ...rest),
+      onSettled: (data, error, submission, ...rest) => callbacks.onSettled?.(data, error, submission.updates, ...rest),
+    });
+  }, [execute]);
+  const mutate = useCallback((updates: ReportWidgetPreferencesPatch, callbacks?: PatchCallbacks) => {
+    void mutateAsync(updates, callbacks).catch(() => { /* The mutation reports the error. */ });
+  }, [mutateAsync]);
+  return {
+    ...mutation, variables: mutation.variables?.updates, mutate, mutateAsync,
+  } as UseMutationResult<ReportWidgetPreferences, Error, ReportWidgetPreferencesPatch, undefined>;
 }
 
 /** Restore the server's existing layout defaults while retaining custom charts. */
 export function useResetReportWidgetPreferences() {
   const queryClient = useQueryClient();
   const operation = useRef(captureOperationLifetime());
-  return useMutation({
-    scope: { id: "report-widget-preferences" },
-    mutationFn: async () => {
+  return useHouseholdActionMutation<ReportWidgetPreferences, void>({
+    scope: reportPreferencesScope,
+    mutationFn: async (_input, admission) => {
       assertOperationLifetime(operation.current);
-      const json = await apiCall<unknown>("/settings/report-widgets/reset", { method: "POST", body: "{}" });
+      const json = await apiCall<unknown>(
+        "/settings/report-widgets/reset", { method: "POST", body: "{}" },
+        true, false, operation.current, admission.assertBeforeSend,
+      );
       assertOperationLifetime(operation.current);
       return reportPreferencesResetResponse(json);
     },
@@ -193,31 +213,31 @@ export function useWidgetChartType(
 
   const widget = preferences?.[section]?.[widgetId];
   const chartType = widget?.chartType;
+  const clearDebounce = useCallback(() => {
+    if (debounceRef.current === null) return;
+    clearTimeout(debounceRef.current);
+    debounceRef.current = null;
+  }, []);
 
   const setChartType = useCallback(
     (newChartType: string) => {
-      // Clear any pending debounced call
-      if (debounceRef.current) {
-        clearTimeout(debounceRef.current);
-      }
+      clearDebounce();
+      if (!isHouseholdActionOnline()) return;
 
-      // Debounce persistence to avoid rapid API calls
       debounceRef.current = setTimeout(() => {
+        debounceRef.current = null;
         try { assertOperationLifetime(operation.current); } catch { return; }
-        persistChartType(section, widgetId, newChartType);
+        if (!isHouseholdActionOnline()) return;
+        void persistChartType(section, widgetId, newChartType).catch(() => { /* The mutation reports the error. */ });
       }, 500);
     },
-    [section, widgetId, persistChartType]
+    [clearDebounce, section, widgetId, persistChartType]
   );
 
-  // Cleanup on unmount
-  useEffect(() => {
-    return () => {
-      if (debounceRef.current) {
-        clearTimeout(debounceRef.current);
-      }
-    };
-  }, [section, widgetId]);
+  useEffect(() => subscribeHouseholdConnectivity(online => {
+    if (!online) clearDebounce();
+  }), [clearDebounce]);
+  useEffect(() => clearDebounce, [clearDebounce, section, widgetId]);
 
   return { chartType, setChartType };
 }

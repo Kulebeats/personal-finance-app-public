@@ -89,7 +89,10 @@ it("resets through the dedicated POST and serializes it with an in-flight prefer
   await act(async () => { restore = reset.result.current.mutateAsync(); });
   expect(mocks.api).toHaveBeenCalledTimes(1);
   await act(async () => { resolve(acknowledge({ ...preferences, hasCompletedWidgetSetup: true })); await patch; await restore; });
-  expect(mocks.api).toHaveBeenLastCalledWith("/settings/report-widgets/reset", expect.objectContaining({ method: "POST", body: "{}" }));
+  expect(mocks.api).toHaveBeenLastCalledWith(
+    "/settings/report-widgets/reset", expect.objectContaining({ method: "POST", body: "{}" }),
+    true, false, null, expect.any(Function),
+  );
   expect(client.getQueryData(["settings", "report-widgets"])).toEqual(resetAccepted);
   client.clear();
 });
