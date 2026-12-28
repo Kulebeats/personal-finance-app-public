@@ -61,7 +61,7 @@ describe("NEW-34 the annual report's comparison with last year", () => {
     const actor = await createSignedHousehold("new34-annual-same-days", "ZMW");
     const clock = vi.spyOn(calendarClock, "now");
     try {
-      await db.update(households).set({ timezone: "Africa/Lusaka" }).where(eq(households.id, actor.householdId));
+      await db.update(households).set({ timeZone: "Africa/Lusaka" }).where(eq(households.id, actor.householdId));
       const accountId = await insertAccount(actor);
       await db.insert(transactions).values([
         ["2026-01-01", "10.00"], ["2026-09-29", "90.00"], ["2026-09-30", "400.00"], // the last is after the cutoff
