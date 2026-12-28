@@ -205,6 +205,32 @@ it("fits overlapping saved ranges into seven completed slots without replacing t
   );
 });
 
+it("shows both saved weeks after the week start moves from Friday to Sunday", async () => {
+  vi.setSystemTime(new Date("2026-11-06T12:00:00Z"));
+  reads.readCalendar.mockResolvedValue({ today: "2026-11-06", firstDay: 0 });
+  reads.readSpending.mockResolvedValue({ total: zeroSpending, items: [] });
+  reads.projectWorth.mockResolvedValue([initialWorth]);
+  const saved = (weekStart: string, weekEnd: string, spending: number): WeeklyRecapHistoryData["history"][number] => ({
+    weekStart, weekEnd, summary: {
+      netWorth: initialWorth, spending, spendingMoney: { amount: spending.toFixed(2), currency: "ZAR" },
+    },
+  });
+  // The older week shares more dates with October 25-31, the only completed week the newer one can fill.
+  const older = saved("2026-10-23", "2026-10-29", 31);
+  const newer = saved("2026-10-30", "2026-11-05", 32);
+  reads.readCaptured.mockResolvedValue([older, newer]);
+  const res = { status: vi.fn().mockReturnThis(), json: vi.fn() };
+  const next = vi.fn();
+
+  await weeklyRecapController.getHistory(request, res as unknown as Response, next);
+
+  expect(next).not.toHaveBeenCalled();
+  const history: WeeklyRecapHistoryData["history"] = res.json.mock.calls[0][0].data.history;
+  expect(history).toHaveLength(8);
+  expect(history.slice(1, 3)).toEqual([newer, older]);
+  expect(history.slice(3).map(item => item.summary.spending)).toEqual([null, null, null, null, null]);
+});
+
 it("retains the typed missing-rate failure for the live preview", async () => {
   reads.readSpending.mockRejectedValue(new CalculationError("MISSING_FX_RATE"));
   reads.projectWorth.mockResolvedValue([initialWorth]);
