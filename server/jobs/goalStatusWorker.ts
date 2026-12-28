@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { logger } from "../utils/logger";
 import { withTransaction } from "../utils/withTransaction";
 import { Money } from "../core/money";
+import { assertJobRunCurrent, isRunFenced } from "../core/scheduling/jobRunFence";
 import { buildGoalBalanceUpdate, calculatePercentComplete } from "../services/goalCalculations";
 import { goalActivityLogService } from "../services/GoalActivityLogService";
 import { businessAuditService } from "../services/BusinessAuditService";
@@ -90,6 +91,8 @@ async function recalculateGoal(goalId: string, householdId: string, today: strin
     const update = buildGoalBalanceUpdate(goal, Money.from(goal.currentAmount), today);
     if (!hasGoalUpdate(goal, update)) return { updated: false, statusChanged: false };
 
+    // A scheduled run that a newer run replaced writes nothing more (OPS-013).
+    await assertJobRunCurrent(tx);
     const [updatedGoal] = await tx
       .update(goals)
       .set({ ...update, updatedAt: new Date() })
@@ -132,7 +135,9 @@ async function recalculateGoal(goalId: string, householdId: string, today: strin
 
 /**
  * Recomputes every active goal. One goal's failure is logged and counted, and the
- * rest still run, so a scheduled run can journal a partial failure (A-21).
+ * rest still run, so a scheduled run can journal a partial failure (A-21). A run
+ * that a newer run replaced stops at once. `skipped` counts the goals left as
+ * saved because their household's time zone is unusable.
  */
 export async function runGoalStatusRecalculation() {
   const activeGoals = await db
@@ -142,6 +147,7 @@ export async function runGoalStatusRecalculation() {
 
   let updatedCount = 0;
   let statusChanges = 0;
+  let skipped = 0;
   let failed = 0;
   const todayFor = householdDates();
 
@@ -149,11 +155,15 @@ export async function runGoalStatusRecalculation() {
     try {
       // The household's calendar date, never the host's or UTC's (NEW-15).
       const today = await todayFor(goal.householdId);
-      if (today === null) continue;
+      if (today === null) {
+        skipped += 1;
+        continue;
+      }
       const result = await recalculateGoal(goal.id, goal.householdId, today);
       if (result.updated) updatedCount += 1;
       if (result.statusChanged) statusChanges += 1;
     } catch (error) {
+      if (isRunFenced(error)) throw error;
       failed += 1;
       logger.error("Goal status recalculation failed for a goal", { job: "goal-status", goalId: goal.id, error });
     }
@@ -164,8 +174,9 @@ export async function runGoalStatusRecalculation() {
     totalGoals: activeGoals.length,
     updatedCount,
     statusChanges,
+    skipped,
     failed,
   });
 
-  return { totalGoals: activeGoals.length, updatedCount, statusChanges, failed };
+  return { totalGoals: activeGoals.length, updatedCount, statusChanges, skipped, failed };
 }

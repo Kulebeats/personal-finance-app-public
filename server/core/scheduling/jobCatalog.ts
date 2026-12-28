@@ -6,7 +6,8 @@
  * snapshot that reads them. The stale-price check uses the A-57 custody guard
  * before delivery. Hold market.price-refresh until it validates quotes, and
  * market.price-alerts until it checks the recipient's custody (R6-03).
- * goals.status is held because it writes goal amounts read outside a transaction.
+ * goals.status stays held until its scheduling is approved; its writes are
+ * locked, audited and fenced like the other jobs' (OPS-013).
  * Names match the durable catalog
  * (server/core/jobs/durable/catalog.ts), except cleanup.merchant-logos,
  * cleanup.personal-exports and security.mfa-reminders, which postdate that frozen R14 list. Lock keys are fixed forever: changing

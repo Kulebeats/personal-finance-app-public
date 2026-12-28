@@ -8,8 +8,9 @@ import { RunSupersededError } from "./jobJournal";
  * Financial write fencing for scheduled runs (OPS-013, R14.2).
  *
  * A run that lost its lock cannot be stopped, and the journal only rejects its
- * late close. Recurring materialization, SIP pending-occurrence writes and
- * T-bill maturity marking call `assertJobRunCurrent` in their own transactions
+ * late close. Recurring materialization, SIP pending-occurrence writes, T-bill
+ * maturity marking, daily snapshots and goal status recalculation call
+ * `assertJobRunCurrent` in their own transactions
  * after taking their domain locks and before writing. Only a running journal
  * row passes the `FOR KEY SHARE` read. The assertion checks the lease again
  * after acquiring the row lock. A newer run of the same period (startJobRun)
