@@ -36,15 +36,33 @@ it.each([null, {}, { ...personalPreferences(), defaultAccountFilter: "foreign-ow
   expect(result.current.data).toBeUndefined();
 });
 
-it("rejects a malformed or unacknowledged save before cache and success toast, then permits retry", async () => {
-  mocks.api.mockResolvedValueOnce({ success: true, data: {} }).mockResolvedValueOnce(personalEnvelope()).mockResolvedValueOnce(personalEnvelope({ autoFillTodayDate: false }));
+it("requires readback before retrying a malformed or unacknowledged save", async () => {
+  const firstReadback = Promise.withResolvers<Response>();
+  const secondReadback = Promise.withResolvers<Response>();
+  type ApiArguments = Parameters<typeof import("@/lib/api").apiCall>;
+  mocks.api.mockImplementationOnce(async (...args: ApiArguments) => {
+    args[5]?.("send");
+    return { success: true, data: {} };
+  }).mockImplementationOnce(async (...args: ApiArguments) => {
+    args[5]?.("send");
+    return personalEnvelope();
+  }).mockResolvedValueOnce(personalEnvelope({ autoFillTodayDate: false }));
+  mocks.fetch.mockReturnValueOnce(firstReadback.promise).mockReturnValueOnce(secondReadback.promise);
   const { result } = renderHook(useUpdateUserPreferences, setup(true));
   await act(async () => { await expect(result.current.mutateAsync({ autoFillTodayDate: false })).rejects.toThrow(/invalid personal preferences/i); });
-  expect(client.getQueryData(["userPreferences"])).toEqual(personalPreferences());
+  expect(client.getQueryData(["userPreferences"])).toBeUndefined();
   expect(mocks.success).not.toHaveBeenCalled();
+  expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  await act(async () => { firstReadback.resolve(Response.json(personalEnvelope())); });
+  await waitFor(() => expect(client.getQueryData(["userPreferences"])).toEqual(personalPreferences()));
   await act(async () => { await expect(result.current.mutateAsync({ autoFillTodayDate: false })).rejects.toThrow(/not acknowledged/i); });
+  expect(client.getQueryData(["userPreferences"])).toBeUndefined();
+  expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  await act(async () => { secondReadback.resolve(Response.json(personalEnvelope())); });
+  await waitFor(() => expect(client.getQueryData(["userPreferences"])).toEqual(personalPreferences()));
   await act(async () => { await result.current.mutateAsync({ autoFillTodayDate: false }); });
-  expect(mocks.api).toHaveBeenLastCalledWith("/settings/user-preferences", expect.objectContaining({ method: "PUT", body: '{"autoFillTodayDate":false}' }), true, false, null);
+  expect(mocks.api).toHaveBeenLastCalledWith("/settings/user-preferences",
+    expect.objectContaining({ method: "PUT", body: '{"autoFillTodayDate":false}' }), true, false, null, expect.any(Function));
   expect(mocks.success).toHaveBeenCalledTimes(1);
 });
 

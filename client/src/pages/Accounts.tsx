@@ -50,12 +50,28 @@ export default function Accounts() {
     isLoading,
     accountsLoading,
     accountsError,
-    ownerPreferencesError, retryOwnerPreferences, filterSaveError, filterSaving,
+    ownerPreferencesError, retryOwnerPreferences, canRetryOwnerPreferences,
+    filterReadError, filterReadPending, filterSaveError, filterSaving, canRetryOwnerFilter,
     retryOwnerFilter, resetOwnerFilter, temporaryOwnerFilter, currentUserId,
     isFiltered, hasAccessibleAccounts,
   } = useAccountsData();
 
-  if (ownerPreferencesError) return <Layout><div className="space-y-4"><p role="alert">Saved account filter could not be loaded. {userErrorMessage(ownerPreferencesError, "Try again in a moment.")}</p><Button ref={fallbackFocus} onClick={() => { void retryOwnerPreferences(); }}>Retry Loading Account Filter</Button></div>{editor}</Layout>;
+  if (ownerPreferencesError) {
+    return (
+      <Layout>
+        <div className="space-y-4">
+          <p role="alert">
+            Saved account filter could not be loaded. {userErrorMessage(ownerPreferencesError, "Try again in a moment.")}
+          </p>
+          <Button ref={fallbackFocus} disabled={canRetryOwnerPreferences === false}
+            onClick={() => { void retryOwnerPreferences(); }}>
+            Retry Loading Account Filter
+          </Button>
+        </div>
+        {editor}
+      </Layout>
+    );
+  }
 
   if (accountsLoading) {
     return (
@@ -104,8 +120,25 @@ export default function Accounts() {
         </div>
         <div data-primary-controls className="space-y-2">
           <Button variant="outline" onClick={resetOwnerFilter} disabled={filterSaving && ownerUserId === "all"}>Reset Filter to All</Button>
+          {filterReadPending && <p role="status">Waiting to check your saved account filter.</p>}
+          {filterReadError && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p role="alert">{filterReadError}</p>
+              <Button variant="outline" disabled={!canRetryOwnerPreferences}
+                onClick={() => { void retryOwnerPreferences(); }}>
+                Retry Loading Filter
+              </Button>
+            </div>
+          )}
           {filterSaving && <p role="status">Saving account filter…</p>}
-          {filterSaveError && <div><p role="alert">{filterSaveError}</p><Button onClick={() => { void retryOwnerFilter(); }} disabled={filterSaving}>Retry Saving Filter</Button></div>}
+          {filterSaveError && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p role="alert">{filterSaveError}</p>
+              <Button onClick={() => { void retryOwnerFilter(); }} disabled={!canRetryOwnerFilter}>
+                Retry Saving Filter
+              </Button>
+            </div>
+          )}
           {temporaryOwnerFilter && <p>This owner filter is temporary. Your saved default has not changed.</p>}
         </div>
 

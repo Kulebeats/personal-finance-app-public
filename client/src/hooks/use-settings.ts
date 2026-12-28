@@ -2,7 +2,6 @@ import { toastActionError } from "@/lib/actionErrorToast";
 import { protectedFetch } from "@/lib/protected-fetch";
 import { useQuery, useMutation, useQueryClient, type MutateOptions, type QueryCache, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useRef } from "react";
-import { userPreferencesEnvelopeSchema, userPreferencesPatchSchema, type UserPreferencesResponse, type UserPreferencesPatch } from "@shared/user-preferences";
 import { toast } from "sonner";
 import { announceRuleSave, type RuleApplyOutcome } from "@/lib/ruleApplyOutcome";
 import { invalidateReconciliationQueries } from "@/lib/invalidate-import-queries";
@@ -2324,72 +2323,13 @@ export function useSeedMerchants() {
 // USER PREFERENCES
 // ============================================================================
 
-export type UserPreferences = UserPreferencesResponse;
-export type UpdateUserPreferencesData = UserPreferencesPatch;
-export type UpdatePersonalPreference = <K extends keyof UserPreferencesPatch>(key: K, value: UserPreferencesResponse[K]) => void;
-
-function personalPreferencesResponse(value: unknown, operation: OperationLifetime | null): UserPreferences {
-  assertOperationLifetime(operation);
-  const parsed = userPreferencesEnvelopeSchema.safeParse(value);
-  if (!parsed.success || (operation?.expectations && parsed.data.data.preferences.userId !== operation.expectations.subject)) {
-    throw new Error("Invalid personal preferences response. Please retry.");
-  }
-  return parsed.data.data.preferences;
-}
-
-async function updateUserPreferences(
-  data: UpdateUserPreferencesData,
-  operation: OperationLifetime | null,
-): Promise<UserPreferences> {
-  assertOperationLifetime(operation);
-  const patch = userPreferencesPatchSchema.parse(data);
-  const result = await apiCall<unknown>(
-    "/settings/user-preferences",
-    { method: "PUT", body: JSON.stringify(patch) }, true, false, operation,
-  );
-  const preferences = personalPreferencesResponse(result, operation);
-  if (Object.entries(patch).some(([field, value]) => preferences[field as keyof UserPreferences] !== value)) {
-    throw new Error("Personal preference changes were not acknowledged. Please retry.");
-  }
-  return preferences;
-}
-
-export function useUserPreferences() {
-  const operation = useRef(captureOperationLifetime());
-  return useQuery({
-    queryKey: ["userPreferences"],
-    queryFn: async ({ signal }) => {
-      const response = await protectedFetch("/api/settings/user-preferences", { credentials: "include", signal }, operation.current);
-      await throwIfResNotOk(response);
-      return personalPreferencesResponse(await response.json(), operation.current);
-    },
-    retry: false,
-  });
-}
-
-export function useUpdateUserPreferences() {
-  const queryClient = useQueryClient();
-  const operation = useRef(captureOperationLifetime());
-
-  return useMutation({
-    scope: { id: "personal-user-preferences" },
-    onMutate: async () => {
-      assertOperationLifetime(operation.current);
-      await queryClient.cancelQueries({ queryKey: ["userPreferences"] });
-      assertOperationLifetime(operation.current);
-    },
-    mutationFn: (data: UpdateUserPreferencesData) => updateUserPreferences(data, operation.current),
-    onSuccess: (data) => {
-      assertOperationLifetime(operation.current);
-      queryClient.setQueryData(["userPreferences"], data);
-      toast.success("Preferences updated successfully");
-    },
-    onError: (error: Error) => {
-      try { assertOperationLifetime(operation.current); } catch { return; }
-      toastActionError("Failed to update preferences", error);
-    },
-  });
-}
+export {
+  useUserPreferences,
+  useUpdateUserPreferences,
+  type UserPreferences,
+  type UpdateUserPreferencesData,
+  type UpdatePersonalPreference,
+} from "./use-user-preferences";
 
 // ============================================================================
 // AI CONSENT

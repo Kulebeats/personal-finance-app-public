@@ -6,7 +6,9 @@ import * as hooks from "@/hooks"; // Import all hooks to mock specific propertie
 import { personalPreferences, personalUserId } from "@/hooks/__tests__/personal-preferences-fixture";
 vi.mock("@/contexts/SessionContext", () => ({ useSession: () => ({ status: { state: "ready", subject: { id: "11111111-1111-4111-8111-111111111111" } }, loading: false }) }));
 vi.mock("@/hooks/use-settings", async original => ({ ...await original<typeof import("@/hooks/use-settings")>(),
-  useUserPreferences: () => ({ data: personalPreferences(), isLoading: false, error: null }),
+  useUserPreferences: () => ({
+    data: personalPreferences(), isLoading: false, isSuccess: true, fetchStatus: "idle", error: null,
+  }),
   useProfile: () => ({ data: { id: personalUserId } }), useHouseholdMembers: () => ({ data: [] }),
 }));
 

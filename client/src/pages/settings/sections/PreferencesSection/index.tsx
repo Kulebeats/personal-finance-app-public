@@ -13,14 +13,42 @@ import { ReceiptScanningCard } from "./components/ReceiptScanningCard";
 import { AIFeaturesCard } from "./components/AIFeaturesCard";
 
 export default function PreferencesSection() {
-  const { data: preferences, isLoading: isLoadingPrefs, error, refetch, update, save, pending, saveError, hasChanges } = useUserPreferenceDraft();
+  const {
+    data: preferences, isLoading: isLoadingPrefs, fetchStatus, error, refetch,
+    update, save, pending, saveError, hasChanges, canSave, online,
+  } = useUserPreferenceDraft();
   const aiConsent = useAIConsent();
+  const offline = online === false;
+  const pausedRead = !preferences && (offline || fetchStatus === "paused");
+  const showSaveStatus = pending || !!saveError;
+  const readFeedback = (
+    <div className="space-y-2">
+      {pausedRead ? <p role="status">{showSaveStatus ? "Reconnect to check your saved preferences." : "Reconnect to load your personal preferences."}</p>
+        : <p role={saveError ? "status" : "alert"}>Personal preferences could not be loaded. {userErrorMessage(error, "Try again in a moment.")}</p>}
+      <Button disabled={offline || fetchStatus !== "idle"} onClick={() => { void refetch({ cancelRefetch: false }); }}>
+        Retry Loading Preferences
+      </Button>
+    </div>
+  );
+  const saveControls = (
+    <div>
+      <Button disabled={pending || !hasChanges || !canSave} onClick={() => { void save(); }}>
+        {pending ? "Saving…" : saveError ? "Retry Save" : "Save Preferences"}
+      </Button>
+      {saveError && <p role="alert">{saveError}</p>}
+    </div>
+  );
 
-  if (isLoadingPrefs) {
-    return <LoadingSection variant="card" />;
+  if (!preferences || error) {
+    if (isLoadingPrefs && !pausedRead && !showSaveStatus) return <LoadingSection variant="card" />;
+    return (
+      <div className="space-y-4">
+        {fetchStatus === "fetching" && !pausedRead && showSaveStatus
+          ? <p role="status">Checking saved preferences…</p> : readFeedback}
+        {showSaveStatus && saveControls}
+      </div>
+    );
   }
-
-  if (error || !preferences) return <div><p role="alert">Personal preferences could not be loaded. {userErrorMessage(error, "Try again in a moment.")}</p><Button onClick={() => { void refetch(); }}>Retry Loading Preferences</Button></div>;
 
   return (
     <div className="space-y-6">
@@ -32,6 +60,7 @@ export default function PreferencesSection() {
         </p>
       </div>
 
+      {offline && <p role="status">You’re offline. Reconnect to save your changes.</p>}
       <div className="grid gap-6">
         <TransactionEntryCard
           preferences={preferences}
@@ -45,10 +74,7 @@ export default function PreferencesSection() {
           preferences={preferences}
           onUpdate={update}
         />
-        <div>
-          <Button disabled={pending || !hasChanges} onClick={() => { void save(); }}>{pending ? "Saving…" : saveError ? "Retry Save" : "Save Preferences"}</Button>
-          {saveError && <p role="alert">{saveError}</p>}
-        </div>
+        {saveControls}
         <HouseholdAISettings consent={aiConsent} />
       </div>
     </div>
