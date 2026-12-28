@@ -136,35 +136,40 @@ async function projectWorth(tx: TransactionType, actor: HouseholdContext, week: 
   };
 }
 
-/** The financial dates belong to this capture. The scheduled delivery ledger keeps its own key. */
-export async function captureRecapPeriod(householdId: string, userId: string, week: RecapWeek, request: CaptureRequest) {
-  if (!parseRecapWeek(week.from, week.to)) return;
+/**
+ * The financial dates belong to this capture. The scheduled delivery ledger keeps its own key.
+ * True means the week is saved without spending: a caller that then reads live spending calls
+ * again, because the missing rate arrived between the two reads.
+ */
+export async function captureRecapPeriod(householdId: string, userId: string, week: RecapWeek,
+  request: CaptureRequest): Promise<boolean> {
+  if (!parseRecapWeek(week.from, week.to)) return false;
   const now = request.kind === "scheduled" ? request.now : new Date();
   const captures = weeklyRecapPeriodCaptures;
   const identity = { householdId, recipientUserId: userId, periodStart: week.from, periodEnd: week.to, version: VERSION };
 
   for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
     try {
-      await db.transaction(async tx => {
+      return await db.transaction(async tx => {
         const grant = await readCaptureGrant(tx, householdId, userId, week, request, now);
-        if (!grant) return;
+        if (!grant) return false;
         const saved = and(
           eq(captures.householdId, householdId), eq(captures.recipientUserId, userId), eq(captures.periodStart, week.from),
           eq(captures.periodEnd, week.to), eq(captures.version, VERSION),
         );
         const [existing] = await tx.select({ sections: captures.sections }).from(captures).where(saved);
         // Captured figures never change. Spending that could not be captured holds none, so a later attempt may fill it.
-        if (existing && existing.sections.spending.status !== "unavailable") return;
+        if (existing && existing.sections.spending.status !== "unavailable") return false;
 
         const revision = await readReportExportVisibilityRevision(tx, householdId);
         const spending = await projectSpending(tx, grant.actor, week, grant.currency);
         if (existing) {
-          if (spending.status === "unavailable") return;
+          if (spending.status === "unavailable") return true;
           await assertReportExportVisibility(tx, householdId, revision);
           await tx.update(captures).set({
             reportingCurrency: grant.currency, sections: { ...existing.sections, spending }, capturedAt: sql`now()`,
           }).where(saved);
-          return;
+          return false;
         }
         const netWorth = await projectWorth(tx, grant.actor, week);
         await assertReportExportVisibility(tx, householdId, revision);
@@ -174,8 +179,8 @@ export async function captureRecapPeriod(householdId: string, userId: string, we
         }).onConflictDoNothing({
           target: [captures.recipientUserId, captures.householdId, captures.periodStart, captures.periodEnd, captures.version],
         });
+        return spending.status === "unavailable";
       }, { isolationLevel: "repeatable read" });
-      return;
     } catch (error) {
       if (error instanceof ForbiddenError) throw error;
       const code = getPostgresError(error)?.code;

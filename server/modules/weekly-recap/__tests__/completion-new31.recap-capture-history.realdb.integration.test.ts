@@ -1,6 +1,5 @@
-import { randomUUID } from "node:crypto";
 import request from "supertest";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   accounts, households, netWorthSnapshots, providerFxQuotes, transactions, userDisplaySettings, weeklyRecapPeriodCaptures,
@@ -10,6 +9,7 @@ import { createSignedHousehold, insertAccount, type SignedHousehold } from "../.
 import { db } from "../../../db";
 import { seedLegacyCashCapture } from "../../../testing/fixtures/legacy-cash-capture";
 import * as visibility from "../../reports/reportExportVisibility";
+import * as captureWriter from "../recap-period-capture.writer";
 
 describe("NEW-31 signed v1 recap history", () => {
   let reader: SignedHousehold;
@@ -41,13 +41,14 @@ describe("NEW-31 signed v1 recap history", () => {
       (await request(retry.app).get("/api/weekly-recap/history").set(retry.headers).expect(200)).body.data.history;
     const attempt = (weekOf: string) => request(retry.app).post("/api/weekly-recap/generate").set(retry.headers).send({ weekOf });
     const stored = () => db.select().from(captures).where(eq(captures.householdId, retry.householdId));
-    const [, { weekStart, weekEnd }] = await read();
-    const summary = async () => (await read()).find(item => item.weekStart === weekStart)?.summary;
+    const [, { weekStart, weekEnd }, earlier] = await read();
+    const summary = async (week = weekStart) => (await read()).find(item => item.weekStart === week)?.summary;
     const accountId = await insertAccount(retry);
-    const [posting] = await db.insert(transactions).values({
+    const foreignExpense = (date: string) => db.insert(transactions).values({
       householdId: retry.householdId, accountId, ownerUserId: retry.userId,
-      name: "Synthetic foreign expense", date: weekStart, amount: "10.00", currency: "QZH", type: "expense",
+      name: "Synthetic foreign expense", date, amount: "10.00", currency: "QZH", type: "expense",
     }).returning({ id: transactions.id });
+    const [posting] = await foreignExpense(weekStart);
     await seedLegacyCashCapture(retry.householdId, weekEnd, { accountId, balance: "100.00" });
     const worth = { asOf: weekEnd, currentMoney: { amount: "100.00", currency: "ZMW" } };
 
@@ -57,10 +58,15 @@ describe("NEW-31 signed v1 recap history", () => {
     await attempt(weekStart).expect(422);
     expect(await stored()).toEqual(failed);
 
-    const quoteId = randomUUID();
-    await db.insert(providerFxQuotes).values({ id: quoteId, fromCurrency: "QZH", toCurrency: "ZMW", rate: "2.5",
-      provider: "yahoo_finance", quotedAt: new Date(`${weekStart}T00:00:00Z`), effectiveDate: weekStart, validThrough: weekStart });
+    const quoteIds: string[] = [];
+    const quote = async (date: string) => {
+      const [row] = await db.insert(providerFxQuotes).values({ fromCurrency: "QZH", toCurrency: "ZMW", rate: "2.5",
+        provider: "yahoo_finance", quotedAt: new Date(`${date}T00:00:00Z`), effectiveDate: date, validThrough: date,
+      }).returning({ id: providerFxQuotes.id });
+      quoteIds.push(row.id);
+    };
     try {
+      await quote(weekStart);
       // The net worth already captured stays, even though its snapshot has been replaced since.
       await seedLegacyCashCapture(retry.householdId, weekEnd, { accountId, balance: "300.00" });
       const generated = await attempt(weekStart).expect(200);
@@ -74,8 +80,22 @@ describe("NEW-31 signed v1 recap history", () => {
       await attempt(weekStart).expect(200);
       expect(await stored()).toEqual(baseline);
       expect(await summary()).toMatchObject(filled);
+
+      // The rate commits after the week is saved without it and before the live read.
+      await foreignExpense(earlier.weekStart);
+      const save = captureWriter.captureRecapPeriod;
+      const saving = vi.spyOn(captureWriter, "captureRecapPeriod").mockImplementationOnce(async (...args) => {
+        const lacksSpending = await save(...args);
+        expect(await summary(earlier.weekStart)).toMatchObject(missing);
+        await quote(earlier.weekStart);
+        return lacksSpending;
+      });
+      await attempt(earlier.weekStart).expect(200);
+      expect(saving).toHaveBeenCalledTimes(2);
+      expect(await summary(earlier.weekStart)).toMatchObject({ spending: 25, spendingMoney: { amount: "25.00", currency: "ZMW" } });
+      expect(await summary()).toMatchObject(filled);
     } finally {
-      await db.delete(providerFxQuotes).where(eq(providerFxQuotes.id, quoteId));
+      await db.delete(providerFxQuotes).where(inArray(providerFxQuotes.id, quoteIds));
     }
   }, 30_000);
 
