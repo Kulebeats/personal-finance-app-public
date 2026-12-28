@@ -13,7 +13,14 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { useAccountErasure, useForgetErasurePassword } from "@/hooks/useAccountErasure";
+import {
+  AccountErasureOfflineError,
+  getAccountErasureRefusalCode,
+  isAccountErasureOnline,
+  useAccountErasure,
+  useAccountErasureOnline,
+  useForgetErasurePassword,
+} from "@/hooks/useAccountErasure";
 import { userErrorMessage } from "@/lib/errorCopy";
 
 export const ERASURE_CONFIRM_WORD = "DELETE";
@@ -25,10 +32,15 @@ const CONSEQUENCES = [
   "This cannot be undone. Export your data first if you want a copy.",
 ] as const;
 
-function erasureErrorMessage(error: unknown): string {
-  const code = error instanceof Error && "code" in error ? error.code : undefined;
+const OFFLINE_GUIDANCE = "Account deletion requires an internet connection. Submit the form when you’re online.";
+const UNSENT_GUIDANCE = "The deletion request was not sent. You can submit the form again.";
+const UNCONFIRMED_GUIDANCE = "We couldn’t confirm whether your account was deleted. Check whether you can still sign in before trying again.";
+
+function erasureRefusalMessage(error: unknown): string | null {
+  const code = getAccountErasureRefusalCode(error);
   if (code === "INVALID_CREDENTIALS") return "The password is incorrect.";
-  return userErrorMessage(error, "Please try again.");
+  if (code === "SESSION_CONTEXT_CHANGED") return "Your session context changed. Sign in again to continue.";
+  return code ? userErrorMessage(error, "Please try again.") : null;
 }
 
 /**
@@ -40,11 +52,21 @@ export function DeleteAccountCard() {
   const [isOpen, setIsOpen] = useState(false);
   const [password, setPassword] = useState("");
   const [confirmWord, setConfirmWord] = useState("");
+  const online = useAccountErasureOnline();
   const erase = useAccountErasure();
   const forgetPassword = useForgetErasurePassword();
-  const canSubmit = password.length > 0 && confirmWord === ERASURE_CONFIRM_WORD && !erase.isPending;
+  const offlineRefusal = erase.error instanceof AccountErasureOfflineError;
+  const connectionGuidance = online ? (offlineRefusal ? UNSENT_GUIDANCE : null) : OFFLINE_GUIDANCE;
+  const refusal = erasureRefusalMessage(erase.error);
+  const { unconfirmed } = erase;
+  const canSubmit = online && password.length > 0 && confirmWord === ERASURE_CONFIRM_WORD && !erase.isPending && !unconfirmed;
 
   useEffect(() => forgetPassword, [forgetPassword]);
+  useEffect(() => {
+    if (!unconfirmed) return;
+    setPassword("");
+    setConfirmWord("");
+  }, [unconfirmed]);
 
   const handleOpenChange = (open: boolean) => {
     if (!open && erase.isPending) return;
@@ -59,7 +81,12 @@ export function DeleteAccountCard() {
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    if (canSubmit) erase.mutate(password);
+    if (canSubmit && isAccountErasureOnline()) erase.mutate(password);
+  };
+
+  const handleDismiss = () => {
+    if (unconfirmed) erase.acknowledgeUnconfirmed();
+    handleOpenChange(false);
   };
 
   return (
@@ -95,7 +122,7 @@ export function DeleteAccountCard() {
                   autoComplete="current-password"
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
-                  disabled={erase.isPending}
+                  disabled={erase.isPending || unconfirmed}
                 />
               </div>
               <div className="space-y-2">
@@ -105,18 +132,19 @@ export function DeleteAccountCard() {
                   autoComplete="off"
                   value={confirmWord}
                   onChange={(event) => setConfirmWord(event.target.value)}
-                  disabled={erase.isPending}
+                  disabled={erase.isPending || unconfirmed}
                 />
               </div>
-              {erase.isError && (
+              {connectionGuidance && !erase.isPending && !unconfirmed && <p role="status">{connectionGuidance}</p>}
+              {!erase.isPending && (unconfirmed || refusal) && (
                 <p role="alert" className="text-sm text-destructive">
-                  Your account was not deleted. {erasureErrorMessage(erase.error)}
+                  {unconfirmed ? UNCONFIRMED_GUIDANCE : `Your account was not deleted. ${refusal}`}
                 </p>
               )}
             </div>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => handleOpenChange(false)} disabled={erase.isPending}>
-                Keep my account
+              <Button type="button" variant="outline" onClick={handleDismiss} disabled={erase.isPending}>
+                {unconfirmed ? "Close" : "Keep my account"}
               </Button>
               <Button type="submit" variant="destructive" disabled={!canSubmit}>
                 {erase.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />}
