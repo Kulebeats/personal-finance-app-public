@@ -299,7 +299,7 @@ describe("ProfileForm", () => {
 
   it("saves a valid profile exactly once", async () => {
     const user = userEvent.setup();
-    const mutateAsync = vi.fn().mockResolvedValue({});
+    const mutateAsync = vi.fn().mockResolvedValue(defaultProfileData);
     mockUseUpdateProfile.mockReturnValue({ mutateAsync, isPending: false });
     render(<ProfileForm />, { wrapper: createWrapper() });
 

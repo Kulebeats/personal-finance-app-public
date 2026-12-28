@@ -162,6 +162,8 @@ const SPECS = [
     m('an invitee accepts at /invite/:code, then leaves the household', 'invite', 'POST', '/api/household/invite', 'email'),
     m('an owner changes a member to View Only and reads back that member\'s role', 'household-member-role',
       'PUT', /^\/api\/household\/members\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/role$/i, 'role')] },
+  { spec: 'e2e/completion-ah07-profile.spec.ts', config: COMPLETION, mutants: [
+    m('a signed-in user saves a Profile bio and reads it back after reload', 'profile-bio', 'PUT', '/api/settings/profile', 'bio')] },
   { spec: 'e2e/completion-r13-trade-fees.spec.ts', config: COMPLETION, mutants: [
     m('books fee-inclusive fractional trades from the holding dialog and reads back the FIFO gain', 'buy', 'POST', '/api/investments/transactions', 'transactionDate')] },
   { spec: 'e2e/completion-r13-opening-retry.spec.ts', config: COMPLETION, mutants: [

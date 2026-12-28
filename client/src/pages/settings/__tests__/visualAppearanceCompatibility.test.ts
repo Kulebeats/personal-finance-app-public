@@ -10,8 +10,8 @@
  * layout and styling as the original implementation.
  */
 
-import { describe, it, expect } from "vitest";
-import { render } from "@testing-library/react";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { render, screen } from "@testing-library/react";
 import React from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createTestQueryClient } from "@/test-utils/queryClient";
@@ -29,6 +29,20 @@ function TestWrapper({ children }: { children: React.ReactNode }) {
     { client: queryClient },
     children
   );
+}
+
+/** Renders the display form with its saved settings loaded. */
+async function renderDisplayForm() {
+  const settings = {
+    userId: "owner", theme: "light", locale: "en-US", timezone: "Africa/Lusaka", numberFormat: "US",
+    dateFormat: "MM/DD/YYYY", firstDayOfWeek: "Sunday", viewMode: "comfortable",
+  };
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ success: true, data: { settings } })));
+  const { container } = render(
+    React.createElement(TestWrapper, { children: React.createElement(DisplayForm) })
+  );
+  const saveButton = await screen.findByRole("button", { name: "Save display settings" });
+  return { container, saveButton };
 }
 
 // Expected visual structure constants
@@ -57,6 +71,10 @@ const EXPECTED_TYPOGRAPHY = {
 } as const;
 
 describe("Visual Appearance Preservation", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("maintains consistent layout structure", () => {
     // Test layout structure through component classes
     const expectedLayoutClasses = [
@@ -208,61 +226,21 @@ describe("Visual Appearance Preservation", () => {
     expect(cardContent.length).toBeGreaterThan(0);
   });
 
-  it("maintains consistent form styling", () => {
-    const component = React.createElement(
-      TestWrapper,
-      { children: React.createElement(DisplayForm) }
-    );
+  it("maintains consistent form styling", async () => {
+    const { container, saveButton } = await renderDisplayForm();
 
-    const { container } = render(component);
-
-    // Check for form elements
-    const form = container.querySelector("form");
-    if (!form) {
-      // loading state is acceptable here
-      expect(container.querySelector(".animate-spin")).toBeTruthy();
-      return;
-    }
-
-    // Check for consistent form spacing
-    const formSpacing = container.querySelector(".space-y-6, .space-y-4");
-    expect(formSpacing).toBeTruthy();
-
-    // Check for input elements with consistent styling
-    const inputs = container.querySelectorAll("input, select, textarea");
-    inputs.forEach((input) => {
-      // Should have consistent height classes
-      const hasValidHeight =
-        input.classList.contains("h-9") ||
-        input.classList.contains("h-10") ||
-        input.classList.contains("h-11");
-      if (input.tagName.toLowerCase() !== "textarea") {
-        expect(hasValidHeight).toBe(true);
-      }
-    });
+    expect(container.querySelector("form")).toHaveClass("space-y-6");
+    expect(saveButton).toHaveClass("h-10");
+    const selects = screen.getAllByRole("combobox");
+    expect(selects.length).toBeGreaterThan(0);
+    selects.forEach((select) => expect(select).toHaveClass("h-9"));
   });
 
-  it("preserves consistent color scheme", () => {
-    const component = React.createElement(
-      TestWrapper,
-      { children: React.createElement(DisplayForm) }
-    );
+  it("preserves consistent color scheme", async () => {
+    const { container, saveButton } = await renderDisplayForm();
 
-    const { container } = render(component);
-
-    // Check for primary color usage
-    const primaryElements = container.querySelectorAll(
-      ".bg-rose-400, .hover\\:bg-rose-500, .bg-primary"
-    );
-    expect(
-      primaryElements.length > 0 || !!container.querySelector(".animate-spin")
-    ).toBe(true);
-
-    // Check for muted color usage
-    const mutedElements = container.querySelectorAll(
-      ".text-muted-foreground, .bg-muted"
-    );
-    expect(mutedElements.length).toBeGreaterThan(0);
+    expect(saveButton).toHaveClass("bg-rose-400", "hover:bg-rose-500");
+    expect(container.querySelectorAll(".text-muted-foreground, .bg-muted").length).toBeGreaterThan(0);
   });
 
   it("maintains consistent typography hierarchy", () => {

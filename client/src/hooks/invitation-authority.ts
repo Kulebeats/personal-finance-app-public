@@ -4,7 +4,11 @@ import { subscribeOperationLifetimeRetirement, type OperationLifetime } from "@/
 
 const rosterKey = ["householdMembers"] as const;
 const profileKey = ["profile"] as const;
-type RosterReadError = Error & { status?: number; authorityWithheld?: true };
+type AuthorityReadError = Error & { status?: number; authorityWithheld?: true };
+
+function authorityRefused(error: AuthorityReadError | null | undefined) {
+  return error?.authorityWithheld === true || error?.status === 401 || error?.status === 403 || error?.status === 404;
+}
 
 export class InvitationAuthorityChangedError extends Error {
   constructor() {
@@ -31,19 +35,20 @@ export function captureInvitationAuthority(
   };
 
   function isAuthorized() {
-    const roster = queryClient.getQueryState<HouseholdMemberDto[], RosterReadError>(rosterKey);
+    const profile = queryClient.getQueryState<{ id: string }, AuthorityReadError>(profileKey);
+    if (authorityRefused(profile?.error)) return false;
+
+    const roster = queryClient.getQueryState<HouseholdMemberDto[], AuthorityReadError>(rosterKey);
     rosterKnown ||= roster !== undefined;
     if (!rosterKnown) return true; // Standalone legacy callers can have no roster query.
 
     // Match the roster hook's refusal latch. A transient failure keeps the last accepted roster.
-    const failure = roster?.error;
-    if (failure?.authorityWithheld || failure?.status === 401 || failure?.status === 403 || failure?.status === 404) return false;
+    if (authorityRefused(roster?.error)) return false;
     const members = roster?.data;
     if (!subject || !Array.isArray(members)) return false;
 
-    const profile = queryClient.getQueryData<{ id: string }>(profileKey);
-    profileKnown ||= profile !== undefined;
-    if (profileKnown && profile?.id !== subject) return false;
+    profileKnown ||= profile?.data !== undefined;
+    if (profileKnown && profile?.data?.id !== subject) return false;
 
     const role = members.find(member => member?.userId === subject)?.role;
     if (role !== "owner" && role !== "admin") return false;
@@ -62,7 +67,7 @@ export function captureInvitationAuthority(
 
   checkAuthority();
   if (!retired) {
-    // Cache notifications run before the roster observer can commit an updated dialogue.
+    // Withdraw authority on cache changes before the dialog can render them.
     const unsubscribeCache = queryClient.getQueryCache().subscribe(({ query: { queryKey } }) => {
       if (queryKey.length === 1 && (queryKey[0] === rosterKey[0] || queryKey[0] === profileKey[0])) checkAuthority();
     });

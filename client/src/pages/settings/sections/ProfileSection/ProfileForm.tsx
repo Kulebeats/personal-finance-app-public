@@ -6,7 +6,7 @@ import { Loader2, User, Phone, Wallet } from "lucide-react";
 import { SettingsCard } from "@/features/settings/components/SettingsCard";
 import { useProfileForm } from "./useProfileForm";
 import { toast } from "sonner";
-import { useProfile } from "@/hooks/use-settings";
+import { captureOperationLifetime } from "@/lib/operation-lifetime";
 import type { ProfileFormData } from "@/features/settings/schemas/profileSchema";
 
 // Sub-components
@@ -33,11 +33,16 @@ function errorFields(errors: FieldErrors<ProfileFormData>): string[] {
 }
 
 export function ProfileForm() {
-  const { form, isLoading, isSubmitting, onSubmit } = useProfileForm();
-  const { data: profile } = useProfile();
+  const { form, profile, state, canSave, isRetrying, retry, isSubmitting, onSubmit } = useProfileForm();
   const [activeTab, setActiveTab] = useState("personal");
   const [focusField, setFocusField] = useState<string | null>(null);
   const formRef = React.useRef<HTMLFormElement>(null);
+  const mounted = React.useRef(false);
+
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   React.useEffect(() => {
     if (!focusField) return;
@@ -53,11 +58,14 @@ export function ProfileForm() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const operation = captureOperationLifetime();
+    const canNotify = () => mounted.current && captureOperationLifetime() === operation && (!operation || operation.active);
     try {
       const result = await onSubmit();
+      if (!canNotify()) return;
       if (result.saved) {
         toast.success("Profile updated successfully");
-      } else {
+      } else if ("errors" in result) {
         // Find which tab has errors and switch to it
         const invalidFields = errorFields(result.errors);
 
@@ -117,6 +125,7 @@ export function ProfileForm() {
         });
       }
     } catch (error) {
+      if (!canNotify()) return;
       toast.error("Failed to update profile", {
         description: "We could not confirm whether your changes were saved. Refresh your profile before trying again.",
       });
@@ -145,11 +154,29 @@ export function ProfileForm() {
     setActiveTab(newTab);
   };
 
+  if (state !== "ready") {
+    return (
+      <SettingsCard title="Profile" description="Manage your personal information">
+        {state === "error" ? (
+          <div className="space-y-2">
+            <p role="alert" className="text-sm text-destructive">Your profile could not be loaded.</p>
+            <Button type="button" variant="outline" onClick={retry} disabled={isRetrying}>
+              {isRetrying ? "Retrying…" : "Retry loading profile"}
+            </Button>
+          </div>
+        ) : (
+          <p role="status" className="text-sm text-muted-foreground">
+            {state === "paused" ? "Waiting for a connection to load your profile." : "Loading your profile."}
+          </p>
+        )}
+      </SettingsCard>
+    );
+  }
+
   return (
     <SettingsCard
       title="Profile"
       description="Manage your personal information"
-      isLoading={isLoading}
       action={
         <div className="flex flex-wrap items-center gap-4">
           <FormProvider {...form}>
@@ -160,7 +187,7 @@ export function ProfileForm() {
           <Button
             type="submit"
             form="profile-form"
-            disabled={isSubmitting}
+            disabled={isSubmitting || !canSave}
             className="bg-rose-400 hover:bg-rose-500 text-white min-w-[100px]"
           >
             {isSubmitting ? (
@@ -175,6 +202,7 @@ export function ProfileForm() {
         </div>
       }
     >
+      {isRetrying && <p role="status" className="text-sm text-muted-foreground">Refreshing your profile before you can save.</p>}
       <FormProvider {...form}>
         <form ref={formRef} id="profile-form" onSubmit={handleSubmit} className="space-y-6">
           {/* Locked while saving: the reply resets the form, so an edit typed in flight would be lost. */}

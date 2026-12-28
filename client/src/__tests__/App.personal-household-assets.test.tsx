@@ -2,13 +2,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "@/App";
 import { clearCsrfToken } from "@/lib/csrf";
+import { ownProfileFixture, storedProfileFixture } from "@/pages/settings/sections/ProfileSection/__tests__/profile-fixture";
 
-const profile = {
-  id: "a", email: "ada@example.test", firstName: "Ada", lastName: "Person",
+const profile = ownProfileFixture("a", {
+  email: "ada@example.test", firstName: "Ada", lastName: "Person",
   fullName: "Ada Person", displayName: "Ada", birthday: "1990-01-01", gender: "female",
   nrc: "123456/78/1", socialLinks: { email: "ada@example.test" },
   profilePictureUrl: "/uploads/profiles/ada.png", bannerUrl: "/uploads/banners/ada.png",
-};
+});
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
 
 describe("complete household-free personal profile", () => {
@@ -29,7 +30,8 @@ describe("complete household-free personal profile", () => {
       if (url === "/api/csrf-token") return json({ csrfToken: "personal-token" });
       if (url === "/api/settings/profile") {
         if (init?.method === "PUT") saved = JSON.parse(String(init.body));
-        return json({ success: true, data: { profile: { ...profile, ...(external ? { profilePictureUrl: "https://images.example/avatar.png", bannerUrl: "/assets/banner.png" } : {}), ...saved } } });
+        const current = external ? { ...profile, profilePictureUrl: "https://images.example/avatar.png", bannerUrl: "/assets/banner.png" } : profile;
+        return json({ success: true, data: { profile: saved ? storedProfileFixture(current, saved) : current } });
       }
       if (url.startsWith("/uploads/")) return json({ error: { code: "HOUSEHOLD_NOT_FOUND", message: "Create a household first" } }, 404);
       throw new Error(`Unexpected personal-shell request: ${url}`);

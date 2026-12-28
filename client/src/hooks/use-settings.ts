@@ -1,7 +1,7 @@
 import { toastActionError } from "@/lib/actionErrorToast";
 import { protectedFetch } from "@/lib/protected-fetch";
-import { useQuery, useMutation, useQueryClient, type QueryCache, type QueryClient } from "@tanstack/react-query";
-import { useRef } from "react";
+import { useQuery, useMutation, useQueryClient, type MutateOptions, type QueryCache, type QueryClient } from "@tanstack/react-query";
+import { useCallback, useRef } from "react";
 import { userPreferencesEnvelopeSchema, userPreferencesPatchSchema, type UserPreferencesResponse, type UserPreferencesPatch } from "@shared/user-preferences";
 import { toast } from "sonner";
 import { announceRuleSave, type RuleApplyOutcome } from "@/lib/ruleApplyOutcome";
@@ -20,7 +20,8 @@ import type { HouseholdMemberDto as HouseholdMember, HouseholdRole } from "@shar
 import { apiCall, securityApi } from "@/lib/api";
 import { throwIfResNotOk, type HttpError } from "@/lib/queryClient";
 import { invalidateSession } from "@/lib/session";
-import { assertOperationLifetime, captureOperationLifetime, subscribeOperationLifetimeRetirement, type OperationLifetime } from "@/lib/operation-lifetime";
+import { assertOperationLifetime, captureOperationLifetime, StaleOperationError, subscribeOperationLifetimeRetirement, type OperationLifetime } from "@/lib/operation-lifetime";
+import { captureProfileSave, matchesProfileSave, ProfileAuthorityWithheldError, profileKey, readProfileEnvelope, readSharedProfileEnvelope, shareProfileQueryData } from "@/pages/settings/sections/ProfileSection/profile-read";
 import Decimal from "decimal.js";
 import type { MoneyDto } from "@shared/money";
 import { HouseholdActionOfflineError, useHouseholdActionMutation } from "./household-action-online";
@@ -148,23 +149,33 @@ export interface UpdateDisplaySettingsData {
 }
 
 // API functions
-async function fetchProfile(): Promise<UserProfile> {
+async function fetchProfile(client: QueryClient, signal: AbortSignal): Promise<UserProfile> {
+  const operation = captureOperationLifetime();
   const response = await protectedFetch("/api/settings/profile", {
     credentials: "include",
-  });
+    signal,
+  }, operation);
 
   await throwIfResNotOk(response);
-
-  const data = await response.json();
-  return data.data.profile;
+  const data = await response.json().catch((cause: unknown) => {
+    signal.throwIfAborted();
+    assertOperationLifetime(operation);
+    throw new ProfileAuthorityWithheldError(cause);
+  });
+  assertOperationLifetime(operation);
+  signal.throwIfAborted();
+  return readSharedProfileEnvelope(data, operation, client.getQueryData(profileKey));
 }
 
-async function updateProfile(data: UpdateProfileData): Promise<UserProfile> {
-  const result = await apiCall<Envelope<{ profile: UserProfile }>>(
+async function updateProfile(data: UpdateProfileData, operation: OperationLifetime | null, beforeSend: () => void): Promise<UserProfile> {
+  const result = await apiCall<unknown>(
     "/settings/profile",
     { method: "PUT", body: JSON.stringify(data) },
+    true, false, operation, beforeSend,
   );
-  return result.data.profile;
+  const saved = readProfileEnvelope(result, operation);
+  if (!matchesProfileSave(saved, data)) throw new Error("The saved profile did not confirm the submitted changes.");
+  return saved;
 }
 
 async function uploadProfilePicture(
@@ -236,25 +247,58 @@ async function updateDisplaySettings(
 // Hooks
 export function useProfile() {
   return useQuery({
-    queryKey: ["profile"],
-    queryFn: fetchProfile,
+    queryKey: profileKey,
+    queryFn: ({ client, signal }) => fetchProfile(client, signal),
+    structuralSharing: shareProfileQueryData,
     retry: false,
   });
 }
 
-export function useUpdateProfile() {
+type ProfileSaveCallbacks = MutateOptions<UserProfile, Error, UpdateProfileData, undefined>;
+
+export function useUpdateProfile({ notify = true, requireBaseline = false } = {}) {
   const queryClient = useQueryClient();
 
-  return useMutation({
-    mutationFn: updateProfile,
-    onSuccess: (data) => {
-      queryClient.setQueryData(["profile"], data);
-      toast.success("Profile updated successfully");
+  const mutation = useHouseholdActionMutation<UserProfile, ReturnType<typeof captureProfileSave>>({
+    meta: { suppressErrorToast: true },
+    mutationFn: async (intent, admission) => {
+      const beforeSend = () => {
+        admission.assertBeforeSend();
+        intent.assertBeforeSend();
+      };
+      beforeSend();
+      const saved = await updateProfile(intent.data, intent.operation, beforeSend);
+      if (intent.operation !== captureOperationLifetime()) throw new StaleOperationError();
+      await queryClient.cancelQueries({ queryKey: profileKey, exact: true });
+      if (intent.operation !== captureOperationLifetime()) throw new StaleOperationError();
+      assertOperationLifetime(intent.operation);
+      return intent.acceptedProfile(saved);
     },
-    onError: (error: Error) => {
-      toastActionError("Failed to update profile", error);
+    onSuccess: (_saved, intent) => {
+      if (notify && intent.operation === captureOperationLifetime()) toast.success("Profile updated successfully");
+    },
+    onError: (error, intent) => {
+      if (notify && intent.operation === captureOperationLifetime()) toastActionError("Failed to update profile", error);
     },
   });
+
+  const { mutateAsync: execute } = mutation;
+  const mutateAsync = useCallback(async (data: UpdateProfileData, callbacks?: ProfileSaveCallbacks) => {
+    const intent = captureProfileSave(queryClient, data, requireBaseline);
+    try {
+      return await execute(intent, callbacks && {
+        onSuccess: (result, variables, ...rest) => callbacks.onSuccess?.(result, variables.data, ...rest),
+        onError: (error, variables, ...rest) => callbacks.onError?.(error, variables.data, ...rest),
+        onSettled: (result, error, variables, ...rest) => callbacks.onSettled?.(result, error, variables.data, ...rest),
+      });
+    } finally {
+      intent.dispose();
+    }
+  }, [execute, queryClient, requireBaseline]);
+  const mutate = useCallback((data: UpdateProfileData, callbacks?: ProfileSaveCallbacks) => {
+    void mutateAsync(data, callbacks).catch(() => { /* The mutation reports the failure. */ });
+  }, [mutateAsync]);
+  return { ...mutation, variables: mutation.variables?.data, mutate, mutateAsync };
 }
 
 export function useUploadProfilePicture() {
@@ -295,13 +339,109 @@ export function useDisplaySettings() {
   });
 }
 
+const displaySettingsKey = ["displaySettings"] as const;
+const latestDashboardSave = new WeakMap<object, symbol>();
+const latestDisplayRead = new WeakMap<object, { userId: string; layoutKey: string }>();
+const observedDisplayCaches = new WeakSet<object>();
+
+function dashboardLayoutKey(layout: DisplaySettings["dashboardWidgets"] | undefined) {
+  const widgets = Array.isArray(layout?.widgets)
+    ? layout.widgets.map(widget => [widget?.id, widget?.label, widget?.enabled])
+    : undefined;
+  return JSON.stringify([layout?.version, widgets]);
+}
+
+function observeDisplayReads(cache: ReturnType<QueryClient["getQueryCache"]>) {
+  if (observedDisplayCaches.has(cache)) return;
+  observedDisplayCaches.add(cache);
+  // The session owns this cache. One observer records read evidence without retaining any pending save.
+  cache.subscribe(event => {
+    if (event.type !== "updated" || event.action.type !== "success" || event.action.manual) return;
+    const key = event.query.queryKey;
+    if (key.length !== 1 || key[0] !== displaySettingsKey[0]) return;
+    const read = event.query.state.data as DisplaySettings | undefined;
+    if (read && typeof read.userId === "string") {
+      latestDisplayRead.set(event.query, { userId: read.userId, layoutKey: dashboardLayoutKey(read.dashboardWidgets) });
+    }
+  });
+}
+
 export function useUpdateDisplaySettings() {
   const queryClient = useQueryClient();
+  const operation = useRef(captureOperationLifetime()).current;
+  const cache = queryClient.getQueryCache();
+  const key = displaySettingsKey;
+  const cached = () => cache.find<DisplaySettings>({ queryKey: key, exact: true });
+  const actorMismatch = () => new Error("Display settings could not be verified for this account.");
+  const assertOwner = (stored?: DisplaySettings) => {
+    assertOperationLifetime(operation);
+    if (operation !== captureOperationLifetime() ||
+      (operation?.expectations && stored && stored.userId !== operation.expectations.subject)) throw actorMismatch();
+  };
 
   return useMutation({
-    mutationFn: updateDisplaySettings,
-    onSuccess: (data) => {
-      queryClient.setQueryData(["displaySettings"], data);
+    onMutate: (patch: UpdateDisplaySettingsData) => {
+      const query = cached();
+      const before = query?.state.data;
+      assertOwner(before);
+      const userId = operation?.expectations?.subject ?? before?.userId;
+      if (patch.dashboardWidgets) observeDisplayReads(cache);
+      const layoutSave = query && patch.dashboardWidgets ? Symbol() : undefined;
+      if (query && layoutSave) latestDashboardSave.set(query, layoutSave);
+      return {
+        query, userId, layoutSave, dashboard: before?.dashboardWidgets,
+        layoutKey: layoutSave && dashboardLayoutKey(before?.dashboardWidgets),
+        read: query && latestDisplayRead.get(query),
+      };
+    },
+    mutationFn: (patch: UpdateDisplaySettingsData) => {
+      assertOwner(cached()?.state.data);
+      return updateDisplaySettings(patch);
+    },
+    onSuccess: (data, patch, context) => {
+      const query = cached();
+      const state = query?.state;
+      const current = state?.data;
+      assertOwner(current);
+      if (!context || (context.userId !== undefined && data.userId !== context.userId) ||
+        (current && current.userId !== data.userId)) {
+        throw actorMismatch();
+      }
+      const layoutOnly = patch.dashboardWidgets !== undefined &&
+        Object.entries(patch).every(([field, value]) => field === "dashboardWidgets" || value === undefined);
+      const layout = data.dashboardWidgets;
+      const read = query && latestDisplayRead.get(query);
+      const interveningRead = read && read !== context.read ? read : undefined;
+      if (interveningRead) {
+        if (interveningRead.userId !== data.userId) throw actorMismatch();
+        if (patch.dashboardWidgets && layout && interveningRead.layoutKey !== dashboardLayoutKey(layout)) {
+          if (state?.status === "success") void queryClient.refetchQueries({ queryKey: key, exact: true, type: "all" }, { cancelRefetch: false });
+          throw new Error("Dashboard layout could not be confirmed. Review the current layout before trying again.");
+        }
+      }
+
+      if (query && query === context.query && state?.status === "success" && !state.isInvalidated && current) {
+        let dashboardWidgets = current.dashboardWidgets;
+        // The layout version describes its format. Use submit order and the cached layout to detect newer edits.
+        if (context.layoutSave && latestDashboardSave.get(query) === context.layoutSave && layout &&
+          dashboardLayoutKey(current.dashboardWidgets) === context.layoutKey) {
+          dashboardWidgets = {
+            ...dashboardWidgets,
+            widgets: layout.widgets.map(({ id, label, enabled }) => ({ id, label, enabled })),
+            version: layout.version,
+          };
+        }
+        if (layoutOnly) {
+          if (dashboardWidgets !== current.dashboardWidgets) queryClient.setQueryData(key, { ...current, dashboardWidgets });
+        } else {
+          const preserveDashboard = patch.dashboardWidgets !== undefined ||
+            interveningRead !== undefined || current.dashboardWidgets !== context.dashboard;
+          queryClient.setQueryData(key, preserveDashboard ? { ...data, dashboardWidgets } : data);
+        }
+      } else if (!query && !context.query && !layoutOnly) {
+        // A standalone display writer can establish the cache for its own signed user.
+        queryClient.setQueryData(key, data);
+      }
       toast.success("Display settings updated successfully");
     },
     onError: (error: Error) => {

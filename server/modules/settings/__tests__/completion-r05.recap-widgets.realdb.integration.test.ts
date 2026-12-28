@@ -207,6 +207,45 @@ describe("R05 independent recap and dashboard settings on disposable PostgreSQL"
     expect(await persistedRecap(neighbor)).toEqual(notificationBefore);
   });
 
+  it("saves the Light Gray theme for the signed user and rejects an unsupported theme", async () => {
+    await db.update(userDisplaySettings).set({
+      locale: "en-GB", currency: "USD", viewMode: "compact",
+      reportWidgetPreferences: { hasCompletedWidgetSetup: true },
+    }).where(eq(userDisplaySettings.userId, subject));
+    const before = await persistedDisplay();
+    const neighborBefore = await persistedDisplay(neighbor);
+    const audits = () => db.select().from(auditLogs).where(and(
+      eq(auditLogs.entityType, "display_settings"),
+      eq(auditLogs.entityId, subject),
+    )).orderBy(auditLogs.id);
+    const auditBefore = await audits();
+
+    const saved = await putDisplay({ theme: "light-gray" }).expect(200);
+    const stored = await persistedDisplay();
+    expect(stored).toEqual({ ...before, theme: "light-gray", updatedAt: stored.updatedAt });
+    const readback = {
+      ...stored,
+      createdAt: stored.createdAt?.toISOString() ?? null,
+      updatedAt: stored.updatedAt?.toISOString() ?? null,
+    };
+    expect(saved.body).toMatchObject({ success: true, data: { settings: readback } });
+    expect(await freshDisplay()).toEqual(readback);
+    expect(await persistedDisplay(neighbor)).toEqual(neighborBefore);
+    const auditAfter = await audits();
+    expect(auditAfter.filter(row => !auditBefore.some(old => old.id === row.id))).toEqual([
+      expect.objectContaining({
+        userId: subject, householdId: null, action: "UPDATE", details: { changes: null, newValue: { theme: "light-gray" } },
+      }),
+    ]);
+
+    const rejected = await putDisplay({ theme: "light_gray", locale: "en-US" }).expect(400);
+    expect(rejected.body.error.code).toBe("VALIDATION_ERROR");
+    expect(await persistedDisplay()).toEqual(stored);
+    expect(await freshDisplay()).toEqual(readback);
+    expect(await persistedDisplay(neighbor)).toEqual(neighborBefore);
+    expect(await audits()).toEqual(auditAfter);
+  });
+
   it("does not add recap JSON defaults when only a notification flag is patched", async () => {
     const layoutWithoutRecap = { widgets, version: 2, futureLayout: { retained: true } };
     await db.update(userDisplaySettings).set({ dashboardWidgets: layoutWithoutRecap }).where(eq(userDisplaySettings.userId, subject));

@@ -2,11 +2,14 @@
  * Debug test to understand why form values are changing
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { renderHook, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createTestQueryClient } from '@/test-utils/queryClient';
+import { clearCsrfToken } from '@/lib/api';
+import { activateOperationLifetime, createOperationLifetime, retireOperationLifetime } from '@/lib/operation-lifetime';
 import { useProfileForm } from '../sections/ProfileSection/useProfileForm';
+import { ownProfileFixture } from '../sections/ProfileSection/__tests__/profile-fixture';
 import React from 'react';
 
 vi.mock('sonner', () => ({
@@ -21,7 +24,14 @@ describe('API Failure Debug', () => {
 
   beforeEach(() => {
     queryClient = createTestQueryClient();
+    clearCsrfToken();
     vi.clearAllMocks();
+    activateOperationLifetime(createOperationLifetime({ subject: 'owner' }));
+  });
+  afterEach(() => {
+    retireOperationLifetime();
+    queryClient.clear();
+    vi.unstubAllGlobals();
   });
 
   const wrapper = ({ children }: { children: React.ReactNode }) => (
@@ -31,48 +41,43 @@ describe('API Failure Debug', () => {
   );
 
   it('debugs form value changes', async () => {
-    const testData = {
+    const testData = ownProfileFixture('owner', {
       fullName: '!',
+      firstName: 'Test',
+      lastName: 'Person',
       timezone: 'Africa/Lusaka',
       incomeFrequency: 'monthly' as const,
       birthdayHideYear: false,
-    };
+    });
 
     const fetchCalls: string[] = [];
+    let puts = 0;
 
-    // Mock successful initial fetch
-    global.fetch = vi.fn().mockImplementation((url: string) => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
       fetchCalls.push(url);
-      if (url.includes('/api/settings/profile') && !url.includes('update')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({ data: { profile: testData } }),
-        });
+      if (url === '/api/csrf-token') return Response.json({ csrfToken: 'profile-token' });
+      if (url === '/api/settings/profile') {
+        if (options?.method !== 'PUT') return Response.json({ success: true, data: { profile: testData } });
+        puts++;
+        return Response.json({ success: false, error: { message: 'Internal server error' } }, { status: 500 });
       }
-      // Mock failed update
-      return Promise.resolve({
-        ok: false,
-        status: 500,
-        json: () => Promise.resolve({ error: 'Internal server error' }),
-      });
-    });
+      throw new Error(`Unexpected request: ${url}`);
+    }));
 
     const { result } = renderHook(() => useProfileForm(), { wrapper });
 
     // Wait for initial data to load
     await waitFor(() => {
       expect(result.current.isLoading).toBe(false);
+      expect(result.current.canSave).toBe(true);
     }, { timeout: 2000 });
 
     const fullNameBefore = result.current.form.getValues().fullName;
 
     // Attempt to save (which will fail)
-    try {
-      const valuesToSave = result.current.form.getValues();
-      await result.current.saveProfile(valuesToSave);
-    } catch (error) {
-      expect(error).toBeDefined();
-    }
+    await act(async () => {
+      await expect(result.current.saveProfile(result.current.form.getValues())).rejects.toMatchObject({ status: 500 });
+    });
 
     // Wait for mutation to complete
     await waitFor(() => {
@@ -83,6 +88,7 @@ describe('API Failure Debug', () => {
 
     expect(fetchCalls).toContain('/api/settings/profile');
     expect(fetchCalls).toContain('/api/csrf-token');
+    expect(puts).toBe(1);
 
     expect(fullNameAfter).toBe(fullNameBefore);
   });

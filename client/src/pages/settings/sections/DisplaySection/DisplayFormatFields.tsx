@@ -1,5 +1,5 @@
 import { Controller, UseFormReturn } from "react-hook-form";
-import { DisplayFormData } from "@/features/settings/schemas/displaySchema";
+import { isDisplaySelection, weekDays, type DisplayEditorValues } from "./display-editor-data";
 import { FormField } from "@/features/settings/components/FormField";
 import {
   Select,
@@ -15,10 +15,14 @@ import { TIMEZONES } from "@/data/timezones";
  * Timezone, number format, date format, first day of week and view mode selects.
  */
 interface DisplayFormatFieldsProps {
-  form: UseFormReturn<DisplayFormData>;
+  form: UseFormReturn<DisplayEditorValues>;
+  disabled: boolean;
 }
 
-export function DisplayFormatFields({ form }: DisplayFormatFieldsProps) {
+const dateFormats = [["MM/DD/YYYY", "12/31/2025"], ["DD/MM/YYYY", "31/12/2025"], ["YYYY-MM-DD", "2025-12-31"]];
+const savedIndianFormat = "IN (saved, shown in US format)";
+
+export function DisplayFormatFields({ form, disabled }: DisplayFormatFieldsProps) {
   return (
     <>
       {/* Display Timezone */}
@@ -30,12 +34,12 @@ export function DisplayFormatFields({ form }: DisplayFormatFieldsProps) {
             label="Display Timezone"
             error={form.formState.errors.timezone?.message}
           >
-            <Select value={field.value} onValueChange={field.onChange}>
+            <Select value={isDisplaySelection(field.value) ? field.value : ""} onValueChange={field.onChange} disabled={disabled}>
               <SelectTrigger
                 className="bg-card dark:bg-slate-800"
                 aria-label="Select display timezone"
               >
-                <SelectValue placeholder="Select timezone..." />
+                <SelectValue placeholder="Not set (default Africa/Lusaka)" />
               </SelectTrigger>
               <SelectContent className="max-h-[300px]">
                 {TIMEZONES.map((tz) => (
@@ -43,6 +47,8 @@ export function DisplayFormatFields({ form }: DisplayFormatFieldsProps) {
                     {tz.label}
                   </SelectItem>
                 ))}
+                {isDisplaySelection(field.value) && !TIMEZONES.some(tz => tz.value === field.value) &&
+                  <SelectItem value={field.value}>{field.value}</SelectItem>}
               </SelectContent>
             </Select>
           </FormField>
@@ -58,18 +64,19 @@ export function DisplayFormatFields({ form }: DisplayFormatFieldsProps) {
             label="Number Format"
             error={form.formState.errors.numberFormat?.message}
           >
-            <Select value={field.value} onValueChange={field.onChange}>
+            <Select value={field.value ?? ""} onValueChange={field.onChange} disabled={disabled}>
               <SelectTrigger
                 className="bg-card dark:bg-slate-800"
                 aria-label="Select number format"
               >
-                <SelectValue placeholder="Select format..." />
+                <SelectValue placeholder="Not set (default US)">{field.value === "IN" ? savedIndianFormat : undefined}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="US">1,000.00 (US style)</SelectItem>
                 <SelectItem value="EU">
                   1.000,00 (European style)
                 </SelectItem>
+                {field.value === "IN" && <SelectItem value="IN" disabled>{savedIndianFormat}</SelectItem>}
               </SelectContent>
             </Select>
           </FormField>
@@ -85,23 +92,17 @@ export function DisplayFormatFields({ form }: DisplayFormatFieldsProps) {
             label="Date Format"
             error={form.formState.errors.dateFormat?.message}
           >
-            <Select value={field.value} onValueChange={field.onChange}>
+            <Select value={isDisplaySelection(field.value) ? field.value : ""} onValueChange={field.onChange} disabled={disabled}>
               <SelectTrigger
                 className="bg-card dark:bg-slate-800"
                 aria-label="Select date format"
               >
-                <SelectValue placeholder="Select format..." />
+                <SelectValue placeholder="Not set (default MM/DD/YYYY)" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="MM/DD/YYYY">
-                  MM/DD/YYYY (12/31/2025)
-                </SelectItem>
-                <SelectItem value="DD/MM/YYYY">
-                  DD/MM/YYYY (31/12/2025)
-                </SelectItem>
-                <SelectItem value="YYYY-MM-DD">
-                  YYYY-MM-DD (2025-12-31)
-                </SelectItem>
+                {dateFormats.map(([value, example]) => <SelectItem key={value} value={value}>{value} ({example})</SelectItem>)}
+                {isDisplaySelection(field.value) && !dateFormats.some(([value]) => value === field.value) &&
+                  <SelectItem value={field.value}>{field.value}</SelectItem>}
               </SelectContent>
             </Select>
           </FormField>
@@ -117,16 +118,15 @@ export function DisplayFormatFields({ form }: DisplayFormatFieldsProps) {
             label="First Day of Week"
             error={form.formState.errors.firstDayOfWeek?.message}
           >
-            <Select value={field.value} onValueChange={field.onChange}>
+            <Select value={field.value ?? ""} onValueChange={field.onChange} disabled={disabled}>
               <SelectTrigger
                 className="bg-card dark:bg-slate-800"
                 aria-label="Select first day of week"
               >
-                <SelectValue placeholder="Select day..." />
+                <SelectValue placeholder="Not set (default Sunday)" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="Sunday">Sunday</SelectItem>
-                <SelectItem value="Monday">Monday</SelectItem>
+                {weekDays.map(day => <SelectItem key={day} value={day}>{day}</SelectItem>)}
               </SelectContent>
             </Select>
           </FormField>
@@ -142,12 +142,12 @@ export function DisplayFormatFields({ form }: DisplayFormatFieldsProps) {
             label="View Mode"
             error={form.formState.errors.viewMode?.message}
           >
-            <Select value={field.value} onValueChange={field.onChange}>
+            <Select value={field.value ?? ""} onValueChange={field.onChange} disabled={disabled}>
               <SelectTrigger
                 className="bg-card dark:bg-slate-800"
                 aria-label="Select view mode"
               >
-                <SelectValue placeholder="Select mode..." />
+                <SelectValue placeholder="Not set (default Comfortable)" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="comfortable">

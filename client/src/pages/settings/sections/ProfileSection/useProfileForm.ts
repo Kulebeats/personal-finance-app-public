@@ -1,87 +1,131 @@
 import { useForm, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useEffect, useCallback } from "react";
+import { useEffect, useCallback, useRef, useState, useSyncExternalStore } from "react";
+import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import {
   profileSchema,
   type ProfileFormData,
   defaultProfileData,
 } from "@/features/settings/schemas/profileSchema";
-import { useProfile, useUpdateProfile, type UpdateProfileData } from "@/hooks/use-settings";
+import { useProfile, useUpdateProfile, type UpdateProfileData, type UserProfile } from "@/hooks/use-settings";
+import { captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import { NRC_FIELD_MODE } from "@shared/profile-policy";
 import { formatLocalDate, parseLocalDate } from "./profile-date";
+import { isUsableProfile, profileKey, profileNeedsRead, subscribeProfileRead } from "./profile-read";
+
+type SubmitResult = { saved: true } | { saved: false; errors: FieldErrors<ProfileFormData> } | { saved: false; unavailable: true };
+type AppliedProfile = { data: UserProfile; operation: OperationLifetime | null };
+
+const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
+const isOnline = () => onlineManager.isOnline() && globalThis.navigator?.onLine !== false;
+class ProfileSubmissionUnavailableError extends Error {}
 
 export interface UseProfileFormReturn {
   form: ReturnType<typeof useForm<ProfileFormData>>;
+  profile?: UserProfile;
+  state: "paused" | "loading" | "error" | "ready";
+  canSave: boolean;
+  isRetrying: boolean;
+  retry: () => void;
   isLoading: boolean;
   isSubmitting: boolean;
-  onSubmit: () => Promise<{ saved: true } | { saved: false; errors: FieldErrors<ProfileFormData> }>;
+  onSubmit: () => Promise<SubmitResult>;
   isDirty: boolean;
   saveProfile: (data: ProfileFormData) => Promise<void>;
 }
 
-/**
- * useProfileForm - Custom hook for profile form management
- *
- * Integrates React Hook Form with Zod resolver for validation.
- * Handles form initialization with API data and auto-save functionality.
- *
- * Features:
- * - Zod schema validation
- * - Form initialization from API data using reset method
- * - Dirty state tracking
- * - Optimized field-level re-rendering
- */
 export function useProfileForm(): UseProfileFormReturn {
-  const { data: profileData, isLoading: isProfileLoading } = useProfile();
-  const updateProfile = useUpdateProfile();
+  const read = useProfile();
+  const client = useQueryClient();
+  const updateProfile = useUpdateProfile({ notify: false, requireBaseline: true });
+  const operation = captureOperationLifetime();
+  const online = useSyncExternalStore(subscribeOnline, isOnline, isOnline);
+  const subscribeRead = useCallback((notify: () => void) => subscribeProfileRead(client, notify), [client]);
+  const getReadBlocked = useCallback(() => profileNeedsRead(client), [client]);
+  const readBlocked = useSyncExternalStore(subscribeRead, getReadBlocked, getReadBlocked);
+  const [applied, setApplied] = useState<AppliedProfile | null>(null);
+  const latestApplied = useRef<AppliedProfile | null>(null);
 
   const form = useForm<ProfileFormData>({
     resolver: zodResolver(profileSchema),
     defaultValues: defaultProfileData as ProfileFormData,
     mode: "onBlur", // Validate on blur for better UX
   });
+  const { reset, formState: { isDirty, dirtyFields, isSubmitting } } = form;
+  const readSucceeded = !read.isPending && !read.isLoading && !read.isError && !read.error;
+  const profile = readSucceeded && !readBlocked && !read.isPlaceholderData && isUsableProfile(read.data, operation) ? read.data : undefined;
+  const sameIdentity = !!profile && !!applied && applied.operation === operation && applied.data.id === profile.id;
 
-  // Load API data into the form. A picture or banner upload also refreshes the
-  // profile; keepDirtyValues keeps every field the user has edited but not yet
-  // saved, and only refreshes the untouched ones.
+  // A picture or banner upload can refresh this data. Keep edits only for the same identity.
   useEffect(() => {
-    if (profileData && !isProfileLoading) {
-      form.reset(transformApiToFormData(profileData), { keepDirtyValues: true });
-    }
-  }, [profileData, isProfileLoading]); // Removed 'form' from dependencies to prevent unnecessary resets
+    if (!profile || (sameIdentity && applied?.data === profile)) return;
+    reset(transformApiToFormData(profile), { keepDirtyValues: sameIdentity });
+    const baseline = { data: profile, operation };
+    latestApplied.current = baseline;
+    setApplied(baseline);
+  }, [applied, operation, profile, reset, sameIdentity]);
 
-  const saveProfile = useCallback(
+  let state: UseProfileFormReturn["state"] = "loading";
+  if (!online || read.fetchStatus === "paused") state = "paused";
+  else if (sameIdentity) state = "ready";
+  else if (readBlocked || read.isError || read.error || (readSucceeded && !profile)) state = "error";
+
+  const canSave = state === "ready" && applied?.data === profile &&
+    (read.fetchStatus === "idle" || read.fetchStatus === undefined);
+  const canSubmit = useCallback(() => {
+    if (!canSave || !isOnline() || captureOperationLifetime() !== operation || (operation && !operation.active) ||
+      profileNeedsRead(client) || updateProfile.isPending) return false;
+    // Read the live query before dispatch, including changes React has not rendered yet.
+    const current = client.getQueryState(profileKey);
+    if (!current) return !read.isSuccess;
+    return current.status === "success" && current.fetchStatus === "idle" && !current.isInvalidated && current.data === applied?.data;
+  }, [applied, canSave, client, operation, read.isSuccess, updateProfile.isPending]);
+
+  const applySave = useCallback(
     async (data: ProfileFormData) => {
-      // Transform form data to API format (creates a new object)
+      if (!canSubmit()) throw new ProfileSubmissionUnavailableError();
       const apiData = transformFormToApiData(data);
       const saved = await updateProfile.mutateAsync(apiData);
-      // Saved: the server copy is now the clean baseline. The form is locked
-      // while this runs (isSubmitting), so no edit can be typed in flight and
-      // lost here.
-      form.reset(transformApiToFormData(saved));
+      const baseline = latestApplied.current;
+      const current = client.getQueryState(profileKey);
+      if (captureOperationLifetime() !== operation || !baseline || baseline.operation !== operation || !isUsableProfile(saved, operation) ||
+        saved.id !== baseline.data.id || profileNeedsRead(client) ||
+        (current && (current.status !== "success" || current.data !== saved || current.fetchStatus !== "idle"))) return false;
+      reset(transformApiToFormData(saved));
+      return true;
     },
-    [form, updateProfile]
+    [canSubmit, client, operation, reset, updateProfile]
   );
 
-  const onSubmit = useCallback(async (): ReturnType<UseProfileFormReturn["onSubmit"]> => {
-    let result: Awaited<ReturnType<UseProfileFormReturn["onSubmit"]>> = { saved: false, errors: {} };
+  const saveProfile = useCallback(async (data: ProfileFormData) => { await applySave(data); }, [applySave]);
+
+  const onSubmit = useCallback(async (): Promise<SubmitResult> => {
+    let result: SubmitResult = { saved: false, unavailable: true };
+    if (!canSubmit()) return result;
     await form.handleSubmit(
       async data => {
-        await saveProfile(data);
-        result = { saved: true };
+        try {
+          if (await applySave(data)) result = { saved: true };
+        } catch (error) {
+          if (!(error instanceof ProfileSubmissionUnavailableError)) throw error;
+        }
       },
       errors => { result = { saved: false, errors }; },
     )();
     return result;
-  }, [form, saveProfile]);
+  }, [applySave, canSubmit, form]);
 
   return {
     form,
-    isLoading: isProfileLoading,
-    // True from Save until the reply is applied; the form locks its fields.
-    isSubmitting: form.formState.isSubmitting || updateProfile.isPending,
+    profile,
+    state,
+    canSave,
+    isRetrying: read.fetchStatus === "fetching",
+    retry: () => { if (isOnline()) void read.refetch?.({ cancelRefetch: false }); },
+    isLoading: state === "loading" || state === "paused",
+    isSubmitting: isSubmitting || updateProfile.isPending,
     onSubmit,
-    isDirty: form.formState.isDirty,
+    isDirty: isDirty || Object.keys(dirtyFields).length > 0,
     saveProfile,
   };
 }

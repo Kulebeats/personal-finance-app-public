@@ -1,5 +1,5 @@
 import { Controller, UseFormReturn } from "react-hook-form";
-import { DisplayFormData } from "@/features/settings/schemas/displaySchema";
+import { isDisplaySelection, type DisplayEditorValues } from "./display-editor-data";
 import { FormField } from "@/features/settings/components/FormField";
 import {
   Select,
@@ -14,10 +14,16 @@ import {
  * Theme and locale selects. Money follows the household's currency, set under Household.
  */
 interface DisplayAppearanceFieldsProps {
-  form: UseFormReturn<DisplayFormData>;
+  form: UseFormReturn<DisplayEditorValues>;
+  disabled: boolean;
 }
 
-export function DisplayAppearanceFields({ form }: DisplayAppearanceFieldsProps) {
+const locales = [
+  ["en-US", "English (US)"], ["en-GB", "English (UK)"], ["fr-FR", "French (France)"], ["es-ES", "Spanish (Spain)"],
+  ["de-DE", "German (Germany)"], ["pt-PT", "Portuguese (Portugal)"], ["zh-CN", "Chinese (Simplified)"], ["ja-JP", "Japanese"],
+];
+
+export function DisplayAppearanceFields({ form, disabled }: DisplayAppearanceFieldsProps) {
   return (
     <>
       {/* Theme */}
@@ -29,12 +35,12 @@ export function DisplayAppearanceFields({ form }: DisplayAppearanceFieldsProps) 
             label="Theme"
             error={form.formState.errors.theme?.message}
           >
-            <Select value={field.value} onValueChange={field.onChange}>
+            <Select value={field.value ?? ""} onValueChange={field.onChange} disabled={disabled}>
               <SelectTrigger
                 className="bg-card dark:bg-slate-800"
                 aria-label="Select theme preference"
               >
-                <SelectValue placeholder="Select theme..." />
+                <SelectValue placeholder="Not set (default System)" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="light">Light (Pure White)</SelectItem>
@@ -60,22 +66,17 @@ export function DisplayAppearanceFields({ form }: DisplayAppearanceFieldsProps) 
             label="Language / Locale"
             error={form.formState.errors.locale?.message}
           >
-            <Select value={field.value} onValueChange={field.onChange}>
+            <Select value={isDisplaySelection(field.value) ? field.value : ""} onValueChange={field.onChange} disabled={disabled}>
               <SelectTrigger
                 className="bg-card dark:bg-slate-800"
                 aria-label="Select language and locale"
               >
-                <SelectValue placeholder="Select locale..." />
+                <SelectValue placeholder="Not set (default en-US)" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="en-US">English (US)</SelectItem>
-                <SelectItem value="en-GB">English (UK)</SelectItem>
-                <SelectItem value="fr-FR">French (France)</SelectItem>
-                <SelectItem value="es-ES">Spanish (Spain)</SelectItem>
-                <SelectItem value="de-DE">German (Germany)</SelectItem>
-                <SelectItem value="pt-PT">Portuguese (Portugal)</SelectItem>
-                <SelectItem value="zh-CN">Chinese (Simplified)</SelectItem>
-                <SelectItem value="ja-JP">Japanese</SelectItem>
+                {locales.map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                {isDisplaySelection(field.value) && !locales.some(([value]) => value === field.value) &&
+                  <SelectItem value={field.value}>{field.value}</SelectItem>}
               </SelectContent>
             </Select>
           </FormField>

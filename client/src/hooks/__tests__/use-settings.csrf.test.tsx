@@ -415,8 +415,9 @@ describe("use-settings mutations attach x-csrf-token", () => {
       currencyPosition: "before", firstDayOfWeek: "Monday", viewMode: "comfortable",
       dashboardWidgets: null, createdAt: null, updatedAt: null,
     } } : null;
+    const profile = name === "useUpdateProfile" ? { profile: { fullName: "Test User" } } : null;
     mockFetch.mockResolvedValue(
-      mockFetchResponse({ success: true, data: display ?? (name === "useUpdateNotificationPreferences" ? { preferences: [{
+      mockFetchResponse({ success: true, data: display ?? profile ?? (name === "useUpdateNotificationPreferences" ? { preferences: [{
         id: "notification-preference-1",
         userId: "u1",
         notificationType: "large_transaction",

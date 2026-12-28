@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import {
   useDisplaySettings,
   useUpdateDisplaySettings,
@@ -63,8 +63,17 @@ function sanitizeWidgets(rawWidgets: unknown): WidgetConfig[] | null {
   return sanitized.length > 0 ? sanitized : null;
 }
 
+function widgetsFromSettings(rawWidgets: unknown): WidgetConfig[] {
+  const savedWidgets = sanitizeWidgets(rawWidgets);
+  if (!savedWidgets) return DEFAULT_WIDGETS;
+
+  const savedIds = new Set(savedWidgets.map(widget => widget.id));
+  return [...savedWidgets, ...DEFAULT_WIDGETS.filter(widget => !savedIds.has(widget.id))];
+}
+
 export function useDashboardWidgets() {
-  const { data: settings, isLoading, isFetching, error: settingsError, refetch } = useDisplaySettings();
+  const { data: settings, isLoading, isFetching, fetchStatus, error: settingsError, refetch } = useDisplaySettings();
+  const waitingForRead = isLoading || isFetching || fetchStatus === "paused";
   const { mutateAsync: updateSettings } = useUpdateDisplaySettings();
   const [widgets, setWidgets] = useState<WidgetConfig[]>(DEFAULT_WIDGETS);
   const [hasLoaded, setHasLoaded] = useState(false);
@@ -73,6 +82,14 @@ export function useDashboardWidgets() {
   const save = useRef(updateSettings);
   save.current = updateSettings;
   const operation = useRef(captureOperationLifetime());
+  const operationIsCurrent = operation.current === captureOperationLifetime() && operation.current?.active !== false;
+  const subject = operation.current?.expectations?.subject;
+  const wrongSubject = !!(settings && subject && settings.userId !== subject);
+  const canUseSettings = operationIsCurrent && !!settings && !wrongSubject;
+  const rawWidgets = canUseSettings ? settings?.dashboardWidgets?.widgets : undefined;
+  const storedWidgets = useMemo(() => widgetsFromSettings(rawWidgets), [rawWidgets]);
+  const hasEditableLayout = operationIsCurrent && hasLoaded;
+  const readError = settingsError?.message ?? (wrongSubject ? "Refresh to verify your dashboard layout." : null);
   const queue = useRef({
     active: true,
     pending: false,
@@ -134,17 +151,13 @@ export function useDashboardWidgets() {
   }, []);
 
   useEffect(() => {
-    if (hasLoaded || !settings) return;
-    const savedWidgets = sanitizeWidgets(settings?.dashboardWidgets?.widgets);
-    const savedIds = new Set(savedWidgets?.map((widget) => widget.id));
-    const loaded = savedWidgets
-      ? [...savedWidgets, ...DEFAULT_WIDGETS.filter((widget) => !savedIds.has(widget.id))]
-      : DEFAULT_WIDGETS;
-    queue.current.acknowledged = loaded;
-    queue.current.draft = loaded;
-    setWidgets(loaded);
+    // Cached widgets can render during reconciliation. Editing starts after the read succeeds.
+    if (hasLoaded || waitingForRead || settingsError || !canUseSettings) return;
+    queue.current.acknowledged = storedWidgets;
+    queue.current.draft = storedWidgets;
+    setWidgets(storedWidgets);
     setHasLoaded(true);
-  }, [settings, hasLoaded]);
+  }, [canUseSettings, storedWidgets, hasLoaded, waitingForRead, settingsError]);
 
   useEffect(() => {
     if (!hasLoaded) return;
@@ -162,14 +175,14 @@ export function useDashboardWidgets() {
   }, [widgets, hasLoaded, saveLatest]);
 
   const toggleWidget = (id: string) => {
-    if (!hasLoaded) return;
+    if (!hasEditableLayout) return;
     setWidgets((prev) =>
       prev.map((w) => (w.id === id ? { ...w, enabled: !w.enabled } : w))
     );
   };
 
   const reorderWidgets = (activeId: string, overId: string) => {
-    if (!hasLoaded) return;
+    if (!hasEditableLayout) return;
     setWidgets((items) => {
       const oldIndex = items.findIndex((item) => item.id === activeId);
       const newIndex = items.findIndex((item) => item.id === overId);
@@ -179,12 +192,12 @@ export function useDashboardWidgets() {
   };
 
   const resetToDefault = () => {
-    if (!hasLoaded) return;
+    if (!hasEditableLayout) return;
     setWidgets(DEFAULT_WIDGETS);
   };
 
   return {
-    widgets,
+    widgets: hasEditableLayout ? widgets : storedWidgets,
     toggleWidget,
     reorderWidgets,
     resetToDefault,
@@ -192,11 +205,11 @@ export function useDashboardWidgets() {
     saveError,
     isDirty: saveStatus === "unsaved" || saveStatus === "saving" || saveStatus === "error",
     retrySave: () => { if (queue.current.failed) void saveLatest(true); },
-    loadError: !hasLoaded && settingsError ? settingsError.message : null,
+    loadError: hasEditableLayout ? null : readError,
     retryLoad: () => {
       try { assertOperationLifetime(operation.current); } catch { return; }
       void refetch();
     },
-    isLoading: !hasLoaded && (isLoading || isFetching || !settingsError),
+    isLoading: !hasEditableLayout && (waitingForRead || readError === null),
   };
 }

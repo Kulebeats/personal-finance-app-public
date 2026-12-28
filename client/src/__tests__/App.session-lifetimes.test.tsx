@@ -19,6 +19,13 @@ vi.mock("@/pages/Accounts", async () => {
 });
 
 const subject = (id: string) => ({ id, email: `${id}@example.test`, displayName: id });
+const ownProfile = (id: string, displayName = id) => ({
+  ...subject(id), displayName, fullName: displayName, firstName: null, lastName: null,
+  birthday: null, birthdayHideYear: false, timezone: null, gender: null, bio: null, nrc: null, occupation: null,
+  phoneNumberMobile: null, phoneNumberWork: null, phoneNumberHome: null, address: null, socialLinks: null,
+  annualIncome: null, incomeFrequency: null, employmentStatus: null, investmentGoal: null, riskTolerance: null,
+  profilePictureUrl: null, bannerUrl: null,
+});
 const ready = (id: string, household = "one", role: "owner" | "member" = "owner"): SessionStatus => ({ state: "ready", subject: subject(id), household: { id: household, role } });
 const json = (data: unknown) => new Response(JSON.stringify({ success: true, data }));
 function deferred<T>() { let resolve!: (value: T) => void; return { promise: new Promise<T>(done => { resolve = done; }), resolve: (value: T) => resolve(value) }; }
@@ -39,7 +46,7 @@ describe("complete App identity and data lifetime transitions", () => {
         return new Response(JSON.stringify({ error: { code: "SESSION_CONTEXT_CHANGED", message: "Your session context changed. Please submit again." } }), { status: 409 });
       }
       if (url === "/api/auth/session") { probes++; if (bootstrap) return bootstrap.promise; if (status instanceof Error) throw status; return json(status); }
-      if (url === "/api/settings/profile") return profile ? profile.promise : json({ profile: { id: status && "subject" in status ? status.subject.id : "unknown", displayName: status && "subject" in status ? status.subject.displayName : "unknown" } });
+      if (url === "/api/settings/profile") return profile ? profile.promise : json({ profile: ownProfile(status && "subject" in status ? status.subject.id : "unknown") });
       if (url === "/api/settings/display") return json({ settings: {} });
       if (url.startsWith("/api/categories")) return json({ categories: [], groups: [] });
       return json([]);
@@ -72,7 +79,7 @@ describe("complete App identity and data lifetime transitions", () => {
     status = ready("b"); profile = null;
     act(() => invalidateSession());
     await waitFor(() => expect(screen.getByTestId("identity")).toHaveTextContent("b"));
-    await act(async () => { oldProfile.resolve(json({ profile: { id: "a", displayName: "late-private-a" } })); });
+    await act(async () => { oldProfile.resolve(json({ profile: ownProfile("a", "late-private-a") })); });
     expect(screen.queryByText("late-private-a")).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByTestId("profile")).toHaveTextContent("b"));
   });

@@ -10,8 +10,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, waitFor, act } from '@testing-library/react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createTestQueryClient } from '@/test-utils/queryClient';
+import { clearCsrfToken } from '@/lib/api';
+import { activateOperationLifetime, createOperationLifetime, retireOperationLifetime } from '@/lib/operation-lifetime';
 import fc from 'fast-check';
 import { useProfileForm } from '../sections/ProfileSection/useProfileForm';
+import { ownProfileFixture, storedProfileFixture } from '../sections/ProfileSection/__tests__/profile-fixture';
 import React from 'react';
 
 // Mock toast
@@ -30,11 +33,14 @@ describe('Property 4: API Failure State Preservation', () => {
 
   beforeEach(() => {
     originalFetch = global.fetch;
+    clearCsrfToken();
     vi.clearAllMocks();
+    activateOperationLifetime(createOperationLifetime({ subject: 'owner' }));
   });
 
   afterEach(() => {
     global.fetch = originalFetch;
+    retireOperationLifetime();
   });
 
   // Helper to create test setup
@@ -55,36 +61,23 @@ describe('Property 4: API Failure State Preservation', () => {
   };
 
   // Helper to setup mock fetch
-  const setupMockFetch = (initialData: Record<string, unknown>, failOnPut = true) => {
-    global.fetch = vi.fn().mockImplementation((url: string, options?: RequestInit) => {
-      // apiCall fetches a CSRF token before every mutating request.
-      if (url.includes('/csrf-token')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({ csrfToken: 'test-csrf' }),
-        });
-      }
-      if (url.includes('/api/settings/profile')) {
+  const setupMockFetch = (initialData: Record<string, unknown>, failOnPut = (_attempt: number) => true) => {
+    let attemptCount = 0;
+    let profile = ownProfileFixture('owner', { firstName: 'Test', lastName: 'Person', ...initialData });
+    global.fetch = vi.fn().mockImplementation(async (url: string, options?: RequestInit) => {
+      if (url === '/api/csrf-token') return Response.json({ csrfToken: 'test-csrf' });
+      if (url === '/api/settings/profile') {
         if (options?.method === 'PUT') {
-          if (failOnPut) {
-            return Promise.resolve({
-              ok: false,
-              status: 500,
-              json: () => Promise.resolve({ error: { message: 'Server error' } }),
-            });
+          if (failOnPut(++attemptCount)) {
+            return Response.json({ success: false, error: { message: 'Server error' } }, { status: 500 });
           }
-          return Promise.resolve({
-            ok: true,
-            json: () => Promise.resolve({ data: { profile: initialData } }),
-          });
+          profile = storedProfileFixture(profile, JSON.parse(String(options.body)));
         }
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({ data: { profile: initialData } }),
-        });
+        return Response.json({ success: true, data: { profile } });
       }
-      return Promise.reject(new Error('Unknown URL'));
+      throw new Error(`Unexpected request: ${url}`);
     });
+    return () => attemptCount;
   };
 
   it('retains form values when API update fails', async () => {
@@ -107,13 +100,10 @@ describe('Property 4: API Failure State Preservation', () => {
       await waitFor(() => expect(result.current.isLoading).toBe(false), { timeout: 2000 });
 
       const beforeSave = result.current.form.getValues().fullName;
+      expect(beforeSave).toBe(fullName);
 
       await act(async () => {
-        try {
-          await result.current.saveProfile(result.current.form.getValues());
-        } catch {
-          // Expected
-        }
+        await expect(result.current.saveProfile(result.current.form.getValues())).rejects.toMatchObject({ status: 500 });
       });
 
       const afterFailure = result.current.form.getValues().fullName;
@@ -147,11 +137,7 @@ describe('Property 4: API Failure State Preservation', () => {
       // Multiple failures
       for (let i = 0; i < 2; i++) {
         await act(async () => {
-          try {
-            await result.current.saveProfile(result.current.form.getValues());
-          } catch {
-            // Expected
-          }
+          await expect(result.current.saveProfile(result.current.form.getValues())).rejects.toMatchObject({ status: 500 });
         });
       }
 
@@ -192,11 +178,7 @@ describe('Property 4: API Failure State Preservation', () => {
 
       // Try to save
       await act(async () => {
-        try {
-          await result.current.saveProfile(result.current.form.getValues());
-        } catch {
-          // Expected
-        }
+        await expect(result.current.saveProfile(result.current.form.getValues())).rejects.toMatchObject({ status: 500 });
       });
 
       // Still dirty and value preserved
@@ -228,13 +210,10 @@ describe('Property 4: API Failure State Preservation', () => {
       await waitFor(() => expect(result.current.isLoading).toBe(false), { timeout: 2000 });
 
       const countryBefore = result.current.form.getValues().address?.country;
+      expect(countryBefore).toBe('ZM');
 
       await act(async () => {
-        try {
-          await result.current.saveProfile(result.current.form.getValues());
-        } catch {
-          // Expected
-        }
+        await expect(result.current.saveProfile(result.current.form.getValues())).rejects.toMatchObject({ status: 500 });
       });
 
       expect(result.current.form.getValues().address?.country).toBe(countryBefore);
@@ -248,7 +227,6 @@ describe('Property 4: API Failure State Preservation', () => {
     const testCases = fc.sample(safeStringArb, 10);
     
     for (const fullName of testCases) {
-      let attemptCount = 0;
       const initialData = {
         fullName,
         timezone: 'Africa/Lusaka',
@@ -257,38 +235,7 @@ describe('Property 4: API Failure State Preservation', () => {
       };
 
       const { queryClient, wrapper } = createTestSetup(initialData);
-      
-      // Custom mock for retry scenario
-      global.fetch = vi.fn().mockImplementation((url: string, options?: RequestInit) => {
-        // apiCall fetches a CSRF token before every mutating request.
-        if (url.includes('/csrf-token')) {
-          return Promise.resolve({
-            ok: true,
-            json: () => Promise.resolve({ csrfToken: 'test-csrf' }),
-          });
-        }
-        if (url.includes('/api/settings/profile')) {
-          if (options?.method === 'PUT') {
-            attemptCount++;
-            if (attemptCount === 1) {
-              return Promise.resolve({
-                ok: false,
-                status: 500,
-                json: () => Promise.resolve({ error: { message: 'Temporary error' } }),
-              });
-            }
-            return Promise.resolve({
-              ok: true,
-              json: () => Promise.resolve({ data: { profile: initialData } }),
-            });
-          }
-          return Promise.resolve({
-            ok: true,
-            json: () => Promise.resolve({ data: { profile: initialData } }),
-          });
-        }
-        return Promise.reject(new Error('Unknown URL'));
-      });
+      const attempts = setupMockFetch(initialData, attempt => attempt === 1);
 
       const { result, unmount } = renderHook(() => useProfileForm(), { wrapper });
 
@@ -298,13 +245,10 @@ describe('Property 4: API Failure State Preservation', () => {
 
       // First attempt fails
       await act(async () => {
-        try {
-          await result.current.saveProfile(result.current.form.getValues());
-        } catch {
-          // Expected
-        }
+        await expect(result.current.saveProfile(result.current.form.getValues())).rejects.toMatchObject({ status: 500 });
       });
 
+      expect(attempts()).toBe(1);
       expect(result.current.form.getValues().fullName).toBe(beforeAttempts);
 
       // Second attempt succeeds
@@ -312,11 +256,11 @@ describe('Property 4: API Failure State Preservation', () => {
         await result.current.saveProfile(result.current.form.getValues());
       });
 
+      expect(attempts()).toBe(2);
       expect(result.current.form.getValues().fullName).toBe(beforeAttempts);
 
       unmount();
       queryClient.clear();
-      attemptCount = 0;
     }
   }, 60000);
 });

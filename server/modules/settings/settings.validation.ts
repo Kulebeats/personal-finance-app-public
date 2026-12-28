@@ -54,7 +54,7 @@ export const updateNotificationPreferencesSchema = z.object({
 });
 
 export const updateDisplaySettingsSchema = z.object({
-  theme: z.enum(["light", "dark", "system"]).optional(),
+  theme: z.enum(["light", "dark", "system", "light-gray"]).optional(),
   currency: z.string().length(3).optional(),
   locale: z.string().max(10).optional(),
   timezone: z.string().max(100).optional(),

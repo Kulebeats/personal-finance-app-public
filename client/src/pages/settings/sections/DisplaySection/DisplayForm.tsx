@@ -1,107 +1,59 @@
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import {
-  displaySchema,
-  DisplayFormData,
-} from "@/features/settings/schemas/displaySchema";
-import { useDisplaySettings, useUpdateDisplaySettings } from "@/hooks/use-settings";
 import { SettingsCard } from "@/features/settings/components/SettingsCard";
 import { Button } from "@/components/ui/button";
 import { Loader2 } from "lucide-react";
-import React, { useEffect } from "react";
-import { toast } from "sonner";
 import { notifyInvalidSubmit } from "@/lib/forms/notifyInvalidSubmit";
 import { DisplayAppearanceFields } from "./DisplayAppearanceFields";
 import { DisplayFormatFields } from "./DisplayFormatFields";
+import { useDisplayEditor } from "./useDisplayEditor";
 
 export function DisplayForm() {
-  const { data: displaySettings, isLoading } = useDisplaySettings();
-  const updateDisplaySettings = useUpdateDisplaySettings();
-
-  const form = useForm<DisplayFormData>({
-    resolver: zodResolver(displaySchema),
-    defaultValues: {
-      theme: "light-gray",
-      locale: "en-US",
-      timezone: "Africa/Lusaka",
-      numberFormat: "US",
-      dateFormat: "MM/DD/YYYY",
-      firstDayOfWeek: "Sunday",
-      viewMode: "comfortable",
-    },
-  });
-
-  const { reset } = form;
-
-  // Populate form when data loads
-  useEffect(() => {
-    if (displaySettings) {
-      reset({
-        theme:
-          (displaySettings.theme as
-            | "light"
-            | "dark"
-            | "light-gray"
-            | "system") || "light-gray",
-        locale: displaySettings.locale || "en-US",
-        timezone: displaySettings.timezone || "Africa/Lusaka",
-        numberFormat: (displaySettings.numberFormat as "US" | "EU") || "US",
-        dateFormat:
-          (displaySettings.dateFormat as
-            | "MM/DD/YYYY"
-            | "DD/MM/YYYY"
-            | "YYYY-MM-DD") || "MM/DD/YYYY",
-        firstDayOfWeek:
-          (displaySettings.firstDayOfWeek as "Sunday" | "Monday") || "Sunday",
-        viewMode:
-          (displaySettings.viewMode as "comfortable" | "compact") ||
-          "comfortable",
-      });
-    }
-  }, [displaySettings, reset]);
-
-  const onSubmit = (data: DisplayFormData) => {
-    updateDisplaySettings.mutate(data);
-  };
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center py-8">
-        <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
-      </div>
-    );
-  }
+  const { form, submit, paused, failed, ready, saving, refreshing, hasEdits, canSave, retry } = useDisplayEditor();
 
   return (
     <SettingsCard
       title="Display Settings"
       description="Customize how information is displayed in the app"
     >
-      <form onSubmit={form.handleSubmit(onSubmit, notifyInvalidSubmit())} className="space-y-6">
-        <div className="space-y-4 max-w-xl">
-          <DisplayAppearanceFields form={form} />
+      {ready ? (
+        <form onSubmit={form.handleSubmit(submit, notifyInvalidSubmit())} className="space-y-6">
+          {refreshing && <p role="status" className="text-sm text-muted-foreground">Refreshing display settings before saving.</p>}
+          <fieldset disabled={saving} className="m-0 min-w-0 space-y-4 max-w-xl border-0 p-0">
+            <DisplayAppearanceFields form={form} disabled={saving} />
+            <DisplayFormatFields form={form} disabled={saving} />
+          </fieldset>
 
-          <DisplayFormatFields form={form} />
-        </div>
-
-        <div className="pt-4">
-          <Button
-            type="submit"
-            className="w-full bg-rose-400 hover:bg-rose-500 text-white font-medium h-10"
-            disabled={updateDisplaySettings.isPending}
-            aria-label="Save display settings"
-          >
-            {updateDisplaySettings.isPending ? (
-              <>
-                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                Saving...
-              </>
-            ) : (
-              "Save Display Settings"
-            )}
+          <div className="pt-4">
+            {!hasEdits && !saving && !refreshing && <p className="mb-2 text-sm text-muted-foreground">No unsaved changes.</p>}
+            <Button
+              type="submit"
+              className="w-full bg-rose-400 hover:bg-rose-500 text-white font-medium h-10"
+              disabled={!canSave || saving}
+              aria-label="Save display settings"
+            >
+              {saving ? (
+                <>
+                  <Loader2 aria-hidden="true" className="w-4 h-4 mr-2 animate-spin" />
+                  Saving...
+                </>
+              ) : (
+                "Save Display Settings"
+              )}
+            </Button>
+          </div>
+        </form>
+      ) : failed && !paused ? (
+        <div className="space-y-2">
+          <p role="alert" className="text-sm text-destructive">Display settings could not be verified.</p>
+          <Button type="button" variant="outline" onClick={retry} disabled={refreshing}>
+            {refreshing ? "Retrying…" : "Retry loading display settings"}
           </Button>
         </div>
-      </form>
+      ) : (
+        <div role="status" className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
+          {!paused && <Loader2 aria-hidden="true" className="w-6 h-6 animate-spin" />}
+          {paused ? "Waiting for a connection to load display settings." : "Loading display settings."}
+        </div>
+      )}
     </SettingsCard>
   );
 }

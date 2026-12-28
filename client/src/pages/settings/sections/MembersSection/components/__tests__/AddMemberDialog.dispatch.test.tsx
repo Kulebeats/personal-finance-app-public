@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { captureInvitationAuthority, InvitationAuthorityChangedError } from "@/hooks/invitation-authority";
 import { useInviteMember } from "@/hooks/use-household-membership";
-import { useHouseholdMembers } from "@/hooks/use-settings";
+import { useHouseholdMembers, useProfile } from "@/hooks/use-settings";
 import { clearCsrfToken, registerStepUpHandler } from "@/lib/api";
 import { activateOperationLifetime, captureOperationLifetime, createOperationLifetime, retireOperationLifetime } from "@/lib/operation-lifetime";
 import { AddMemberDialog } from "../AddMemberDialog";
@@ -21,6 +21,7 @@ const owner = { userId: actor.subject, role: "owner", name: "Fixture owner", joi
 const email = "partner@example.test";
 const token = (csrfToken: string) => Response.json({ csrfToken });
 const roster = (...members: unknown[]) => Response.json({ success: true, data: { members } });
+const profileResponse = (id: string) => Response.json({ success: true, data: { profile: { id } } });
 const created = () => Response.json({ success: true, data: { invitation: { id: "fixture-invite" } } });
 const refused = (status: number, code: string) => Response.json({ success: false, error: { code } }, { status });
 
@@ -61,10 +62,12 @@ function transport({
   tokens = [token("invite-token")],
   responses = [],
   members = [],
+  profiles = [],
 }: {
   tokens?: Array<Response | Promise<Response>>;
   responses?: Array<Response | Promise<Response>>;
   members?: Response[];
+  profiles?: Response[];
 } = {}) {
   const nextToken = vi.fn(async () => {
     const reply = tokens.shift();
@@ -78,6 +81,10 @@ function transport({
     if (path === "/api/csrf-token" && method === "GET") return nextToken();
     if (path === "/api/household/members" && method === "GET") {
       const reply = members.shift();
+      if (reply) return reply;
+    }
+    if (path === "/api/settings/profile" && method === "GET") {
+      const reply = profiles.shift();
       if (reply) return reply;
     }
     if (path === invitePath && method === "POST") {
@@ -259,6 +266,49 @@ it.each(["roster", "profile"] as const)("does not revive a held invite when its 
     expect(await outcome).toBeInstanceOf(InvitationAuthorityChangedError);
   });
   expect(writes).toEqual([]);
+});
+
+it.each([
+  { name: "a different subject", reply: () => profileResponse("another-member"), error: { authorityWithheld: true } },
+  { name: "a missing profile", reply: () => Response.json({ success: true, data: {} }), error: { authorityWithheld: true } },
+  { name: "a denied profile read", reply: () => refused(403, "FORBIDDEN"), error: { status: 403 } },
+])("retires a held invite after the profile GET returns $name and later recovers", async ({ reply, error }) => {
+  const held = Promise.withResolvers<Response>();
+  const cached = client.getQueryData(profileKey);
+  const { nextToken, writes } = transport({
+    tokens: [held.promise], responses: [created()], profiles: [reply(), profileResponse(actor.subject)],
+  });
+  renderHook(() => useProfile(), { wrapper: Provider });
+  const user = userEvent.setup();
+  render(<AddMemberDialog canInviteAdmin />, { wrapper: Provider });
+  await openDraft(user);
+  await user.click(send());
+  await waitFor(() => expect(nextToken).toHaveBeenCalledOnce());
+
+  await act(async () => { await client.refetchQueries({ queryKey: profileKey, exact: true }); });
+  expect(client.getQueryState(profileKey)?.error).toMatchObject(error);
+  expect(client.getQueryData(profileKey)).toBe(cached);
+  for (const role of ["member", null] as const) {
+    const authority = captureInvitationAuthority(client, captureOperationLifetime(), role, true);
+    try {
+      expect(() => authority.assertCurrent()).toThrow(InvitationAuthorityChangedError);
+    } finally {
+      authority.dispose();
+    }
+  }
+
+  await act(async () => { await client.refetchQueries({ queryKey: profileKey, exact: true }); });
+  expect(client.getQueryState(profileKey)?.status).toBe("success");
+  expect(client.getQueryData(profileKey)).toEqual({ id: actor.subject });
+  await act(async () => { held.resolve(token("invite-token")); });
+  await waitFor(() => expect(client.getMutationCache().getAll()[0]?.state.error).toBeInstanceOf(InvitationAuthorityChangedError));
+  expect(writes).toEqual([]);
+  expect(address()).toHaveValue(email);
+  await waitFor(() => expect(send()).toBeEnabled());
+
+  await user.click(send());
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  expect(writes).toEqual([expectedWrite()]);
 });
 
 it("permits an admin to revoke while reserving admin invitations for owners", () => {
