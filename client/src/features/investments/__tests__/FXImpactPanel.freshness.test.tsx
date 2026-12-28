@@ -40,7 +40,7 @@ afterEach(() => {
 it("withholds an earlier gain after a 422 refetch and shows the next successful read", async () => {
   let attribution = () => Response.json(gain("150.00"));
   vi.mocked(protectedFetch).mockImplementation(async url =>
-    String(url).endsWith("/analytics/fx-attribution") ? attribution() : Response.json([]));
+    String(url).endsWith("/analytics/fx-attribution") ? attribution() : Response.json({ data: [] }));
 
   render(<QueryClientProvider client={client}><FXImpactPanel /></QueryClientProvider>);
   expect(await screen.findAllByText("K150.00")).toHaveLength(2);

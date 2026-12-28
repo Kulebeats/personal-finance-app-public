@@ -52,7 +52,7 @@ vi.mock("@/lib/protected-media", async (original) => ({
     return use(source);
   },
 }));
-vi.mock("sonner", () => ({ toast: { success: toastSuccess, error: toastError, info: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { success: mock.toastSuccess, error: mock.toastError, info: vi.fn() } }));
 vi.mock("@/components/session/ProtectedImage", () => ({ ProtectedImage: () => null }));
 vi.mock("@/hooks/useAccounts", async (original) => ({
   ...await original<typeof import("@/hooks/useAccounts")>(),
