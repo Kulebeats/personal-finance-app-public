@@ -19,6 +19,7 @@ import {
 } from "@shared/schema";
 import { db, pool } from "../db";
 import { hashPassword } from "../auth";
+import { recordRecurringDenomination } from "../services/recurring/RecurringDenomination";
 import { postCronDoor } from "./cron-door-fixture";
 import { getTestApp } from "./fixtures";
 
@@ -143,10 +144,14 @@ describe("FIN-01 / OPS-005 a member's private sources stay hidden from the other
       { id: ids.privateAccountTxn, householdId, accountId: ids.privateAccount, categoryId: ids.category, type: "expense",
         currency: "ZMW", date: range.from, amount: amounts.accountTxn, name: names.privateAccountTxn, isPrivate: false, ownerUserId: aliceId },
     ]);
-    await db.insert(recurringTransactions).values({
-      id: ids.rule, householdId, accountId: ids.privateAccount, name: names.rule, amount: amounts.rule,
-      type: "expense", frequency: "monthly", startDate: utcDate(3), nextDueDate: utcDate(3),
-      reminderDays: 3, detectionMethod: "manual", isActive: true, isPaused: false,
+    // Created the way the app creates it: the rule and its confirmed currency in one transaction.
+    await db.transaction(async tx => {
+      const [rule] = await tx.insert(recurringTransactions).values({
+        id: ids.rule, householdId, accountId: ids.privateAccount, name: names.rule, amount: amounts.rule,
+        type: "expense", frequency: "monthly", startDate: utcDate(3), nextDueDate: utcDate(3),
+        reminderDays: 3, detectionMethod: "manual", isActive: true, isPaused: false,
+      }).returning();
+      await recordRecurringDenomination(tx, rule, "ZMW", aliceId, "manual_creation");
     });
     await db.insert(goals).values([
       { id: ids.hiddenGoal, householdId, name: "Family holiday", type: "save_up", goalType: "other", targetAmount: "50000.00",

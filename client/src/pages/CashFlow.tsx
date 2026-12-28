@@ -59,6 +59,7 @@ export default function CashFlow() {
     cashflowData,
     interval,
     hasForecast,
+    forecastLeftOutCount,
     metadata,
   } = useCashFlowData(filters, view === "budget" || view === "forecast" ? "bar" : view);
 
@@ -208,7 +209,7 @@ export default function CashFlow() {
 
         {/* Multi-Currency Warning */}
         {metadata && <CurrencyWarning metadata={metadata} />}
-        {view !== "forecast" && <ForecastLeftOutNotice count={metadata?.forecastConfig?.unconfirmedRecurringCount} />}
+        {view !== "forecast" && <ForecastLeftOutNotice count={forecastLeftOutCount} />}
 
         {/* Breakdown Charts */}
         <div className="grid gap-6 md:grid-cols-2">

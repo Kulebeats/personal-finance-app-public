@@ -190,6 +190,8 @@ export function useCashFlowData(
     // Forecast metadata
     hasForecast,
     forecastConfig,
+    // Known only from a settled, successful read: a cached count can outlive the report it described.
+    forecastLeftOutCount: cashflowError || cashflowFetching ? undefined : forecastConfig?.unconfirmedRecurringCount,
     // Metadata for currency warnings
     metadata: cashflowData?.metadata,
   };

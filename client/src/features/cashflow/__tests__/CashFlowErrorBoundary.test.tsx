@@ -112,6 +112,7 @@ vi.mock("@/features/cashflow/components/CurrencyWarning", () => ({
 type HookResult = {
   data?: unknown;
   isLoading?: boolean;
+  isFetching?: boolean;
   error?: unknown;
   refetch?: () => void;
 };
@@ -239,6 +240,40 @@ describe("CashFlow Error Handling", () => {
     expect(screen.queryByTestId("table-error")).not.toBeInTheDocument();
     expect(screen.getAllByText("$0", { exact: true })).toHaveLength(4);
     expect(screen.getByText("0.0% Rate")).toBeInTheDocument();
+  });
+
+  it("shows the left-out recurring count only from a settled, successful cash-flow read", () => {
+    const zero = { amount: "0.00", currency: "USD" };
+    const report = (unconfirmedRecurringCount: number) => ({
+      range: { from: "2024-01-01", to: "2024-01-31", interval: "month", baseCurrency: "USD", elapsedPeriods: 1 },
+      series: [],
+      totals: { income: zero, expenses: zero, savings: zero, debt: zero, savingsRate: 0 },
+      metadata: { forecastConfig: { enabled: true, horizonMonths: 3, dataSourcesUsed: ["recurring"], unconfirmedRecurringCount } },
+    });
+    const settled = { isLoading: false, isFetching: false, error: null, refetch: vi.fn() };
+    const page = () => (
+      <QueryClientProvider client={queryClient}>
+        <CashFlow key={JSON.stringify(reportsState.cashflow)} />
+      </QueryClientProvider>
+    );
+    const notice = /currency isn't confirmed/;
+
+    reportsState.cashflow = { ...settled, data: report(2) };
+    const { rerender } = render(page());
+    expect(screen.getByText(/^2 recurring items aren't in this forecast/)).toBeInTheDocument();
+
+    // The same key keeps its old response while it refreshes and after the refresh fails.
+    reportsState.cashflow = { ...settled, data: report(2), isFetching: true };
+    rerender(page());
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+
+    reportsState.cashflow = { ...settled, data: report(2), error: new Error("Rate unavailable") };
+    rerender(page());
+    expect(screen.queryByText(notice)).not.toBeInTheDocument();
+
+    reportsState.cashflow = { ...settled, data: report(1) };
+    rerender(page());
+    expect(screen.getByText(/^1 recurring item isn't in this forecast/)).toBeInTheDocument();
   });
 
   it("should allow user to retry after error", async () => {
