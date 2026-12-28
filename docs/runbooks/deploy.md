@@ -293,6 +293,12 @@ so no process runs the jobs) or `SCHEDULER_START_UNRECORDED` (this process could
 the start row; check the database grants on `jobs` and the "Scheduler start could not be
 recorded" log).
 
+Queued events, security e-mails among them, are not in that report. `GET /api/admin/jobs` (any
+system role) carries `outbox`: `processorRunning`, `due` with `oldestDueSeconds`, and `delayed`
+once something has been due for over five minutes. `undeliverable` events used up their retries,
+`outcomeUnknown` e-mails were started with no recorded result (they are never resent), and
+`abandoned` events were claimed by a process that stopped. Any of the last three above zero needs a look.
+
 **Cookie/session continuity smoke:** log in, then make a second authenticated request and
 confirm the session persists. A logged-out second request requires investigation of the
 session/auth/proxy/cookie chain; this smoke alone does not prove database CA/hostname
