@@ -24,12 +24,14 @@ export interface OutboxHealth {
   readonly stalled: number;
 }
 
+/** The worker ignores the creation time, so an event stamped ahead of the database clock is due already. */
+const queuedAt = sql`LEAST(${outboxEvents.createdAt}, now())`;
 /** When an event became selectable, by the rules of outboxEventService.getPendingEvents; null when it never is. */
 const dueAt = sql`CASE
   WHEN ${outboxEvents.eventType} <> ${EventTypes.SECURITY_NOTICE_REQUESTED} THEN CASE ${outboxEvents.status}
-    WHEN 'pending' THEN ${outboxEvents.createdAt} WHEN 'failed' THEN ${outboxEvents.nextRetryAt} END
+    WHEN 'pending' THEN ${queuedAt} WHEN 'failed' THEN ${outboxEvents.nextRetryAt} END
   WHEN ${outboxEvents.dispatchStartedAt} IS NOT NULL THEN NULL
-  WHEN ${outboxEvents.status} IN ('pending', 'failed') THEN COALESCE(${outboxEvents.nextRetryAt}, ${outboxEvents.createdAt})
+  WHEN ${outboxEvents.status} IN ('pending', 'failed') THEN COALESCE(${outboxEvents.nextRetryAt}, ${queuedAt})
   WHEN ${outboxEvents.status} = 'processing' THEN ${outboxEvents.dispatchLeaseUntil}
 END`;
 const longAgo = sql`now() - make_interval(secs => ${OUTBOX_DELAY_SECONDS})`;
