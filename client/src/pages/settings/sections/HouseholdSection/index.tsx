@@ -1,38 +1,47 @@
-import { Suspense } from "react";
+import { Suspense, useCallback, useRef, useState, useSyncExternalStore } from "react";
+import { Button } from "@/components/ui/button";
 import { ErrorBoundary } from "@/features/settings/components/ErrorBoundary";
 import { LoadingSection } from "@/features/settings/components/LoadingSection";
 import { SettingsCard } from "@/features/settings/components/SettingsCard";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { apiCall, type ApiError } from "@/lib/api";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { captureOperationLifetime, subscribeOperationLifetimeRetirement } from "@/lib/operation-lifetime";
+import { isHouseholdActionOnline, subscribeHouseholdConnectivity } from "@/hooks/household-action-online";
 import { CreateHouseholdForm } from "./components/CreateHouseholdForm";
 import { EditHouseholdForm } from "./components/EditHouseholdForm";
 import { BudgetRolloverSetting } from "./components/BudgetRolloverSetting";
 import { ExchangeRates } from "./components/ExchangeRates";
-import { HouseholdData } from "./types";
+import { fetchHouseholdGeneral, householdGeneralAuthorityWithheld, isHouseholdMissing } from "./household-general";
+import type { HouseholdData } from "./types";
 
-// V7 response envelope (server/core/http success()).
-interface Envelope<T> {
-  success: boolean;
-  data: T;
-}
+const generalKey = ["householdGeneral"] as const;
 
-// FIX P7b-3: same fix as Dashboard.tsx's onboarding gate and use-settings.ts's
-// fetchHousehold - route through apiCall so the thrown error carries the
-// real `code`/`status`, not just message prose that could be reworded.
-async function fetchHouseholdGeneral(): Promise<HouseholdData> {
-  const result = await apiCall<Envelope<HouseholdData>>("/household/general");
-  return result.data;
-}
+type ReadPhase = "idle" | "paused" | "resuming" | "invalidated" | "refreshing";
 
-// Structural check: true when the household query failed because this user
-// has no household yet (not any other error). Keys off the distinguishable
-// HOUSEHOLD_NOT_FOUND code first, falling back to the HTTP 404 status - this
-// specific endpoint 404s ONLY for the no-household case - so it still works
-// against a server that hasn't deployed the new code yet.
-function isHouseholdNotFoundError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  const apiError = error as ApiError;
-  return apiError.code === "HOUSEHOLD_NOT_FOUND" || apiError.status === 404;
+function useHouseholdReadPhase(client: QueryClient) {
+  const wasPaused = useRef(false);
+  const subscribe = useCallback((notify: () => void) => {
+    const observe = () => {
+      const status = client.getQueryState(generalKey)?.fetchStatus;
+      if (status === "paused") wasPaused.current = true;
+      else if (status !== "fetching") wasPaused.current = false;
+    };
+    observe();
+    return client.getQueryCache().subscribe(({ query }) => {
+      if (query.queryKey.length !== 1 || query.queryKey[0] !== generalKey[0]) return;
+      // Observe pauses even if reconnect and the resumed fetch occur in one React batch.
+      observe();
+      notify();
+    });
+  }, [client]);
+  const snapshot = (): ReadPhase => {
+    const state = client.getQueryState(generalKey);
+    if (state?.fetchStatus === "paused") return "paused";
+    if (state?.fetchStatus === "fetching" && wasPaused.current) return "resuming";
+    if (state?.isInvalidated) return "invalidated";
+    if (state?.fetchStatus === "fetching") return "refreshing";
+    return "idle";
+  };
+  return useSyncExternalStore(subscribe, snapshot, () => "idle");
 }
 
 const months = [
@@ -65,39 +74,54 @@ const currencies = [
 
 export default function HouseholdSection() {
   const queryClient = useQueryClient();
-  const { data, isLoading, error } = useQuery({
-    queryKey: ["householdGeneral"],
-    queryFn: fetchHouseholdGeneral,
+  const [operation] = useState(captureOperationLifetime);
+  const isCurrent = () => operation === captureOperationLifetime() && operation?.active !== false;
+  const active = useSyncExternalStore(subscribeOperationLifetimeRetirement, isCurrent, isCurrent);
+  const online = useSyncExternalStore(subscribeHouseholdConnectivity, isHouseholdActionOnline, isHouseholdActionOnline);
+  const query = useQuery({
+    queryKey: generalKey,
+    queryFn: ({ client, signal }) => fetchHouseholdGeneral(signal, operation, client.getQueryState(generalKey)?.error),
+    enabled: active,
+    retry: false,
   });
+  const readPhase = useHouseholdReadPhase(queryClient);
+  const cache = queryClient.getQueryState<HouseholdData>(generalKey);
+  const readError = cache?.error ?? query.error;
+  const readFailed = cache?.status === "error" || query.isError;
 
-  if (error) {
-    const errorMessage =
-      error instanceof Error
-        ? error.message
-        : "Failed to load household settings";
-    const isNotFound = isHouseholdNotFoundError(error);
+  const expectedId = operation?.expectations?.household;
+  const wrongHousehold = !!query.data && (!query.data.household ||
+    (expectedId !== undefined && query.data.household.id !== expectedId));
+  const data = active && !wrongHousehold && !householdGeneralAuthorityWithheld(readError) ? query.data : undefined;
+  const paused = readPhase === "paused";
+  const checking = readPhase === "resuming";
+  const showActions = !!data && !readFailed && !paused && !checking && cache?.data === data;
+  const currentHousehold = cache?.data?.household;
+  const exchangeCurrency = data && !readFailed && (readPhase === "idle" || readPhase === "refreshing") &&
+    cache?.status === "success" && currentHousehold?.id === data.household.id &&
+    currentHousehold?.currency === data.household.currency ? data.household.currency : undefined;
+  const canCreate = active && online && !paused && !query.data && !expectedId && isHouseholdMissing(readError);
 
-    return (
-      <ErrorBoundary sectionName="Household">
-        <SettingsCard
-          title="Household Settings"
-          description="Manage your household configuration"
-        >
-          {isNotFound ? (
-            <CreateHouseholdForm
-              currencies={currencies}
-              onSuccess={() =>
-                queryClient.invalidateQueries({
-                  queryKey: ["householdGeneral"],
-                })
-              }
-            />
-          ) : (
-            <p className="text-sm text-destructive">{errorMessage}</p>
-          )}
-        </SettingsCard>
-      </ErrorBoundary>
+  let feedback;
+  if (!active) {
+    feedback = <p role="status">Household settings are unavailable for this session.</p>;
+  } else if (canCreate) {
+    feedback = <CreateHouseholdForm currencies={currencies}
+      onSuccess={() => queryClient.invalidateQueries({ queryKey: generalKey, exact: true })} />;
+  } else if (readFailed || wrongHousehold) {
+    feedback = (
+      <div className="flex flex-wrap items-center gap-2">
+        <p role="alert" className="text-sm text-destructive">Household settings could not be loaded.</p>
+        <Button type="button" variant="outline" size="sm" disabled={!online || query.fetchStatus !== "idle"}
+          onClick={() => { void query.refetch({ cancelRefetch: false }); }}>
+          Retry loading household settings
+        </Button>
+      </div>
     );
+  } else if (paused || (!data && !online)) {
+    feedback = <p role="status">Connect to the internet to load household settings.</p>;
+  } else if (!data || checking) {
+    feedback = <p role="status">Loading household settings…</p>;
   }
 
   return (
@@ -107,23 +131,23 @@ export default function HouseholdSection() {
           <SettingsCard
             title="Household Settings"
             description="Manage your household name, currency, and fiscal year"
-            isLoading={isLoading}
           >
+            {feedback}
             {data && (
-              <>
+              <div key={data.household.id} hidden={!showActions}>
                 <EditHouseholdForm
                   data={data}
                   currencies={currencies}
                   months={months}
                 />
-                <BudgetRolloverSetting />
-              </>
+              </div>
             )}
+            {showActions && <BudgetRolloverSetting />}
           </SettingsCard>
-          {data && (
+          {exchangeCurrency && (
             <ExchangeRates
-              key={data.household.currency}
-              householdCurrency={data.household.currency}
+              key={exchangeCurrency}
+              householdCurrency={exchangeCurrency}
               currencies={currencies}
             />
           )}

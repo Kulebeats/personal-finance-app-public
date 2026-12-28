@@ -142,7 +142,8 @@ describe("settings section mutations attach x-csrf-token", () => {
   });
 
   it("updateHouseholdGeneral PUTs with the cached token (no manual token round-trip)", async () => {
-    const household = { household: { id: "h1", name: "Casa" } };
+    const household = { household: { id: "11111111-1111-4111-8111-111111111111",
+      name: "Casa", currency: "ZMW", fiscalYearStartMonth: null } };
     mockFetch.mockResolvedValue(
       mockFetchResponse({ success: true, data: household }),
     );

@@ -131,6 +131,9 @@ const SPECS = [
   { spec: 'e2e/completion-r05-personal-preferences.spec.ts', config: COMPLETION, mutants: [
     m('personal settings save all nine offered fields and survive a fresh server read', 'preferences', 'PUT', '/api/settings/user-preferences', 'ocrConfidenceThreshold'),
     m('first personal account appears under default All, while saved Shared shows a filtered empty state', 'account-filter', 'PUT', '/api/settings/user-preferences', 'defaultAccountFilter')] },
+  { spec: 'e2e/completion-r05-household-general.spec.ts', config: COMPLETION, mutants: [
+    m('a household owner renames it without changing the currency or fiscal year', 'household-rename',
+      'PUT', '/api/household/general', 'name')] },
   { spec: 'e2e/completion-r08-reconcile-balance.spec.ts', config: COMPLETION, mutants: [
     m('account detail previews a card statement and posts one reviewed correction', 'card', 'POST', ACCOUNTS, 'initialBalance')] },
   { spec: 'e2e/completion-qa01-receipts.spec.ts', config: COMPLETION, mutants: [

@@ -3,7 +3,7 @@ export interface HouseholdData {
     id: string;
     name: string;
     currency: string;
-    fiscalYearStartMonth: number;
+    fiscalYearStartMonth: number | null;
   };
-  preferences: unknown;
+  preferences?: unknown;
 }
