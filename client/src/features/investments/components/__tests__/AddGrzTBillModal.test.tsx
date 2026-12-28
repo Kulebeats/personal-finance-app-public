@@ -56,6 +56,8 @@ it("NEW-35: shows the days the yield covers when a bill is bought part-way throu
   render(<AddGrzTBillModal open><button>Record</button></AddGrzTBillModal>);
   fireEvent.change(screen.getByLabelText("Purchase Date"), { target: { value: "2026-07-01" } });
   expect(screen.getByText("91 days from purchase, used for the yield.")).toBeVisible();
+  expect(screen.queryByText(/Longer than the tenor/)).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Maturity Date"), { target: { value: "2027-01-17" } });
   expect(screen.getByText("200 days from purchase, used for the yield.")).toBeVisible();
+  expect(screen.getByText(/^Longer than the tenor/)).toBeVisible();
 });

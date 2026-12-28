@@ -45,3 +45,11 @@ it("renders the same contractual maturity day in bond and T-bill existing table 
     <GRZTBillsTable tbills={[bill]} formatCurrency={mocks.format} /></>);
   expect(screen.getAllByText("May 10, 2029")).toHaveLength(2); expect(screen.queryByText(/May 9, 2029/)).not.toBeInTheDocument();
 });
+it("asks for a date check only on a T-bill held for longer than its tenor (NEW-35)", () => {
+  const bill: GrzTBill = { id: "bill", tbillName: "Tenor bill", isin: null, tenorDays: 182, faceValue: { amount: "1000.00", currency: "ZMW" }, purchasePrice: { amount: "950.00", currency: "ZMW" },
+    purchaseDate: "2028-11-09", purchaseYield: null, discountAmount: { amount: "50.00", currency: "ZMW" }, maturityDate: "2029-05-10", status: "active", createdAt: "2028-11-09" };
+  const { rerender } = render(<GRZTBillsTable tbills={[bill]} formatCurrency={mocks.format} />);
+  expect(screen.queryByText(/^Longer than the tenor/)).not.toBeInTheDocument();
+  rerender(<GRZTBillsTable tbills={[{ ...bill, purchaseDate: "2028-11-08" }]} formatCurrency={mocks.format} />);
+  expect(screen.getByText(/^Longer than the tenor/)).toBeVisible(); expect(screen.getByText("May 10, 2029")).toBeVisible();
+});

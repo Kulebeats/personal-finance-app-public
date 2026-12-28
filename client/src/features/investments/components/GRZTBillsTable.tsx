@@ -11,6 +11,7 @@ import type { GrzTBill } from "@/hooks/useGrzSecurities";
 import { toMoneyNumber } from "@/lib/money";
 import { formatDisplayDate } from "@/lib/dates";
 import { TBillReceiptAction } from "./TBillReceiptForm";
+import { LONGER_THAN_TENOR, tbillDaysHeld } from "./tbillTerm";
 
 const STATUS_LABELS: Partial<Record<GrzTBill["status"], string>> = { awaiting_receipt: "Awaiting receipt" };
 
@@ -69,6 +70,9 @@ export function GRZTBillsTable({
                   </TableCell>
                   <TableCell>
                     {formatDisplayDate(tbill.maturityDate)}
+                    {tbillDaysHeld(tbill.purchaseDate, tbill.maturityDate) > tbill.tenorDays && (
+                      <div className="text-xs text-muted-foreground">{LONGER_THAN_TENOR}</div>
+                    )}
                   </TableCell>
                   <TableCell className="text-right">
                     {formatCurrency(toMoneyNumber(tbill.faceValue), "ZMW")}

@@ -34,7 +34,8 @@ import { useAccounts } from "@/hooks/useAccounts";
 import { TBillSettlementAccountField } from "./TBillSettlementAccountField";
 import { Loader2 } from "lucide-react";
 import { useHouseholdCalendarToday } from "@/lib/calendarZone";
-import { calendarDaysBetween, shiftCalendarDate } from "@shared/household-calendar";
+import { shiftCalendarDate } from "@shared/household-calendar";
+import { LONGER_THAN_TENOR, tbillDaysHeld } from "./tbillTerm";
 import { tbillFormSchema } from "./AddGrzTBillModalData";
 
 const formSchema = tbillFormSchema;
@@ -87,8 +88,8 @@ export function AddGrzTBillModal({
     if (CALENDAR_DATE.test(purchase) && Number.isInteger(tenor)) form.setValue("maturityDate", shiftCalendarDate(purchase, tenor));
   };
 
-  const [purchased, matures] = form.watch(["purchaseDate", "maturityDate"]);
-  const daysHeld = CALENDAR_DATE.test(purchased) && CALENDAR_DATE.test(matures) ? calendarDaysBetween(purchased, matures) : 0;
+  const [purchased, matures, tenorDays] = form.watch(["purchaseDate", "maturityDate", "tenorDays"]);
+  const daysHeld = tbillDaysHeld(purchased, matures);
 
   async function onSubmit(values: z.infer<typeof formSchema>) {
     try {
@@ -246,6 +247,7 @@ export function AddGrzTBillModal({
                     </FormControl>
                     <FormDescription>
                       {daysHeld > 0 ? `${daysHeld} days from purchase, used for the yield.` : "Must fall after the purchase date."}
+                      {daysHeld > Number(tenorDays) && <span className="block">{LONGER_THAN_TENOR}</span>}
                     </FormDescription>
                     <FormMessage />
                   </FormItem>
