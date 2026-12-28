@@ -6,7 +6,18 @@ import { Check, ChevronDown, ChevronUp } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
-const Select = SelectPrimitive.Root;
+/**
+ * Inside a form, Radix mirrors the value in a hidden native select. When a new value arrives together with
+ * its option, that select reports "" first. No item can have an empty value, so "" is never a choice.
+ */
+function Select({ onValueChange, ...props }: React.ComponentProps<typeof SelectPrimitive.Root>) {
+  return (
+    <SelectPrimitive.Root
+      {...props}
+      onValueChange={onValueChange && ((value) => { if (value) onValueChange(value); })}
+    />
+  );
+}
 
 const SelectGroup = SelectPrimitive.Group;
 
