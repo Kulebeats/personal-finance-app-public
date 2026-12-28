@@ -119,7 +119,7 @@ export class InvestmentService {
   // =========================================================================
 
   async getHoldings(caller: HouseholdContext, filters: ListHoldingsQuery, baseCurrencyRequest: string, session: HoldingReadSession) {
-    return valueVisibleHoldings(caller, session, filters, async results => {
+    return valueVisibleHoldings(caller, session, filters, async (results, day) => {
       // Only authorized custody contributes denominations to the FX request.
       const currencies = new Set(
         results
@@ -130,7 +130,8 @@ export class InvestmentService {
       const fxRatesByCurrency = await getLatestFxRates(
         Array.from(currencies),
         baseCurrencyRequest,
-        caller.householdId
+        caller.householdId,
+        day
       );
 
       return results.map(({ holding, security, verifiedOpeningRate }) => {

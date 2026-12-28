@@ -20,6 +20,7 @@ import { eq, inArray, and } from "drizzle-orm";
 import { readLatestFxRates } from "../../core/calculations/currency/latest-rates-query";
 import { Money } from "../../core/money";
 import { buildGoalBalanceUpdate } from "../goalCalculations";
+import { readValuationDay, type ValuationDay } from "../householdCalendarToday";
 import {
   assertHouseholdSecurityPriceAvailable,
   householdPricedSecurityColumns,
@@ -51,11 +52,13 @@ export async function hasAutoSyncAssignments(
 }
 
 /**
- * Calculate the total balance from all account assignments for a goal
+ * Calculate the total balance from all account assignments for a goal. A caller that
+ * also saves a forecast passes the `day` it counts from, so both use one day (NEW-15).
  */
 export async function calculateAssignmentBalance(
   goalId: string,
-  tx?: TransactionType
+  tx?: TransactionType,
+  day?: ValuationDay
 ): Promise<Money> {
   const executor: DbExecutor = tx ?? db;
   const [goal] = await executor
@@ -89,7 +92,8 @@ export async function calculateAssignmentBalance(
       accountIds,
       goal.currency || "ZMW",
       goal.householdId,
-      executor
+      executor,
+      day
     );
   }
 
@@ -136,14 +140,17 @@ export async function calculateHoldingsValue(
   accountIds: string[],
   baseCurrency: string,
   householdId: string,
-  executor: DbExecutor
+  executor: DbExecutor,
+  valuationDay?: ValuationDay
 ): Promise<Money> {
   // FIX DATA-GOAL-005: Filter holdings by household to prevent cross-tenant access
+  // Prices and rates come from one day, even when midnight passes between the reads.
+  const day = valuationDay ?? await readValuationDay(executor, householdId);
   const holdingsRows = await executor
     .select({
       holding: holdings,
-      security: householdPricedSecurityColumns(householdId),
-      priceEvidence: householdSecurityPriceEvidence(householdId),
+      security: householdPricedSecurityColumns(householdId, day.ownDate),
+      priceEvidence: householdSecurityPriceEvidence(householdId, day.ownDate),
     })
     .from(holdings)
     .innerJoin(securities, eq(holdings.securityId, securities.id))
@@ -166,7 +173,7 @@ export async function calculateHoldingsValue(
   );
 
   // Use centralized calculation engine for FX rates
-  const fxRatesByCurrency = await readLatestFxRates(executor, fxRates, currencies, normalizedBase, householdId);
+  const fxRatesByCurrency = await readLatestFxRates(executor, fxRates, currencies, normalizedBase, householdId, day);
 
   // A-30: the holdings screen's price-evidence check. A position with shares and
   // no usable price throws "unavailable"; it is never valued at zero.

@@ -145,7 +145,8 @@ describe("R13 generic holdings GET/list reauthorizes actual custody before value
     const metrics = vi.spyOn(portfolioValuationService, "computeHoldingMetrics");
     const response = await get().expect(422);
     expect(rates).toHaveBeenCalledTimes(1);
-    expect(rates).toHaveBeenCalledWith(["XTS"], "ZMW", expect.any(String));
+    expect(rates).toHaveBeenCalledWith(["XTS"], "ZMW", expect.any(String),
+      { asOf: expect.any(Date), ownDate: expect.any(String), utcDate: expect.any(String) });
     const resolvedRates = await rates.mock.results[0].value;
     expect(resolvedRates).toBeInstanceOf(Map);
     expect(resolvedRates.has("XTS")).toBe(false);

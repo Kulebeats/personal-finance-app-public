@@ -10,10 +10,9 @@ import { db } from "../../db";
 import { readLatestFxRates } from "../../core/calculations/currency/latest-rates-query";
 import { Money } from "../../core/money";
 import { goalRepository } from "../../repositories/GoalRepository";
-import { userRepository } from "../../repositories/UserRepository";
 import { NotFoundError } from "../../utils/errorHandler";
 import { buildGoalBalanceUpdate } from "../goalCalculations";
-import { householdToday } from "../householdCalendarToday";
+import { calendarClock, readValuationDay, type ValuationDay } from "../householdCalendarToday";
 import {
   assertHouseholdSecurityPriceAvailable,
   householdPricedSecurityColumns,
@@ -42,8 +41,9 @@ export class GoalBaseService {
       householdId,
       options
     );
+    const asOf = calendarClock.now();
     const resolved = await Promise.all(
-      goalsList.map((goal) => this.applyInvestmentHoldingsProgress(goal))
+      goalsList.map((goal) => this.applyInvestmentHoldingsProgress(goal, undefined, asOf))
     );
     return resolved;
   }
@@ -70,31 +70,15 @@ export class GoalBaseService {
     );
   }
 
-  protected async getUserTimezone(userId: string): Promise<string> {
-    const settings = await userRepository.getDisplaySettings(userId);
-    if (settings?.timezone) {
-      return settings.timezone;
-    }
-
-    const user = await userRepository.findById(userId);
-    return user?.timezone ?? "UTC";
-  }
-
-  protected getTodayInTimezone(timezone: string): Date {
-    const today = new Date().toLocaleDateString("en-CA", {
-      timeZone: timezone,
-    });
-    return new Date(`${today}T00:00:00Z`);
-  }
-
-  protected async applyInvestmentHoldingsProgress(goal: Goal, tx?: TransactionType): Promise<Goal> {
+  /** `asOf` is the one instant of the whole answer: prices, rates and the forecast use its day (NEW-15). */
+  protected async applyInvestmentHoldingsProgress(goal: Goal, tx?: TransactionType, asOf = calendarClock.now()): Promise<Goal> {
     if (goal.type !== "investment" || goal.progressSource !== "holdings") {
       return goal;
     }
 
-    const holdingsTotal = await this.calculateHoldingsValue(goal, tx);
-    // NEW-15: the forecast counts from the household's calendar date.
-    const update = buildGoalBalanceUpdate(goal, holdingsTotal, await householdToday(tx ?? db, goal.householdId));
+    const day = await readValuationDay(tx ?? db, goal.householdId, asOf);
+    const holdingsTotal = await this.calculateHoldingsValue(goal, tx, day);
+    const update = buildGoalBalanceUpdate(goal, holdingsTotal, day.ownDate);
 
     return {
       ...goal,
@@ -119,10 +103,11 @@ export class GoalBaseService {
     goal: Goal,
     visibility: GoalSourceVisibility,
     tx: TransactionType,
+    asOf: Date,
   ): Promise<{ viewer: ViewerGoal<Goal>; valued: Goal | null }> {
     if (!visibility.progressVisible) return { viewer: toViewerGoal(goal, visibility), valued: null };
     try {
-      const valued = await this.applyInvestmentHoldingsProgress(goal, tx);
+      const valued = await this.applyInvestmentHoldingsProgress(goal, tx, asOf);
       return { viewer: toViewerGoal(valued, visibility), valued };
     } catch (error) {
       if (!isHouseholdSecurityPriceUnavailable(error) && !isMissingFxRate(error)) throw error;
@@ -145,7 +130,8 @@ export class GoalBaseService {
 
   protected async calculateHoldingsValue(
     goal: Goal,
-    tx?: TransactionType
+    tx?: TransactionType,
+    valuationDay?: ValuationDay
   ): Promise<Money> {
     const executor: DbExecutor = tx ?? db;
     const assignments = await executor
@@ -164,11 +150,13 @@ export class GoalBaseService {
       return Money.zero(goal.currency || "ZMW");
     }
 
+    // Prices and rates come from one day, even when midnight passes between the reads.
+    const day = valuationDay ?? await readValuationDay(executor, goal.householdId);
     const results = await executor
       .select({
         holding: holdings,
-        security: householdPricedSecurityColumns(goal.householdId),
-        priceEvidence: householdSecurityPriceEvidence(goal.householdId),
+        security: householdPricedSecurityColumns(goal.householdId, day.ownDate),
+        priceEvidence: householdSecurityPriceEvidence(goal.householdId, day.ownDate),
       })
       .from(holdings)
       .innerJoin(securities, eq(holdings.securityId, securities.id))
@@ -193,7 +181,7 @@ export class GoalBaseService {
     for (const { holding, priceEvidence } of results) {
       assertHouseholdSecurityPriceAvailable(priceEvidence, holding.quantity);
     }
-    const fxRatesByCurrency = await readLatestFxRates(executor, fxRates, currencies, baseCurrency, goal.householdId);
+    const fxRatesByCurrency = await readLatestFxRates(executor, fxRates, currencies, baseCurrency, goal.householdId, day);
 
     let totalValue = Money.zero(baseCurrency);
     for (const { holding, security } of results) {

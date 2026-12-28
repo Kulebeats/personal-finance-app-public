@@ -144,7 +144,10 @@ export class SnapshotWorker {
             const contributions: SnapshotContribution[] = [];
             let omittedEligibleAccounts = 0;
             const fxService = createFXRateService(createFXRateRepository(tx, fxRates));
-            const valuationContext = { database: tx, currentValueOnly: true, getLatestFxRates: (currencies: string[], to: string, household: string) => fxService.getLatestRatesMap(currencies, to, household) };
+            // A saved snapshot keeps its own UTC date for prices and rates (NEW-15).
+            const snapshotDay = { ownDate: today, utcDate: today };
+            const valuationContext = { database: tx, currentValueOnly: true, valuationDate: today,
+              getLatestFxRates: (currencies: string[], to: string, household: string) => fxService.getLatestRatesMap(currencies, to, household, snapshotDay) };
 
             // TODO-006/007: Get FX rates for multi-currency accounts
             const currencies = Array.from(
@@ -238,7 +241,7 @@ export class SnapshotWorker {
             // ----------------------------------------------------------------------
             if (!Object.values(inventory).every(count => count === 0)) {
               try {
-                await assertSnapshotPortfolioCoverage(tx, householdId);
+                await assertSnapshotPortfolioCoverage(tx, householdId, today);
                 const investmentData =
                   await portfolioValuationService.getHouseholdInvestmentValue(
                     householdId,

@@ -6,7 +6,9 @@ const summaryDb = vi.hoisted(() => ({ transaction: vi.fn(), execute: vi.fn() }))
 vi.mock("../../db", () => ({ db: summaryDb }));
 vi.mock("../../repositories/AccountCreationGrant", () => ({ lockAccountCreationGrant: vi.fn(), lockAccountHousehold: vi.fn() }));
 // adjustBalance dates its ledger row on the household calendar (FIN-13).
-vi.mock("../householdCalendarToday", () => ({ householdToday: vi.fn(async () => "2026-10-06") }));
+vi.mock("../householdCalendarToday", async importOriginal => ({
+  ...await importOriginal<typeof import("../householdCalendarToday")>(), householdToday: vi.fn(async () => "2026-10-06"),
+}));
 
 /**
  * Account Service Tests

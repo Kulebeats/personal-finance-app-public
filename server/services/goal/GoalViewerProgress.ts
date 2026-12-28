@@ -18,6 +18,7 @@ import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { accounts, goals, type Goal } from "@shared/schema";
 import { db } from "../../db";
+import { Money } from "../../core/money";
 import type { TransactionType } from "../../utils/withTransaction";
 import { visibleGoalProgressSources } from "../../core/authz/goal-progress-visibility";
 import { visibleAccountPredicate } from "../../core/authz/transaction-visibility";
@@ -194,6 +195,15 @@ export async function readGoalsWithVisibility(
   return rows.map(row => ({ goal: row.goal, visibility: toVerdict(row) }));
 }
 
+/**
+ * True for a goal its owner marked complete before it reached its target. It
+ * has nothing left to forecast until it is reopened, which computes the
+ * forecast again (NEW-15). The saved row keeps its last forecast.
+ */
+export function isCompletedBelowTarget(goal: Pick<ProgressFields, "type" | "isCompleted" | "currentAmount" | "targetAmount">): boolean {
+  return goal.isCompleted && goal.type !== "pay_down" && new Money(goal.currentAmount).lt(new Money(goal.targetAmount));
+}
+
 /** Pure: a missing verdict fails closed. */
 export function toViewerGoal<T extends ProgressFields>(
   goal: T,
@@ -205,7 +215,8 @@ export function toViewerGoal<T extends ProgressFields>(
     debtAccountId: verdict.debtAccountVisible ? goal.debtAccountId : null,
   };
   if (verdict.progressVisible) {
-    return { ...goal, ...pointers, progressAvailability: "available" };
+    const forecast = isCompletedBelowTarget(goal) ? { monthlyProjection: null, projectedCompletionDate: null } : {};
+    return { ...goal, ...pointers, ...forecast, progressAvailability: "available" };
   }
   return {
     ...goal,

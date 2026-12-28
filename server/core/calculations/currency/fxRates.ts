@@ -21,6 +21,7 @@ import { CalculationError } from "../errors";
 import { toMoney, type Money } from "../types";
 import { roundToDecimals } from "../helpers";
 import type { FXRateRepository } from "./fx-rate-repository";
+import type { RateDay } from "../../../services/householdCalendarToday";
 
 // Repository (types + Drizzle implementation) lives in a sibling file;
 // re-exported so every existing importer of "./fxRates" is unchanged.
@@ -124,12 +125,14 @@ export interface FXRateService {
    * @param fromCurrencies - Array of source currency codes
    * @param to - Target currency code
    * @param householdId - Household whose own manual rates apply first (R12)
+   * @param day - The dates of the valuation these rates belong to; absent means now (NEW-15)
    * @returns Map of currency code to rate
    */
   getLatestRatesMap(
     fromCurrencies: string[],
     to: string,
-    householdId: string
+    householdId: string,
+    day?: RateDay
   ): Promise<Map<string, number>>;
 
   /**
@@ -309,9 +312,10 @@ export function createFXRateService(
     async getLatestRatesMap(
       fromCurrencies: string[],
       to: string,
-      householdId: string
+      householdId: string,
+      day?: RateDay
     ): Promise<Map<string, number>> {
-      return repository.getLatestRates(fromCurrencies, to, householdId);
+      return repository.getLatestRates(fromCurrencies, to, householdId, day);
     },
 
     clearCache(): void {
@@ -371,7 +375,8 @@ export function getGlobalFXService(): FXRateService {
 export async function getLatestFxRates(
   fromCurrencies: string[],
   toCurrency: string,
-  householdId: string
+  householdId: string,
+  day?: RateDay
 ): Promise<Map<string, number>> {
-  return getGlobalFXService().getLatestRatesMap(fromCurrencies, toCurrency, householdId);
+  return getGlobalFXService().getLatestRatesMap(fromCurrencies, toCurrency, householdId, day);
 }

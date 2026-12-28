@@ -92,7 +92,7 @@ describe("FX fail-closed (SCP-321 follow-up)", () => {
 
       const known = { ...foreign, id: "known", costBasisZmw: "200.00" };
       const mixed = await portfolioValuationService.getHouseholdInvestmentValue("house", "ZMW", {
-        database: mockDb as never, getLatestFxRates: async () => rates,
+        database: mockDb as never, valuationDate: "2026-10-14", getLatestFxRates: async () => rates,
         source: { holdings: [known, foreign].map(holding => ({ holding, security })), bills: [], pensions: [] },
       });
       expect(mixed.totalValue.toString()).toBe("750.00");
@@ -146,7 +146,7 @@ describe("FX fail-closed (SCP-321 follow-up)", () => {
       const foreign = { id: "security", currency: "USD", type: "stock" as const, currentPrice: "3" };
       const native = { id: "native", currency: "ZMW", type: "stock" as const, currentPrice: "5" };
       const result = await portfolioValuationService.getHouseholdInvestmentValue("house", "ZMW", {
-        database: mockDb as never, getLatestFxRates: async () => new Map([["USD", 25]]),
+        database: mockDb as never, valuationDate: "2026-10-14", getLatestFxRates: async () => new Map([["USD", 25]]),
         source: { holdings: [{ holding, security: foreign },
           { holding: { ...holding, id: "other", securityId: native.id, quantity: "10", costBasis: "40" }, security: native }], bills: [], pensions: [] },
       });

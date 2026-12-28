@@ -62,8 +62,9 @@ export interface PortfolioValuationSource {
 
 /** Capture callers supply one snapshot; ordinary callers retain the live DB. */
 export interface ValuationReadContext {
-  /** Existing as-of dates must use the same price selection throughout a read. */
-  valuationDate?: string;
+  /** Chooses the household's own prices: its calendar date for a current value (NEW-15),
+   * or the date a snapshot is saved under. getLatestFxRates must use the same day. */
+  valuationDate: string;
   database: Pick<typeof db, "select">;
   getLatestFxRates: (currencies: string[], baseCurrency: string, householdId: string) => Promise<ReadonlyMap<string, number | string>>;
   /** Present only for ordinary actor-scoped reads; absent keeps trusted defaults. */
@@ -157,26 +158,17 @@ export class PortfolioValuationService {
     };
   }
 
-  /**
-   * Calculate total investment value for a household (Holdings only)
-   * Separated by security type.
-   */
-  async getHouseholdInvestmentValue(
-    householdId: string,
-    baseCurrency: string,
-    context?: ValuationReadContext,
-  ): Promise<HouseholdInvestmentValue> {
+  /** The household's holdings with its own price on the valuation date, or the shared reference. */
+  private readPricedHoldings(householdId: string, context: ValuationReadContext) {
     const priceEvidence = householdSecurityPriceProjection({
       householdId,
       securityId: securities.id,
       currency: securities.currency,
       globalReferencePrice: securities.currentPrice,
-      valuationDate: context?.valuationDate
-        ? sql`${context.valuationDate}::date`
-        : sql`(transaction_timestamp() AT TIME ZONE 'UTC')::date`,
+      valuationDate: sql`${context.valuationDate}::date`,
     });
     const selectedPrice = sql<string | null>`((${priceEvidence})->>'currentPrice')`;
-    const allHoldings = context?.source?.holdings ?? await (context?.database ?? db)
+    return context.database
       .select({
         holding: holdings,
         security: { ...getTableColumns(securities), currentPrice: selectedPrice },
@@ -190,15 +182,27 @@ export class PortfolioValuationService {
         and(
           eq(accounts.householdId, householdId),
           isNull(accounts.deletedAt),
-          context?.currentValueOnly ? ne(holdings.quantity, "0") : undefined,
-          context?.currentValueOnly
+          context.currentValueOnly ? ne(holdings.quantity, "0") : undefined,
+          context.currentValueOnly
             ? sql`(${selectedPrice} IS NULL OR ${selectedPrice}::numeric <> 0)`
             : undefined,
           ne(accounts.isHidden, true), // Preserve existing economic eligibility.
-          context?.accountIds !== undefined ? inArray(holdings.accountId, context.accountIds) : undefined,
-          context?.accountIds !== undefined ? eq(holdings.householdId, householdId) : undefined,
+          context.accountIds !== undefined ? inArray(holdings.accountId, context.accountIds) : undefined,
+          context.accountIds !== undefined ? eq(holdings.householdId, householdId) : undefined,
         )
       );
+  }
+
+  /**
+   * Calculate total investment value for a household (Holdings only)
+   * Separated by security type.
+   */
+  async getHouseholdInvestmentValue(
+    householdId: string,
+    baseCurrency: string,
+    context: ValuationReadContext,
+  ): Promise<HouseholdInvestmentValue> {
+    const allHoldings = context.source?.holdings ?? await this.readPricedHoldings(householdId, context);
 
     for (const row of allHoldings) {
       if ("priceEvidence" in row && row.priceEvidence) {
@@ -221,7 +225,7 @@ export class PortfolioValuationService {
     const currencies = allHoldings
       .map((h) => h.security.currency)
       .filter((c): c is string => Boolean(c));
-    const fxRatesMap = await (context?.getLatestFxRates ?? getLatestFxRates)(currencies, baseCurrency, householdId);
+    const fxRatesMap = await context.getLatestFxRates(currencies, baseCurrency, householdId);
 
     let totalValue = Money.zero(baseCurrency);
     let totalCostBasis: Money | null = Money.zero(baseCurrency);

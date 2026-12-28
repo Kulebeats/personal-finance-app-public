@@ -11,6 +11,7 @@
 import { eq, and, desc, lte } from "drizzle-orm";
 import { readLatestFxRates } from "./latest-rates-query";
 import { toSafeNumber } from "../helpers";
+import type { RateDay } from "../../../services/householdCalendarToday";
 import type { db } from "../../../db";
 import type { fxRates } from "@shared/schema";
 
@@ -49,7 +50,8 @@ export interface FXRateRepository {
   getLatestRates(
     fromCurrencies: string[],
     to: string,
-    householdId: string
+    householdId: string,
+    day?: RateDay
   ): Promise<Map<string, number>>;
 }
 
@@ -137,9 +139,10 @@ export function createFXRateRepository(
     async getLatestRates(
       fromCurrencies: string[],
       to: string,
-      householdId: string
+      householdId: string,
+      day?: RateDay
     ): Promise<Map<string, number>> {
-      return readLatestFxRates(database, fxRatesTable, fromCurrencies, to, householdId);
+      return readLatestFxRates(database, fxRatesTable, fromCurrencies, to, householdId, day);
     },
   };
 }

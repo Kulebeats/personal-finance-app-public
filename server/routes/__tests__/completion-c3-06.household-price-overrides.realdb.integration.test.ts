@@ -754,7 +754,8 @@ describe("C3-06 signed household security price overrides", () => {
     const originalRates = calculations.getLatestFxRates;
     const gate = vi.spyOn(calculations, "getLatestFxRates").mockImplementationOnce(async (...args) => {
       const rates = await originalRates(...args);
-      expect(args).toEqual([["ZMW"], "USD", fixture.homeHouseholdId]);
+      expect(args).toEqual([["ZMW"], "USD", fixture.homeHouseholdId,
+        { asOf: expect.any(Date), ownDate: fixture.today, utcDate: fixture.today }]);
       expect(rates.get("ZMW")).toBe(0.05);
       await putPrice("home", "2.0000").expect(200);
       return rates;

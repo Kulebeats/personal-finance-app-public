@@ -50,7 +50,7 @@ import { syncGoalsForAccount as doSyncGoalsForAccount } from "./assignment.sync"
 import { hasCountedSources } from "./GoalProgressSources";
 import { logAssignmentAudit, type GoalAuditRequest } from "./GoalWriteAudit";
 import { lockAccountHousehold } from "../../repositories/AccountCreationGrant";
-import { householdToday } from "../householdCalendarToday";
+import { readValuationDay } from "../householdCalendarToday";
 
 /** The assignment an update leaves: the requested fields over `current`. */
 function nextAssignmentData(
@@ -312,9 +312,11 @@ export class GoalAccountAssignmentService {
       );
     }
 
+    // NEW-15: the holdings are priced on the day the saved forecast counts from.
+    const day = await readValuationDay(tx, lockedGoal.householdId);
     let partialChange: Money | null = null;
     if (hasAutoSync) {
-      newBalanceMoney = await calculateAssignmentBalance(lockedGoal.id, tx);
+      newBalanceMoney = await calculateAssignmentBalance(lockedGoal.id, tx, day);
     } else if (assignment.assignmentType === "partial_balance") {
       const nextPartial = assignment.partialAmount
         ? new Money(assignment.partialAmount, lockedGoal.currency)
@@ -331,7 +333,7 @@ export class GoalAccountAssignmentService {
     if (placed) newBalanceMoney = placed.write.next;
     const newBalance = newBalanceMoney.toNumber();
     const previousBalance = previousBalanceMoney.toNumber();
-    const update = buildGoalBalanceUpdate(lockedGoal, newBalanceMoney, await householdToday(tx, lockedGoal.householdId));
+    const update = buildGoalBalanceUpdate(lockedGoal, newBalanceMoney, day.ownDate);
 
     const [updatedGoal] = await tx
       .update(goals)
@@ -411,8 +413,9 @@ export class GoalAccountAssignmentService {
     const hasAutoSync = await hasAutoSyncAssignments(lockedGoal.id, tx);
     let newBalanceMoney = previousBalanceMoney;
 
+    const day = await readValuationDay(tx, lockedGoal.householdId);
     if (hasAutoSync) {
-      newBalanceMoney = await calculateAssignmentBalance(lockedGoal.id, tx);
+      newBalanceMoney = await calculateAssignmentBalance(lockedGoal.id, tx, day);
     } else if (assignment.assignmentType === "partial_balance") {
       const deltaMoney = assignment.partialAmount
         ? new Money(assignment.partialAmount, lockedGoal.currency)
@@ -424,7 +427,7 @@ export class GoalAccountAssignmentService {
 
     const newBalance = newBalanceMoney.toNumber();
     const previousBalance = previousBalanceMoney.toNumber();
-    const update = buildGoalBalanceUpdate(lockedGoal, newBalanceMoney, await householdToday(tx, lockedGoal.householdId));
+    const update = buildGoalBalanceUpdate(lockedGoal, newBalanceMoney, day.ownDate);
 
     const [updatedGoal] = await tx
       .update(goals)

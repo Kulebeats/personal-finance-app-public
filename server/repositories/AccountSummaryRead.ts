@@ -16,16 +16,32 @@ import { readAccountWealthPublication } from "./AccountWealthPublication";
 import { outerBondId, bondCouponStateSql, bondMarketEvidenceSql, verifiedBondMarketValue } from "../services/grz/bondValuationEvidence";
 import { householdSecurityPriceProjection } from "../services/investment/householdSecurityPriceRead";
 import { addAccountToWealth, emptyWealthTotals, netWorthOf, type WealthTotals } from "../core/money/wealth-totals";
+import { calendarClock, HouseholdCalendarUnavailable, valuationDayAt } from "../services/householdCalendarToday";
 import { logger } from "../utils/logger";
 import { heldTBillPredicate, tbillCarryingValue } from "../services/grz/tbillCarryingValue";
 type SummaryTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-async function readInputs(tx: SummaryTransaction, actor: Awaited<ReturnType<typeof readAccountActor>>, asOf: Date) {
+/**
+ * An unsupported stored zone leaves no current date to value on, but captured
+ * history does not need one. For history only, the UTC day selects the rows the
+ * publication proof compares; the failure keeps any value on that day unpublished.
+ */
+function inputsDay(asOf: Date, storedZone: string | null | undefined, forHistory: boolean) {
+  try { return { day: valuationDayAt(asOf, storedZone) }; }
+  catch (error) {
+    if (!forHistory || !(error instanceof HouseholdCalendarUnavailable)) throw error;
+    return { day: valuationDayAt(asOf, null), calendarFailure: error };
+  }
+}
+
+async function readInputs(tx: SummaryTransaction, actor: Awaited<ReturnType<typeof readAccountActor>>, asOf: Date, forHistory = false) {
   const accounts = await readVisibleAccounts(tx, actor);
   const eligible = accounts.filter(account => account.isHidden === false && account.isArchived === false && account.excludeFromNetWorth === false);
   const ids = accounts.map(account => account.id);
   const holdingAccounts = accounts.filter(account => account.isHidden === false).map(account => account.id);
-  const [household] = await tx.select({ currency: households.currency }).from(households).where(eq(households.id, actor.householdId));
+  const [household] = await tx.select({ currency: households.currency, timeZone: households.timeZone })
+    .from(households).where(eq(households.id, actor.householdId));
+  const { day, calendarFailure } = inputsDay(asOf, household?.timeZone, forHistory);
   // Only positively attributed visible sources affect data or availability.
   // Unattributed/private/foreign sources never alter status, counts or warnings.
   const priceEvidence = householdSecurityPriceProjection({
@@ -33,7 +49,7 @@ async function readInputs(tx: SummaryTransaction, actor: Awaited<ReturnType<type
     securityId: securities.id,
     currency: securities.currency,
     globalReferencePrice: securities.currentPrice,
-    valuationDate: sql`${asOf.toISOString().slice(0, 10)}::date`,
+    valuationDate: sql`${day.ownDate}::date`,
   });
   const capturedPositions = await tx.select({ holding: holdings, security: securities, priceEvidence }).from(holdings)
     .innerJoin(securities, eq(securities.id, holdings.securityId))
@@ -48,12 +64,12 @@ async function readInputs(tx: SummaryTransaction, actor: Awaited<ReturnType<type
   // A pension is held in its custody account's currency (PensionService).
   const pensions = heldPensions.map(pension => ({ ...pension, currency: accounts.find(account => account.id === pension.accountId)?.currency }));
   const bonds = await tx.select({ bond: grzBonds, couponState: bondCouponStateSql(outerBondId),
-    evidence: bondMarketEvidenceSql(outerBondId, asOf.toISOString().slice(0, 10)) }).from(grzBonds).where(and(eq(grzBonds.householdId, actor.householdId),
+    evidence: bondMarketEvidenceSql(outerBondId, day.ownDate) }).from(grzBonds).where(and(eq(grzBonds.householdId, actor.householdId),
     eq(grzBonds.status, "active"), inArray(grzBonds.accountId, eligible.map(account => account.id)))).orderBy(grzBonds.id);
   const currencies = [...eligible.map(account => account.currency), ...positions.map(row => row.security.currency), ...pensions.map(row => row.currency),
     ...(bills.length || bonds.length ? ["ZMW"] : [])].filter((value): value is string => typeof value === "string");
-  const quotes = await readAccountValuationQuotes(tx, currencies, household?.currency, asOf, actor.householdId);
-  return { currency: household?.currency, asOf, quotes, accounts, positions, bills, pensions, bonds };
+  const quotes = await readAccountValuationQuotes(tx, currencies, household?.currency, day, actor.householdId);
+  return { currency: household?.currency, timeZone: household?.timeZone ?? null, day, calendarFailure, quotes, accounts, positions, bills, pensions, bonds };
 }
 type Inputs = Awaited<ReturnType<typeof readInputs>>;
 
@@ -61,6 +77,8 @@ type Inputs = Awaited<ReturnType<typeof readInputs>>;
 function financialProof(input: Inputs) {
   return {
     currency: input.currency,
+    // The zone decides which dated rows apply, so a changed zone is a changed input.
+    timeZone: input.timeZone,
     quotes: accountQuoteProof(input.quotes),
     accounts: input.accounts.map(account => ({ id: account.id, householdId: account.householdId, ownerUserId: account.ownerUserId,
       isPrivate: account.isPrivate, deletedAt: account.deletedAt, type: account.type, isAsset: account.isAsset,
@@ -103,7 +121,7 @@ async function valueInputs(tx: SummaryTransaction, householdId: string, input: I
   const totals = await valueWealth(tx, householdId, input);
   return { totalAssets: totals.assets.toNumber(), totalLiabilities: totals.liabilities.toNumber(), netWorth: netWorthOf(totals).toNumber(),
     currency: totals.assets.currency, scope: ACCOUNT_WEALTH_SCOPE, complete: false,
-    valuationDate: input.asOf.toISOString().slice(0, 10), fxPolicy: "household_rate_then_same_day" };
+    valuationDate: input.day.ownDate, fxPolicy: "household_rate_then_same_day" };
 }
 
 async function valueWealth(tx: SummaryTransaction, householdId: string, input: Inputs): Promise<WealthTotals> {
@@ -113,14 +131,14 @@ async function valueWealth(tx: SummaryTransaction, householdId: string, input: I
   if (!isCurrencyCode(input.currency)) throw new AccountFinancialDataUnavailable();
   const bondValues = input.bonds.map(({ bond, evidence, couponState }) => {
     const account = input.accounts.find(row => row.id === bond.accountId);
-    const value = verifiedBondMarketValue(bond, evidence, couponState, input.asOf.toISOString().slice(0, 10));
+    const value = verifiedBondMarketValue(bond, evidence, couponState, input.day.ownDate);
     if (!value || account?.currency !== "ZMW" || account.isAsset !== true) throw new AccountFinancialDataUnavailable();
     return value.dirty;
   });
   const eligible = input.accounts.filter(isEligibleForWealth);
-  const rates = accountValuationRates(input.quotes, input.currency, input.asOf);
+  const rates = accountValuationRates(input.quotes, input.currency, input.day);
   const context = { database: tx, accountIds: input.accounts.map(account => account.id),
-    valuationDate: input.asOf.toISOString().slice(0, 10),
+    valuationDate: input.day.ownDate,
     getLatestFxRates: async () => rates };
   if (eligible.some(account => !isCurrencyCode(account.currency)) || input.positions.some(row => !isCurrencyCode(row.security.currency) || row.security.currentPrice === null) ||
       input.pensions.some(row => row.currentBalance === null || !isCurrencyCode(row.currency))) throw new AccountFinancialDataUnavailable();
@@ -159,11 +177,11 @@ function captureWealth(householdId: string, userId: string, capability: "financi
   return db.transaction(async tx => {
     const actor = await readAccountActor(tx, householdId, userId, capability);
     requireHistoryScope(actor, history);
-    const inputs = await readInputs(tx, actor, asOf);
+    const inputs = await readInputs(tx, actor, asOf, history !== undefined);
     const capturedHistory = history ? await readCapturedAccountHistory(tx, householdId, history.from, history.to, inputs.accounts.map(account => account.id), history.scope) : undefined;
     let summary: AccountWealthSummary | undefined;
-    let failure: CalculationError | AccountFinancialDataUnavailable | ConflictError | undefined;
-    try { summary = await valueInputs(tx, householdId, inputs); }
+    let failure: CalculationError | AccountFinancialDataUnavailable | ConflictError | HouseholdCalendarUnavailable | undefined = inputs.calendarFailure;
+    try { if (!failure) summary = await valueInputs(tx, householdId, inputs); }
     catch (error) {
       if (error instanceof CalculationError || error instanceof AccountFinancialDataUnavailable || error instanceof ConflictError) failure = error;
       else throw error;
@@ -174,12 +192,12 @@ function captureWealth(householdId: string, userId: string, capability: "financi
 
 /** Current values and captured history share one audience and one publication proof. */
 async function readWealthFrame(householdId: string, userId: string, history?: HistoryWindow) {
-  const asOf = new Date();
+  const asOf = calendarClock.now();
   for (let attempt = 0; attempt < PUBLICATION_ATTEMPTS; attempt++) {
     const captured = await captureWealth(householdId, userId, "financial.read", asOf, history);
     // Assembly and SQL awaits cannot preserve an earlier account/private-parent
     // grant. Rebuild on changed visible inputs, including parent reassignment.
-    const current = await readAccountWealthPublication(householdId, userId, "financial.read", asOf, financialProof(captured.inputs),
+    const current = await readAccountWealthPublication(householdId, userId, "financial.read", captured.inputs.day, financialProof(captured.inputs),
       history, captured.capturedHistory?.cut ?? []);
     if (!current.financialsMatch) continue;
     const currentHistory = captured.capturedHistory && history ? applyCurrentCaptureCut(captured.capturedHistory,
@@ -205,11 +223,11 @@ type SummaryExport = { summary: AccountWealthSummary; accounts: Awaited<ReturnTy
  */
 export async function publishAccountSummaryCsv(householdId: string, userId: string,
   formatCsv: (data: SummaryExport) => string): Promise<string> {
-  const asOf = new Date();
+  const asOf = calendarClock.now();
   for (let attempt = 0; attempt < PUBLICATION_ATTEMPTS; attempt++) {
     const { inputs, summary, failure } = await captureWealth(householdId, userId, "financial.export", asOf);
     const csv = await db.transaction(async tx => {
-      const current = await readAccountWealthPublication(householdId, userId, "financial.export", asOf, financialProof(inputs),
+      const current = await readAccountWealthPublication(householdId, userId, "financial.export", inputs.day, financialProof(inputs),
         undefined, [], !failure, tx);
       if (!current.financialsMatch) return null;
       if (failure || !summary) throw failure ?? new AccountFinancialDataUnavailable();
@@ -234,6 +252,8 @@ export async function readAccountSummaryHistory(householdId: string, userId: str
 export const NET_WORTH_VALUATION_CLASSES = ["holdings", "tbills", "pensions", "bonds"] as const;
 export type NetWorthValuationClass = (typeof NET_WORTH_VALUATION_CLASSES)[number];
 export interface NetWorthTotals extends WealthTotals {
+  /** The household's calendar date these totals are valued on. */
+  valuationDate: string;
   incomplete: boolean;
   omittedValuations: NetWorthValuationClass[];
 }
@@ -273,16 +293,16 @@ type IncompleteCause = { code: string; errorName: string };
 type NetWorthValuation = { totals: NetWorthTotals; cause?: IncompleteCause };
 
 async function valueNetWorth(tx: SummaryTransaction, householdId: string, input: Inputs): Promise<NetWorthValuation> {
-  const sources = netWorthSources(input);
+  const sources = netWorthSources(input), valuationDate = input.day.ownDate;
   try {
-    return { totals: { ...await valueWealth(tx, householdId, sources), incomplete: false, omittedValuations: [] } };
+    return { totals: { ...await valueWealth(tx, householdId, sources), valuationDate, incomplete: false, omittedValuations: [] } };
   } catch (error) {
     if (!(error instanceof AccountFinancialDataUnavailable || error instanceof ConflictError)) throw error;
     const omittedValuations = presentValuationClasses(sources);
     if (omittedValuations.length === 0 || !isCurrencyCode(sources.currency)) throw error;
-    const rates = accountValuationRates(sources.quotes, sources.currency, sources.asOf);
+    const rates = accountValuationRates(sources.quotes, sources.currency, sources.day);
     assertRequiredRates(sources, sources.currency, rates);
-    return { totals: { ...accountWealth(sources.accounts, sources.currency, rates), incomplete: true, omittedValuations },
+    return { totals: { ...accountWealth(sources.accounts, sources.currency, rates), valuationDate, incomplete: true, omittedValuations },
       cause: { code: error.code, errorName: error.name } };
   }
 }
@@ -300,7 +320,7 @@ type NetWorthCapture = { input: Inputs } & (NetWorthValuation | { failure: Calcu
  * published.
  */
 export async function readNetWorthTotals(householdId: string, userId: string): Promise<NetWorthTotals> {
-  const asOf = new Date();
+  const asOf = calendarClock.now();
   for (let attempt = 0; attempt < PUBLICATION_ATTEMPTS; attempt++) {
     const captured = await db.transaction(async (tx): Promise<NetWorthCapture> => {
       const actor = await readAccountActor(tx, householdId, userId, "financial.read");
@@ -311,7 +331,7 @@ export async function readNetWorthTotals(householdId: string, userId: string): P
         throw error;
       }
     }, { isolationLevel: "repeatable read", accessMode: "read only" });
-    const current = await readAccountWealthPublication(householdId, userId, "financial.read", asOf, financialProof(captured.input));
+    const current = await readAccountWealthPublication(householdId, userId, "financial.read", captured.input.day, financialProof(captured.input));
     if (!current.financialsMatch) continue;
     if ("failure" in captured) throw captured.failure;
     if (captured.cause) {

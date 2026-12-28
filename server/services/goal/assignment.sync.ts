@@ -21,7 +21,7 @@ import {
 } from "../goalCalculations";
 import { Money } from "../../core/money";
 import { owedDebt } from "../../core/money/wealth-totals";
-import { householdToday } from "../householdCalendarToday";
+import { readValuationDay, type ValuationDay } from "../householdCalendarToday";
 import { calculateAssignmentBalance, hasBalanceUpdate } from "./assignment.calculations";
 import { isHouseholdSecurityPriceUnavailable } from "../investment/householdSecurityPriceRead";
 
@@ -78,6 +78,8 @@ async function syncGoal(goalId: string, trigger: string, source: SyncSource) {
     if (!goal) return;
 
     let balance: Money;
+    // NEW-15: the holdings are priced on the day the saved forecast counts from.
+    let day: ValuationDay | undefined;
     if (source.kind === "debt") {
       if (goal.debtAccountId !== source.accountId) return;
       const [account] = await tx
@@ -102,7 +104,8 @@ async function syncGoal(goalId: string, trigger: string, source: SyncSource) {
           ));
         if (!assignment) return;
       }
-      const valued = await calculateAssignmentBalance(goalId, tx).catch((error: unknown) => {
+      day = await readValuationDay(tx, goal.householdId);
+      const valued = await calculateAssignmentBalance(goalId, tx, day).catch((error: unknown) => {
         if (isHouseholdSecurityPriceUnavailable(error)) return null;
         throw error;
       });
@@ -111,8 +114,8 @@ async function syncGoal(goalId: string, trigger: string, source: SyncSource) {
       balance = valued;
     }
 
-    // NEW-15: the saved forecast counts from the household's calendar date.
-    const update = buildGoalBalanceUpdate(goal, balance, await householdToday(tx, goal.householdId));
+    day ??= await readValuationDay(tx, goal.householdId);
+    const update = buildGoalBalanceUpdate(goal, balance, day.ownDate);
     if (!hasBalanceUpdate(goal, update)) return { goal };
 
     const previousBalance = new Money(goal.currentAmount).toNumber();

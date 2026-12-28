@@ -13,16 +13,18 @@
  * - The opening balance adds each account in its own currency, converted at
  *   the rate the account summary uses. When any account has
  *   no such rate, the projected balance is unknown (null), never a raw sum.
+ * - Months and rates follow one household calendar day, read once (NEW-15).
  *
  * @module ai/ai.cashflow-projection
  */
-import { addMonths, format, startOfMonth } from "date-fns";
+import { addMonths, format, parseISO, startOfMonth } from "date-fns";
 import { db } from "../../db";
 import { Money } from "../../core/money";
 import { normalizeToMonthly, type RecurringRuleInput } from "../../core/calculations/cashflow/forecast";
 import { listVisibleRecurringRules } from "../../services/recurring/RecurringAudienceQuery";
 import type { VisibleRecurringRule } from "../../services/recurring/RecurringDenomination";
 import { accountValuationRates, readAccountValuationQuotes } from "../../repositories/AccountValuationFx";
+import { readValuationDay, type ValuationDay } from "../../services/householdCalendarToday";
 import type { HouseholdContext } from "../../core/authz/implicit-household-context";
 import type { AccountBalanceResult } from "./ai.types";
 
@@ -40,12 +42,10 @@ export interface CashFlowPoint {
  * The accounts' total in `currency`: each balance in its own currency,
  * converted at the rate the account summary uses. Null when any account has no rate.
  */
-export async function balanceTotalIn(balances: readonly AccountBalanceResult[], currency: string, asOf: Date, householdId: string): Promise<Money | null> {
+export async function balanceTotalIn(balances: readonly AccountBalanceResult[], currency: string, day: ValuationDay, householdId: string): Promise<Money | null> {
   const foreign = balances.filter((account) => account.currency !== currency);
-  const quotes = foreign.length === 0
-    ? []
-    : await db.transaction((tx) => readAccountValuationQuotes(tx, foreign.map((account) => account.currency), currency, asOf, householdId));
-  const rates = accountValuationRates(quotes, currency, asOf);
+  const rates: ReadonlyMap<string, string> = foreign.length === 0 ? new Map() : await db.transaction(async (tx) => accountValuationRates(
+    await readAccountValuationQuotes(tx, foreign.map((account) => account.currency), currency, day, householdId), currency, day));
   let total = Money.zero(currency);
   for (const account of balances) {
     if (account.currency === currency) {
@@ -84,14 +84,14 @@ function forecastInput(rule: ForecastRule, currency: string): RecurringRuleInput
 
 type RecurringFxQuote = { rate: string; reverse: boolean };
 
-async function readRecurringFxQuote(source: string, target: string, asOf: Date, householdId: string): Promise<RecurringFxQuote | null> {
+async function readRecurringFxQuote(source: string, target: string, day: ValuationDay, householdId: string): Promise<RecurringFxQuote | null> {
   return db.transaction(async (tx) => {
-    const direct = accountValuationRates(await readAccountValuationQuotes(tx, [source], target, asOf, householdId), target, asOf).get(source);
+    const direct = accountValuationRates(await readAccountValuationQuotes(tx, [source], target, day, householdId), target, day).get(source);
     if (direct) return { rate: direct, reverse: false };
 
     // The scheduled market feed publishes USD to ZMW. The reciprocal of that
     // same dated observation can value a ZMW rule in a USD forecast.
-    const opposite = accountValuationRates(await readAccountValuationQuotes(tx, [target], source, asOf, householdId), source, asOf).get(target);
+    const opposite = accountValuationRates(await readAccountValuationQuotes(tx, [target], source, day, householdId), source, day).get(target);
     return opposite ? { rate: opposite, reverse: true } : null;
   });
 }
@@ -114,20 +114,21 @@ function monthlyTotal(rules: readonly ForecastRule[], type: "income" | "expense"
   return total;
 }
 
-/** Projected inflow, outflow and balance for each of the next `months` calendar months. */
+/** Projected inflow, outflow and balance for each of the next `months` months on the household's calendar. */
 export async function projectCashFlow(params: {
   actor: HouseholdContext;
   currency: string;
   balances: readonly AccountBalanceResult[];
   months: number;
-  today?: Date;
+  asOf?: Date;
 }): Promise<CashFlowPoint[]> {
   const { actor, currency, balances, months } = params;
-  const today = params.today ?? new Date();
+  const day = await readValuationDay(db, actor.householdId, params.asOf);
+  const today = parseISO(day.ownDate);
   const rules = (await listVisibleRecurringRules(actor)).filter(isIncomeOrExpense);
   const foreign = rules.find(rule => rule.verifiedCurrency && rule.verifiedCurrency !== currency)?.verifiedCurrency;
-  const quote = foreign ? await readRecurringFxQuote(foreign, currency, today, actor.householdId) : null;
-  let running = await balanceTotalIn(balances, currency, today, actor.householdId);
+  const quote = foreign ? await readRecurringFxQuote(foreign, currency, day, actor.householdId) : null;
+  let running = await balanceTotalIn(balances, currency, day, actor.householdId);
 
   const points: CashFlowPoint[] = [];
   for (let index = 0; index < months; index++) {

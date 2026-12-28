@@ -12,9 +12,11 @@
  * @module services/goal/goalSummaryTotals
  */
 
-import type { Goal } from "@shared/schema";
-import { getLatestFxRates } from "../../core/calculations";
+import { fxRates, type Goal } from "@shared/schema";
+import { readLatestFxRates } from "../../core/calculations/currency/latest-rates-query";
 import { Money } from "../../core/money";
+import type { TransactionType } from "../../utils/withTransaction";
+import type { RateDay } from "../householdCalendarToday";
 
 export interface HouseholdGoalTotals {
   /** True when the goal's amounts can be stated in the household currency. */
@@ -25,15 +27,18 @@ export interface HouseholdGoalTotals {
   sum(list: readonly Goal[], pick: (goal: Goal) => Money): Money;
 }
 
+/** `day` is the day the goals were valued on, so a total never mixes two days' rates (NEW-15). */
 export async function householdGoalTotals(
+  tx: TransactionType,
   goalList: readonly Goal[],
   householdCurrency: string,
   householdId: string,
+  day: RateDay,
 ): Promise<HouseholdGoalTotals> {
   const base = householdCurrency.toUpperCase();
   const currencyOf = (goal: Goal) => (goal.currency || base).toUpperCase();
   const foreign = Array.from(new Set(goalList.map(currencyOf).filter((code) => code !== base)));
-  const rates = foreign.length ? await getLatestFxRates(foreign, base, householdId) : new Map<string, number>();
+  const rates = foreign.length ? await readLatestFxRates(tx, fxRates, foreign, base, householdId, day) : new Map<string, number>();
   const rateOf = (goal: Goal) => (currencyOf(goal) === base ? 1 : rates.get(currencyOf(goal)));
   const isConvertible = (goal: Goal) => rateOf(goal) !== undefined;
 

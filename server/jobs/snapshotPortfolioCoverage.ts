@@ -4,14 +4,15 @@ import { SnapshotFinancialUnavailable } from "./accountCapture";
 import { householdSecurityPriceProjection } from "../services/investment/householdSecurityPriceRead";
 
 /** The legacy portfolio calculator skips bonds and substitutes zero for some missing values.
- * A daily household aggregate may only use it when the observed positions can be valued. */
-export async function assertSnapshotPortfolioCoverage(tx: TransactionType, householdId: string) {
+ * A daily household aggregate may only use it when the observed positions can be valued.
+ * `snapshotDate` is the UTC date the aggregate is saved under; its prices are chosen for that date. */
+export async function assertSnapshotPortfolioCoverage(tx: TransactionType, householdId: string, snapshotDate: string) {
   const price = householdSecurityPriceProjection({
     householdId,
     securityId: sql`s.id`,
     currency: sql`s.currency`,
     globalReferencePrice: sql`s.current_price`,
-    valuationDate: sql`(transaction_timestamp() AT TIME ZONE 'UTC')::date`,
+    valuationDate: sql`${snapshotDate}::date`,
   });
   const result = await tx.execute<{ unavailable: boolean }>(sql`
     select exists (

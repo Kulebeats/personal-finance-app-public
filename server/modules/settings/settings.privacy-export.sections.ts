@@ -23,6 +23,7 @@ import { verifiedRecurringCurrencySql } from "../../services/recurring/Recurring
 import { readGoalSourceVisibility, toViewerGoal } from "../../services/goal/GoalViewerProgress";
 import { listVisibleBills, readVisibleBonds } from "../../services/grz/holdingVisibility";
 import { HELD_TBILL_STATUSES, tbillCarryingValue } from "../../services/grz/tbillCarryingValue";
+import { HouseholdCalendarUnavailable, householdToday } from "../../services/householdCalendarToday";
 import { householdSecurityPriceEvidence } from "../../services/investment/householdSecurityPriceRead";
 
 /** GRZ bonds and T-bills are issued and settled in kwacha. */
@@ -123,10 +124,21 @@ export const holdingColumns = {
   createdAt: holdings.createdAt, updatedAt: holdings.updatedAt,
 };
 
+/** Today's price needs the household's date. An unsupported stored zone makes the price
+ * unavailable; it never stops a person from exporting their own data. */
+async function currentPriceColumn(tx: TransactionType, householdId: string) {
+  try {
+    const today = await householdToday(tx, householdId);
+    return sql<string | null>`((${householdSecurityPriceEvidence(householdId, today)})->>'currentPrice')`;
+  } catch (error) {
+    if (!(error instanceof HouseholdCalendarUnavailable)) throw error;
+    return sql<string | null>`null::text`;
+  }
+}
+
 async function readHoldings(tx: TransactionType, actor: HouseholdContext) {
-  const priceEvidence = householdSecurityPriceEvidence(actor.householdId);
   const rows = await tx.select({
-    ...holdingColumns, currentPrice: sql<string | null>`((${priceEvidence})->>'currentPrice')`,
+    ...holdingColumns, currentPrice: await currentPriceColumn(tx, actor.householdId),
   }).from(holdings).innerJoin(securities, eq(securities.id, holdings.securityId))
     .where(visibleHoldingPredicate(actor)).orderBy(asc(holdings.id));
   return rows.map(({ costBasis, costBasisZmw, currentPrice, ...rest }) => ({

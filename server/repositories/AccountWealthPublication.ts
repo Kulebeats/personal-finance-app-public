@@ -9,23 +9,25 @@ import { accountListFromJson, accountListJsonSql, type AccountListJson } from ".
 import { bondCouponStateSql, bondMarketEvidenceSql } from "../services/grz/bondValuationEvidence";
 import { accountExportAuditCte } from "./AccountExportAudit";
 import { HOUSEHOLD_RATE } from "./AccountValuationFx";
+import type { ValuationDay } from "../services/householdCalendarToday";
 import { householdSecurityPriceProjection } from "../services/investment/householdSecurityPriceRead";
 
-/** One final statement rechecks grant, audience, monetary inputs, dated FX and
- * the complete in-range capture cut. No earlier RR query fixes this snapshot. */
+/** One final statement rechecks grant, audience, monetary inputs, the household
+ * zone, dated FX and the complete in-range capture cut. No earlier RR query fixes
+ * this snapshot. `day` must be the captured inputs' own: the proof compares the zone it came from. */
 export async function readAccountWealthPublication(
-  householdId: string, userId: string, capability: "financial.read" | "financial.export", asOf: Date,
+  householdId: string, userId: string, capability: "financial.read" | "financial.export", day: ValuationDay,
   financialProof: unknown, history?: AccountHistoryWindow, previous: CaptureVersion[] = [],
   auditExport = false, database: Pick<typeof db, "execute"> = db,
 ) {
   const roles = capability === "financial.export" ? ["owner", "admin", "member"] : ["owner", "admin", "member", "view_only", "professional"];
-  const date = asOf.toISOString().slice(0, 10);
+  const { asOf, ownDate, utcDate } = day;
   const priceEvidence = householdSecurityPriceProjection({
     householdId,
     securityId: sql`s.id`,
     currency: sql`s.currency`,
     globalReferencePrice: sql`s.current_price`,
-    valuationDate: sql`${date}::date`,
+    valuationDate: sql`${ownDate}::date`,
   });
   const visible = visibleAccountPredicate({ householdId, userId, role: "member" });
   const includeAccounts = !history || history.includeAccounts === true;
@@ -37,7 +39,7 @@ export async function readAccountWealthPublication(
   ), visible_accounts as (
     select * from ${accounts} where ${visible} and exists(select 1 from allowed_member)
   ), base as (
-    select currency from ${households} where id=${householdId}::uuid and exists(select 1 from allowed_member)
+    select currency,time_zone from ${households} where id=${householdId}::uuid and exists(select 1 from allowed_member)
   ), visible_positions as (
     select h.id,h.household_id,h.account_id,s.id as security_id,h.quantity::text as quantity,
       (${priceEvidence})->>'currentPrice' as price,s.currency,${priceEvidence} as price_evidence
@@ -54,7 +56,7 @@ export async function readAccountWealthPublication(
     from ${pensionHoldings} p inner join visible_accounts a on p.account_id=a.id where p.household_id=${householdId}::uuid
   ), visible_bonds as (
     select b.id,b.household_id,b.account_id,b.status,b.isin,b.face_value::text as face_value,b.purchase_date::text as purchase_date,
-      b.maturity_date::text as maturity_date,${bondCouponStateSql(sql`b.id`)} as coupon_state,${bondMarketEvidenceSql(sql`b.id`, date)} as evidence
+      b.maturity_date::text as maturity_date,${bondCouponStateSql(sql`b.id`)} as coupon_state,${bondMarketEvidenceSql(sql`b.id`, ownDate)} as evidence
     from ${grzBonds} b inner join visible_accounts a on b.account_id=a.id
     where b.household_id=${householdId}::uuid and b.status='active' and a.is_hidden=false and a.is_archived=false and a.exclude_from_net_worth=false
   ), required_currencies as (
@@ -66,17 +68,17 @@ export async function readAccountWealthPublication(
     select distinct on(q.from_currency) q.* from (
       select 0 as source_rank,own.id,own.from_currency,own.to_currency,${HOUSEHOLD_RATE}::text as provider,own.rate::text as rate,
         null::timestamptz as quoted_at,own.effective_date,own.valid_through
-      from ${householdFxRateOverrides} own where own.household_id=${householdId}::uuid and own.effective_date<=${date}::date
+      from ${householdFxRateOverrides} own where own.household_id=${householdId}::uuid and own.effective_date<=${ownDate}::date and own.valid_through>=${ownDate}::date
       union all
       select 1,p.id,p.from_currency,p.to_currency,p.provider::text,p.rate::text,p.quoted_at,p.effective_date,p.valid_through
-      from ${providerFxQuotes} p where p.effective_date=${date}::date and p.quoted_at<=${asOf.toISOString()}::timestamptz
+      from ${providerFxQuotes} p where p.effective_date=${utcDate}::date and p.valid_through>=${utcDate}::date
+        and p.quoted_at<=${asOf.toISOString()}::timestamptz
     ) q cross join base
     where base.currency ~ '^[A-Z]{3}$' and q.to_currency=base.currency and q.from_currency<>base.currency
       and q.from_currency in (select currency from required_currencies where currency ~ '^[A-Z]{3}$')
-      and q.valid_through>=${date}::date
     order by q.from_currency,q.source_rank,q.quoted_at desc,q.effective_date desc,q.provider
   ), financial_state as (select jsonb_build_object(
-    'currency',(select currency from base),
+    'currency',(select currency from base),'timeZone',(select time_zone from base),
     'quotes',coalesce((select jsonb_agg(jsonb_build_object('id',id::text,'from',from_currency,'to',to_currency,'provider',provider,
       'rate',rate::text,'quotedAt',to_char(quoted_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
       'effectiveDate',to_char(effective_date,'YYYY-MM-DD'),'validThrough',to_char(valid_through,'YYYY-MM-DD')) order by from_currency) from selected_quotes),'[]'::jsonb),

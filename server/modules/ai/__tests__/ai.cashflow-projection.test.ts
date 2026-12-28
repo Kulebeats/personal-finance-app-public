@@ -4,15 +4,19 @@ import { projectCashFlow } from "../ai.cashflow-projection";
 import { renderLocalSummary } from "../ai.local-templates";
 import { sanitizeCashFlowData } from "../ai.sanitizer";
 
-const { readRules, readQuotes } = vi.hoisted(() => ({ readRules: vi.fn(), readQuotes: vi.fn() }));
-vi.mock("../../../db", () => ({ db: { transaction: (run: (tx: object) => unknown) => run({}) } }));
+const { readRules, readQuotes, readZone } = vi.hoisted(() => ({ readRules: vi.fn(), readQuotes: vi.fn(), readZone: vi.fn() }));
+vi.mock("../../../db", () => {
+  const tx = { select: () => ({ from: () => ({ where: async () => [{ timeZone: readZone() }] }) }) };
+  return { db: { ...tx, transaction: (run: (reader: typeof tx) => unknown) => run(tx) } };
+});
 vi.mock("../../../services/recurring/RecurringAudienceQuery", () => ({ listVisibleRecurringRules: readRules }));
 vi.mock("../../../repositories/AccountValuationFx", async importOriginal => ({
   ...await importOriginal<typeof import("../../../repositories/AccountValuationFx")>(),
   readAccountValuationQuotes: readQuotes,
 }));
 
-const today = new Date("2026-10-14T12:00:00.000Z");
+const asOf = new Date("2026-10-14T12:00:00.000Z");
+const day = { asOf, ownDate: "2026-10-14", utcDate: "2026-10-14" };
 const actor = { householdId: "household", userId: "viewer", role: "member" } as const;
 const bill = {
   id: "verified-bill", type: "expense", amount: "100.00", verifiedCurrency: "ZMW",
@@ -24,11 +28,15 @@ function quote(fromCurrency: string, toCurrency: string, rate: string) {
     validThrough: "2026-10-14", quotedAt: new Date("2026-10-14T10:00:00.000Z") };
 }
 function usdProjection(months = 1) {
-  return projectCashFlow({ actor, currency: "USD", months, today, balances: [{ accountId: "account", accountName: "Checking",
+  return projectCashFlow({ actor, currency: "USD", months, asOf, balances: [{ accountId: "account", accountName: "Checking",
     accountType: "checking", currency: "USD", balance: new Money("100.00", "USD"), isActive: true }] });
 }
 
-beforeEach(() => { readRules.mockReset(); readQuotes.mockReset(); readQuotes.mockResolvedValue([]); });
+// No stored time zone: the household's calendar date is the UTC date.
+beforeEach(() => {
+  readRules.mockReset(); readQuotes.mockReset(); readQuotes.mockResolvedValue([]);
+  readZone.mockReset(); readZone.mockReturnValue(null);
+});
 
 it("converts the verified ZMW bill at a trusted dated quote", async () => {
   readRules.mockResolvedValue([bill]);
@@ -39,7 +47,7 @@ it("converts the verified ZMW bill at a trusted dated quote", async () => {
   expect(month.outflow?.toString()).toBe("17.32");
   expect(month.projectedEndingBalance?.toString()).toBe("82.68");
   expect(readRules).toHaveBeenCalledWith(actor);
-  expect(readQuotes).toHaveBeenCalledWith(expect.anything(), ["ZMW"], "USD", today, "household");
+  expect(readQuotes).toHaveBeenCalledWith(expect.anything(), ["ZMW"], "USD", day, "household");
 });
 
 it("uses the reciprocal of a trusted same-day quote when the market only publishes the other direction", async () => {
@@ -50,7 +58,7 @@ it("uses the reciprocal of a trusted same-day quote when the market only publish
   const [month] = await usdProjection();
   expect(month.outflow?.toString()).toBe("17.32");
   expect(month.projectedEndingBalance?.toString()).toBe("82.68");
-  expect(readQuotes).toHaveBeenCalledWith(expect.anything(), ["USD"], "ZMW", today, "household");
+  expect(readQuotes).toHaveBeenCalledWith(expect.anything(), ["USD"], "ZMW", day, "household");
 });
 
 it("reports missing verified FX without obscuring zero inflow or restoring an unknown running balance", async () => {
@@ -69,7 +77,7 @@ it("reports missing verified FX without obscuring zero inflow or restoring an un
 
 it("keeps same-currency normalization and skips the FX lookup", async () => {
   readRules.mockResolvedValue([bill]);
-  const [month] = await projectCashFlow({ actor, currency: "ZMW", balances: [], months: 1, today });
+  const [month] = await projectCashFlow({ actor, currency: "ZMW", balances: [], months: 1, asOf });
   expect(month.outflow?.toString()).toBe("433.00");
   expect(readQuotes).not.toHaveBeenCalled();
 });
@@ -82,7 +90,7 @@ it.each(["income", "expense"] as const)("limits unproven %s to relevant months a
     { ...unprovenBill, id: "after-horizon", nextDueDate: "2027-03-01" },
   ]);
 
-  const points = await projectCashFlow({ actor, currency: "ZMW", balances: [], months: 4, today });
+  const points = await projectCashFlow({ actor, currency: "ZMW", balances: [], months: 4, asOf });
   const signedNet = type === "income" ? "-40.00" : "40.00";
   const money = (amount: string | null) => ({ inflow: type === "income" ? amount : "40.00",
     outflow: type === "expense" ? amount : "40.00" });
@@ -95,8 +103,31 @@ it.each(["income", "expense"] as const)("limits unproven %s to relevant months a
   expect(readQuotes).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["Africa/Lusaka", "2026-12-31T22:30:00.000Z", "2027-01-01", ["2027-02", "2027-03"]],
+  ["America/Los_Angeles", "2027-01-01T03:00:00.000Z", "2026-12-31", ["2027-01", "2027-02"]],
+])("starts after the household's own month in %s, at one day for every rate", async (zone, instant, ownDate, expected) => {
+  // The zone changes after the first read; the projection keeps the day it started with.
+  readZone.mockReturnValueOnce(zone).mockReturnValue("Pacific/Kiritimati");
+  readRules.mockResolvedValue([{ ...bill, verifiedCurrency: "USD" }]);
+  const balance = { accountId: "account", accountName: "Checking", accountType: "checking", currency: "USD",
+    balance: new Money("100.00", "USD"), isActive: true };
+  const at = new Date(instant);
+
+  const domestic = await projectCashFlow({ actor, currency: "USD", balances: [], months: 2, asOf: at });
+  expect(domestic.map(point => point.month)).toEqual(expected);
+  expect(readQuotes).not.toHaveBeenCalled();
+
+  readZone.mockReset(); readZone.mockReturnValueOnce(zone).mockReturnValue("Pacific/Kiritimati");
+  const foreign = await projectCashFlow({ actor, currency: "ZMW", balances: [balance], months: 2, asOf: at });
+  expect(foreign.map(point => point.month)).toEqual(expected);
+  const days = readQuotes.mock.calls.map(call => call[3]);
+  expect(days.length).toBeGreaterThan(1);
+  for (const used of days) expect(used).toEqual({ asOf: at, ownDate, utcDate: instant.slice(0, 10) });
+});
+
 it("keeps a known rule out of months before its first due date", async () => {
   readRules.mockResolvedValue([{ ...bill, nextDueDate: "2026-12-31" }]);
-  const points = await projectCashFlow({ actor, currency: "ZMW", balances: [], months: 2, today });
+  const points = await projectCashFlow({ actor, currency: "ZMW", balances: [], months: 2, asOf });
   expect(points.map(month => month.outflow?.toString())).toEqual(["0.00", "433.00"]);
 });

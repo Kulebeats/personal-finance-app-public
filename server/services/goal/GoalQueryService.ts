@@ -8,6 +8,7 @@ import {
   households,
   type Goal,
 } from "@shared/schema";
+import { calendarDaysBetween } from "@shared/household-calendar";
 import { db } from "../../db";
 import { Money, toMoneyDto } from "../../core/money";
 import {
@@ -30,6 +31,7 @@ import { visibleGoalProgressSources } from "../../core/authz/goal-progress-visib
 import { ForbiddenError } from "../../core/errors";
 import { NotFoundError } from "../../utils/errorHandler";
 import {
+  isCompletedBelowTarget,
   readGoalsWithVisibility,
   withGoalReadSnapshot,
   type GoalReader,
@@ -37,7 +39,7 @@ import {
   type ViewerGoal,
 } from "./GoalViewerProgress";
 import { calendarDaysForMonths, wholeCalendarMonthsBetween } from "./goalCalendarDays";
-import { householdToday } from "../householdCalendarToday";
+import { calendarClock, HouseholdCalendarUnavailable, readValuationDay } from "../householdCalendarToday";
 import { householdGoalTotals } from "./goalSummaryTotals";
 import type { TransactionType } from "../../utils/withTransaction";
 
@@ -77,18 +79,31 @@ function projectedInterestFor(goal: Goal): Money {
   return new Money(scenario.totalInterest);
 }
 
+/** Days to the target date on the household's calendar, 0 once it has passed; null without a date or a supported zone (NEW-15). */
+async function daysUntilTarget(tx: TransactionType, householdId: string, targetDate: string | null, asOf: Date): Promise<number | null> {
+  if (!targetDate) return null;
+  try {
+    const { ownDate } = await readValuationDay(tx, householdId, asOf);
+    return Math.max(0, calendarDaysBetween(ownDate, targetDate));
+  } catch (error) {
+    if (error instanceof HouseholdCalendarUnavailable) return null;
+    throw error;
+  }
+}
+
 export class GoalQueryService extends GoalBaseService {
-  private async readGoalProjections(reader: GoalReader, filter: GoalRowFilter, tx: TransactionType) {
+  /** Every goal is valued as of one instant; in one snapshot that is one household day (NEW-15). */
+  private async readGoalProjections(reader: GoalReader, filter: GoalRowFilter, tx: TransactionType, asOf = calendarClock.now()) {
     const rows = await readGoalsWithVisibility(reader, filter, tx);
     const projections: Array<{ viewer: ViewerGoal<Goal>; valued: Goal | null }> = [];
     for (const { goal, visibility } of rows) {
-      projections.push(await this.valueGoalForViewer(goal, visibility, tx));
+      projections.push(await this.valueGoalForViewer(goal, visibility, tx, asOf));
     }
     return projections;
   }
 
-  private async readGoalProjection(id: string, actor: HouseholdContext, tx: TransactionType) {
-    const [projection] = await this.readGoalProjections(actor, { goalId: id }, tx);
+  private async readGoalProjection(id: string, actor: HouseholdContext, tx: TransactionType, asOf?: Date) {
+    const [projection] = await this.readGoalProjections(actor, { goalId: id }, tx, asOf);
     if (!projection) throw new NotFoundError("Goal not found");
     return projection;
   }
@@ -110,13 +125,14 @@ export class GoalQueryService extends GoalBaseService {
         }
         reader = { householdId, userId, role };
       }
-      const projections = await this.readGoalProjections(reader, { createdBy: scope === "mine" ? userId : undefined }, tx);
+      const asOf = calendarClock.now();
+      const projections = await this.readGoalProjections(reader, { createdBy: scope === "mine" ? userId : undefined }, tx, asOf);
       const viewerGoals = projections.map(({ viewer }) => viewer);
       const usesCalendar = viewerGoals.some((goal) =>
         goal.type !== "pay_down" && goal.targetDate && goal.progressAvailability === "available");
       return {
         goals: viewerGoals,
-        today: usesCalendar ? await householdToday(tx, householdId) : null,
+        today: usesCalendar ? (await readValuationDay(tx, householdId, asOf)).ownDate : null,
       };
     });
   }
@@ -137,30 +153,19 @@ export class GoalQueryService extends GoalBaseService {
   }
 
   async getGoalWithProgress(id: string, actor: HouseholdContext) {
-    const { viewerGoal, goal, assignments } = await withGoalReadSnapshot(async (tx) => {
-      const { viewer, valued } = await this.readGoalProjection(id, actor, tx);
+    const { viewerGoal, goal, assignments, daysLeft } = await withGoalReadSnapshot(async (tx) => {
+      const asOf = calendarClock.now();
+      const { viewer, valued } = await this.readGoalProjection(id, actor, tx, asOf);
+      const daysLeft = await daysUntilTarget(tx, actor.householdId, viewer.targetDate, asOf);
       const assignments = await tx
         .select({ assignment: goalAccountAssignments, account: accounts })
         .from(goalAccountAssignments)
         .innerJoin(goals, eq(goalAccountAssignments.goalId, goals.id))
         .innerJoin(accounts, eq(goalAccountAssignments.accountId, accounts.id))
         .where(and(eq(goals.id, viewer.id), eq(goals.householdId, actor.householdId), visibleAccountPredicate(actor)));
-      return { viewerGoal: viewer, goal: valued, assignments };
+      return { viewerGoal: viewer, goal: valued, assignments, daysLeft };
     });
-    const timezone = await this.getUserTimezone(actor.userId);
-    const today = this.getTodayInTimezone(timezone);
-
     const { remaining, percentComplete } = goal ? remainingAndPercent(goal) : { remaining: null, percentComplete: null };
-    const targetDate = viewerGoal.targetDate;
-
-    let daysLeft: number | null = null;
-    if (targetDate) {
-      const target = new Date(`${targetDate}T00:00:00Z`);
-      daysLeft = Math.max(
-        0,
-        Math.ceil((target.getTime() - today.getTime()) / (1000 * 60 * 60 * 24))
-      );
-    }
 
     return {
       ...viewerGoal,
@@ -178,20 +183,24 @@ export class GoalQueryService extends GoalBaseService {
 
   async getProjection(id: string, actor: HouseholdContext) {
     return withGoalReadSnapshot(async (tx) => {
-      const { valued: goal } = await this.readGoalProjection(id, actor, tx);
+      const asOf = calendarClock.now();
+      const { valued: goal } = await this.readGoalProjection(id, actor, tx, asOf);
       if (!goal) {
         return { availability: "unavailable" as const, monthlyProjection: null, projectedCompletionDate: null,
           status: null, monthsRemaining: null };
       }
       // NEW-15: calendar months from the household's calendar date, in Money.
-      const today = await householdToday(tx, actor.householdId);
-      const monthlyProjection = calculateMonthlyProjection(goal, today);
+      const { ownDate: today } = await readValuationDay(tx, actor.householdId, asOf);
+      const hasForecast = !isCompletedBelowTarget(goal);
+      const monthlyProjection = hasForecast ? calculateMonthlyProjection(goal, today) : null;
+      const status = calculateStatus(goal, undefined, today);
       return {
         availability: "available" as const,
         monthlyProjection: monthlyProjection ? toMoneyDto(monthlyProjection, goal.currency) : null,
-        projectedCompletionDate: calculateProjectedCompletion(goal, today, monthlyProjection),
-        status: calculateStatus(goal, undefined, today),
-        monthsRemaining: goal.targetDate ? wholeCalendarMonthsBetween(today, goal.targetDate) : null,
+        projectedCompletionDate: hasForecast ? calculateProjectedCompletion(goal, today, monthlyProjection) : null,
+        status,
+        // A completed goal has no months left to its target date.
+        monthsRemaining: goal.targetDate && status !== "completed" ? wholeCalendarMonthsBetween(today, goal.targetDate) : null,
       };
     });
   }
@@ -202,16 +211,21 @@ export class GoalQueryService extends GoalBaseService {
     // sources are hidden from this viewer contributes only to the counts.
     // Rows and verdicts come from one read (one snapshot).
     // A-04 / A-30: only goals whose progress is shown are valued, and only they reach the totals.
-    const valued = await withGoalReadSnapshot((tx) => this.readGoalProjections(actor, { includeArchived: false }, tx));
-    const goalsList = valued.flatMap(({ valued: goal }) => (goal ? [goal] : []));
+    // NEW-15: goal values, the rates that total them and the milestones share one household day.
+    const { valued, goalsList, currency, totals, today } = await withGoalReadSnapshot(async (tx) => {
+      const day = await readValuationDay(tx, householdId);
+      const valued = await this.readGoalProjections(actor, { includeArchived: false }, tx, day.asOf);
+      const goalsList = valued.flatMap(({ valued: goal }) => (goal ? [goal] : []));
+      // NEW-35: summary money is MoneyDto in the household currency.
+      const [household] = await tx.select({ currency: households.currency }).from(households)
+        .where(eq(households.id, householdId)).limit(1);
+      const currency = household?.currency ?? "ZMW";
+      // A-09: each goal is converted from its own currency; one with no rate is left out and counted.
+      const totals = await householdGoalTotals(tx, goalsList, currency, householdId, day);
+      return { valued, goalsList, currency, totals, today: day.ownDate };
+    });
     const countByType = (type: Goal["type"]) => valued.filter(({ viewer }) => viewer.type === type).length;
-    // NEW-35: summary money is MoneyDto in the household currency.
-    const [household] = await db.select({ currency: households.currency }).from(households)
-      .where(eq(households.id, householdId)).limit(1);
-    const currency = household?.currency ?? "ZMW";
     const dto = (value: Money) => toMoneyDto(value.toString(), currency);
-    // A-09: each goal is converted from its own currency; one with no rate is left out and counted.
-    const totals = await householdGoalTotals(goalsList, currency, householdId);
 
     const saveUpGoals = goalsList.filter((g) => g.type === "save_up");
     const payDownGoals = goalsList.filter((g) => g.type === "pay_down");
@@ -258,8 +272,6 @@ export class GoalQueryService extends GoalBaseService {
 
     const milestonePercents = [25, 50, 75, 100];
     // Days away count real calendar months from the household's today, not 30-day months (NEW-15).
-    const today = await householdToday(db, householdId);
-
     const estimateMilestoneDays = (
       goal: Goal,
       milestonePercent: number,

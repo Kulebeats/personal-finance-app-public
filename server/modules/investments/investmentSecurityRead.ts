@@ -3,6 +3,7 @@ import { securities, securityPrices } from "@shared/schema";
 import { db } from "../../db";
 import { ConflictError, NotFoundError } from "../../core/errors";
 import type { HouseholdContext } from "../../middleware/householdGuard";
+import { householdToday } from "../../services/householdCalendarToday";
 import { householdSecurityPriceProjection } from "../../services/investment/householdSecurityPriceRead";
 import { securityVisibleTo } from "../../services/investment/securityCatalogueScope";
 import { getPostgresError } from "../../utils/postgresError";
@@ -50,13 +51,13 @@ export async function readHouseholdSecurities(
     try {
       return await db.transaction(async tx => {
         const actor = await lockInvestmentReadActor(tx, caller, session);
-        const valuationDate = sql`(statement_timestamp() AT TIME ZONE 'UTC')::date`;
+        const today = await householdToday(tx, actor.householdId);
         const priceEvidence = householdSecurityPriceProjection({
           householdId: actor.householdId,
           securityId: securities.id,
           currency: securities.currency,
           globalReferencePrice: securities.currentPrice,
-          valuationDate,
+          valuationDate: sql`${today}::date`,
         });
         const rows = await tx.select({ security: getTableColumns(securities), priceEvidence })
           .from(securities)

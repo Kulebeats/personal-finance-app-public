@@ -55,21 +55,24 @@ export function householdSecurityPriceProjection(
   return sql<HouseholdSecurityPriceSelection>`${body}`;
 }
 
-/** This household's price evidence for the joined security on the current UTC date. */
-export function householdSecurityPriceEvidence(householdId: string | SQLWrapper): SQL<HouseholdSecurityPriceSelection> {
+/** This household's price evidence for the joined security on `valuationDate` (YYYY-MM-DD).
+ * A current value uses the household's own calendar date (NEW-15): its members dated these prices. */
+export function householdSecurityPriceEvidence(
+  householdId: string | SQLWrapper, valuationDate: string,
+): SQL<HouseholdSecurityPriceSelection> {
   return householdSecurityPriceProjection({
     householdId,
     securityId: securities.id,
     currency: securities.currency,
     globalReferencePrice: securities.currentPrice,
-    valuationDate: sql`(transaction_timestamp() AT TIME ZONE 'UTC')::date`,
+    valuationDate: sql`${valuationDate}::date`,
   });
 }
 
 /** The securities columns with currentPrice resolved to this household's eligible
- * price for the current UTC date, or the shared reference when it has none. */
-export function householdPricedSecurityColumns(householdId: string | SQLWrapper) {
-  const priceEvidence = householdSecurityPriceEvidence(householdId);
+ * price on `valuationDate`, or the shared reference when it has none. */
+export function householdPricedSecurityColumns(householdId: string | SQLWrapper, valuationDate: string) {
+  const priceEvidence = householdSecurityPriceEvidence(householdId, valuationDate);
   return { ...getTableColumns(securities), currentPrice: sql<string | null>`((${priceEvidence})->>'currentPrice')` };
 }
 

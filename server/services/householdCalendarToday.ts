@@ -40,6 +40,26 @@ export function householdDateAt(instant: Date, storedZone: string | null | undef
   return householdCalendarDate(instant, storedHouseholdCalendarZone(storedZone));
 }
 
+/** The dates that choose rates: the household's own rows by its calendar, provider rows by UTC. */
+export interface RateDay { ownDate: string; utcDate: string }
+
+/**
+ * One instant on the two calendars a current valuation needs (NEW-15). Every price
+ * and rate of one valuation must use the same one: a second reading of the clock
+ * can fall on the next day.
+ */
+export interface ValuationDay extends RateDay { asOf: Date }
+
+export function valuationDayAt(asOf: Date, storedZone: string | null | undefined): ValuationDay {
+  return { asOf, ownDate: householdDateAt(asOf, storedZone), utcDate: asOf.toISOString().slice(0, 10) };
+}
+
+export async function readValuationDay(
+  reader: CalendarReader, householdId: string, asOf: Date = calendarClock.now(),
+): Promise<ValuationDay> {
+  return valuationDayAt(asOf, await householdCalendarZone(reader, householdId));
+}
+
 /** The last zone on Earth to begin a day is twelve hours behind UTC. */
 const LAST_ZONE_LAG_MS = 12 * 60 * 60 * 1000;
 

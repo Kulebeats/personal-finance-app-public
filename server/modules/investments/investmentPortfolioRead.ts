@@ -11,6 +11,7 @@ import { getPostgresError } from "../../utils/postgresError";
 import { heldTBillPredicate, tbillCarryingValueSql } from "../../services/grz/tbillCarryingValue";
 import { lockInvestmentReadActor, requireInvestmentReadContext, type InvestmentReadSession } from "./investmentReadAuthority";
 import { verifiedOpeningRateProjection } from "./investmentHoldingRateEvidence";
+import { calendarClock, readValuationDay, type ValuationDay } from "../../services/householdCalendarToday";
 import {
   assertHouseholdSecurityPriceAvailable,
   householdSecurityPriceProjection,
@@ -19,6 +20,8 @@ import {
 
 type Custody = { id: string; householdId: string; ownerUserId: string | null; isPrivate: boolean | null };
 type PortfolioReadCut = {
+  /** The day the prices were chosen for; a changed household zone changes the cut. */
+  day: ValuationDay;
   holdings: (PortfolioValuationSource["holdings"][number] & {
     account: Custody & { isHidden: boolean | null };
     priceEvidence: HouseholdSecurityPriceSelection;
@@ -29,18 +32,19 @@ type PortfolioReadCut = {
 };
 
 /** One SQL statement supplies one source snapshot for all returned valuation legs. */
-async function readPortfolioCut(caller: HouseholdContext, session: InvestmentReadSession, includeAlternatives: boolean) {
+async function readPortfolioCut(caller: HouseholdContext, session: InvestmentReadSession, includeAlternatives: boolean, asOf = calendarClock.now()) {
   requireInvestmentReadContext(caller, session);
   for (let attempt = 0; ; attempt++) {
     try {
       return await db.transaction(async tx => {
         const actor = await lockInvestmentReadActor(tx, caller, session);
+        const day = await readValuationDay(tx, actor.householdId, asOf);
         const priceEvidence = householdSecurityPriceProjection({
           householdId: actor.householdId,
           securityId: securities.id,
           currency: securities.currency,
           globalReferencePrice: securities.currentPrice,
-          valuationDate: sql`(statement_timestamp() AT TIME ZONE 'UTC')::date`,
+          valuationDate: sql`${day.ownDate}::date`,
         });
         const custody = sql`jsonb_build_object('id', ${accounts.id}, 'householdId', ${accounts.householdId},
           'ownerUserId', ${accounts.ownerUserId}, 'isPrivate', ${accounts.isPrivate})`;
@@ -56,7 +60,7 @@ async function readPortfolioCut(caller: HouseholdContext, session: InvestmentRea
           where ${and(eq(pensionHoldings.householdId, actor.householdId), visibleAccountPredicate(actor))})` : sql`null`;
         // Explicit text casts keep numeric money/quantity out of JSON number
         // parsing. Deterministic ordering makes publication compare the source.
-        const result = await tx.execute<PortfolioReadCut>(sql`select
+        const result = await tx.execute<Omit<PortfolioReadCut, "day">>(sql`select
           coalesce((select jsonb_agg(jsonb_build_object(
             'holding', jsonb_build_object('id', ${holdings.id}, 'householdId', ${holdings.householdId},
               'accountId', ${holdings.accountId}, 'securityId', ${holdings.securityId}, 'quantity', ${holdings.quantity}::text,
@@ -72,7 +76,7 @@ async function readPortfolioCut(caller: HouseholdContext, session: InvestmentRea
             where ${and(eq(holdings.householdId, actor.householdId), visibleAccountPredicate(actor), ne(accounts.isHidden, true))}), '[]'::jsonb) as holdings,
           coalesce(${bills}, '[]'::jsonb) as bills,
           coalesce(${pensions}, '[]'::jsonb) as pensions`);
-        return result.rows[0];
+        return { day, ...result.rows[0] };
       }, { isolationLevel: "read committed" });
     } catch (error) {
       if (getPostgresError(error)?.code === "40001") {
@@ -95,12 +99,16 @@ export async function valueVisiblePortfolio<T>(
   let outcome: { ok: true; value: T } | { ok: false; error: unknown };
   try {
     for (const row of before.holdings) assertHouseholdSecurityPriceAvailable(row.priceEvidence, row.holding.quantity);
-    outcome = { ok: true, value: await calculate({ database: db, getLatestFxRates, source: before }) };
+    outcome = { ok: true, value: await calculate({
+      database: db, source: before, valuationDate: before.day.ownDate,
+      // Every rate in one total comes from the day its prices came from.
+      getLatestFxRates: (currencies, base, householdId) => getLatestFxRates(currencies, base, householdId, before.day),
+    }) };
   } catch (error) {
     outcome = { ok: false, error };
   }
   // Recheck failures as well: retired valuation errors can name private units.
-  const after = await readPortfolioCut(caller, session, includeAlternatives);
+  const after = await readPortfolioCut(caller, session, includeAlternatives, before.day.asOf);
   if (!isDeepStrictEqual(before, after)) throw new ConflictError("Portfolio changed. Refresh and try again.");
   if (!outcome.ok) throw outcome.error;
   return outcome.value;

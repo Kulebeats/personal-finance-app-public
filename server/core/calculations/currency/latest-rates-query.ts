@@ -1,6 +1,7 @@
 import Decimal from "decimal.js";
 import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { householdFxRateOverrides, type fxRates } from "@shared/schema";
+import { readValuationDay, type RateDay } from "../../../services/householdCalendarToday";
 import type { db } from "../../../db";
 
 type RateReader = Pick<typeof db, "select" | "selectDistinctOn">;
@@ -19,8 +20,10 @@ function usableRate(value: string | null): number | null {
 
 /**
  * Latest rates to `to` for each currency, for one household (R12, NEW-13).
- * The household's own manual rate valid on `asOf` (default: today, UTC) wins;
- * otherwise the latest shared provider row dated on or before that day applies.
+ * The household's own manual rate valid today wins; otherwise the latest shared provider row applies.
+ * Today is the household's calendar date for its own rate, which its members dated, and the UTC date
+ * for provider rows, which are dated in UTC (NEW-15). A valuation that also reads prices, or reads rates
+ * more than once, passes its own `day`.
  * Another household's manual rate is never read. A currency with no usable rate is absent from the map.
  */
 export async function readLatestFxRates(
@@ -29,7 +32,7 @@ export async function readLatestFxRates(
   fromCurrencies: string[],
   to: string,
   householdId: string,
-  asOf?: string,
+  day?: RateDay,
 ): Promise<Map<string, number>> {
   const normalizedCurrencies = fromCurrencies.map((c) => c.toUpperCase());
   const normalizedTo = to.toUpperCase();
@@ -38,7 +41,7 @@ export async function readLatestFxRates(
     return new Map();
   }
 
-  const onDate = asOf ? sql`${asOf}::date` : sql`(transaction_timestamp() AT TIME ZONE 'UTC')::date`;
+  const { ownDate, utcDate } = day ?? await readValuationDay(database, householdId);
   const own = await database
     .selectDistinctOn([householdFxRateOverrides.fromCurrency], {
       fromCurrency: householdFxRateOverrides.fromCurrency,
@@ -50,8 +53,8 @@ export async function readLatestFxRates(
         eq(householdFxRateOverrides.householdId, householdId),
         inArray(householdFxRateOverrides.fromCurrency, normalizedCurrencies),
         eq(householdFxRateOverrides.toCurrency, normalizedTo),
-        lte(householdFxRateOverrides.effectiveDate, onDate),
-        gte(householdFxRateOverrides.validThrough, onDate),
+        lte(householdFxRateOverrides.effectiveDate, ownDate),
+        gte(householdFxRateOverrides.validThrough, ownDate),
       )
     )
     .orderBy(householdFxRateOverrides.fromCurrency, desc(householdFxRateOverrides.effectiveDate));
@@ -66,7 +69,7 @@ export async function readLatestFxRates(
       and(
         inArray(fxRatesTable.fromCurrency, normalizedCurrencies),
         eq(fxRatesTable.toCurrency, normalizedTo),
-        lte(fxRatesTable.date, onDate),
+        lte(fxRatesTable.date, utcDate),
       )
     )
     .orderBy(fxRatesTable.fromCurrency, desc(fxRatesTable.date));

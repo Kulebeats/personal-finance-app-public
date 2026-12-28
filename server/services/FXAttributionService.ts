@@ -110,10 +110,10 @@ function attribute(row: VisibleRow, rates: Map<string, number>): AttributionResu
 
 function attributeVisible(caller: HouseholdContext, session: HoldingReadSession,
   filters: { holdingId?: string }): Promise<AttributionResult[]> {
-  return valueVisibleHoldings(caller, session, filters, async rows => {
+  return valueVisibleHoldings(caller, session, filters, async (rows, day) => {
     const open = rows.filter(row => !new Decimal(row.holding.quantity).isZero());
     const currencies = Array.from(new Set(open.map(row => row.security.currency).filter(c => c !== BASE_CURRENCY)));
-    const rates = await getLatestFxRates(currencies, BASE_CURRENCY, caller.householdId);
+    const rates = await getLatestFxRates(currencies, BASE_CURRENCY, caller.householdId, day);
     return open.map(row => attribute(row, rates));
   });
 }

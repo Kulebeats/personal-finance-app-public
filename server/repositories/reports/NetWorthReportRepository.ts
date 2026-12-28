@@ -133,8 +133,8 @@ export class NetWorthReportRepository extends BaseReportRepository {
     // capture can be proven per account.
     const totals = await readNetWorthTotals(householdId, userId);
     const netWorth = netWorthOf(totals);
-    // NEW-15: the current-only point is dated on the household calendar.
-    const today = await householdToday(db, householdId);
+    // NEW-15: the current-only point is dated by the household date it was valued on.
+    const today = totals.valuationDate;
 
     return {
       range: {

@@ -179,6 +179,67 @@ describe("NEW-15: goal forecasts in calendar months on the household's date", ()
     });
   });
 
+  it.each([
+    { zone: ZONE, daysLeft: 90 }, // 1 April there, while the viewer's own zone is still on 31 March
+    { zone: "America/New_York", daysLeft: 91 },
+    { zone: "Africa/Unknown", daysLeft: null },
+  ])("counts the days left on the household's calendar, not the viewer's ($zone)", async ({ zone, daysLeft }) => {
+    pinClock("2026-03-31T22:30:00Z");
+    const id = await createSaveUp("3000.00", "2026-06-30");
+    const [viewer] = await db.select({ timezone: users.timezone }).from(users).where(eq(users.id, userId));
+    await db.update(users).set({ timezone: "America/New_York" }).where(eq(users.id, userId));
+    await db.update(households).set({ timeZone: zone }).where(eq(households.id, householdId));
+    try {
+      const detail = await get(`/api/goals/${id}`);
+      expect(detail.status, JSON.stringify(detail.body)).toBe(200);
+      expect(detail.body.data).toMatchObject({ id, targetDate: "2026-06-30", daysLeft });
+    } finally {
+      await db.update(users).set(viewer).where(eq(users.id, userId));
+      await db.update(households).set({ timeZone: ZONE }).where(eq(households.id, householdId));
+    }
+  });
+
+  it("has no days left once the target date has passed", async () => {
+    pinClock("2026-03-31T10:00:00Z");
+    const id = await createSaveUp("3000.00", "2026-06-30");
+    pinClock("2026-07-02T10:00:00Z");
+    expect((await get(`/api/goals/${id}`).expect(200)).body.data.daysLeft).toBe(0);
+  });
+
+  it("a goal marked complete below its target forecasts nothing until it is reopened", async () => {
+    pinClock("2026-03-31T22:30:00Z");
+    const id = await createSaveUp("3000.00", "2026-06-30");
+    const saved = { startDate: "2026-04-01", monthlyProjection: "1500.00", projectedCompletionDate: "2026-06-01" };
+    const inList = async () => (await get("/api/goals?includeCompleted=true").expect(200)).body.data.find((goal: { id: string }) => goal.id === id);
+    const none = { monthlyProjection: null, projectedCompletionDate: null };
+
+    const completed = await post(`/api/goals/${id}/complete`).expect(200);
+    expect(completed.body.data).toMatchObject({ id, status: "completed", isCompleted: true, ...none });
+    // The saved row still carries the forecast it had, as goals completed earlier do.
+    expect(await savedForecast(id)).toEqual(saved);
+    const live = { status: "completed", isCompleted: true, completedAt: expect.any(String),
+      currentAmount: { amount: "0.00", currency: "ZMW" }, targetAmount: { amount: "3000.00", currency: "ZMW" }, ...none };
+    expect((await get(`/api/goals/${id}`).expect(200)).body.data).toMatchObject(live);
+    expect(await inList()).toMatchObject(live);
+    expect((await get(`/api/goals/${id}/projection`).expect(200)).body.data)
+      .toEqual({ availability: "available", status: "completed", monthsRemaining: null, ...none });
+
+    const forecast = { monthlyProjection: { amount: "1500.00", currency: "ZMW" }, projectedCompletionDate: "2026-06-01" };
+    expect((await post(`/api/goals/${id}/reopen`).expect(200)).body.data).toMatchObject({ isCompleted: false, ...forecast });
+    expect(await inList()).toMatchObject({ isCompleted: false, ...forecast });
+    expect((await get(`/api/goals/${id}/projection`).expect(200)).body.data).toMatchObject({ monthsRemaining: 2, ...forecast });
+  });
+
+  it("a goal saved in full needs nothing more and has no months left to its target", async () => {
+    pinClock("2026-03-31T22:30:00Z");
+    const id = await createSaveUp("3000.00", "2026-06-30");
+    await db.update(goals).set({ currentAmount: "3000.00" }).where(eq(goals.id, id));
+    expect((await get(`/api/goals/${id}/projection`).expect(200)).body.data).toEqual({
+      availability: "available", status: "completed", monthsRemaining: null,
+      monthlyProjection: { amount: "0.00", currency: "ZMW" }, projectedCompletionDate: "2026-04-01",
+    });
+  });
+
   it("a reversed contribution's correction row is dated on the household's date, not the UTC day", async () => {
     pinClock("2026-03-31T22:30:00Z");
     const id = await createSaveUp("3000.00", "2026-06-30");
