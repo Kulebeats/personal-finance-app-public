@@ -1,4 +1,4 @@
-import type { APIResponse, Response, Route } from "@playwright/test";
+import type { APIResponse, Request, Response, Route } from "@playwright/test";
 import { test, expect, type Page } from "./protected-test";
 import { loadTestTarget } from "../server/testing/test-target.mjs";
 import { createCompletionFixture, type CompletionFixture } from "../server/testing/fixtures/completion-fixtures";
@@ -42,12 +42,13 @@ async function signIn(page: Page, fixture: CompletionFixture) {
   });
 }
 
+function matchesRequest(request: Request, path: string, method: string) {
+  const url = new URL(request.url());
+  return url.origin === ownedOrigin && url.pathname === path && !url.search && request.method() === method;
+}
+
 function responseFor(page: Page, path: string, method: string) {
-  return page.waitForResponse(response => {
-    const url = new URL(response.url());
-    return url.origin === ownedOrigin && url.pathname === path && !url.search &&
-      response.request().method() === method;
-  });
+  return page.waitForResponse(response => matchesRequest(response.request(), path, method));
 }
 
 function signedHeaders(fixture: CompletionFixture) {
@@ -364,21 +365,42 @@ for (const failure of ["HTTP failure", "malformed success", "contradictory succe
     await choose(page, "Recap Day", "Wednesday");
     await page.getByRole("switch", { name: "Include Goals Progress", exact: true }).click();
     const patch = { dayOfWeek: 3, includeGoals: false };
-    const error = failure === "HTTP failure" ? "Synthetic recap save failure" : "Invalid weekly recap settings response. Please try again.";
+    const diagnostic = "Synthetic recap save failure";
+    const shown = failure === "HTTP failure"
+      ? "Weekly recap settings are temporarily unavailable. Check the current settings before retrying."
+      : "Invalid weekly recap settings response. Please try again.";
     const reply = failure === "HTTP failure" ? { status: 503, body: {
-      success: false, error: { code: "SYNTHETIC_R05_FAILURE", message: error },
+      success: false, error: { code: "SYNTHETIC_R05_FAILURE", message: diagnostic },
     } } : { status: 200, body: { success: true, data: failure === "malformed success"
       ? { dayOfWeek: 3 } : { ...defaultRecap, dayOfWeek: 2, includeGoals: false } } };
+    const recapCard = page.getByText("Configure your weekly financial summary preferences", { exact: true })
+      .locator("xpath=../..");
+    const inlineError = recapCard.getByRole("alert");
     const release = await interceptOneSave(page, recapPath, "PATCH", reply);
     try {
-      const rejected = responseFor(page, recapPath, "PATCH");
-      await page.getByRole("button", { name: "Save Changes", exact: true }).click();
-      const response = await rejected;
+      // Observe the recheck from the browser before the later, independent API read.
+      // Match its request start so a read already in flight before the rejection cannot count.
+      let patchAnswered = false;
+      const rejected = page.waitForResponse(response => {
+        if (!matchesRequest(response.request(), recapPath, "PATCH")) return false;
+        patchAnswered = true;
+        return true;
+      });
+      const recheck = page.waitForRequest(request => patchAnswered && matchesRequest(request, recapPath, "GET"));
+      const [response, reread] = await Promise.all([
+        rejected, recheck, page.getByRole("button", { name: "Save Changes", exact: true }).click(),
+      ]);
       expect(response.status()).toBe(reply.status);
       expectSigned(response, fixture);
       expect(response.request().postDataJSON()).toEqual(patch);
-      await expect(page.getByRole("alert")).toHaveText(error);
+      await expect(inlineError).toBeVisible();
+      await expect(inlineError).toHaveText(shown);
+      await expect(page.getByText(diagnostic)).toHaveCount(0);
       await expect(page.getByText(recapSuccess, { exact: true })).toHaveCount(0);
+      const baseline = await reread.response();
+      if (!baseline) throw new Error("The automatic weekly recap recheck had no response");
+      expectSigned(baseline, fixture);
+      expect(await responseData(baseline)).toEqual(defaultRecap);
       await expect(page.getByRole("combobox", { name: "Recap Day", exact: true })).toContainText("Wednesday");
       await expect(page.getByRole("switch", { name: "Include Goals Progress", exact: true })).not.toBeChecked();
       await expect(page.getByRole("button", { name: "Save Changes", exact: true })).toBeEnabled();
@@ -400,6 +422,7 @@ for (const failure of ["HTTP failure", "malformed success", "contradictory succe
     expect(await freshGet(page, fixture, recapPath)).toEqual({ ...defaultRecap, ...patch });
     await reloadSettings(page, fixture, recapPath);
     await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect(page.getByText(shown, { exact: true })).toHaveCount(0);
     await expect(page.getByRole("combobox", { name: "Recap Day", exact: true })).toContainText("Wednesday");
     await expect(page.getByRole("switch", { name: "Include Goals Progress", exact: true })).not.toBeChecked();
   });
