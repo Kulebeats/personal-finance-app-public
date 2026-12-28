@@ -311,7 +311,7 @@ export class ReceiptRepository {
         .select()
         .from(pendingReceipts)
         .where(and(...whereConditions))
-        .orderBy(desc(pendingReceipts.createdAt))
+        .orderBy(desc(pendingReceipts.createdAt), desc(pendingReceipts.id))
         .limit(filters?.limit ?? 50)
         .offset(filters?.offset ?? 0),
       db
@@ -394,7 +394,7 @@ export class ReceiptRepository {
       .from(transactions)
       .innerJoin(accounts, eq(transactions.accountId, accounts.id))
       .where(and(...conditions))
-      .orderBy(desc(transactions.date))
+      .orderBy(desc(transactions.date), desc(transactions.createdAt), desc(transactions.id))
       .limit(20);
 
     return results.map((row) => row.transactions);

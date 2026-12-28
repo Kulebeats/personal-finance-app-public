@@ -116,7 +116,7 @@ export class GoalActivityLogService {
       .select()
       .from(goalActivityLog)
       .where(and(...conditions))
-      .orderBy(desc(goalActivityLog.createdAt));
+      .orderBy(desc(goalActivityLog.createdAt), desc(goalActivityLog.id));
 
     const entries = options?.limit
       ? await baseQuery.limit(options.limit).offset(options.offset ?? 0)

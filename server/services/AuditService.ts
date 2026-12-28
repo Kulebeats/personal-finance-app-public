@@ -122,7 +122,7 @@ class AuditService {
     const query = db
       .select()
       .from(securityAuditLogs)
-      .orderBy(desc(securityAuditLogs.createdAt))
+      .orderBy(desc(securityAuditLogs.createdAt), desc(securityAuditLogs.id))
       .limit(filters.limit || 100)
       .offset(filters.offset || 0);
 

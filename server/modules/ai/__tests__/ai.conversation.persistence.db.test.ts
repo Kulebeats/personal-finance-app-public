@@ -15,7 +15,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { randomUUID } from "crypto";
 import { sql, eq } from "drizzle-orm";
 import { db } from "../../../db";
-import { aiConversations, householdMembers, users, households } from "@shared/schema";
+import { aiConversations, aiMessages, householdMembers, users, households } from "@shared/schema";
 import { CURRENT_AI_CONSENT_VERSION } from "../ai.consent-policy";
 import { aiConversationRepository } from "../ai.conversation.repository";
 import {
@@ -107,6 +107,20 @@ describe("AI conversation persistence (SCP-338)", () => {
       // eslint-disable-next-line no-console
       console.error("SCP-338 cleanup error", error);
     }
+  });
+
+  it("shows a question before its answer when both were saved at the same moment", async () => {
+    const [thread] = await db.insert(aiConversations).values({ householdId: hhA, userId: userA, title: "Same moment" }).returning();
+    const createdAt = new Date("2026-12-01T09:00:00Z");
+    // The answer is stored first and has the lower id: only its role puts it second.
+    for (const row of [
+      { id: "00000000-0000-4000-8000-00000000a001", role: "assistant", content: "K1,200 last month." },
+      { id: "ffffffff-ffff-4fff-bfff-ffffffffa001", role: "user", content: "What did I spend on food?" },
+    ]) await db.insert(aiMessages).values({ ...row, conversationId: thread.id, createdAt });
+
+    const saved = await aiConversationRepository.getWithMessages({ householdId: hhA, userId: userA, conversationId: thread.id });
+    expect(saved?.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+    await db.delete(aiConversations).where(eq(aiConversations.id, thread.id));
   });
 
   it("persists an exchange and reuses the same conversation across requests", async () => {

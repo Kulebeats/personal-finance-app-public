@@ -49,6 +49,12 @@ function deriveTitle(firstMessage: string): string {
   return `${trimmed.slice(0, MAX_TITLE_LENGTH - 1)}…`;
 }
 
+/**
+ * Oldest first. An exchange is saved in one transaction, so its question and
+ * answer share a created_at; the question comes first ('user' > 'assistant').
+ */
+const messageOrder = [asc(aiMessages.createdAt), desc(aiMessages.role), asc(aiMessages.id)];
+
 export class AIConversationRepository {
   /**
    * Append a user message + assistant reply to a conversation, creating the
@@ -186,7 +192,7 @@ export class AIConversationRepository {
       .select()
       .from(aiConversations)
       .where(scope)
-      .orderBy(desc(aiConversations.updatedAt))
+      .orderBy(desc(aiConversations.updatedAt), desc(aiConversations.id))
       .limit(limit)
       .offset(offset);
 
@@ -206,7 +212,7 @@ export class AIConversationRepository {
             eq(aiMessages.role, 'user'),
           ),
         )
-        .orderBy(asc(aiMessages.createdAt))
+        .orderBy(...messageOrder)
         .limit(1);
 
       items.push({
@@ -252,7 +258,7 @@ export class AIConversationRepository {
       .select()
       .from(aiMessages)
       .where(eq(aiMessages.conversationId, conversation.id))
-      .orderBy(asc(aiMessages.createdAt));
+      .orderBy(...messageOrder);
 
     return { conversation, messages };
   }

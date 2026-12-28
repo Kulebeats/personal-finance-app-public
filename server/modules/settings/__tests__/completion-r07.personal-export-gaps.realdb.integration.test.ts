@@ -168,9 +168,10 @@ async function seed() {
     { id: conversation.member, householdId: a, userId: member.id, title: "A27 member question" },
     { id: conversation.owner, householdId: a, userId: owner.id, title: "OWNER-PRIVATE question" },
   ]);
+  // One exchange shares a created_at; the answer's lower id must not put it before its question.
   await db.insert(aiMessages).values([
-    { conversationId: conversation.member, role: "user", content: "How much did I spend?", createdAt: new Date("2026-11-20T10:00:00Z") },
-    { conversationId: conversation.member, role: "assistant", content: "A27 member answer", toolsUsed: ["get_spending_summary"], createdAt: new Date("2026-11-20T10:00:05Z") },
+    { id: "ffffffff-ffff-4fff-bfff-ffffffffa027", conversationId: conversation.member, role: "user", content: "How much did I spend?", createdAt: new Date("2026-11-20T10:00:00Z") },
+    { id: "00000000-0000-4000-8000-00000000a027", conversationId: conversation.member, role: "assistant", content: "A27 member answer", toolsUsed: ["get_spending_summary"], createdAt: new Date("2026-11-20T10:00:00Z") },
     { conversationId: conversation.owner, role: "user", content: "OWNER-PRIVATE message" },
   ]);
   const week = { householdId: a, weekStart: "2026-11-16", weekEnd: "2026-11-22", step: "overall", choice: "positive" };

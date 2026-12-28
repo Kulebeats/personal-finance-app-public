@@ -90,4 +90,12 @@ describe("GET /api/receipts visibility (real Postgres)", () => {
     expect([first.total, second.total]).toEqual([2, 2]);
     expect([...first.ids, ...second.ids].sort()).toEqual([ids.unlinked, ids.shared].sort());
   });
+
+  it("receipts uploaded at the same moment keep one order across pages", async () => {
+    await db.update(pendingReceipts).set({ createdAt: new Date("2026-11-21T08:00:00Z") })
+      .where(eq(pendingReceipts.householdId, owner.householdId));
+    const pages = [];
+    for (let offset = 0; offset < 4; offset += 1) pages.push(await listIds(owner.headers, { status: "all", limit: 1, offset }));
+    expect(pages.flatMap((page) => page.ids)).toEqual(Object.values(ids).sort().reverse());
+  });
 });

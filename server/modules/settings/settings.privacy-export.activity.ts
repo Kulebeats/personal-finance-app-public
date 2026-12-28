@@ -16,7 +16,7 @@
  *   generic label, never the instrument's name.
  * Other members' user ids never leave: a view says whether it is yours.
  */
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import {
   aiConversations, aiMessages, householdSavedViews, investmentTransactions, weeklyRecapFeedback, weeklyRecapPeriodCaptures,
 } from "@shared/schema";
@@ -78,7 +78,8 @@ async function readAiHistory(tx: TransactionType, actor: HouseholdContext) {
   const conversationIds = conversations.map(conversation => conversation.id);
   const messages = conversationIds.length === 0 ? [] : await tx.select(aiMessageColumns).from(aiMessages)
     .where(inArray(aiMessages.conversationId, conversationIds))
-    .orderBy(asc(aiMessages.conversationId), asc(aiMessages.createdAt), asc(aiMessages.id));
+    .orderBy(asc(aiMessages.conversationId), asc(aiMessages.createdAt),
+      desc(aiMessages.role), asc(aiMessages.id));
   return { conversations, messages };
 }
 
