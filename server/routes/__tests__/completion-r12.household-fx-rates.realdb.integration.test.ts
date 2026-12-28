@@ -183,6 +183,10 @@ describe("R12 household-scoped manual exchange rates", () => {
 
     const listA = await as("aOwner", "get", "/api/investments/fx-rates").query({ from: FOREIGN, to: BASE }).expect(200);
     expect(JSON.stringify(listA.body.data)).toContain("\"20");
+    await db.insert(fxRates).values({ fromCurrency: FOREIGN, toCurrency: "USD", rate: "0.0070", date: DATE, source: "synthetic" });
+    const own = await as("aOwner", "get", "/api/investments/fx-rates").query({ from: FOREIGN, scope: "household" }).expect(200);
+    expect(own.body.data.map((row: { scope: string; date: string }) => [row.scope, row.date]))
+      .toEqual([["household", CURRENT.date], ["household", DATE]]);
     const listB = await as("bOwner", "get", "/api/investments/fx-rates").query({ from: FOREIGN, to: BASE }).expect(200);
     expect(listB.body.data).toEqual([]);
 

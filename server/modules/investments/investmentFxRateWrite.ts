@@ -104,14 +104,14 @@ export async function recordHouseholdFxRate(
   });
 }
 
-/** The household's own manual rates first, then the shared provider rows; never another household's. */
+/** The household's own manual rates first, then the shared provider rows unless only its own are asked for. */
 export async function listVisibleFxRates(householdId: string, filters: ListFxRatesQuery): Promise<VisibleFxRate[]> {
   const own = await db.select().from(householdFxRateOverrides).where(and(
     eq(householdFxRateOverrides.householdId, householdId),
     filters.from ? eq(householdFxRateOverrides.fromCurrency, filters.from) : undefined,
     filters.to ? eq(householdFxRateOverrides.toCurrency, filters.to) : undefined,
   )).orderBy(desc(householdFxRateOverrides.effectiveDate));
-  const shared = await db.select().from(fxRates).where(and(
+  const shared = filters.scope === "household" ? [] : await db.select().from(fxRates).where(and(
     filters.from ? eq(fxRates.fromCurrency, filters.from) : undefined,
     filters.to ? eq(fxRates.toCurrency, filters.to) : undefined,
   )).orderBy(desc(fxRates.date));

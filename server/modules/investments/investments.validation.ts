@@ -410,6 +410,7 @@ export const createInvestmentTransactionSchema = z
 export const listFxRatesQuerySchema = z.object({
   from: z.string().length(3).optional(),
   to: z.string().length(3).optional(),
+  scope: z.literal("household").optional(),
 });
 
 const currencyCodeSchema = z.string().regex(/^[A-Z]{3}$/, "Currency must be a three-letter code");

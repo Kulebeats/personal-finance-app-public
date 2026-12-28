@@ -54,16 +54,6 @@ export interface Holding {
   gainLossPercent?: number | null;
 }
 
-export interface FxRate {
-  id: string;
-  fromCurrency: string;
-  toCurrency: string;
-  rate: string;
-  date: string;
-  source: string;
-  createdAt: string;
-}
-
 export interface InvestmentTransaction {
   id: string;
   householdId: string;

@@ -10,7 +10,6 @@
 export type {
   Security,
   Holding,
-  FxRate,
   InvestmentTransaction,
   PortfolioSummary,
   AttributionResult,
@@ -45,7 +44,7 @@ export {
 } from "./useTransactions";
 
 // FX rate hooks
-export { useFxRates, useCreateFxRate, useFXHistorical } from "./useFxRates";
+export { useFXHistorical } from "./useFxRates";
 
 // Portfolio and analytics hooks
 export {

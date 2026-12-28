@@ -36,7 +36,7 @@ const BY_CODE: Readonly<Record<string, string>> = {
   EMAIL_VERIFICATION_REQUIRED: "Verify your email address to continue.",
   MFA_ENROLMENT_REQUIRED: "Set up two-step verification to continue.",
   MFA_REQUIRED: "Two-step verification is required for every member and can't be turned off.",
-  MISSING_FX_RATE: "An exchange rate this needs isn't available yet. Try again later.",
+  MISSING_FX_RATE: "An exchange rate this needs isn't available yet. An owner or admin can add one in Settings, under Household.",
   FINANCIAL_DATA_UNAVAILABLE: "Some figures this needs can't be loaded right now. Try again later.",
   UNSUPPORTED_FORMAT: "That file type isn't supported.",
   STORAGE_UNAVAILABLE: "Files can't be stored right now. Try again later.",

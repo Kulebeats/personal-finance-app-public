@@ -7,6 +7,7 @@ import { apiCall, type ApiError } from "@/lib/api";
 import { CreateHouseholdForm } from "./components/CreateHouseholdForm";
 import { EditHouseholdForm } from "./components/EditHouseholdForm";
 import { BudgetRolloverSetting } from "./components/BudgetRolloverSetting";
+import { ExchangeRates } from "./components/ExchangeRates";
 import { HouseholdData } from "./types";
 
 // V7 response envelope (server/core/http success()).
@@ -102,22 +103,31 @@ export default function HouseholdSection() {
   return (
     <ErrorBoundary sectionName="Household">
       <Suspense fallback={<LoadingSection variant="form" />}>
-        <SettingsCard
-          title="Household Settings"
-          description="Manage your household name, currency, and fiscal year"
-          isLoading={isLoading}
-        >
+        <div className="space-y-6">
+          <SettingsCard
+            title="Household Settings"
+            description="Manage your household name, currency, and fiscal year"
+            isLoading={isLoading}
+          >
+            {data && (
+              <>
+                <EditHouseholdForm
+                  data={data}
+                  currencies={currencies}
+                  months={months}
+                />
+                <BudgetRolloverSetting />
+              </>
+            )}
+          </SettingsCard>
           {data && (
-            <>
-              <EditHouseholdForm
-                data={data}
-                currencies={currencies}
-                months={months}
-              />
-              <BudgetRolloverSetting />
-            </>
+            <ExchangeRates
+              key={data.household.currency}
+              householdCurrency={data.household.currency}
+              currencies={currencies}
+            />
           )}
-        </SettingsCard>
+        </div>
       </Suspense>
     </ErrorBoundary>
   );
