@@ -53,9 +53,14 @@ export function BudgetRolloverRow({ item, isHouseholdRolloverOn, onSave }: Budge
             Rollover unused budget
           </label>
           <div id={`${id}-help`} className="text-xs text-muted-foreground">
-            <p>Money left over adds to next month's budget, and overspending reduces it.</p>
+            {isHouseholdRolloverOn === true && (
+              <p>When this budget rolls over, money left over adds to next month's budget and overspending reduces it.</p>
+            )}
             {rolloverWithheldReason && <p>{rolloverWithheldReason}</p>}
             {!budgetId && <p>{missingBudgetNote(item.coverage)}</p>}
+            {isHouseholdRolloverOn === undefined && (
+              <p role="status">Household rollover status is unavailable.</p>
+            )}
             {isHouseholdRolloverOn === false && (
               <p>
                 Rollover is off for your household, so nothing carries over yet. An owner or admin
