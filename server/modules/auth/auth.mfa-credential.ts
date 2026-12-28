@@ -15,15 +15,19 @@ export interface MfaChallengeSlot { mfaCode: string | null; mfaCodeExpiry: Date 
 
 /**
  * A reset/erasure crossing challenge creation cannot write a fresh challenge.
- * Resolves to the slot it replaced, so a challenge whose mail is refused can
- * be undone with `restoreMfaChallenge`.
+ * Returns the prior slot for `restoreMfaChallenge` if a configured provider
+ * refuses delivery. With preserveExisting, only an empty slot gets a new hash.
  */
-export async function storeMfaChallenge(snapshot: User, hash: string, expiresAt: Date): Promise<MfaChallengeSlot> {
+export async function storeMfaChallenge(
+  snapshot: User, hash: string, expiresAt: Date, options: { preserveExisting?: boolean } = {},
+): Promise<MfaChallengeSlot> {
   return withTransaction(async (tx) => {
     const current = await lockCredentialSnapshot(tx, snapshot);
     if (!current.mfaEnabled) throw invalid();
+    const previous = { mfaCode: current.mfaCode, mfaCodeExpiry: current.mfaCodeExpiry };
+    if (options.preserveExisting && previous.mfaCode !== null) return previous;
     await tx.update(users).set({ mfaCode: hash, mfaCodeExpiry: expiresAt }).where(eq(users.id, current.id));
-    return { mfaCode: current.mfaCode, mfaCodeExpiry: current.mfaCodeExpiry };
+    return previous;
   });
 }
 

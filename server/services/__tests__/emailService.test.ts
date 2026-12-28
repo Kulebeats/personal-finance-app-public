@@ -53,6 +53,14 @@ afterEach(() => {
 });
 
 describe("emailService SMTP configuration guard", () => {
+  const smtpCredentials = {
+    SMTP_HOST: "smtp.example.com",
+    SMTP_USER: "smtp-user",
+    SMTP_PASS: "smtp-pass",
+  };
+  const configuredSmtp = { ...smtpCredentials, SMTP_FROM: "no-reply@example.com" };
+  const message = { to: "person@example.com", subject: "Password changed", html: "<p>Body</p>" };
+
   it.each(["test", "development"])(
     "no-ops with a false result when SMTP is missing in %s",
     async (environment) => {
@@ -102,6 +110,57 @@ describe("emailService SMTP configuration guard", () => {
     );
   });
 
+  it.each([
+    { label: "unset", sender: undefined },
+    { label: "empty", sender: "" },
+    { label: "whitespace only", sender: " \t " },
+  ])("reports SMTP unavailable when the production sender is $label", async ({ sender }) => {
+    const { isEmailServiceConfigured, sendEmail } = await loadEmailService(
+      "production",
+      sender === undefined ? smtpCredentials : { ...smtpCredentials, SMTP_FROM: sender },
+    );
+
+    expect(isEmailServiceConfigured()).toBe(false);
+    await expect(sendEmail(message)).resolves.toBe(false);
+    await expect(sendEmail({ ...message, throwOnUnknownDelivery: true })).resolves.toBe(false);
+    expect(createTransportMock).not.toHaveBeenCalled();
+    expect(sendMailMock).not.toHaveBeenCalled();
+  });
+
+  it("blocks a cached transport while the sender is missing and uses the restored sender", async () => {
+    const { isEmailServiceConfigured, sendEmail } = await loadEmailService("production", configuredSmtp);
+    createTransportMock.mockReturnValue({ sendMail: sendMailMock });
+    sendMailMock.mockResolvedValue({ messageId: "message-1" });
+    await expect(sendEmail(message)).resolves.toBe(true);
+    expect(sendMailMock).toHaveBeenCalledTimes(1);
+
+    delete process.env.SMTP_FROM;
+    expect(isEmailServiceConfigured()).toBe(false);
+    await expect(sendEmail(message)).resolves.toBe(false);
+    process.env.SMTP_FROM = " \t ";
+    expect(isEmailServiceConfigured()).toBe(false);
+    await expect(sendEmail({ ...message, throwOnUnknownDelivery: true })).resolves.toBe(false);
+    expect(sendMailMock).toHaveBeenCalledTimes(1);
+
+    process.env.SMTP_FROM = "restored@example.com";
+    expect(isEmailServiceConfigured()).toBe(true);
+    await expect(sendEmail(message)).resolves.toBe(true);
+    expect(createTransportMock).toHaveBeenCalledTimes(1);
+    expect(sendMailMock).toHaveBeenCalledTimes(2);
+    expect(sendMailMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      from: { name: "Personal Finance App", address: "restored@example.com" },
+    }));
+  });
+
+  it("keeps SMTP disabled in test mode with complete configuration", async () => {
+    const { isEmailServiceConfigured, sendEmail } = await loadEmailService("test", configuredSmtp);
+
+    expect(isEmailServiceConfigured()).toBe(false);
+    await expect(sendEmail(message)).resolves.toBe(false);
+    expect(createTransportMock).not.toHaveBeenCalled();
+    expect(sendMailMock).not.toHaveBeenCalled();
+  });
+
   it("sends production email with file and URL access disabled", async () => {
     const { isEmailServiceConfigured, sendEmail } = await loadEmailService(
       "production",
@@ -145,12 +204,6 @@ describe("emailService SMTP configuration guard", () => {
     );
   });
 
-  const configuredSmtp = {
-    SMTP_HOST: "smtp.example.com",
-    SMTP_USER: "smtp-user",
-    SMTP_PASS: "smtp-pass",
-    SMTP_FROM: "no-reply@example.com",
-  };
   async function sentFrom(fromName?: string): Promise<unknown> {
     const { sendEmail } = await loadEmailService("production",
       fromName === undefined ? configuredSmtp : { ...configuredSmtp, SMTP_FROM_NAME: fromName });

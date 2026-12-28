@@ -12,12 +12,15 @@ import { escapeHtml } from "./notification/escape";
  */
 
 interface EmailConfig {
-  host: string;
-  port: number;
-  secure: boolean;
-  auth: {
-    user: string;
-    pass: string;
+  fromEmail: string;
+  transportOptions: {
+    host: string;
+    port: number;
+    secure: boolean;
+    auth: {
+      user: string;
+      pass: string;
+    };
   };
 }
 
@@ -60,33 +63,25 @@ const getEmailConfig = (): EmailConfig | null => {
   const host = process.env.SMTP_HOST;
   const user = process.env.SMTP_USER;
   const pass = process.env.SMTP_PASS;
+  const fromEmail = process.env.SMTP_FROM;
 
-  // Return null if required SMTP config is missing
-  if (!host || !user || !pass) {
+  if (!host || !user || !pass || !fromEmail?.trim()) {
     return null;
   }
 
   return {
-    host,
-    port: parseInt(process.env.SMTP_PORT || "587", 10),
-    secure: process.env.SMTP_SECURE === "true",
-    auth: { user, pass },
+    fromEmail,
+    transportOptions: {
+      host,
+      port: parseInt(process.env.SMTP_PORT || "587", 10),
+      secure: process.env.SMTP_SECURE === "true",
+      auth: { user, pass },
+    },
   };
 };
 
 // Create reusable transporter
 let transporter: Transporter | null = null;
-
-const getTransporter = (): Transporter | null => {
-  if (!transporter) {
-    const config = getEmailConfig();
-    if (!config) {
-      return null;
-    }
-    transporter = nodemailer.createTransport(config);
-  }
-  return transporter;
-};
 
 // Check if email service is configured
 export function isEmailServiceConfigured(): boolean {
@@ -97,17 +92,14 @@ export function isEmailServiceConfigured(): boolean {
 logger.info("SMTP configured", {
   configured: isEmailServiceConfigured() ? "YES" : "NO",
 });
-if (!isEmailServiceConfigured()) {
-  logger.info("Missing SMTP_USER or SMTP_PASS");
-}
 
 // Send email
 export async function sendEmail(options: SendEmailOptions): Promise<boolean> {
   let attempted = false;
   try {
-    const transport = getTransporter();
+    const config = getEmailConfig();
 
-    if (!transport) {
+    if (!config) {
       // SEC-CONFIG-002: Only allow skipping email outside production modes
       if (process.env.NODE_ENV === "development" || process.env.NODE_ENV === "test") {
         logger.warn("SMTP not configured, skipping email send", {
@@ -124,16 +116,10 @@ export async function sendEmail(options: SendEmailOptions): Promise<boolean> {
       return false;
     }
 
-    // SEC-CONFIG-003: SMTP_FROM is required, no unsafe fallbacks
-    const fromEmail = process.env.SMTP_FROM;
-    if (!fromEmail) {
-      logger.error("SMTP_FROM not configured - email send failed");
-      return false;
-    }
-
+    transporter ??= nodemailer.createTransport(config.transportOptions);
     const message = {
       // nodemailer encodes the display name itself, so quotes and non-ASCII are safe.
-      from: { name: fromDisplayName(), address: fromEmail },
+      from: { name: fromDisplayName(), address: config.fromEmail },
       to: options.to,
       // A user name in a subject must not be able to add headers.
       subject: options.subject.replace(/[\r\n]+/g, " "),
@@ -143,7 +129,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<boolean> {
       disableUrlAccess: true,
     };
     attempted = true;
-    await transport.sendMail(message);
+    await transporter.sendMail(message);
 
     logger.info("Email sent", { to: options.to });
     return true;

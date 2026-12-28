@@ -59,16 +59,44 @@ describe("AH-11 MFA sign-in code delivery", () => {
     expect(req.session.mfaPendingUserId).toBe(user.id);
   });
 
-  it("puts the earlier code back when the provider refuses the new one, so a code that arrived still works", async () => {
+  it("puts the earlier code and expiry back when the configured provider refuses delivery", async () => {
     mail.send.mockResolvedValue(false);
-    await authMfaService.beginMfaLogin(user, pendingRequest(), false, "203.0.113.9", "ua");
-    expect(credential.store).toHaveBeenCalledWith(user, "hashed-code", expect.any(Date));
+    const req = pendingRequest();
+    req.session.mfaPendingUserId = user.id;
+
+    await expect(authMfaService.beginMfaLogin(user, req, false, "203.0.113.9", "ua")).resolves.toBe(false);
+    expect(credential.store).toHaveBeenCalledWith(user, "hashed-code", expect.any(Date), { preserveExisting: false });
     expect(credential.restore).toHaveBeenCalledWith(user, "hashed-code", PRIOR_SLOT);
+    expect(mail.send).toHaveBeenCalledTimes(1);
+    expect(req.session.mfaPendingUserId).toBe(user.id);
   });
 
-  it("reports the code as not sent when no mail service is configured", async () => {
+  it("preserves the existing challenge in storage when the mail service becomes unavailable", async () => {
     mail.configured.mockReturnValue(false);
-    await expect(authMfaService.beginMfaLogin(user, pendingRequest(), false, "203.0.113.9", "ua")).resolves.toBe(false);
+    const req = pendingRequest();
+    req.session.mfaPendingUserId = user.id;
+
+    await expect(authMfaService.beginMfaLogin(user, req, false, "203.0.113.9", "ua")).resolves.toBe(false);
+    expect(credential.store).toHaveBeenCalledWith(user, "hashed-code", expect.any(Date), { preserveExisting: true });
+    expect(credential.restore).not.toHaveBeenCalled();
+    expect(mail.send).not.toHaveBeenCalled();
+    expect(req.session.mfaPendingUserId).toBe(user.id);
+  });
+
+  it("keeps a fresh pending sign-in available for backup login when no mail service is configured", async () => {
+    mail.configured.mockReturnValue(false);
+    credential.store.mockResolvedValueOnce({ mfaCode: null, mfaCodeExpiry: null });
+    const req = pendingRequest();
+
+    await expect(authMfaService.beginMfaLogin(user, req, true, "203.0.113.9", "ua")).resolves.toBe(false);
+    expect(credential.store).toHaveBeenCalledWith(user, "hashed-code", expect.any(Date), { preserveExisting: true });
+    expect(credential.restore).not.toHaveBeenCalled();
+    expect(req.session).toMatchObject({
+      mfaPendingUserId: user.id,
+      mfaPendingSecurityGeneration: user.securityGeneration,
+      mfaPendingRememberMe: true,
+    });
+    expect(req.session.userId).toBeUndefined();
     expect(mail.send).not.toHaveBeenCalled();
   });
 

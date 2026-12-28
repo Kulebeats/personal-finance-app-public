@@ -1,34 +1,34 @@
 /**
- * AH-11 / R06: a resend refused by the mail provider keeps the code already sent.
+ * AH-11 / R06: a resend during mail refusal or unavailability keeps the code already sent.
  *
  * The sign-in and the resend share one slot on the user row (`users.mfa_code`).
- * A resend writes its new code there before mailing it, so a refused mail used
- * to leave only the unsent code, and the code the member already had stopped
- * working even though the resend answered 503. The refused challenge now puts
- * the earlier one back.
+ * A configured resend replaces the slot, then restores it on refusal.
+ * When mail is already unavailable, the resend leaves the existing slot in
+ * place. In both cases the member can still use the code already delivered.
  *
  * Real HTTP (supertest against the mounted app) over real PostgreSQL. Email
- * egress is the only replaced boundary: it records each accepted code and,
- * while `outage.isDown` is set, refuses the mail as a provider outage would.
+ * egress is the only replaced boundary. It records accepted codes and can
+ * refuse delivery or report that mail is unavailable.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { randomUUID } from "node:crypto";
 import { db, pool } from "../../../db";
 import { householdMembers, households, users } from "@shared/schema";
 import * as auth from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
+import { sendMfaCodeEmail } from "../../../services/emailService";
 
 const mailbox = vi.hoisted(() => [] as Array<{ email: string; code: string }>);
-const outage = vi.hoisted(() => ({ isDown: false }));
+const outage = vi.hoisted(() => ({ configured: true, refusesDelivery: false }));
 vi.mock("../../../services/emailService", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../services/emailService")>();
   return {
     ...actual,
-    isEmailServiceConfigured: vi.fn(() => true),
+    isEmailServiceConfigured: vi.fn(() => outage.configured),
     sendEmail: vi.fn(async () => true),
     sendMfaCodeEmail: vi.fn(async (email: string, code: string) => {
-      if (outage.isDown) return false;
+      if (outage.refusesDelivery) return false;
       mailbox.push({ email, code });
       return true;
     }),
@@ -42,13 +42,21 @@ const created: Array<{ userId: string; householdId: string }> = [];
 let app: Awaited<ReturnType<typeof getTestApp>>;
 
 const cookieOf = (response: request.Response) => (response.headers["set-cookie"] as unknown as string[]).join("; ");
-async function storedCode(userId: string): Promise<string | null> {
-  const { rows: [row] } = await pool.query("SELECT mfa_code FROM users WHERE id = $1", [userId]);
-  return row.mfa_code;
+async function storedChallenge(userId: string) {
+  const { rows: [row] } = await pool.query<{ mfa_code: string | null; mfa_code_expiry: Date | null; row_version: string }>(
+    "SELECT mfa_code, mfa_code_expiry, xmin::text AS row_version FROM users WHERE id = $1", [userId],
+  );
+  return row;
 }
 
 describe("AH-11 MFA resend during a mail outage (real HTTP, real PostgreSQL)", { timeout: BCRYPT_HEAVY_TIMEOUT_MS }, () => {
   beforeAll(async () => { app = await getTestApp(); }, 30000);
+  beforeEach(() => {
+    outage.configured = true;
+    outage.refusesDelivery = false;
+    vi.mocked(sendMfaCodeEmail).mockClear();
+    mailbox.length = 0;
+  });
   afterAll(async () => {
     vi.restoreAllMocks();
     for (const { userId, householdId } of created) {
@@ -61,7 +69,10 @@ describe("AH-11 MFA resend during a mail outage (real HTTP, real PostgreSQL)", {
     }
   });
 
-  it("a refused resend answers 503 and the code mailed at sign-in still completes it", async () => {
+  it.each([
+    { reason: "provider refusal", configured: true },
+    { reason: "mail becoming unavailable", configured: false },
+  ])("a resend during $reason answers 503 and the original code still completes sign-in", async ({ configured }) => {
     const userId = randomUUID(), householdId = randomUUID(), email = `ah11-resend-${userId}@example.invalid`;
     await db.insert(households).values({ id: householdId, name: "Synthetic AH-11 resend", currency: "USD" });
     await db.insert(users).values({ id: userId, email, username: `ah11-resend-${userId}`,
@@ -69,24 +80,29 @@ describe("AH-11 MFA resend during a mail outage (real HTTP, real PostgreSQL)", {
     await db.insert(householdMembers).values({ householdId, userId, role: "owner" });
     created.push({ userId, householdId });
 
-    outage.isDown = false;
     const signIn = await request(app).post("/api/auth/login").send({ email, password }).expect(200);
     expect(signIn.body.data).toMatchObject({ requiresMfa: true, codeSent: true });
     const cookie = cookieOf(signIn);
     const delivered = mailbox.filter((mail) => mail.email === email);
     expect(delivered).toHaveLength(1);
-    const deliveredHash = await storedCode(userId);
-    expect(deliveredHash).not.toBeNull();
+    expect(sendMfaCodeEmail).toHaveBeenCalledTimes(1);
+    const { row_version: deliveredVersion, ...deliveredChallenge } = await storedChallenge(userId);
+    expect(deliveredChallenge).toEqual({ mfa_code: expect.any(String), mfa_code_expiry: expect.any(Date) });
 
-    outage.isDown = true;
-    const resend = await request(app).post("/api/auth/mfa/resend").set("Cookie", cookie).send({});
-    outage.isDown = false;
-    expect(resend.status).toBe(503);
+    outage.configured = configured;
+    outage.refusesDelivery = true;
+    const resend = await request(app).post("/api/auth/mfa/resend").set("Cookie", cookie).send({}).expect(503);
     expect(resend.body).toMatchObject({ success: false, error: { code: "SERVICE_UNAVAILABLE" } });
+    expect(sendMfaCodeEmail).toHaveBeenCalledTimes(configured ? 2 : 1);
     expect(mailbox.filter((mail) => mail.email === email)).toHaveLength(1);
-    expect(await storedCode(userId)).toBe(deliveredHash);
+    const { row_version: resentVersion, ...resentChallenge } = await storedChallenge(userId);
+    expect(resentChallenge).toEqual(deliveredChallenge);
+    // Replacing the slot and restoring it creates a new PostgreSQL row version.
+    if (configured) expect(resentVersion).not.toBe(deliveredVersion);
+    else expect(resentVersion).toBe(deliveredVersion);
 
-    await request(app).post("/api/auth/mfa/verify").set("Cookie", cookie).send({ code: delivered[0].code }).expect(200);
-    expect(await storedCode(userId)).toBeNull();
+    const verified = await request(app).post("/api/auth/mfa/verify").set("Cookie", cookie).send({ code: delivered[0].code }).expect(200);
+    expect(verified.body.data.user.id).toBe(userId);
+    expect(await storedChallenge(userId)).toMatchObject({ mfa_code: null, mfa_code_expiry: null });
   });
 });
