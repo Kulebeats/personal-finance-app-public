@@ -18,7 +18,7 @@ vi.mock("../core/scheduling/jobRunners", () => Object.fromEntries([
   "runFxRefresh", "runRecurringMaterialization", "runTBillMaturities", "runSipCatchUp", "runBudgetRollover",
   "runNotificationCleanup", "runMerchantLogoCleanup", "runPersonalExportCleanup", "runSnapshots", "runDailySecurityReport", "runWeeklyRecap",
   "runSecurityPriceRefresh", "runPriceAlerts", "runStalePriceAlerts", "runRecurringReminders", "runGoalDeadlines", "runBudgetAlerts", "runGoalWeeklyReport",
-  "runMfaGraceReminders",
+  "runMfaGraceReminders", "runGoalStatus",
 ].map((name) => [name, vi.fn(async () => ({}))])));
 vi.mock("../db", () => ({ db: {}, pool: {} }));
 vi.mock("../utils/logger", () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -97,6 +97,31 @@ describe("in-process scheduler registration", () => {
     expect(state.stop).toHaveBeenCalledTimes(SCHEDULED_JOBS.length + 1);
     expect(state.stopProcessor).toHaveBeenCalledOnce();
     expect(isSchedulerRunning()).toBe(false);
+  });
+
+  it("retries the weekly recap, whose day comes once a week, until its UTC day ends (OPS-007)", async () => {
+    const runScheduledJob = vi.fn(async (_job: { name: string }, _deps: unknown, _now: Date) => ({ status: "completed", summary: {} }));
+    vi.doMock("../core/scheduling/scheduledJob", () => ({ runScheduledJob }));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { initScheduler, stopScheduler } = await import("../scheduler");
+      initScheduler({ NODE_ENV: "production" });
+      const recover = state.schedule.mock.calls.find(([, , options]) => options.name === "scheduler.retry-incomplete")![1];
+      const retriedAt = async (instant: string) => {
+        runScheduledJob.mockClear();
+        vi.setSystemTime(new Date(instant));
+        await recover();
+        return runScheduledJob.mock.calls.map(([job]) => job.name);
+      };
+      expect(await retriedAt("2026-11-25T08:52:00Z")).not.toContain("recap.weekly");
+      expect(await retriedAt("2026-11-25T09:07:00Z")).toContain("recap.weekly");
+      expect(await retriedAt("2026-11-25T23:52:00Z")).toContain("recap.weekly");
+      expect(await retriedAt("2026-11-26T00:07:00Z")).not.toContain("recap.weekly");
+      await stopScheduler();
+    } finally {
+      vi.useRealTimers();
+      vi.doUnmock("../core/scheduling/scheduledJob");
+    }
   });
 
   it.each([

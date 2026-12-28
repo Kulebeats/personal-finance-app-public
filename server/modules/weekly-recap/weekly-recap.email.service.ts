@@ -430,7 +430,6 @@ export async function processWeeklyRecapEmails(
       count: enabledSettings.length,
     });
 
-    // Send email to each user
     for (const pref of enabledSettings) {
       if (!pref.userId) {
         failed++;
@@ -493,6 +492,7 @@ export async function processWeeklyRecapEmails(
     logger.info("Weekly recap email job completed", { sent, failed, skipped, unknown });
   } catch (error) {
     logger.error("Weekly recap email job failed", {}, error as Error);
+    throw error; // The run did not finish: it must fail and be tried again.
   }
 
   return { sent, failed, skipped, unknown };

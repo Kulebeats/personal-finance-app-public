@@ -65,6 +65,9 @@ const RECOVERY_WINDOW_DAYS: Readonly<Record<string, number>> = Object.freeze({
   "goals.deadlines": 1,
   // Safe to re-run: the delivery ledger sends each reminder once and retries only a definite rejection.
   "security.mfa-reminders": 1,
+  // OPS-007: each user's recap day comes once a week, so a missed run has no next-day repair.
+  // The ledger sends each week once and retries only a definite rejection.
+  "recap.weekly": 1,
   "goals.weekly-report": 7,
 } satisfies Partial<Record<ScheduledJobName, number>>);
 

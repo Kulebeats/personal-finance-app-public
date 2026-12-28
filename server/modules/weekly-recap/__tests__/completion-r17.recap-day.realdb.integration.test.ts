@@ -321,6 +321,19 @@ describe("OPS-007: each user's recap goes out on their chosen day, in household 
     expect(smtp.mock.calls[0][0].subject).toContain("2026-11-16 to 2026-11-22");
   });
 
+  it("fails the run when the recipients cannot be read, and a later tick of that day sends once", async () => {
+    await enableRecap("owner", MONDAY);
+    const read = vi.spyOn(db, "selectDistinct").mockImplementationOnce(() => { throw new Error("synthetic read outage"); });
+    try {
+      expect(await runScheduledJob(RECAP_JOB, unjournaled, MONDAY_RUN)).toMatchObject({ status: "failed", errorCode: "JOB_FAILED" });
+    } finally { read.mockRestore(); }
+    expect(await sendsTo("owner")).toBe(0);
+
+    vi.setSystemTime(MONDAY_LATE_TICK);
+    expect(await runScheduledJob(RECAP_JOB, unjournaled, MONDAY_LATE_TICK)).toMatchObject({ status: "completed" });
+    expect(await sendsTo("owner")).toBe(1);
+  });
+
   it("judges a late retry tick by its scheduled period, not the wall clock", async () => {
     await db.update(households).set({ timeZone: LAGOS }).where(eq(households.id, a));
     await enableRecap("owner", MONDAY);
