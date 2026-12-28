@@ -85,6 +85,13 @@ export function AccountDetailHeader({
               {isCredit && " credit"}
             </h1>
           </div>
+          {/* An old entry may carry the wrong sign, so the credit is what is recorded, not a proven fact. */}
+          {isCredit && (
+            <p className="mt-1 max-w-md text-sm text-muted-foreground">
+              The recorded entries show more paid in than owed. If your statement shows money owed instead, an older entry may have been recorded the wrong way round.
+              {onReconcile && " Choose Edit, then Reconcile balance, to enter the amount owed."}
+            </p>
+          )}
         </div>
         <div className="flex gap-2">
           {/* Edit Dropdown Menu */}

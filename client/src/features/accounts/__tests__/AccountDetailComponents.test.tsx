@@ -84,6 +84,25 @@ describe("AccountDetailHeader", () => {
     );
 
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(shown);
+    expect(screen.queryAllByText(/show more paid in than owed/)).toHaveLength(shown.endsWith("credit") ? 1 : 0);
+  });
+
+  it.each([true, false])("points from a card credit to Reconcile balance only when it can be used (%s)", (canReconcile) => {
+    render(
+      <AccountDetailHeader
+        account={{ ...mockAccount, type: "credit", isAsset: false, balance: "-30.00" }}
+        dateRange="1m"
+        setDateRange={vi.fn()}
+        onEdit={vi.fn()}
+        onReconcile={canReconcile ? vi.fn() : undefined}
+        onImportTransactions={vi.fn()}
+        onImportBalanceHistory={vi.fn()}
+        hasHistory={true}
+      />,
+      { wrapper: TestWrapper }
+    );
+
+    expect(screen.queryAllByText(/Choose Edit, then Reconcile balance/)).toHaveLength(canReconcile ? 1 : 0);
   });
 });
 
