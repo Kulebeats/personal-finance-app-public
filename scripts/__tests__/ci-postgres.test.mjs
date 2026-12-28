@@ -48,7 +48,7 @@ test('reserves the port, starts the job\'s own database and hands on its identit
   const { status, stderr, calls, exported } = start({ RESERVED: '9000' }, ['-v', '/tls:/tls:ro', '--', '-c', 'ssl=on']);
   assert.equal(status, 0, stderr);
   assert.match(calls, /^sysctl -qw net\.ipv4\.ip_local_reserved_ports=9000,55432\ndocker run /);
-  assert.match(calls, /--network host -v \/tls:\/tls:ro .*PGPORT=55432 postgres:18 -c ssl=on\n$/);
+  assert.match(calls, /--network host -v \/tls:\/tls:ro .*PGPORT=55432 postgres:18 -c listen_addresses=127\.0\.0\.1 -c ssl=on\n$/);
   assert.equal(exported, `TEST_DATABASE_CLUSTER_ID=${OWN}\n`);
 });
 

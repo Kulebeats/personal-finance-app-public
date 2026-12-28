@@ -6,7 +6,7 @@
 #
 # The test-target guard only accepts a server that itself reports a loopback
 # address. A service container published on 127.0.0.1 reports its bridge address,
-# so the image runs on the host network. Port 55432, not 5432: the guard's own
+# so the image runs on the host network, listening on loopback only. Port 55432, not 5432: the guard's own
 # tests treat 5432 as a shared endpoint that test code must never reach.
 set -euo pipefail
 
@@ -37,7 +37,7 @@ fi
 
 container=$(docker run -d --name pfa-postgres --network host "${run_options[@]}" \
   -e POSTGRES_USER=ci -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=postgres -e PGPORT=$PORT \
-  postgres:18 "$@")
+  postgres:18 -c listen_addresses=127.0.0.1 "$@")
 
 fail() {
   echo "::error::$1" >&2

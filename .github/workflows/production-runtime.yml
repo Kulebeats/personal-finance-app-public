@@ -120,7 +120,7 @@ jobs:
           sudo chown 999:999 "$tls/server.crt" "$tls/server.key"
           sudo chmod 600 "$tls/server.key"
           bash scripts/ci/start-postgres.sh -v "$tls:/tls:ro" -- \
-            -c listen_addresses=127.0.0.1 -c ssl=on \
+            -c ssl=on \
             -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key
           docker exec -e PGPASSWORD=ci pfa-postgres psql "host=127.0.0.1 port=55432 user=ci dbname=postgres sslmode=require" \
             -v ON_ERROR_STOP=1 -tAc "SELECT current_setting('listen_addresses') = '127.0.0.1'
