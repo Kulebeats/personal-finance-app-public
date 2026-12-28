@@ -209,7 +209,7 @@ describe("NEW-34 the annual report's comparison with last year", () => {
     try {
       const wallet = await insertAccount(actor);
       const savings = await insertAccount(actor);
-      const card = await insertAccount(actor, { type: "credit_card", isAsset: false });
+      const card = await insertAccount(actor, { type: "credit", isAsset: false });
       const groups = Array.from({ length: 11 }, (_, index) => ({
         id: randomUUID(), householdId: actor.householdId, name: `Synthetic group ${index}`, type: "expenses" as const,
         budgetMode: "by_category" as const, displayOrder: index,

@@ -93,7 +93,7 @@ it("retires a cancelled confirmation callback even after the same target is reop
   review(admin);
   fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
   review(peer);
-  act(() => firstConfirm({ preventDefault: vi.fn() } as Parameters<typeof firstConfirm>[0]));
+  act(() => firstConfirm({ preventDefault: vi.fn() } as unknown as Parameters<typeof firstConfirm>[0]));
   expect(dialog()).toHaveTextContent(peer.name);
   expect(notify).not.toHaveBeenCalled();
   confirm();

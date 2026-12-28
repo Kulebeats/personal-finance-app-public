@@ -171,7 +171,7 @@ export async function runGoalStatusRecalculation() {
   }
 
   logger.info("Goal status recalculation complete", {
-    job: "goal-status", outcome: failed > 0 ? "partial_failure" : "success",
+    job: "goal-status", outcome: failed > 0 ? "failure" : "success",
     totalGoals: activeGoals.length,
     updatedCount,
     statusChanges,

@@ -129,7 +129,7 @@ describe("PersonalDataExportCard", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Your previous exports could not be loaded.");
     expect(screen.queryByText("You have not exported your data yet.")).not.toBeInTheDocument();
-    const retry = within(alert).getByRole("button", { name: "Retry", exact: true });
+    const retry = within(alert).getByRole("button", { name: "Retry" });
     await userEvent.click(retry);
     await waitFor(() => expect(retry).toBeDisabled());
     expect(screen.getByRole("alert")).toBeVisible();
@@ -164,8 +164,8 @@ describe("PersonalDataExportCard", () => {
     expect(screen.queryByRole("button", { name: downloadName })).not.toBeInTheDocument();
     expect(mocks.apiCall.mock.calls).toEqual([[exportListPath], [exportListPath]]);
 
-    await userEvent.click(within(alert).getByRole("button", { name: "Retry", exact: true }));
-    const retry = within(await screen.findByRole("alert")).getByRole("button", { name: "Retry", exact: true });
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    const retry = within(await screen.findByRole("alert")).getByRole("button", { name: "Retry" });
     await waitFor(() => expect(retry).toBeDisabled());
     await userEvent.click(retry);
     expect(mocks.apiCall.mock.calls).toEqual([[exportListPath], [exportListPath], [exportListPath]]);

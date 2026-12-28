@@ -253,7 +253,7 @@ describe("CashFlow Error Handling", () => {
     const settled = { isLoading: false, isFetching: false, error: null, refetch: vi.fn() };
     const page = () => (
       <QueryClientProvider client={queryClient}>
-        <CashFlow key={JSON.stringify(reportsState.cashflow)} />
+        <CashFlow />
       </QueryClientProvider>
     );
     const notice = /currency isn't confirmed/;

@@ -42,10 +42,10 @@ describe("actual transaction-receipt ownership through prefetch and OCR", () => 
     const operation = createOperationLifetime({ subject: "a", household: "one" }); activateOperationLifetime(operation);
     const client = createDataQueryClient(undefined, operation); const autofill = vi.fn();
     const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const initialProps: { draftScope: string | null; onAutofill?: typeof autofill } = { draftScope: "new" };
     const view = renderHook(
-      ({ draftScope, onAutofill = autofill }: { draftScope: string | null; onAutofill?: typeof autofill }) =>
-        useTransactionReceipt({ draftScope, onAutofill }),
-      { wrapper, initialProps: { draftScope: "new" } },
+      ({ draftScope, onAutofill = autofill }: typeof initialProps) => useTransactionReceipt({ draftScope, onAutofill }),
+      { wrapper, initialProps },
     );
     return { ...view, client, autofill };
   }
