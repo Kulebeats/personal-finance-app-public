@@ -159,7 +159,9 @@ const SPECS = [
   { spec: 'e2e/completion-ah05-invitations.spec.ts', config: COMPLETION, mutants: [
     m('an owner invites a member, sees it pending, resends it and revokes it', 'invite', 'POST', '/api/household/invite', 'email')] },
   { spec: 'e2e/completion-ah05-membership.spec.ts', config: COMPLETION, mutants: [
-    m('an invitee accepts at /invite/:code, then leaves the household', 'invite', 'POST', '/api/household/invite', 'email')] },
+    m('an invitee accepts at /invite/:code, then leaves the household', 'invite', 'POST', '/api/household/invite', 'email'),
+    m('an owner changes a member to View Only and reads back that member\'s role', 'household-member-role',
+      'PUT', /^\/api\/household\/members\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/role$/i, 'role')] },
   { spec: 'e2e/completion-r13-trade-fees.spec.ts', config: COMPLETION, mutants: [
     m('books fee-inclusive fractional trades from the holding dialog and reads back the FIFO gain', 'buy', 'POST', '/api/investments/transactions', 'transactionDate')] },
   { spec: 'e2e/completion-r13-opening-retry.spec.ts', config: COMPLETION, mutants: [

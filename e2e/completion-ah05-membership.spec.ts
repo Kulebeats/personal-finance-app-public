@@ -8,6 +8,7 @@ import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { signInAs } from "./utils/fixture-session";
 import { readBack, submitStep, type SubmitStep } from "./utils/submit";
 import { testWithMutants } from "./utils/mutants";
+import { responseValue, storedValue } from "./utils/observe";
 
 /**
  * AH-05: the membership journeys through the real UI, each read back from the
@@ -18,19 +19,27 @@ import { testWithMutants } from "./utils/mutants";
  *    the household from Settings > Members.
  * 2. An owner hands the household to a member; the roles swap (the old owner
  *    becomes an admin).
+ * 3. An owner grants View Only access to a member and reloads the roster.
  *
  * The invite code only leaves the server by e-mail and this profile has no
  * mail sink, so the spec reads the stored code of the invitation the UI just
  * created. That proves the accept page and endpoint, not delivery (AH-03).
  *
- * QA-01 / R20.2: the invite is mutation-checked (scripts/e2e-mutation-check.mjs).
- * Its mutant invites a different, still valid address, which the read-back of
- * the stored invitation must see. The accept and the ownership transfer carry
- * only a code or a member's id, which the server refuses when changed.
+ * QA-01 / R20.2: mutation checks rewrite the invite to another valid address
+ * and the role change to Professional. Each read-back checks the stored value.
+ * The accept and the ownership transfer carry only a code or a member's id,
+ * which the server refuses when changed.
  */
 const INVITE: SubmitStep = {
   name: "invite", method: "POST", path: "/api/household/invite", corruptField: "email",
   corruptWith: (email) => (typeof email === "string" ? `mutant-${email}` : undefined),
+};
+const MEMBER_ROLE: SubmitStep = {
+  name: "household-member-role",
+  method: "PUT",
+  path: /^\/api\/household\/members\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\/role$/i,
+  corruptField: "role",
+  corruptWith: (role) => role === "view_only" ? "professional" : undefined,
 };
 interface SyntheticUser { id: string; email: string; password: string; name: string }
 
@@ -291,4 +300,78 @@ test("an owner undoes member removal and a later confirmation removes the member
   expect(roster.status()).toBe(200);
   expect((await roster.json()).data.members).toEqual([expect.objectContaining({ userId: owner.userId, role: "owner" })]);
   expect(deletes).toEqual([removal.path]);
+});
+
+testWithMutants("an owner changes a member to View Only and reads back that member's role", { corrupt: [MEMBER_ROLE] }, async (page) => {
+  const owner = await createCompletionFixture();
+  const member = await createUser("role-change");
+  await withFixtureClient((client) => client.query(
+    "INSERT INTO household_members (household_id, user_id, role) VALUES ($1, $2, 'member')",
+    [owner.householdId, member.id]));
+
+  await signInAs(page, owner);
+  const origin = new URL(page.url()).origin;
+  const ownerContext = { "x-capital-subject": owner.userId, "x-capital-household": owner.householdId };
+  const membersPath = "/api/household/members";
+  const rolePath = `${membersPath}/${member.id}/role`;
+  const roleWrites: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (request.method() === "PUT" && pathname.startsWith(`${membersPath}/`) && pathname.endsWith("/role")) {
+      roleWrites.push(pathname);
+    }
+  });
+  await page.goto("/settings/members");
+  const roleSelect = page.getByRole("combobox", { name: `Change role for ${member.name}`, exact: true });
+  await expect(roleSelect).toBeEnabled();
+  await expect(roleSelect).toHaveText("Member");
+  await roleSelect.click();
+
+  const changed = await submitStep(page, MEMBER_ROLE,
+    () => page.getByRole("option", { name: "View Only", exact: true }).click());
+  expect(changed.status()).toBe(200);
+  expect(changed.url()).toBe(`${origin}${rolePath}`);
+  expect(changed.request().headers()).toMatchObject(ownerContext);
+
+  // The server accepts both read-only roles. Observe the stored value before asserting the submitted role.
+  let roster: HouseholdMemberDto[] = [];
+  await readBack(MEMBER_ROLE, "view_only", {
+    api: async () => {
+      const response = await page.request.get(`${origin}${membersPath}`, {
+        headers: { ...ownerContext, "Cache-Control": "no-cache" },
+      });
+      expect(response.status()).toBe(200);
+      const body = await response.json() as { success: boolean; data: { members: HouseholdMemberDto[] } };
+      expect(body.success).toBe(true);
+      roster = body.data.members;
+      return responseValue(roster.find(({ userId }) => userId === member.id)?.role, "target member role");
+    },
+    db: () => storedValue("SELECT role AS value FROM household_members WHERE household_id = $1 AND user_id = $2",
+      [owner.householdId, member.id]),
+  });
+
+  expect(changed.request().postDataJSON()).toEqual({ role: "view_only" });
+  expect(await changed.json()).toMatchObject({
+    success: true, data: { member: { userId: member.id, householdId: owner.householdId, role: "view_only" } },
+  });
+  expect(roster.map(({ userId, role }) => ({ userId, role }))).toEqual(expect.arrayContaining([
+    { userId: owner.userId, role: "owner" }, { userId: member.id, role: "view_only" },
+  ]));
+  expect(roster).toHaveLength(2);
+  expect(await membership(owner.userId)).toEqual([{ household_id: owner.householdId, role: "owner" }]);
+  const audits = await withFixtureClient(async (client) => (await client.query(
+    `SELECT user_id, entity_id, details FROM audit_logs
+     WHERE household_id = $1 AND entity_type = 'user' AND entity_id = $2 AND action = 'UPDATE'`,
+    [owner.householdId, member.id])).rows);
+  expect(audits).toEqual([{
+    user_id: owner.userId, entity_id: member.id,
+    details: {
+      action: "role_change", oldValue: { role: "member" }, newValue: { role: "view_only" },
+      changes: { role: { from: "member", to: "view_only" } },
+    },
+  }]);
+
+  await page.reload();
+  await expect(roleSelect).toHaveText("View Only");
+  expect(roleWrites).toEqual([rolePath]);
 });
