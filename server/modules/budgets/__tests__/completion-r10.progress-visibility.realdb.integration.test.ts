@@ -516,6 +516,25 @@ describe("R10 signed budget progress uses the reader's visible posted activity a
     expect(claims).toHaveLength(1); expect(claims[0].isArchived).toBe(true);
   });
 
+  it.each([
+    { timeZone: "America/Los_Angeles", months: ["2026-2"] }, // still 28 February there
+    { timeZone: "Africa/Lusaka", months: [] }, // already 1 March, with nothing spent
+  ])("reviews the month a household in $timeZone is in when the job runs (NEW-15)", async ({ timeZone, months }) => {
+    const member = actors.get("member")!.id;
+    await db.update(budgets).set({ amount: "200" }).where(eq(budgets.householdId, a));
+    await db.update(households).set({ timeZone }).where(eq(households.id, a));
+    try {
+      vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2026-03-01T06:30:00Z"));
+      vi.stubEnv("CRON_SECRET", "synthetic-progress-cron");
+      expect((await postCronDoor(app, "budget-alerts", "synthetic-progress-cron")).status).toBe(200);
+      const saved = await db.select({ dedupeKey: notifications.dedupeKey }).from(notifications)
+        .where(and(eq(notifications.householdId, a), eq(notifications.userId, member)));
+      expect(saved).toEqual(months.map(month => ({ dedupeKey: `budget-review:${a}:${month}:user:${member}` })));
+    } finally {
+      await db.update(households).set({ timeZone: null }).where(eq(households.id, a));
+    }
+  });
+
   it.each(["source withdrawal", "role downgrade", "channel withdrawal"])("rechecks %s after claim storage and before the mocked email adapter", async change => {
     await db.update(budgets).set({ amount: "500" }).where(eq(budgets.householdId, a));
     const changed = await privateAccount("owner"); await db.update(accounts).set({ isPrivate: false }).where(eq(accounts.id, changed));

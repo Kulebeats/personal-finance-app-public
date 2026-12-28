@@ -7,9 +7,11 @@
  * re-sending a delivered or uncertain notice.
  */
 import { and, eq, gte, lte } from "drizzle-orm";
+import { householdCalendarDate } from "@shared/household-calendar";
 import { accounts, households, householdMembers, recurringTransactions } from "@shared/schema";
 import { db } from "../../db";
 import { isHouseholdRole } from "../authz/capabilities";
+import { calendarClock, storedHouseholdCalendarZone } from "../../services/householdCalendarToday";
 import { notificationService } from "../../services/NotificationService";
 import { logger } from "../../utils/logger";
 
@@ -71,18 +73,21 @@ export type BudgetAlertTotals = {
   readonly failed: number;
 };
 
-/** One generic budget review per notifiable member and month when any budget crossed its alert level. */
-export async function processBudgetAlerts(now: Date = new Date()): Promise<BudgetAlertTotals> {
+/**
+ * One generic budget review per notifiable member and month when any budget
+ * crossed its alert level. The month is the household's own (NEW-15): at the
+ * job's hour, zones west of UTC-6 have not left the previous day.
+ */
+export async function processBudgetAlerts(now: Date = calendarClock.now()): Promise<BudgetAlertTotals> {
   const { budgetService } = await import("../../services/BudgetService");
-  const year = now.getFullYear();
-  const month = now.getMonth() + 1;
-  const allHouseholds = await db.select({ id: households.id }).from(households);
+  const allHouseholds = await db.select({ id: households.id, timeZone: households.timeZone }).from(households);
 
   let totalAlerts = 0;
   let notificationsSent = 0;
   let failed = 0;
   for (const household of allHouseholds) {
     try {
+      const [year, month] = householdCalendarDate(now, storedHouseholdCalendarZone(household.timeZone)).split("-").map(Number);
       const members = await db.select({ userId: householdMembers.userId, role: householdMembers.role }).from(householdMembers)
         .where(eq(householdMembers.householdId, household.id));
       for (const member of members) {
