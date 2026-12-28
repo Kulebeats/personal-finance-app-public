@@ -3,26 +3,21 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { RecurringCalendar } from "../components/RecurringCalendar";
 import { RecurringList } from "../components/RecurringList";
 import { RecurringSummary } from "../components/RecurringSummary";
 import type { CalendarItem } from "../types";
 import type { RecurringTransaction } from "@/hooks/useRecurring";
+import { setCalendarTimeZone, setHouseholdCalendarTimeZone } from "@/lib/calendarZone";
 
-// Mock formatCurrency
-vi.mock("@/lib/money", () => ({
+vi.mock("@/lib/money", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/money")>(),
+  // The summary uses this label in its existing assertions. List rows use the real amount helpers.
   formatCurrency: (val: { amount: string; currency: string }) =>
     `${val.currency} ${val.amount}`,
   sumMoneyDto: () => ({ amount: "0.00", currency: "USD" }),
   zeroMoneyDto: () => ({ amount: "0.00", currency: "USD" }),
-  // parseMoneyString is consumed transitively: RecurringList renders amounts via
-  // parseMoney() from @/lib/utils, whose real implementation calls
-  // parseMoneyString(value.amount).toNumber(). Return a Decimal-like stub so the
-  // numeric value (used by the income/sort assertions) is preserved.
-  parseMoneyString: (value: string | number | null | undefined) => ({
-    toNumber: () => Number(value ?? 0),
-  }),
 }));
 
 const createMockTransaction = (
@@ -33,7 +28,7 @@ const createMockTransaction = (
   amount: { amount: "15.99", currency: "USD" },
   frequency: "monthly",
   type: "expense",
-  nextDueDate: new Date().toISOString(),
+  nextDueDate: "2026-12-01",
   isPaused: false,
   isActive: true,
   categoryId: "cat-1",
@@ -176,12 +171,12 @@ describe("RecurringList", () => {
     const item1 = createMockTransaction({
       id: "r1",
       name: "Late Bill",
-      nextDueDate: new Date(2024, 0, 25).toISOString(),
+      nextDueDate: "2024-01-25",
     });
     const item2 = createMockTransaction({
       id: "r2",
       name: "Early Bill",
-      nextDueDate: new Date(2024, 0, 5).toISOString(),
+      nextDueDate: "2024-01-05",
     });
 
     render(<RecurringList {...defaultProps} items={[item1, item2]} />);
@@ -189,6 +184,63 @@ describe("RecurringList", () => {
     const names = screen.getAllByText(/Bill/);
     expect(names[0]).toHaveTextContent("Early Bill");
     expect(names[1]).toHaveTextContent("Late Bill");
+  });
+
+  it.each(["America/New_York", "Asia/Tokyo"])("uses household midnight and wire days with a %s browser", browserZone => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const localDay = new Intl.DateTimeFormat("en-US", { day: "numeric", timeZone: browserZone });
+    const getDate = vi.spyOn(Date.prototype, "getDate").mockImplementation(function (this: Date) {
+      return Number(localDay.format(this));
+    });
+    setHouseholdCalendarTimeZone("Africa/Lusaka");
+    setCalendarTimeZone(browserZone);
+    vi.setSystemTime(new Date("2026-11-30T21:59:59.999Z"));
+    const items = [
+      createMockTransaction({ id: "last", name: "Previous bill", nextDueDate: "2026-11-30" }),
+      createMockTransaction({ id: "next", name: "Next bill", nextDueDate: "2026-12-02" }),
+      createMockTransaction({ id: "paused", name: "Paused bill", nextDueDate: "2026-11-29", isPaused: true }),
+      createMockTransaction({ id: "first", name: "First bill", nextDueDate: "2026-12-01" }),
+    ];
+    const list = render(<RecurringList {...defaultProps} items={items} />);
+    try {
+      const rows = () => screen.getAllByTestId("recurring-rule-row");
+      expect(within(rows()[0]).getByText("First bill")).toBeInTheDocument();
+      expect(within(rows()[0]).getByText("1", { exact: true })).toBeInTheDocument();
+      expect(within(rows()[1]).getByText("Next bill")).toBeInTheDocument();
+      expect(within(rows()[2]).getByText("Paused")).toBeInTheDocument();
+      expect(within(rows()[2]).queryByText("Overdue")).not.toBeInTheDocument();
+      expect(within(rows()[3]).getByText("Due Today")).toBeInTheDocument();
+
+      vi.setSystemTime(new Date("2026-11-30T22:00:00Z"));
+      list.rerender(<RecurringList {...defaultProps} items={items} />);
+      expect(within(rows()[0]).getByText("Due Today")).toBeInTheDocument();
+      expect(within(rows()[1]).queryByText("Due Today")).not.toBeInTheDocument();
+      expect(within(rows()[3]).getByText("Overdue")).toBeInTheDocument();
+    } finally {
+      list.unmount();
+      getDate.mockRestore();
+      vi.useRealTimers();
+      setCalendarTimeZone(null);
+      setHouseholdCalendarTimeZone(null);
+    }
+  });
+
+  it("displays each proven amount in its native unit and keeps an unknown unit unlabeled", () => {
+    const items = [
+      createMockTransaction({ id: "usd", name: "USD Income", type: "income" }),
+      createMockTransaction({ id: "zmw", name: "ZMW Bill", amount: { amount: "23.50", currency: "ZMW" } }),
+      createMockTransaction({
+        id: "unknown",
+        name: "Unrecorded unit",
+        // The recurring wire response allows an unknown currency while MoneyDto still types it as a string.
+        amount: { amount: "41.25", currency: null } as unknown as RecurringTransaction["amount"],
+      }),
+    ];
+    render(<RecurringList {...defaultProps} currency="ZMW" items={items} />);
+    const amounts = screen.getAllByTestId("recurring-rule-amount");
+    expect(amounts[0]).toHaveTextContent(/^\+\$15\.99$/);
+    expect(amounts[1]).toHaveTextContent(/^-K23\.50$/);
+    expect(amounts[2]).toHaveTextContent(/^-41\.25$/);
   });
 });
 

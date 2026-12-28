@@ -4,9 +4,11 @@
  * List view for recurring transactions.
  */
 
-import { cn, parseMoney } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import { formatCurrency } from "@/lib/format";
+import { useHouseholdCalendarToday } from "@/lib/calendarZone";
 import { RecurringItemActions } from "./RecurringItemActions";
+import { formatInOwnUnit } from "../recurringTotals";
 import { FREQUENCY_LABELS } from "../types";
 import type { RecurringTransaction } from "@/hooks/useRecurring";
 import { CalendarCheck2, Plus } from "lucide-react";
@@ -14,6 +16,7 @@ import { AddTransactionModal } from "@/components/transactions/AddTransactionMod
 
 interface RecurringListProps {
   items: RecurringTransaction[];
+  /** Retained for callers. Each row uses the rule's own denomination. */
   currency: string;
   onPauseToggle: (item: RecurringTransaction) => void;
   onEdit: (item: RecurringTransaction) => void;
@@ -21,19 +24,17 @@ interface RecurringListProps {
   onSkip: (item: RecurringTransaction) => void;
 }
 
+const dueDay = (item: RecurringTransaction) => Number(item.nextDueDate.slice(8, 10));
+
 export function RecurringList({
   items,
-  currency,
   onPauseToggle,
   onEdit,
   onDelete,
   onSkip,
 }: RecurringListProps) {
-  const sortedItems = [...items].sort((a, b) => {
-    const dateA = new Date(a.nextDueDate).getDate();
-    const dateB = new Date(b.nextDueDate).getDate();
-    return dateA - dateB;
-  });
+  const today = useHouseholdCalendarToday();
+  const sortedItems = [...items].sort((a, b) => dueDay(a) - dueDay(b));
 
   if (items.length === 0) {
     return (
@@ -71,16 +72,8 @@ export function RecurringList({
       {/* Items */}
       <div className="divide-y divide-border/40">
         {sortedItems.map((item) => {
-          const dueDate = new Date(item.nextDueDate);
-          const displayCurrency = item.amount.currency || currency;
-
-          const today = new Date();
-          today.setHours(0, 0, 0, 0);
-          const dueDateObj = new Date(item.nextDueDate);
-          dueDateObj.setHours(0, 0, 0, 0);
-
-          const isOverdue = dueDateObj < today;
-          const isDueToday = dueDateObj.getTime() === today.getTime();
+          const isOverdue = item.nextDueDate < today;
+          const isDueToday = item.nextDueDate === today;
 
           return (
             <div
@@ -98,7 +91,7 @@ export function RecurringList({
                   isDueToday && "text-primary font-bold",
                 )}
               >
-                {dueDate.getDate()}
+                {dueDay(item)}
               </div>
 
               {/* Merchant */}
@@ -147,7 +140,7 @@ export function RecurringList({
                 )}
               >
                 {item.type === "income" ? "+" : "-"}
-                {formatCurrency(parseMoney(item.amount), displayCurrency)}
+                {formatInOwnUnit(item.amount, formatCurrency)}
               </div>
 
               {/* Actions */}

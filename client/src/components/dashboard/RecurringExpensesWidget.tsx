@@ -2,21 +2,42 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CalendarDays, ArrowRight } from "lucide-react";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { useUpcomingBills } from "@/hooks/useRecurring";
+import { isParsableMoneyString } from "@/lib/money";
 import { useLocation } from "wouter";
 import { formatInOwnUnit, sumInCurrency } from "@/features/recurring/recurringTotals";
+import { isCurrencyCode } from "@shared/denomination";
+import { isCanonicalImportDate } from "@shared/import-date";
 import { WidgetErrorState } from "./WidgetErrorState";
+
+function isBill(bill: unknown): boolean {
+  if (!bill || typeof bill !== "object" ||
+    !("id" in bill) || typeof bill.id !== "string" ||
+    !("name" in bill) || typeof bill.name !== "string" ||
+    !("nextDueDate" in bill) || typeof bill.nextDueDate !== "string" || !isCanonicalImportDate(bill.nextDueDate) ||
+    !("amount" in bill) || !bill.amount || typeof bill.amount !== "object") return false;
+  const amount = bill.amount;
+  return "amount" in amount && typeof amount.amount === "string" && isParsableMoneyString(amount.amount) &&
+    "currency" in amount && (amount.currency === null || isCurrencyCode(amount.currency));
+}
 
 export default function RecurringExpensesWidget() {
   const { formatCurrency, currency } = useFormatters();
   const [, setLocation] = useLocation();
   const {
-    data: upcomingBills = [],
+    data,
     isLoading,
+    isPending,
+    isPlaceholderData,
+    fetchStatus,
     error,
     refetch,
   } = useUpcomingBills(7);
+  const paused = fetchStatus === "paused";
+  const checking = paused || fetchStatus === "fetching" || isLoading || isPending;
+  const upcomingBills = !error && !isLoading && !isPending && !isPlaceholderData &&
+    Array.isArray(data) && data.every(isBill) ? data : undefined;
 
-  if (error) {
+  if (!checking && (error || !upcomingBills)) {
     return (
       <WidgetErrorState
         title="Unable to load upcoming bills"
@@ -28,7 +49,9 @@ export default function RecurringExpensesWidget() {
   }
 
   // FIN-05: only bills proven in the display currency are added to its total.
-  const upcoming = sumInCurrency(upcomingBills.map((bill) => bill.amount), currency);
+  const upcoming = upcomingBills && isCurrencyCode(currency)
+    ? sumInCurrency(upcomingBills.map((bill) => bill.amount), currency)
+    : undefined;
 
   return (
     <Card className="col-span-1 shadow-sm border-border/50 bg-card hover:shadow-md transition-shadow duration-300">
@@ -42,16 +65,17 @@ export default function RecurringExpensesWidget() {
         </button>
       </CardHeader>
       <CardContent>
+        {paused && upcomingBills && (
+          <p role="status" className="mb-4 text-xs text-muted-foreground">Offline. Showing last saved upcoming bills.</p>
+        )}
         <div className="space-y-4">
-          {isLoading && (
-            <div className="text-xs text-muted-foreground">Loading...</div>
-          )}
-          {!isLoading && upcomingBills.length === 0 && (
-            <div className="text-xs text-muted-foreground">
-              No upcoming bills
-            </div>
-          )}
-          {!isLoading &&
+          {!upcomingBills ? (
+            <p role="status" className="text-xs text-muted-foreground">
+              {paused ? "Connect to the internet to load upcoming bills." : "Loading upcoming bills…"}
+            </p>
+          ) : upcomingBills.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No upcoming bills</p>
+          ) : (
             upcomingBills.map((bill) => {
               const dueDate = new Date(bill.nextDueDate);
               return (
@@ -75,6 +99,7 @@ export default function RecurringExpensesWidget() {
                         {dueDate.toLocaleDateString("en-US", {
                           month: "short",
                           day: "numeric",
+                          timeZone: "UTC",
                         })}
                       </div>
                     </div>
@@ -84,15 +109,23 @@ export default function RecurringExpensesWidget() {
                   </div>
                 </button>
               );
-            })}
+            })
+          )}
         </div>
-        <div className="mt-6 pt-4 border-t border-border flex justify-between text-xs">
+        {upcoming && (
+          <div className="mt-6 pt-4 border-t border-border flex justify-between text-xs">
             <span className="text-muted-foreground">Total upcoming (7 days)</span>
             <span className="font-semibold text-foreground">
               {formatInOwnUnit(upcoming.total, formatCurrency)}
             </span>
-        </div>
-        {upcoming.excludedCount > 0 && (
+          </div>
+        )}
+        {upcomingBills && !upcoming && (
+          <p role="status" className="mt-6 border-t border-border pt-4 text-xs text-muted-foreground">
+            Total unavailable until the household currency is known.
+          </p>
+        )}
+        {upcoming && upcoming.excludedCount > 0 && (
           <p className="mt-1 text-xs text-muted-foreground">
             {upcoming.excludedCount === 1
               ? `1 bill is not included because its amount is not confirmed in ${currency}.`
