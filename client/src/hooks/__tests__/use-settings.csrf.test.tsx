@@ -430,6 +430,14 @@ describe("use-settings mutations attach x-csrf-token", () => {
       }] } : name === "useUpdateUserPreferences" ? { preferences: personalPreferences() } : {}) }),
     );
 
+    if (name === "useUpdateAIConsent") {
+      mockFetch.mockResolvedValue(mockFetchResponse({
+        consentGiven: true,
+        consentDate: "2026-11-01T00:00:00.000Z",
+        consentVersion: "v2.0",
+      }));
+    }
+
     const { wrapper } = createWrapper();
     const { result } = renderHook(() => useHook(), { wrapper });
 

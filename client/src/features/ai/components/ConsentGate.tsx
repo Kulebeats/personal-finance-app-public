@@ -10,33 +10,31 @@
  * personal information). Draft copy from the completion spec §3, pending
  * product/privacy review.
  */
+import { useCallback, useSyncExternalStore } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, ShieldCheck } from "lucide-react";
-import { HouseholdRosterRetry } from "@/components/HouseholdRosterRetry";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  useHouseholdMembers,
-  useProfile,
-  useUpdateAIConsent,
-  type AIConsentStatus,
-} from "@/hooks/use-settings";
+import { useUpdateAIConsent, type AIConsentStatus } from "@/hooks/use-settings";
 import { AI_DISCLOSURE_VERSION, AIDisclosure } from "./AIDisclosure";
-
-const ADMIN_ROLES = ["admin", "owner"];
+import { ConsentAuthorityFeedback, useConsentAuthority } from "./ConsentAuthority";
 
 interface ConsentGateProps {
   consent: AIConsentStatus;
 }
 
 export function ConsentGate({ consent }: ConsentGateProps) {
-  const { data: profile } = useProfile();
-  const { data: members, isError, isFetching, refetch } = useHouseholdMembers();
-  const updateConsent = useUpdateAIConsent();
-
-  const role =
-    members?.find((member) => member.userId === profile?.id)?.role ?? null;
-  const canManageConsent = role !== null && ADMIN_ROLES.includes(role);
-  const rosterUnavailable = isError && members === undefined;
+  const authority = useConsentAuthority();
+  const client = useQueryClient();
+  // Observe the parent's consent query without starting a second read in the gate.
+  const subscribe = useCallback((notify: () => void) => client.getQueryCache().subscribe(notify), [client]);
+  const readUnavailable = useCallback(() => {
+    const state = client.getQueryState(["aiConsent"]);
+    return !!state && (state.status !== "success" || state.fetchStatus !== "idle" || state.isInvalidated);
+  }, [client]);
+  const waiting = useSyncExternalStore(subscribe, readUnavailable, readUnavailable);
+  const updateConsent = useUpdateAIConsent({ consent: waiting ? undefined : consent, profileId: authority.profileId, member: authority.member });
+  const online = updateConsent.online !== false;
 
   return (
     <Card>
@@ -64,14 +62,16 @@ export function ConsentGate({ consent }: ConsentGateProps) {
           Not financial advice. For personalized advice, consult a qualified
           professional.
         </p>
-        {isError && <HouseholdRosterRetry onRetry={refetch} isRetrying={isFetching} />}
-        {canManageConsent ? (
+        {!online && <p role="status">Connect to the internet to change AI consent.</p>}
+        {online && waiting && <p role="status">Checking AI consent…</p>}
+        <ConsentAuthorityFeedback authority={authority} online={online} />
+        {authority.canManage ? (
           <div>
             <Button
               onClick={() =>
                 updateConsent.mutate({ consentGiven: true, consentVersion: AI_DISCLOSURE_VERSION })
               }
-              disabled={updateConsent.isPending}
+              disabled={!online || waiting || updateConsent.isPending}
             >
               {updateConsent.isPending && (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
@@ -79,7 +79,7 @@ export function ConsentGate({ consent }: ConsentGateProps) {
               Enable Thandi
             </Button>
           </div>
-        ) : !rosterUnavailable && (
+        ) : authority.role && (
           <p role="note">
             Ask a household owner or administrator to enable or disable AI
             processing.

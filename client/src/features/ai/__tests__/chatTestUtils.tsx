@@ -157,8 +157,8 @@ export const consentGrantedFixture: AIConsentStatus = {
 export const consentAbsentFixture: AIConsentStatus = {
   consentGiven: false,
   consentDate: null,
-  consentVersion: "v1.0",
-  currentVersion: "v1.0",
+  consentVersion: null,
+  currentVersion: "v2.0",
   needsReconsent: false,
 };
 

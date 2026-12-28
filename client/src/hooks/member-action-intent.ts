@@ -19,6 +19,11 @@ export function sameMembership(expected: HouseholdMemberDto, actual: HouseholdMe
   return actual?.userId === expected.userId && actual.role === expected.role && actual.joinedAt === expected.joinedAt;
 }
 
+export function rosterAuthorityWithheld(error: (Error & { status?: number; authorityWithheld?: boolean }) | null | undefined) {
+  return error?.authorityWithheld === true ||
+    error?.status === 401 || error?.status === 403 || error?.status === 404;
+}
+
 export function canManageMember(actor: HouseholdMemberDto | undefined, target: HouseholdMemberDto) {
   if (!actor || actor.userId === target.userId || target.role === "owner") return false;
   return actor.role === "owner" || (actor.role === "admin" && target.role !== "admin");

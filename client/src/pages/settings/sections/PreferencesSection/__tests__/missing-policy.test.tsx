@@ -13,7 +13,9 @@ it("rejects a null personal response without reading or creating household polic
     calls.push({ url, method: init?.method ?? "GET" });
     let data: unknown;
     if (url === "/api/settings/user-preferences") data = { preferences: null };
-    else if (url === "/api/ai/consent") data = { consentGiven: false, needsReconsent: false };
+    else if (url === "/api/ai/consent") return Response.json({
+      consentGiven: false, consentDate: null, consentVersion: null, currentVersion: "v2.0", needsReconsent: false,
+    });
     else throw new Error(`Unexpected request in missing policy control: ${url}`);
     return { ok: true, headers: { get: () => "application/json" }, json: async () => ({ success: true, data }) } as unknown as Response;
   }));

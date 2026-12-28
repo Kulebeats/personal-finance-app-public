@@ -40,4 +40,15 @@ describe("AIFeaturesCard consent version", () => {
 
     expect(onUpdate).toHaveBeenCalledWith({ consentGiven: false });
   });
+
+  it("gives an outdated grant separate explicit re-confirmation and revocation actions", async () => {
+    const onUpdate = vi.fn();
+    render(<AIFeaturesCard preferences={{ ...status(true), consentVersion: "v1.0", needsReconsent: true }} onUpdate={onUpdate} />);
+
+    expect(screen.queryByRole("switch", { name: "Enable AI features" })).not.toBeInTheDocument();
+    expect(onUpdate).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Confirm updated AI disclosure" }));
+    await userEvent.click(screen.getByRole("button", { name: "Revoke AI consent" }));
+    expect(onUpdate.mock.calls).toEqual([[{ consentGiven: true, consentVersion: "v2.0" }], [{ consentGiven: false }]]);
+  });
 });

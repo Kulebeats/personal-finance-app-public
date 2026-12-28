@@ -25,7 +25,7 @@ import { captureProfileSave, matchesProfileSave, ProfileAuthorityWithheldError, 
 import Decimal from "decimal.js";
 import type { MoneyDto } from "@shared/money";
 import { HouseholdActionOfflineError, useHouseholdActionMutation } from "./household-action-online";
-import { canManageMember, MemberActionChangedError, sameMembership, type MemberActionIntent } from "./member-action-intent";
+import { canManageMember, MemberActionChangedError, rosterAuthorityWithheld, sameMembership, type MemberActionIntent } from "./member-action-intent";
 
 // V7 response envelope (server/core/http success()).
 interface Envelope<T> {
@@ -853,11 +853,6 @@ export type { HouseholdMemberDto as HouseholdMember } from "@shared/household-me
 
 // API functions for members
 type RosterReadError = HttpError & { authorityWithheld?: true };
-
-function rosterAuthorityWithheld(error: RosterReadError | null | undefined) {
-  return error?.authorityWithheld === true ||
-    error?.status === 401 || error?.status === 403 || error?.status === 404;
-}
 
 async function fetchHouseholdMembers(signal: AbortSignal, previousError: RosterReadError | null | undefined): Promise<HouseholdMember[]> {
   try {
@@ -2399,88 +2394,14 @@ export function useUpdateUserPreferences() {
 // ============================================================================
 // AI CONSENT
 // ============================================================================
-//
-// FIX (packet R4): the "AI Features" settings card previously called
-// /api/settings/ai-preferences, which does not exist on the server. The real
-// consent management endpoints live in the AI module
-// (server/modules/ai/ai.routes.ts): GET/POST /api/ai/consent. Consent is a
-// single household-wide flag (households.aiConsentGiven), not a set of
-// per-feature toggles, and granting/revoking requires the admin role
-// (SEC-RBAC-001).
-//
-// Both endpoints return their payload as raw JSON, NOT the V7
-// { success, data } envelope (verified against ai.controller.ts getConsent/
-// setConsent and the response-shape assertions in ai.integration.test.ts).
 
-export interface AIConsentStatus {
-  consentGiven: boolean;
-  consentDate: string | null;
-  consentVersion: string | null;
-  currentVersion: string;
-  needsReconsent: boolean;
-}
-
-/**
- * One consent decision. A grant names the disclosure version the actor was
- * shown (Astra #255 r3); the server refuses a stale or missing one.
- */
-export type AIConsentDecision =
-  | { consentGiven: true; consentVersion: string }
-  | { consentGiven: false };
-
-export interface UpdateAIConsentResponse {
-  consentGiven: boolean;
-  consentDate: string;
-  consentVersion: string | null;
-}
-
-async function fetchAIConsent(): Promise<AIConsentStatus> {
-  return apiCall<AIConsentStatus>("/ai/consent");
-}
-
-async function updateAIConsent(
-  decision: AIConsentDecision,
-): Promise<UpdateAIConsentResponse> {
-  return apiCall<UpdateAIConsentResponse>("/ai/consent", {
-    method: "POST",
-    body: JSON.stringify(decision),
-  });
-}
-
-export function useAIConsent() {
-  return useQuery({
-    queryKey: ["aiConsent"],
-    queryFn: fetchAIConsent,
-    retry: false,
-  });
-}
-
-export function useUpdateAIConsent() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: updateAIConsent,
-    onSuccess: (data) => {
-      queryClient.setQueryData(
-        ["aiConsent"],
-        (previous?: AIConsentStatus): AIConsentStatus => ({
-          consentGiven: data.consentGiven,
-          consentDate: data.consentDate,
-          consentVersion: data.consentVersion,
-          currentVersion:
-            previous?.currentVersion ?? data.consentVersion ?? "v1.0",
-          needsReconsent: false,
-        }),
-      );
-      toast.success(
-        data.consentGiven ? "AI features enabled" : "AI features disabled",
-      );
-    },
-    onError: (error: Error) => {
-      toastActionError("Failed to update AI consent", error);
-    },
-  });
-}
+export {
+  useAIConsent,
+  useUpdateAIConsent,
+  type AIConsentStatus,
+  type AIConsentDecision,
+  type UpdateAIConsentResponse,
+} from "./use-ai-consent";
 
 // ============================================================================
 // COMPOSITE SETTINGS HOOK

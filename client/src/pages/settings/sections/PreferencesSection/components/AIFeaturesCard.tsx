@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -12,10 +14,15 @@ import { AI_DISCLOSURE_VERSION, AIDisclosure } from "@/features/ai/components/AI
 
 interface AIFeaturesCardProps {
   preferences?: AIConsentStatus;
-  onUpdate: (decision: AIConsentDecision) => void;
+  onUpdate?: (decision: AIConsentDecision) => void;
+  disabled?: boolean;
+  children?: ReactNode;
 }
 
-export function AIFeaturesCard({ preferences, onUpdate }: AIFeaturesCardProps) {
+const grant = { consentGiven: true, consentVersion: AI_DISCLOSURE_VERSION } as const;
+const revoke = { consentGiven: false } as const;
+
+export function AIFeaturesCard({ preferences, onUpdate, disabled, children }: AIFeaturesCardProps) {
   return (
     <Card className="border-indigo-100 dark:border-indigo-900/20">
       <CardHeader>
@@ -64,26 +71,32 @@ export function AIFeaturesCard({ preferences, onUpdate }: AIFeaturesCardProps) {
           </div>
         </div>
 
-        <div className="flex items-center justify-between">
-          <div className="space-y-0.5">
-            <Label htmlFor="ai-consent-given">Enable AI features</Label>
-            <p className="text-sm text-muted-foreground">
-              Allow the AI assistant to analyze this household&apos;s
-              transactions, budgets, and goals.
-            </p>
-          </div>
-          <Switch
-            id="ai-consent-given"
-            checked={preferences?.consentGiven ?? false}
-            onCheckedChange={(checked) =>
-              onUpdate(
-                checked
-                  ? { consentGiven: true, consentVersion: AI_DISCLOSURE_VERSION }
-                  : { consentGiven: false },
-              )
-            }
-          />
-        </div>
+        {children}
+        {preferences && (onUpdate ? (
+          preferences.needsReconsent ? (
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" disabled={disabled} onClick={() => onUpdate(grant)}>Confirm updated AI disclosure</Button>
+              <Button type="button" variant="outline" disabled={disabled} onClick={() => onUpdate(revoke)}>Revoke AI consent</Button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between">
+              <div className="space-y-0.5">
+                <Label htmlFor="ai-consent-given">Enable AI features</Label>
+                <p className="text-sm text-muted-foreground">
+                  Allow the AI assistant to analyze this household&apos;s transactions, budgets, and goals.
+                </p>
+              </div>
+              <Switch id="ai-consent-given" checked={preferences.consentGiven} disabled={disabled}
+                onCheckedChange={checked => onUpdate(checked ? grant : revoke)} />
+            </div>
+          )
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            {preferences.needsReconsent ? "An owner or admin needs to confirm the updated AI disclosure."
+              : preferences.consentGiven ? "AI consent is enabled for this household."
+                : "AI consent is disabled for this household."}
+          </p>
+        ))}
       </CardContent>
     </Card>
   );

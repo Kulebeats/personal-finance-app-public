@@ -2,16 +2,20 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import PreferencesSection from "..";
-import { personalEnvelope, personalPreferences } from "@/hooks/__tests__/personal-preferences-fixture";
+import { personalEnvelope, personalPreferences, personalUserId } from "@/hooks/__tests__/personal-preferences-fixture";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), api: vi.fn() }));
 vi.mock("@/lib/protected-fetch", () => ({ protectedFetch: mocks.fetch }));
 vi.mock("@/lib/api", () => ({ apiCall: mocks.api, securityApi: {} }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-vi.mock("@/hooks/use-settings", async original => ({ ...await original<typeof import("@/hooks/use-settings")>(), useAIConsent: () => ({ data: { consentGiven: false }, isLoading: false }), useUpdateAIConsent: () => ({ mutate: vi.fn() }) }));
 let client: QueryClient;
 function mount(cached = true) {
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
+  client.setQueryData(["profile"], { id: personalUserId });
+  client.setQueryData(["householdMembers"], [{ userId: personalUserId, name: "Synthetic member", role: "member", joinedAt: null }]);
+  client.setQueryData(["aiConsent"], {
+    consentGiven: false, consentDate: null, consentVersion: null, currentVersion: "v2.0", needsReconsent: false,
+  });
   if (cached) client.setQueryData(["userPreferences"], personalPreferences());
   return render(<QueryClientProvider client={client}><PreferencesSection /></QueryClientProvider>);
 }
