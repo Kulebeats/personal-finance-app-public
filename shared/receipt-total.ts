@@ -13,9 +13,28 @@ const LEADING_DECORATION = /^[\s*#=~|>•_–—()\[\]{}-]+/;
 const NON_TOTAL_LABEL = String.raw`(?:(?:(?:sales|local|state|service|federal|city|county|value\s+added)\s+)?(?:tax(?:es)?|vat|gst|hst|pst)|discounts?|savings?|(?:(?:cash|card)\s+)?tender(?:ed)?|change|rounding)`;
 const OTHER_TOTAL = new RegExp(String.raw`^(?:items?|${NON_TOTAL_LABEL})(?=$|[^A-Z])`, "i");
 const SUMMARY_LABEL = new RegExp(
-  String.raw`^(?:sub${LABEL_SEPARATOR}total|${NON_TOTAL_LABEL}|amount|balance|tip|gratuity|cash|(?:(?:credit|debit|bank|gift)\s+)?card|visa|mastercard|currency|payment)(?=$|[^A-Z])`,
+  String.raw`^(?:${NON_TOTAL_LABEL}|amount|balance|tip|gratuity|cash|card|visa|mastercard|currency|payment)(?=$|[^A-Z])`,
   "i",
 );
+const TENDER_METHOD = String.raw`(?:cash|card|cheque|check|contactless|mobile${LABEL_SEPARATOR}money|bank${LABEL_SEPARATOR}transfer)`;
+const PAYMENT_METADATA = String.raw`(?:(?:payment|tender(?:ed)?)${LABEL_SEPARATOR}(?:method|type|(?:by${LABEL_SEPARATOR})?${TENDER_METHOD})|card${LABEL_SEPARATOR}(?:type|number|no|ending)|masked${LABEL_SEPARATOR}card|currency${LABEL_SEPARATOR}(?:code|symbol)|transaction${LABEL_SEPARATOR}type)`;
+const CARD_KIND = String.raw`(?:credit|debit|bank|gift|prepaid)`;
+const CARD_NETWORK = String.raw`(?:visa|mastercard|amex|maestro|american${LABEL_SEPARATOR}express)`;
+const RECEIPT_HEADING = new RegExp(
+  String.raw`^(?:sub${LABEL_SEPARATOR}total|(?:tax|vat)${LABEL_SEPARATOR}invoice|(?:cash|card)${LABEL_SEPARATOR}(?:receipt|sales?|payment)|${PAYMENT_METADATA}|${CARD_KIND}${LABEL_SEPARATOR}(?:card|${CARD_NETWORK})|${CARD_NETWORK}${LABEL_SEPARATOR}(?:${CARD_KIND}|card|contactless|electron))(?=$|[^A-Z])`,
+  "i",
+);
+const STOREFRONT_WORD = String.raw`(?:total|cash|card|tip|change|savings?|balance|visa)`;
+const STOREFRONT_PREFIX = new RegExp(String.raw`^${STOREFRONT_WORD}$`, "i");
+const PAPERWORK_HEADING = new RegExp(
+  String.raw`^${STOREFRONT_WORD}${LABEL_SEPARATOR}(?:memo|slip|bill|invoice|voucher|summary|details?|checklist|copy|holder|transaction|purchase|tendered)(?=$|[^A-Z])`,
+  "i",
+);
+const POSSIBLE_STOREFRONT = new RegExp(String.raw`^(${STOREFRONT_WORD})[^A-Z]+(?=[A-Z]{2})`, "i");
+const STOREFRONT_SUFFIX =
+  /(?:^|\s)(?:shops?|stores?|marts?|markets?|supermarkets?|factory|cent(?:re|er)|gym|ltd|limited|inc|llc|company|traders?|retailers?|retail|outlet|boutique)\.?$/i;
+const STOREFRONT_COMPOUND = /^(?:cash\s+(?:&|and)\s+carry|cash\s+crusaders|tip\s+top|change\s+alley|total\s*energies(?:\s.*)?)$/i;
+const MASKED_CARD = /^(?:(?:card|visa|mastercard)\s*[:=]?\s*)?(?:[x*•·][\s-]*){4,}\d{0,4}$/i;
 const MONEY_IN_CONTINUATION = new RegExp(String.raw`[\d\p{Sc}]|\b${SETTLEMENT_STATUS}\b`, "iu");
 const TOTAL_VALUE = /^(?:([A-Z]{3})\s*)?([K$£€RP])?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{0,2})?)(?:\s+([A-Z]{3}))?$/i;
 
@@ -32,24 +51,56 @@ const currencySymbols = new Map([
 
 type SummaryLine = { role: "summary" } | { role: "total"; valueText: string; exactLabel: boolean };
 
+function hasMoneyContext(text: string): boolean {
+  return MONEY_IN_CONTINUATION.test(text) || currencySymbols.has(text.slice(0, 3).toUpperCase());
+}
+
+function hasStorefrontEvidence(line: string, heading: string, detail: string): boolean {
+  return STOREFRONT_PREFIX.test(heading.trim()) && !/^[:=]/.test(detail) && !hasMoneyContext(detail) &&
+    (STOREFRONT_SUFFIX.test(line) || STOREFRONT_COMPOUND.test(line));
+}
+
+function isNonTotalSummary(line: string): boolean {
+  if (RECEIPT_HEADING.test(line) || MASKED_CARD.test(line)) return true;
+
+  const heading = SUMMARY_LABEL.exec(line);
+  if (!heading) return false;
+
+  // Require positive storefront evidence before reusing a financial heading as a merchant name.
+  return !hasStorefrontEvidence(line, heading[0], line.slice(heading[0].length).trim());
+}
+
 function classifySummaryLine(rawLine: string): SummaryLine | undefined {
   const original = rawLine.trim();
   const line = original.replace(LEADING_DECORATION, "");
   const label = RECOGNIZABLE_TOTAL_LABEL.exec(line);
-  if (!label) return SUMMARY_LABEL.test(line) ? { role: "summary" } : undefined;
+  if (!label) return isNonTotalSummary(line) ? { role: "summary" } : undefined;
 
   const valueText = line.slice(label[0].length);
   if (OTHER_TOTAL.test(valueText)) return { role: "summary" };
 
-  // A single heading word can also be the first word in a store name.
-  if (STANDALONE_LABEL.test(label[1]) && valueText &&
-    !MONEY_IN_CONTINUATION.test(valueText) && !currencySymbols.has(valueText.slice(0, 3).toUpperCase())) {
-    return undefined;
+  // A text-only standalone heading is not a competing monetary total.
+  if (STANDALONE_LABEL.test(label[1]) && valueText && !hasMoneyContext(valueText)) {
+    return hasStorefrontEvidence(line, label[0], valueText) ? undefined : { role: "summary" };
   }
 
   // Joined or decorated labels can conflict with an exact total. Only the
   // original, exact label can supply a total.
   return { role: "total", valueText, exactLabel: TOTAL_LABEL.exec(original)?.[0] === label[0] };
+}
+
+/**
+ * A line that could be a shop named with a payment word ("Cash Kings") or a
+ * heading we do not know. No later line may be taken for the shop then: it is
+ * usually the address, and an automatic expense would carry the street's name.
+ */
+export function isUnclearStorefront(rawLine: string): boolean {
+  const line = rawLine.trim().replace(LEADING_DECORATION, "");
+  const heading = POSSIBLE_STOREFRONT.exec(line);
+  if (!heading || RECEIPT_HEADING.test(line) || PAPERWORK_HEADING.test(line) || MASKED_CARD.test(line)) return false;
+
+  const detail = line.slice(heading[1].length).trim();
+  return !/^[:=]/.test(detail) && !OTHER_TOTAL.test(detail) && !hasMoneyContext(detail) && isReceiptSummaryLine(line);
 }
 
 export function isReceiptSummaryLine(line: string): boolean {

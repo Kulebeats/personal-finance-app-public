@@ -42,6 +42,46 @@ describe("parseReceiptText", () => {
     expect(parsed.amount).toBe("45.10");
   });
 
+  it.each([
+    "CASH & CARRY",
+    "CASH CRUSADERS",
+    "Card Factory",
+    "Tip Top",
+    "Change Alley",
+    "Savings Mart",
+    "Balance Gym",
+    "Visa Centre",
+    "CASH CORNER MARKET",
+    "Balance Retail Ltd.",
+    "TOTAL ENERGIES",
+    "TotalEnergies Kabulonga",
+  ])("recognizes the storefront name %s before the address", (store) => {
+    const text = `${store}\nCairo Road\n2026-12-20\nBread 45.50\nTOTAL ZMW 45.50`;
+    expect(parseReceiptText(text)).toMatchObject({ merchantName: store, amount: "45.50" });
+    expect(readExplicitReceiptTotal(text)).toEqual({ amount: "45.50", currency: "ZMW" });
+  });
+
+  it.each(["CASH KINGS", "TIP TOP TYRES", "Balance Beauty Salon", "Total Lusaka"])(
+    "leaves the shop blank rather than naming the street when %s is unclear", (store) => {
+      const text = `${store}\nCairo Road\n2026-12-20\nBread 45.50\nTOTAL ZMW 45.50`;
+      expect(parseReceiptText(text).merchantName).toBeUndefined();
+      expect(parseReceiptText(text).amount).toBe("45.50");
+      // A shop printed above it is still the shop.
+      expect(parseReceiptText(`SHOPRITE\n${text}`).merchantName).toBe("SHOPRITE");
+    });
+
+  it("recognizes the shop after a tax invoice title", () => {
+    const parsed = parseReceiptText("TAX INVOICE\nSHOPRITE\n2026-12-20\nTOTAL ZMW 45.50");
+    expect(parsed.merchantName).toBe("SHOPRITE");
+  });
+
+  it("excludes empty and decorated financial headings from merchant evidence", () => {
+    const text = "CREDIT CARD\nSALES TAX\nCASH:\n*** BALANCE ***\nTIP -\n2026-12-20\nTOTAL ZMW 45.50";
+    expect(parseReceiptText(text)).toMatchObject({ amount: "45.50", lineItems: [] });
+    expect(parseReceiptText(text).merchantName).toBeUndefined();
+    expect(readExplicitReceiptTotal(text)).toEqual({ amount: "45.50", currency: "ZMW" });
+  });
+
   it("extracts the merchant and line items", () => {
     const parsed = parseReceiptText(RECEIPT);
     expect(parsed.merchantName).toBe("SHOPRITE LUSAKA");
@@ -219,6 +259,41 @@ describe("calculateConfidence", () => {
     expect(parsed).toMatchObject({ amount: "45.50", date, lineItems: [] });
     expect(parsed.merchantName).toBeUndefined();
     expect(calculateConfidence(parsed)).toBe(55);
+  });
+
+  it.each([
+    "PAYMENT METHOD: CASH",
+    "PAYMENT BY CASH",
+    "PAYMENT BY CREDIT CARD",
+    "PAYMENT BY VISA",
+    "PAYMENT BY VISA MARKET",
+    "PAYMENT MODE: CASH",
+    "VAT SUMMARY",
+    "TAX INVOICE CORNER SHOP",
+    "CASH MEMO",
+    "TOTAL CHECKLIST",
+    "CASH PAYMENT",
+    "CARD TYPE: VISA",
+    "VISA DEBIT",
+    "DEBIT MASTERCARD",
+    "CASH RECEIPT",
+    "CASH SALE",
+    "TENDER TYPE: CARD",
+    "CURRENCY CODE: USD",
+    "CARD NUMBER: XXXX XXXX XXXX XXXX",
+    "VISA XXXX XXXX XXXX XXXX",
+    "XXXX XXXX XXXX XXXX",
+    "SUBTOTAL BEFORE TAX",
+  ])("keeps %s out of merchant confidence", (metadata) => {
+    const date = new Date().toISOString().slice(0, 10);
+    const tail = `${date}\nTOTAL ZMW 45.50`;
+    const unidentified = parseReceiptText(`${metadata}\n${tail}`);
+    const identified = parseReceiptText(`${metadata}\nCASH & CARRY\n${tail}`);
+
+    expect(unidentified.merchantName).toBeUndefined();
+    expect(calculateConfidence(unidentified)).toBe(55);
+    expect(identified.merchantName).toBe("CASH & CARRY");
+    expect(calculateConfidence(identified)).toBe(75);
   });
 
   it("keeps multiword tender and tax labels out of the 75-point receipt", () => {

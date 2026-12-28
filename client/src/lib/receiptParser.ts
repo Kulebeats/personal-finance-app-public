@@ -7,7 +7,7 @@
  */
 
 import type Decimal from "decimal.js";
-import { isReceiptSummaryLine, readReceiptTotalProposal } from "@shared/receipt-total";
+import { isReceiptSummaryLine, isUnclearStorefront, readReceiptTotalProposal } from "@shared/receipt-total";
 import { parseMoneyString } from "./money";
 
 export interface OcrExtractedData {
@@ -63,10 +63,13 @@ export function parseReceiptText(rawText: string): OcrExtractedData {
     .map((l) => l.trim())
     .filter(Boolean);
 
-  const evidenceLines = lines.filter(line => !isReceiptSummaryLine(line) && !isDateOrTimeLine(line));
+  const isEvidence = (line: string) => !isReceiptSummaryLine(line) && !isDateOrTimeLine(line);
+  const evidenceLines = lines.filter(isEvidence);
+  const unclearShop = lines.findIndex(isUnclearStorefront);
+  const merchantLines = unclearShop === -1 ? evidenceLines : lines.slice(0, unclearShop).filter(isEvidence);
   const total = readReceiptTotalProposal(rawText);
   return {
-    merchantName: extractMerchantName(evidenceLines),
+    merchantName: extractMerchantName(merchantLines),
     amount: total === undefined ? extractItemAmount(evidenceLines) : total?.amount,
     currency: total?.currency,
     date: extractDate(lines),
