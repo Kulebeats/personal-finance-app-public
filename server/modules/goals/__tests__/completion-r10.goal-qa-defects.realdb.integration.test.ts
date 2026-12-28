@@ -24,7 +24,7 @@ import {
 import { db, pool } from "../../../db";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
-import { textWithoutIds } from "../../../__tests__/hidden-number-fixture";
+import { letterTag, textWithoutIds } from "../../../__tests__/hidden-number-fixture";
 import { runGoalDeadlineReminders, runWeeklyGoalReport } from "../../../jobs/goalReminderWorker";
 import { runGoalDeadlines } from "../../../core/scheduling/jobRunners";
 import { runGoalStatusRecalculation } from "../../../jobs/goalStatusWorker";
@@ -100,7 +100,7 @@ const as = (member: Member) => ({
 async function makeGoal(values: Partial<typeof goals.$inferInsert> = {}) {
   const id = randomUUID();
   await db.insert(goals).values({
-    id, householdId, name: `Synthetic goal ${id.slice(0, 8)}`, type: "save_up", goalType: "other", currency: "ZMW",
+    id, householdId, name: `Synthetic goal ${letterTag(id)}`, type: "save_up", goalType: "other", currency: "ZMW",
     targetAmount: "1000.00", currentAmount: "0.00", ...values,
   });
   return id;

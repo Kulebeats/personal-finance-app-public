@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { textWithoutIds } from "./hidden-number-fixture";
+import { letterTag, textWithoutIds } from "./hidden-number-fixture";
 
 const HIDDEN = /7350|105\.6|4200/;
 const ID = "0c1f7350-4200-4a1b-9056-105642007350";
+
+describe("letterTag", () => {
+  it("keeps different ids different and carries no digits", () => {
+    expect(letterTag("e1d42004-7350-4a1b-9056-105642007350")).toBe("ehdkiggk");
+    expect(letterTag("e1d42005-7350-4a1b-9056-105642007350")).toBe("ehdkiggl");
+  });
+});
 
 describe("textWithoutIds", () => {
   it("ignores a hidden amount's digits inside a whole id value", () => {

@@ -26,6 +26,14 @@ function masked(value: unknown, field: string | null): unknown {
   return value;
 }
 
+/**
+ * A short unique tag for a fixture's name, in letters only: a name is not an id
+ * field, so digits in it would read as a hidden amount ("goal e1d42004").
+ */
+export function letterTag(id: string): string {
+  return id.slice(0, 8).replace(/\d/g, (digit) => "ghijklmnop".charAt(Number(digit)));
+}
+
 export function textWithoutIds(body: unknown): string {
   // Round-trip first so Dates and Money serialise as they do on the wire.
   return JSON.stringify(masked(JSON.parse(JSON.stringify(body) ?? "null"), null));
