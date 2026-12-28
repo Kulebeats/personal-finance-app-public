@@ -11,7 +11,7 @@ import {
 import { useReportsAnnual, useCurrentYearRange } from "@/hooks/use-reports";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { userErrorMessage } from "@/lib/errorCopy";
-import { annualChangePct } from "@/lib/annualComparison";
+import { annualChangePct, comparedPeriodLabel } from "@/lib/annualComparison";
 import { toMoneyNumber } from "@/lib/money";
 import { AnnualSummaryCard } from "./AnnualSummaryCard";
 import {
@@ -133,15 +133,20 @@ export default function AnnualSummaryWidget() {
     },
   ];
 
+  const comparedPeriod = comparedPeriodLabel(comparison);
+
   return (
-    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
-      {cards.map((card) => (
-        <AnnualSummaryCard
-          key={card.title}
-          {...card}
-          formatValue={formatCurrency}
-        />
-      ))}
+    <div className="space-y-2">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
+        {cards.map((card) => (
+          <AnnualSummaryCard
+            key={card.title}
+            {...card}
+            formatValue={formatCurrency}
+          />
+        ))}
+      </div>
+      {comparedPeriod && <p className="text-xs text-muted-foreground">{comparedPeriod}</p>}
     </div>
   );
 }

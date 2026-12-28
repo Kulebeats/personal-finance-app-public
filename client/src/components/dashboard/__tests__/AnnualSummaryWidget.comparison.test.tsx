@@ -26,6 +26,20 @@ it("shows a change only for figures last year has something to compare with", ()
   expect(screen.getByText("ZMW 1200.00")).toBeInTheDocument();
 });
 
+it("names the days it compares with, and stays quiet when an older server does not say", () => {
+  const compared = (from: string, to: string) => {
+    cleanup();
+    show({ totals, comparison: { ...comparison, previousRange: { from, to } } });
+    return screen.getByText(/^Changes compare with/).textContent;
+  };
+  expect(compared("2025-01-01", "2025-05-28")).toBe("Changes compare with 1 Jan to 28 May 2025");
+  expect(compared("2025-01-01", "2025-01-01")).toBe("Changes compare with 1 Jan 2025");
+  expect(compared("2025-01-01", "2025-12-31")).toBe("Changes compare with all of 2025");
+  cleanup();
+  show({ totals, comparison });
+  expect(screen.queryByText(/^Changes compare with/)).not.toBeInTheDocument();
+});
+
 it("still shows a real 0%, and nothing when no comparison came back", () => {
   expect(show({ totals, comparison: { ...comparison, noBasis: [] } })).toEqual(["0%", "-20%", "0%"]);
   cleanup();

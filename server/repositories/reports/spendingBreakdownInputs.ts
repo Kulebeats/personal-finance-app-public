@@ -7,6 +7,7 @@ import { ForbiddenError, HttpError } from "../../core/errors";
 import { protectedCouponCashDescription } from "../../services/grz/couponCashDescription";
 import type { TransactionType } from "../../utils/withTransaction";
 import { readAccountActor } from "../AccountReadAudience";
+import { flowExpense, flowIncome } from "./flowClassification";
 import type { QueryWithUser, SpendingBreakdownSnapshot } from "./types";
 import type { ReportsSpendingBreakdownQuery } from "../../modules/reports/reports.validation";
 
@@ -62,6 +63,8 @@ function effectiveSpendingEntries(merchantScoped: boolean): SQL {
         ${transactions.isPrivate},
         ${transactions.ownerUserId},
         ${transactions.accountId},
+        ${transactions.isTransferIn},
+        ${transactions.transferAccountId},
         ${transactions.currency},
         ${transactions.amount} AS parent_amount,
         COALESCE(s.category_id, ${transactions.categoryId}) AS category_id,
@@ -120,6 +123,12 @@ export function spendingBreakdownSelection(
             AND (${categoryGroupFilterId}::uuid IS NULL OR cg.id = ${categoryGroupFilterId}::uuid)`
       : sql``;
 
+  // The cash-flow totals' own rule, so the rows add up to them with transfers included too.
+  const flowOfType = type === "income" ? flowIncome : flowExpense;
+  const countsAsType = flowOfType({
+    type: sql`et.type`, isTransferIn: sql`et.is_transfer_in`, householdId: sql`et.household_id`,
+    accountId: sql`et.account_id`, transferAccountId: sql`et.transfer_account_id`,
+  }, includeTransfers);
   const effectiveTransactions = effectiveSpendingEntries(merchantScoped);
   const scopedEntries = sql`
     FROM effective_transactions et
@@ -127,14 +136,13 @@ export function spendingBreakdownSelection(
     ${merchantJoin}
     ${groupingJoins}
     WHERE et.household_id = ${householdId}::uuid
-      AND et.type::text = ${type}::text
+      AND ${countsAsType}
       AND et.is_excluded_from_reports = FALSE ${activeAccountsOnly ? sql`AND a.deleted_at IS NULL` : sql``}
       AND et.date >= ${from}::date
       AND et.date <= ${to}::date
       ${merchantFilter}
       ${categoryGroupFilterClause}
       AND (${includePending}::boolean = TRUE OR et.is_pending = FALSE)
-      AND (${includeTransfers}::boolean = TRUE OR et.type::text != 'transfer')
       AND (${scope}::text = 'household' OR et.owner_user_id = ${userId}::uuid)
       AND (a.is_private = FALSE OR a.owner_user_id = ${userId}::uuid)
       AND (et.is_private = FALSE OR et.owner_user_id = ${userId}::uuid)

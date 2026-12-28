@@ -43,7 +43,8 @@ import type {
   ReportsSankeyQuery,
 } from "../../modules/reports/reports.validation";
 import type { QueryWithUser } from "./types";
-import { compareAnnualFigures, recordedYearEndNetWorth } from "./annualComparison";
+import { footAnnualBreakdown } from "./annualBreakdown";
+import { compareAnnualFigures, netWorthInPeriod, sameDayInYear } from "./annualComparison";
 import { capturedMonthlyChange, latestCapturesByMonth } from "./annualNetWorthCaptures";
 import {
   moneyFromDto,
@@ -250,6 +251,7 @@ export class CompositeReportRepository extends BaseReportRepository {
         to,
         groupBy: "category",
         type: "income",
+        includeOther: true,
         scope,
         userId,
         ...countedRows,
@@ -263,6 +265,7 @@ export class CompositeReportRepository extends BaseReportRepository {
         to,
         groupBy: "categoryGroup",
         type: "expense",
+        includeOther: true,
         scope,
         userId,
         ...countedRows,
@@ -270,22 +273,26 @@ export class CompositeReportRepository extends BaseReportRepository {
     );
 
     let comparison: ReportsAnnualResponse["comparison"];
-    if (compareYear) {
-      const previousYear = { from: `${compareYear}-01-01`, to: `${compareYear}-12-31`, interval: "month" as const, scope, userId };
-      const previousCashflow = await this.cashflow.getCashflow(householdId, { ...previousYear, ...countedRows });
-      const previousNetWorth = await this.netWorth.getNetWorth(householdId, previousYear);
+    // An unfinished year is compared with the same days of the other one; a year not begun with nothing.
+    const through = compareYear ? await actualsThrough(db, householdId, to) : to;
+    if (compareYear && through >= from) {
+      const previousRange = { from: `${compareYear}-01-01`, to: sameDayInYear(compareYear, through) };
+      const previousQuery = { ...previousRange, interval: "month" as const, scope, userId };
+      const previousCashflow = await this.cashflow.getCashflow(householdId, { ...previousQuery, ...countedRows });
+      const previousNetWorth = await this.netWorth.getNetWorth(householdId, previousQuery);
       const previousIncome = moneyFromDto(previousCashflow.totals.income, baseCurrency);
       const previousExpenses = moneyFromDto(previousCashflow.totals.expenses, baseCurrency);
       comparison = compareAnnualFigures({
         income: incomeTotal, expenses: expensesTotal, savingsContributions: savingsTotal,
-        netSavings: netSavingsTotal, debtPaid: debtTotal, netWorth: endingNetWorth,
+        netSavings: netSavingsTotal, debtPaid: debtTotal,
+        netWorth: netWorthInPeriod(netWorthData, { from, to: through }, baseCurrency),
       }, {
         income: previousIncome, expenses: previousExpenses,
         savingsContributions: moneyFromDto(previousCashflow.totals.savings, baseCurrency),
         netSavings: previousIncome.subtract(previousExpenses),
         debtPaid: moneyFromDto(previousCashflow.totals.debt, baseCurrency),
-        netWorth: recordedYearEndNetWorth(previousNetWorth, baseCurrency),
-      });
+        netWorth: netWorthInPeriod(previousNetWorth, previousRange, baseCurrency),
+      }, previousRange);
     }
 
     return {
@@ -298,20 +305,8 @@ export class CompositeReportRepository extends BaseReportRepository {
       cumulativeSeries,
       comparison,
       breakdown: {
-        income: incomeBreakdown.items.map((i) => ({
-          id: i.id,
-          label: i.label,
-          value: i.value,
-          color: i.color,
-          entityId: i.entityId,
-        })),
-        expenses: expenseBreakdown.items.map((i) => ({
-          id: i.id,
-          label: i.label,
-          value: i.value,
-          color: i.color,
-          entityId: i.entityId,
-        })),
+        income: footAnnualBreakdown(incomeBreakdown.items, incomeTotal, baseCurrency),
+        expenses: footAnnualBreakdown(expenseBreakdown.items, expensesTotal, baseCurrency),
         savingsContributions: [],
       },
     };

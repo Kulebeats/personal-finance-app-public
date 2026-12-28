@@ -2,7 +2,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { TrendingUp, TrendingDown, Loader2 } from "lucide-react";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { useReportsAnnual } from "@/hooks/use-reports";
-import { annualChangePct } from "@/lib/annualComparison";
+import { annualChangePct, comparedPeriodLabel } from "@/lib/annualComparison";
 import { toMoneyNumber } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { useCalendarYearMonth } from "@/lib/calendarZone";
@@ -60,6 +60,7 @@ export default function AnnualSummaryWidget() {
   const expensesValue = toMoneyNumber(expenses);
   const savingsValue = toMoneyNumber(savingsContributions);
   const comparison = annualData?.comparison;
+  const comparedPeriod = comparedPeriodLabel(comparison);
 
   const formatPercent = (val: number) => {
     const absVal = Math.abs(val);
@@ -115,6 +116,7 @@ export default function AnnualSummaryWidget() {
             Year to date
           </span>
         </div>
+        {comparedPeriod && <p className="font-body text-xs text-muted-foreground mt-1">{comparedPeriod}</p>}
         {/* Elegant separator line */}
         <div className="mt-3 h-px bg-gradient-to-r from-[hsl(var(--widget-gold)/0.5)] via-[hsl(var(--border))] to-transparent" />
       </CardHeader>

@@ -56,6 +56,11 @@ export type ReportsAnnualResponse = {
      * browser tabs loaded before this field; show no change for them.
      */
     noBasis?: AnnualComparedFigure[];
+    /**
+     * The days of `compareYear` compared with: the whole of a finished year, else
+     * 1 January through the household's today (owner, 28 Dec 2026).
+     */
+    previousRange?: { from: string; to: string };
   };
 
   monthly: Array<{
