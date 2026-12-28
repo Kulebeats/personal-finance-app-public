@@ -4,6 +4,11 @@ import { prepareTestEnvironment } from "./testing/test-target.mjs";
 
 prepareTestEnvironment();
 
+// CI runs the suite in parts (--shard=n/count). One part alone cannot meet the
+// floors below, so they apply when the parts are joined (test:coverage:server:join)
+// and in an ordinary whole run.
+const isOnePartOfTheSuite = process.argv.some((argument) => /^--shard(=|$)/.test(argument));
+
 export default defineConfig({
   root: __dirname,
   test: {
@@ -63,7 +68,7 @@ export default defineConfig({
         "**/*.d.ts",
         "**/index.ts",
       ],
-      thresholds: {
+      thresholds: isOnePartOfTheSuite ? undefined : {
         statements: 60,
         branches: 45,
         functions: 60,

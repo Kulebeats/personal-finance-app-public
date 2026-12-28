@@ -13,8 +13,10 @@
 #     `e2e` show as skipped. Open lane PRs as drafts; `quick` is the runner
 #     while building.
 #   - READY pull request (marking a draft ready fires `ready_for_review`), every
-#     later push to a non-draft PR, and every push to main: `verify` and `e2e`
-#     run exactly as before and `quick` is skipped.
+#     later push to a non-draft PR, and every push to main: `server-tests` (the
+#     server suite in parallel parts), then `verify`, then `e2e`; `quick` is
+#     skipped. The required checks are `verify` and `e2e`; `verify` answers for
+#     every part of the server suite.
 #   - A pull request INTO main, draft or not (the integration -> main PR): it is
 #     the release gate, so `verify` and `e2e` always run and `quick` is skipped.
 #     Its diff (~2,000 files) made `quick` run nearly every server test file
@@ -116,7 +118,7 @@ jobs:
           echo "client=$client_count" >> "$GITHUB_OUTPUT"
 
       - name: Start PostgreSQL 18 on the runner's loopback
-        # Same as verify. Only when a server test file changed.
+        # Same as server-tests. Only when a server test file changed.
         if: steps.changed.outputs.server != '0'
         run: bash scripts/ci/start-postgres.sh
 
@@ -158,19 +160,27 @@ jobs:
           node scripts/check-runtime.mjs
           node scripts/run-protected-tests.mjs unit vitest run --config client/vitest.config.ts --passWithNoTests "${files[@]}"
 
-  verify:
-    # Skipped on draft pull requests (`quick` runs instead), except a pull
-    # request into main, which always gets the full run; unchanged otherwise.
+  server-tests:
+    # The whole server suite, cut into parts that run at the same time, each on
+    # its own runner with its own database. Same condition as verify.
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft || github.base_ref == 'main'
     runs-on: ubuntu-latest
-    # The server suite alone takes about 23 minutes on this branch (6,131 tests
-    # with coverage), so 30 minutes cancelled the job during the client tests.
-    # 20-11-2026: green runs took 55-59 min (server 39-48, client 9-12) and one hit 60, so 90.
-    timeout-minutes: 90
+    # 28-12-2026: the suite took about 70 min in one piece, which put verify at
+    # 87-88 of its 90 minutes. The longest of four parts is about 20 (estimated
+    # from that run's file times).
+    timeout-minutes: 45
+    strategy:
+      # Let every part finish, so one run reports every failure.
+      fail-fast: false
+      matrix:
+        # To change the number of parts, edit only this list, counting from 1.
+        part: [1, 2, 3, 4]
+    outputs:
+      parts: ${{ strategy.job-total }}
 
     env:
       TEST_RUN_ID: ci${{ github.run_id }}a${{ github.run_attempt }}
-      TEST_DATABASE_URL: postgres://ci:ci@127.0.0.1:55432/pfa_ci_verify_ci${{ github.run_id }}a${{ github.run_attempt }}_test
+      TEST_DATABASE_URL: postgres://ci:ci@127.0.0.1:55432/pfa_ci_server_ci${{ github.run_id }}a${{ github.run_attempt }}_test
       TEST_DATABASE_ADMIN_URL: postgres://ci:ci@127.0.0.1:55432/postgres
       NODE_ENV: test
       # Provide test-only placeholders so startup env validation does not fail-open.
@@ -185,6 +195,71 @@ jobs:
 
       - name: Start PostgreSQL 18 on the runner's loopback
         run: bash scripts/ci/start-postgres.sh
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Declare and bootstrap disposable server test target
+        run: |
+          export TEST_TARGET_MANIFEST="$RUNNER_TEMP/pfa-server-target.json"
+          echo "TEST_TARGET_MANIFEST=$TEST_TARGET_MANIFEST" >> "$GITHUB_ENV"
+          node scripts/create-test-target.mjs "$TEST_TARGET_MANIFEST"
+          npm run db:test:setup
+
+      - name: Server tests, one part (real Postgres)
+        # Coverage is recorded here and judged in verify, where the parts are
+        # joined: one part alone cannot meet the whole suite's floors.
+        run: >-
+          npm run test:coverage:server --
+          --shard=${{ matrix.part }}/${{ strategy.job-total }}
+          --reporter=default --reporter=github-actions --reporter=blob
+          --outputFile.blob="$RUNNER_TEMP/server-parts/part-${{ matrix.part }}.json"
+
+      - name: Hand this part's results to verify
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-tests-part-${{ matrix.part }}
+          path: ${{ runner.temp }}/server-parts/part-${{ matrix.part }}.json
+          retention-days: 7
+          if-no-files-found: error
+          # A re-run of this job replaces its earlier results.
+          overwrite: true
+
+  verify:
+    # Skipped on draft pull requests (`quick` runs instead), except a pull
+    # request into main, which always gets the full run; unchanged otherwise.
+    # always(): GitHub counts a SKIPPED required check as passed, and a job whose
+    # `needs` failed is skipped. So this job always starts, and its first step
+    # fails when any part of the server suite did not pass.
+    needs: server-tests
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || github.base_ref == 'main')
+    runs-on: ubuntu-latest
+    # About 20 minutes now that the server suite runs in server-tests.
+    timeout-minutes: 45
+
+    env:
+      NODE_ENV: test
+      # Provide test-only placeholders so startup env validation does not fail-open.
+      # SESSION_SECRET must be >=32 chars (validateEnv/SCP-324), else app.ts throws at
+      # import and every test that loads it via __tests__/fixtures.ts fails to collect.
+      GEMINI_API_KEY: ""
+      CRON_SECRET: test-cron-secret-not-for-production
+      SESSION_SECRET: test-session-secret-not-for-production-use
+
+    steps:
+      - name: Every part of the server tests passed
+        env:
+          SERVER_TESTS: ${{ needs.server-tests.result }}
+        run: |
+          echo "server-tests: $SERVER_TESTS"
+          test "$SERVER_TESTS" = success
+
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v6
         with:
@@ -210,18 +285,24 @@ jobs:
       - name: Type check (must be clean)
         run: npm run check
 
-      - name: Declare and bootstrap disposable server test target
-        run: |
-          export TEST_TARGET_MANIFEST="$RUNNER_TEMP/pfa-verify-target.json"
-          echo "TEST_TARGET_MANIFEST=$TEST_TARGET_MANIFEST" >> "$GITHUB_ENV"
-          node scripts/create-test-target.mjs "$TEST_TARGET_MANIFEST"
-          npm run db:test:setup
+      - name: Collect the results of every server test part
+        uses: actions/download-artifact@v4
+        with:
+          pattern: server-tests-part-*
+          path: ${{ runner.temp }}/server-parts
+          merge-multiple: true
 
-      - name: Server tests (real Postgres, coverage-gated)
+      - name: Server coverage floors over the joined parts
         # --coverage is what arms vitest's coverage.thresholds; without it the
         # thresholds in server/vitest.config.ts are dead config. The thresholds
         # are regression floors calibrated to current coverage, not quality bars.
-        run: npm run test:coverage:server
+        env:
+          PARTS: ${{ needs.server-tests.outputs.parts }}
+        run: |
+          found=$(find "$RUNNER_TEMP/server-parts" -name 'part-*.json' | wc -l)
+          echo "Server test parts: $found of $PARTS"
+          test "$found" -eq "$PARTS"
+          npm run test:coverage:server:join -- --merge-reports="$RUNNER_TEMP/server-parts"
 
       - name: Client tests (coverage-gated)
         # Same: client/vitest.config.ts thresholds only gate under --coverage.

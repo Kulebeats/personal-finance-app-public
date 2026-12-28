@@ -3,8 +3,10 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-// Jobs in .github/workflows/ci.yml that install Node and start Postgres: verify, e2e, quick.
-const CI_JOB_COUNT = 3;
+// Jobs in .github/workflows/ci.yml that install Node: server-tests, verify, e2e, quick.
+const CI_NODE_JOB_COUNT = 4;
+// Those that also start Postgres: server-tests, e2e, quick.
+const CI_DATABASE_JOB_COUNT = 3;
 
 // This runs before build/start/migration, without importing dotenv or the app.
 export function checkRuntime(version = process.versions.node, directory = root) {
@@ -21,9 +23,8 @@ export function checkRuntime(version = process.versions.node, directory = root) 
   }
   const ci = read(".github/workflows/ci.yml");
   const versions = [...ci.matchAll(/^\s+node-version(?:-file)?:\s*(.+)$/gm)];
-  // Three CI jobs install Node: verify, e2e and the draft-only quick job.
-  if (versions.length !== CI_JOB_COUNT || versions.some(([, value]) => value.trim() !== ".node-version")) {
-    failures.push("all three CI jobs (verify, e2e, quick) must select Node through .node-version");
+  if (versions.length !== CI_NODE_JOB_COUNT || versions.some(([, value]) => value.trim() !== ".node-version")) {
+    failures.push("all four CI jobs (server-tests, verify, e2e, quick) must select Node through .node-version");
   }
   if (!/^\s+node-version-file: \.node-version$/m.test(read(".github/workflows/ai-eval-gate.yml"))) {
     failures.push("AI evaluation CI must select Node through .node-version");
@@ -32,11 +33,11 @@ export function checkRuntime(version = process.versions.node, directory = root) 
   if (!render.includes(`- key: NODE_VERSION\n        value: ${pin}`)) {
     failures.push("Render NODE_VERSION must match .node-version");
   }
-  // All three CI jobs start the database through the one shared script
+  // All three database jobs start it through the one shared script
   // (quick only when a server test changed, but the declaration is always there).
   const databaseStarts = [...ci.matchAll(/^\s+run: bash scripts\/ci\/start-postgres\.sh$/gm)];
   const ciPostgresTags = [...`${ci}\n${read("scripts/ci/start-postgres.sh")}`.matchAll(/^\s+postgres:(\S+)/gm)].map(([, tag]) => tag);
-  const ciSelectsPostgres18 = databaseStarts.length === CI_JOB_COUNT && ciPostgresTags.length === 1 && ciPostgresTags[0] === "18";
+  const ciSelectsPostgres18 = databaseStarts.length === CI_DATABASE_JOB_COUNT && ciPostgresTags.length === 1 && ciPostgresTags[0] === "18";
   if (!ciSelectsPostgres18 || !render.includes('postgresMajorVersion: "18"')) {
     failures.push("CI and Render must select PostgreSQL 18");
   }
