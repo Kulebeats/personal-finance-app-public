@@ -35,12 +35,12 @@ const amount = () => screen.getByRole("spinbutton", { name: "Amount threshold fo
 const budgetEmail = () => screen.getByRole("switch", { name: "Enable Budget Warning email notifications" });
 
 let client: QueryClient | undefined;
-let initialRows: NotificationPreference[];
 let requests: UpdateNotificationPreferencesData[];
+let readPreferences: () => Response | Promise<Response>;
 let respond: () => Response | Promise<Response>;
 
 async function mount(rows = [row("large_transaction"), row("budget_warning")]) {
-  initialRows = rows;
+  readPreferences = () => acknowledgement(rows);
   // Bind the same operation to the protected client and the actual HTTP caller.
   const operation = createOperationLifetime({ subject: "owner-a" });
   activateOperationLifetime(operation);
@@ -60,13 +60,13 @@ beforeEach(() => {
   errorToast.mockReset();
   clearCsrfToken();
   requests = [];
-  initialRows = [];
+  readPreferences = () => acknowledgement([]);
   respond = () => { throw new Error("Unexpected notification PUT"); };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url === "/api/csrf-token") return json({ csrfToken: "notification-test-csrf" });
     if (url === "/api/settings/notifications" && (init?.method ?? "GET") === "GET") {
-      return acknowledgement(initialRows);
+      return readPreferences();
     }
     if (url === "/api/settings/notifications" && init?.method === "PUT") {
       requests.push(JSON.parse(String(init.body)) as UpdateNotificationPreferencesData);
@@ -238,6 +238,52 @@ describe("notification save acknowledgements through the real HTTP hook and form
     ] });
     expect(errorToast).not.toHaveBeenCalled();
     save();
+    expect(requests).toHaveLength(1);
+  });
+
+  it("keeps a validated save when an earlier refresh returns stale preferences", async () => {
+    const budget = row("budget_warning");
+    const legacy = row("legacy_unknown");
+    const initial = [row("large_transaction"), budget, legacy];
+    const cache = await mount(initial);
+    const queryKey = ["notificationPreferences"];
+    const pendingRead = Promise.withResolvers<Response>();
+    const staleRead = vi.fn(() => pendingRead.promise);
+    readPreferences = staleRead;
+    let refresh!: Promise<void>;
+    act(() => { refresh = cache.invalidateQueries({ queryKey, exact: true }); });
+    expect(staleRead).toHaveBeenCalledTimes(1);
+    expect(cache.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
+
+    const saved = valid();
+    respond = () => acknowledgement([saved]);
+    fireEvent.click(email());
+    save();
+    await settled();
+    expect(successToast).toHaveBeenCalledTimes(1);
+    expect(errorToast).not.toHaveBeenCalled();
+    expect(requests).toEqual([{ preferences: [{ notificationType: "large_transaction", emailEnabled: true }] }]);
+    expect(cache.getQueryData(queryKey)).toEqual([saved, budget, legacy]);
+
+    // The transport finishes even though the query was cancelled.
+    const staleResponse = acknowledgement(initial);
+    const readStaleBody = vi.spyOn(staleResponse, "json");
+    await act(async () => {
+      pendingRead.resolve(staleResponse);
+      await refresh;
+    });
+    await waitFor(() => expect(readStaleBody).toHaveBeenCalledTimes(1));
+    await act(async () => { await readStaleBody.mock.results[0].value; });
+    expect(cache.getQueryData(queryKey)).toEqual([saved, budget, legacy]);
+    expect(email()).toHaveAttribute("data-state", "checked");
+    expect(budgetEmail()).toHaveAttribute("data-state", "unchecked");
+
+    const refreshed = [saved, row("budget_warning", { emailEnabled: true }), legacy];
+    readPreferences = () => acknowledgement(refreshed);
+    await act(async () => { await cache.refetchQueries({ queryKey, exact: true }); });
+    expect(cache.getQueryData(queryKey)).toEqual(refreshed);
+    await waitFor(() => expect(budgetEmail()).toHaveAttribute("data-state", "checked"));
+    expect(email()).toHaveAttribute("data-state", "checked");
     expect(requests).toHaveLength(1);
   });
 

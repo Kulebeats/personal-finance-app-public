@@ -1,6 +1,10 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { onlineManager, useQueryClient } from "@tanstack/react-query";
 import {
+  indexNotificationPreferences,
+  notificationPreferencesKey,
+  notificationPreferencesNeedFullRead,
+  subscribeNotificationPreferencesRead,
   useNotificationPreferences,
   useUpdateNotificationPreferences,
   type NotificationPreference,
@@ -21,24 +25,8 @@ const defaultPreference: Required<Draft> = {
   pushEnabled: false,
   thresholdAmount: null,
 };
-const thresholdPattern = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
-const notificationPreferencesKey = ["notificationPreferences"] as const;
 const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
 const readOnline = () => onlineManager.isOnline();
-
-function indexPreferences(preferences: NotificationPreference[] | undefined) {
-  if (!Array.isArray(preferences)) return null;
-  const byType = new Map<string, NotificationPreference>();
-  for (const preference of preferences) {
-    if (!preference || typeof preference.notificationType !== "string" || !preference.notificationType.trim()) return null;
-    const { inAppEnabled, emailEnabled, pushEnabled, thresholdAmount } = preference;
-    // Persisted channel columns allow null on older rows.
-    if (![inAppEnabled, emailEnabled, pushEnabled].every(value => value === null || typeof value === "boolean")) return null;
-    if (thresholdAmount !== null && (typeof thresholdAmount !== "string" || !thresholdPattern.test(thresholdAmount))) return null;
-    byType.set(preference.notificationType, preference);
-  }
-  return byType;
-}
 
 export function NotificationsForm() {
   const { data: preferences, isSuccess, isError, fetchStatus, refetch } = useNotificationPreferences();
@@ -47,21 +35,12 @@ export function NotificationsForm() {
   const online = useSyncExternalStore(subscribeOnline, readOnline, readOnline);
   const saveStatusId = useId();
   const [drafts, setDrafts] = useState<Drafts>({});
-  const [waitingForRefresh, setWaitingForRefresh] = useState(false);
-  const pausedRefresh = useRef(false);
+  const [waitingForRefresh, setWaitingForRefresh] = useState(
+    () => notificationPreferencesNeedFullRead(client),
+  );
   useEffect(() => {
-    const sync = () => {
-      const status = client.getQueryState(notificationPreferencesKey)?.fetchStatus;
-      // A resumed GET can expose cached success. Keep the pause recorded until the read settles.
-      const paused = status === "paused";
-      if (status === "fetching" || pausedRefresh.current === paused) return;
-      pausedRefresh.current = paused;
-      setWaitingForRefresh(paused);
-    };
-    const unsubscribe = client.getQueryCache().subscribe(({ type, query }) => {
-      if ((type === "updated" || type === "removed") &&
-        query.queryKey.length === 1 && query.queryKey[0] === notificationPreferencesKey[0]) sync();
-    });
+    const sync = () => setWaitingForRefresh(notificationPreferencesNeedFullRead(client));
+    const unsubscribe = subscribeNotificationPreferencesRead(client, sync);
     sync();
     return unsubscribe;
   }, [client]);
@@ -69,7 +48,7 @@ export function NotificationsForm() {
   const saveStatus = !online
     ? "You’re offline. Reconnect to save notification preferences."
     : fetchStatus === "paused" || waitingForRefresh ? "Waiting for notification preferences to refresh before saving." : null;
-  const byType = indexPreferences(preferences);
+  const byType = indexNotificationPreferences(preferences);
 
   const handleToggle = (
     notificationType: string,
@@ -90,10 +69,10 @@ export function NotificationsForm() {
   };
 
   const handleSave = async () => {
-    if (!readOnline() || pausedRefresh.current || updatePreferences.isPending) return;
+    if (!readOnline() || updatePreferences.isPending || notificationPreferencesNeedFullRead(client)) return;
     const latest = client.getQueryState<NotificationPreference[]>(notificationPreferencesKey);
     if (latest?.status !== "success" || latest.fetchStatus === "paused") return;
-    const latestByType = latest.data === preferences ? byType : indexPreferences(latest.data);
+    const latestByType = latest.data === preferences ? byType : indexNotificationPreferences(latest.data);
     if (!latestByType) return;
 
     const changed = Object.entries(drafts).flatMap(([notificationType, draft]) => {

@@ -1,6 +1,6 @@
 import { toastActionError } from "@/lib/actionErrorToast";
 import { protectedFetch } from "@/lib/protected-fetch";
-import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, type QueryCache, type QueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 import { userPreferencesEnvelopeSchema, userPreferencesPatchSchema, type UserPreferencesResponse, type UserPreferencesPatch } from "@shared/user-preferences";
 import { toast } from "sonner";
@@ -422,9 +422,60 @@ async function updateNotificationPreferences(
 }
 
 // Hooks for notifications
+export const notificationPreferencesKey = ["notificationPreferences"] as const;
+const notificationCaches = new WeakSet<QueryCache>();
+const notificationsAwaitingFullRead = new WeakSet<object>();
+const thresholdPattern = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+
+export function indexNotificationPreferences(preferences: NotificationPreference[] | undefined) {
+  if (!Array.isArray(preferences)) return null;
+  const byType = new Map<string, NotificationPreference>();
+  for (const preference of preferences) {
+    if (!preference || typeof preference.notificationType !== "string" || !preference.notificationType.trim()) return null;
+    const { inAppEnabled, emailEnabled, pushEnabled, thresholdAmount } = preference;
+    // Persisted channel columns allow null on older rows.
+    if (![inAppEnabled, emailEnabled, pushEnabled].every(value => value === null || typeof value === "boolean")) return null;
+    if (thresholdAmount !== null && (typeof thresholdAmount !== "string" || !thresholdPattern.test(thresholdAmount))) return null;
+    byType.set(preference.notificationType, preference);
+  }
+  return byType;
+}
+
+function isNotificationPreferencesKey(key: readonly unknown[]) {
+  return key.length === 1 && key[0] === notificationPreferencesKey[0];
+}
+
+export function notificationPreferencesNeedFullRead(client: QueryClient) {
+  const query = client.getQueryCache().find({ queryKey: notificationPreferencesKey, exact: true });
+  return query !== undefined && (query.state.fetchStatus === "paused" || notificationsAwaitingFullRead.has(query));
+}
+
+export function subscribeNotificationPreferencesRead(client: QueryClient, notify: () => void) {
+  const cache = client.getQueryCache();
+  if (!notificationCaches.has(cache)) {
+    notificationCaches.add(cache);
+    const query = cache.find({ queryKey: notificationPreferencesKey, exact: true });
+    if (query?.state.fetchStatus === "paused") notificationsAwaitingFullRead.add(query);
+
+    // Keep the requirement with the query while the form is unmounted.
+    cache.subscribe(event => {
+      if (event.type !== "updated" || !isNotificationPreferencesKey(event.query.queryKey)) return;
+      if (event.query.state.fetchStatus === "paused") notificationsAwaitingFullRead.add(event.query);
+      if (notificationsAwaitingFullRead.has(event.query) && event.action.type === "success" && !event.action.manual &&
+        indexNotificationPreferences(client.getQueryData<NotificationPreference[]>(notificationPreferencesKey))) {
+        notificationsAwaitingFullRead.delete(event.query);
+      }
+    });
+  }
+
+  return cache.subscribe(event => {
+    if ((event.type === "updated" || event.type === "removed") && isNotificationPreferencesKey(event.query.queryKey)) notify();
+  });
+}
+
 export function useNotificationPreferences() {
   return useQuery({
-    queryKey: ["notificationPreferences"],
+    queryKey: notificationPreferencesKey,
     queryFn: fetchNotificationPreferences,
     retry: false,
   });
@@ -436,10 +487,18 @@ export function useUpdateNotificationPreferences() {
   return useMutation({
     mutationFn: (data: UpdateNotificationPreferencesData) => updateNotificationPreferences(data),
     onMutate: () => captureOperationLifetime(),
-    onSuccess: (data, _variables, operation) => {
+    onSuccess: async (data, _variables, operation) => {
       if (captureOperationLifetime() !== operation) return;
       assertOperationLifetime(operation);
-      queryClient.setQueryData<NotificationPreference[]>(["notificationPreferences"], previous => {
+
+      const queryKey = notificationPreferencesKey;
+      const replacePausedRead = notificationPreferencesNeedFullRead(queryClient);
+      // A refresh that started before the save may still return the old values.
+      await queryClient.cancelQueries({ queryKey, exact: true });
+      if (captureOperationLifetime() !== operation) return;
+      assertOperationLifetime(operation);
+
+      queryClient.setQueryData<NotificationPreference[]>(queryKey, previous => {
         const merged = [...(previous ?? [])];
         for (const row of data) {
           const index = merged.findIndex(pref => pref.notificationType === row.notificationType);
@@ -448,6 +507,11 @@ export function useUpdateNotificationPreferences() {
         }
         return merged;
       });
+      if (replacePausedRead) {
+        const query = queryClient.getQueryCache().find({ queryKey, exact: true });
+        if (query) notificationsAwaitingFullRead.add(query);
+        void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
+      }
       toast.success("Notification preferences updated successfully");
     },
   });
