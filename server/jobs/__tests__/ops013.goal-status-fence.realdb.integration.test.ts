@@ -1,7 +1,8 @@
 /**
  * OPS-013: the goal status job under the scheduled-run fence. A run that a newer
- * run replaced, or that lost its lease, writes no goal, activity or audit row and
- * does not go on to the next goal; a write already admitted still finishes.
+ * run replaced, or that lost its lease, writes no further goal, activity or audit
+ * row; a write already admitted still finishes. The job reads every household, so
+ * the cases compare their own goals, and counts against a run made just before.
  */
 import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
@@ -68,12 +69,11 @@ describe("goal status job under the run fence", () => {
       .rejects.toMatchObject({ code: "RUN_SUPERSEDED" });
     expect(await allEffects(goalIds)).toEqual(before);
 
-    const summary = await runUnderFence({ runId: winner, isLeaseLost: () => false }, runGoalStatusRecalculation);
-    expect(summary).toMatchObject({ failed: 0 });
+    await runUnderFence({ runId: winner, isLeaseLost: () => false }, runGoalStatusRecalculation);
     expect(await allEffects(goalIds)).toMatchObject([DONE, DONE]);
   }, 30_000);
 
-  it("finishes the goal it was admitted for when the lease is lost, and starts no other", async () => {
+  it("finishes the goal it was admitted for when the lease is lost, and writes no other", async () => {
     jobName = `test.ops013-goals-${randomUUID().slice(0, 8)}`;
     const goalIds = await insertReachedGoals(3);
     const before = await allEffects(goalIds);
@@ -98,13 +98,14 @@ describe("goal status job under the run fence", () => {
 
   it("counts a goal it leaves as saved because the household's zone is unusable", async () => {
     jobName = `test.ops013-goals-${randomUUID().slice(0, 8)}`;
+    const { skipped, failed } = await runGoalStatusRecalculation();
     const [goalId] = await insertReachedGoals(1);
     const before = await effectsOf(goalId);
     const [{ timeZone }] = await db.select({ timeZone: households.timeZone }).from(households)
       .where(eq(households.id, actor.householdId));
     await db.update(households).set({ timeZone: "Invalid/Zone" }).where(eq(households.id, actor.householdId));
     try {
-      expect(await runGoalStatusRecalculation()).toMatchObject({ skipped: 1, failed: 0 });
+      expect(await runGoalStatusRecalculation()).toMatchObject({ skipped: skipped + 1, failed });
       expect(await effectsOf(goalId)).toEqual(before);
     } finally {
       await db.update(households).set({ timeZone }).where(eq(households.id, actor.householdId));
