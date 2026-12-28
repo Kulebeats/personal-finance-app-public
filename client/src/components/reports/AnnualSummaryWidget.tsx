@@ -11,7 +11,7 @@ import {
 import { useReportsAnnual, useCurrentYearRange } from "@/hooks/use-reports";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { userErrorMessage } from "@/lib/errorCopy";
-import { annualChangePct, comparedPeriodLabel } from "@/lib/annualComparison";
+import { annualChangePct, annualNetWorthCard, comparedPeriodLabel } from "@/lib/annualComparison";
 import { toMoneyNumber } from "@/lib/money";
 import { AnnualSummaryCard } from "./AnnualSummaryCard";
 import {
@@ -63,9 +63,7 @@ export default function AnnualSummaryWidget() {
     expenses: toMoneyNumber(totals.expenses),
     savingsContributions: toMoneyNumber(totals.savingsContributions),
     debtPaid: toMoneyNumber(totals.debtPaid),
-    netWorth: toMoneyNumber(totals.netWorth),
     savingsRate: totals.savingsRate,
-    totalNetWorthChange: toMoneyNumber(totals.totalNetWorthChange),
   };
   const monthly = data.monthly ?? [];
   // An older server sends no captured change, so its months are gaps, never zeros.
@@ -122,10 +120,7 @@ export default function AnnualSummaryWidget() {
     },
     {
       title: "Net Worth",
-      value: totalsValue.netWorth,
-      subtitle: `${
-        totalsValue.totalNetWorthChange >= 0 ? "+" : ""
-      }${formatCurrency(totalsValue.totalNetWorthChange)} YTD`,
+      ...annualNetWorthCard(data, formatCurrency),
       changePct: annualChangePct(comparison, "netWorth"),
       icon: <Landmark className="w-5 h-5 text-violet-500" />,
       accentColor: NET_WORTH_COLOR,

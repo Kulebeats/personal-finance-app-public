@@ -1,7 +1,7 @@
 import Decimal from "decimal.js";
-import type { AnnualComparedFigure, ReportsAnnualResponse, ReportsNetWorthResponse } from "@shared/reports";
+import type { AnnualComparedFigure, AnnualNetWorth, ReportsAnnualResponse, ReportsNetWorthResponse } from "@shared/reports";
 import { Money } from "../../core/money";
-import { moneyFromDto } from "./moneyUtils";
+import { moneyFromDto, toMoneyDtoSafe } from "./moneyUtils";
 
 /** One year's compared amounts; null when nothing was recorded to compare. */
 export type AnnualFigures = Readonly<Record<AnnualComparedFigure, Money | null>>;
@@ -28,6 +28,21 @@ export function netWorthInPeriod(report: ReportsNetWorthResponse, period: { from
   const last = report.series[0]?.data.at(-1);
   if (!last || report.incomplete || last.x < period.from || last.x > period.to) return null;
   return moneyFromDto(last.y, currency);
+}
+
+/** What the report may show as the period's net worth, and how it knows. */
+export function annualNetWorth(report: ReportsNetWorthResponse, period: { from: string; to: string }, currency: string): AnnualNetWorth {
+  const points = (report.series[0]?.data ?? []).filter(({ x }) => x >= period.from && x <= period.to);
+  const first = points[0], last = points.at(-1);
+  if (!first || !last) return { status: "not_recorded", asOf: null, value: null, change: null };
+  if (report.incomplete) return { status: "incomplete", asOf: null, value: null, change: null };
+  const value = moneyFromDto(last.y, currency);
+  const live = report.historyCoverage === "current_only";
+  const change = !live && first.x < last.x ? value.subtract(moneyFromDto(first.y, currency)) : null;
+  return {
+    status: live ? "live" : "recorded", asOf: last.x,
+    value: toMoneyDtoSafe(value, currency), change: change && toMoneyDtoSafe(change, currency),
+  };
 }
 
 export function compareAnnualFigures(current: AnnualFigures, previous: AnnualFigures,

@@ -67,7 +67,8 @@ function Sparkline({ data, color, className }: SparklineProps) {
 
 interface AnnualSummaryCardProps {
   title: string;
-  value: number;
+  /** Null when the figure was never known; it is not zero. */
+  value: number | null;
   subtitle: string;
   changePct?: number;
   invertChange?: boolean;
@@ -157,7 +158,7 @@ export function AnnualSummaryCard({
           </p>
           <div className="flex items-end justify-between gap-2">
             <h3 className="text-2xl font-bold tracking-tight text-foreground">
-              {formatValue(value)}
+              {value === null ? "Not available" : formatValue(value)}
             </h3>
             {sparklineData && sparklineData.length > 0 && (
               <Sparkline data={sparklineData} color={accentColor} />

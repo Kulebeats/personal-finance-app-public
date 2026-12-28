@@ -238,6 +238,22 @@ it("keeps totals and cashflow when an older server sends no captured net-worth c
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+it.each([
+  [{ status: "recorded", asOf: "2026-09-28", value: money(180), change: money(-20) }, "ZMW 180.00", "ZMW -20.00 YTD"],
+  [{ status: "recorded", asOf: "2026-09-28", value: money(180), change: null }, "ZMW 180.00", "As of 28 Sept 2026"],
+  [{ status: "live", asOf: "2026-09-29", value: money(180), change: null }, "ZMW 180.00", "Today's value. No history available yet"],
+  [{ status: "not_recorded", asOf: null, value: null, change: null }, "Not available", "No net worth history available for 2026"],
+  [{ status: "incomplete", asOf: null, value: null, change: null }, "Not available", "Some assets couldn't be valued"],
+])("shows the year's own net worth, never the older total: %o", async (netWorthInYear, value, subtitle) => {
+  fetchReport.mockResolvedValueOnce(success({ ...annualWithNetWorth(), netWorthInYear }));
+  mount();
+
+  expect(await screen.findByRole("heading", { name: value })).toBeInTheDocument();
+  expect(screen.getByText(subtitle)).toBeInTheDocument();
+  expect(screen.queryByText("ZMW 205.00")).not.toBeInTheDocument();
+  expect(screen.queryByText("+ZMW 135.00 YTD")).not.toBeInTheDocument();
+});
+
 it("withholds the summary if a response omits the elapsed-month divisor", async () => {
   fetchReport.mockResolvedValueOnce(success({ ...annual(4, [1200], 37.5), monthsInRange: undefined }));
   const { container } = mount();

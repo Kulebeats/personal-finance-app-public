@@ -26,6 +26,14 @@ export type ReportsCompareMode = "previous_period" | "previous_year" | "none";
 export type AnnualComparedFigure =
   | "income" | "expenses" | "savingsContributions" | "netSavings" | "debtPaid" | "netWorth";
 
+/**
+ * The year's own net worth. `recorded` is its latest capture and `live` is today's value in a year
+ * with no usable capture; otherwise there is no figure. `change` needs two captures in the year.
+ */
+export type AnnualNetWorth =
+  | { status: "recorded" | "live"; asOf: string; value: MoneyDto; change: MoneyDto | null }
+  | { status: "not_recorded" | "incomplete"; asOf: null; value: null; change: null };
+
 export type ReportsAnnualResponse = {
   year: number;
   compareYear?: number;
@@ -38,12 +46,18 @@ export type ReportsAnnualResponse = {
     savingsContributions: MoneyDto;
     netSavings: MoneyDto;
     debtPaid: MoneyDto;
+    /**
+     * @deprecated Today's value when the year has no capture, and its change then reads as zero.
+     * Kept unchanged for browser tabs loaded before `netWorthInYear`.
+     */
     netWorth: MoneyDto;
     savingsRate: number;
     netSavingsRate: number;
     totalNetWorthChange: MoneyDto;
     avgMonthlyNetWorthChange: MoneyDto;
   };
+  /** Absent from an older server. */
+  netWorthInYear?: AnnualNetWorth;
   comparison?: {
     incomeChangePct: number;
     expensesChangePct: number;

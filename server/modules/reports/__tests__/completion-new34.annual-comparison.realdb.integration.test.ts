@@ -8,6 +8,7 @@ import {
 } from "@shared/schema";
 import { createSignedHousehold, insertAccount, type SignedHousehold } from "../../../__tests__/signed-household-fixture";
 import { db } from "../../../db";
+import { NetWorthReportRepository } from "../../../repositories/reports/NetWorthReportRepository";
 import { SpendingReportRepository } from "../../../repositories/reports/SpendingReportRepository";
 import { calendarClock } from "../../../services/householdCalendarToday";
 
@@ -128,6 +129,43 @@ describe("NEW-34 the annual report's comparison with last year", () => {
       expect(totals.netWorth.amount).toBe("150.00");
       expect(cumulativeSeries.find(({ id }) => id === "NetWorth")?.data.map(({ y }) => y.amount)).toEqual(["150.00"]);
     } finally {
+      clock.mockRestore();
+      await actor.cleanup();
+    }
+  }, 30_000);
+
+  it("never shows today's net worth as another year's, and says when it is today's", async () => {
+    const actor = await createSignedHousehold("new34-annual-net-worth", "ZMW");
+    const clock = vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2026-09-29T23:59:59Z"));
+    const readNetWorth = NetWorthReportRepository.prototype.getNetWorth;
+    const netWorth = vi.spyOn(NetWorthReportRepository.prototype, "getNetWorth");
+    const none = { status: "not_recorded", asOf: null, value: null, change: null };
+    const kwacha = (amount: string) => expect.objectContaining({ amount, currency: "ZMW" });
+    try {
+      await insertAccount(actor);
+      expect((await annual(actor)).netWorthInYear)
+        .toMatchObject({ status: "live", asOf: "2026-09-29", value: { currency: "ZMW" }, change: null });
+      expect((await annual(actor, { year: 2025 })).netWorthInYear).toEqual(none);
+      expect((await annual(actor, { year: 2027 })).netWorthInYear).toEqual(none);
+
+      // Midnight before the live value is read: it belongs to the day after this report's.
+      netWorth.mockImplementationOnce(async function (this: NetWorthReportRepository, ...args) {
+        clock.mockReturnValue(new Date("2026-09-30T00:00:01Z"));
+        return readNetWorth.apply(this, args);
+      });
+      expect((await annual(actor)).netWorthInYear).toEqual(none);
+
+      const capture = (date: string, amount: string) => ({
+        date, netWorth: amount, totalAssets: amount, totalLiabilities: "0.00", householdId: actor.householdId, currency: "ZMW",
+      });
+      await db.insert(netWorthSnapshots).values(capture("2026-08-31", "200.00"));
+      expect((await annual(actor)).netWorthInYear)
+        .toEqual({ status: "recorded", asOf: "2026-08-31", value: kwacha("200.00"), change: null });
+      await db.insert(netWorthSnapshots).values(capture("2026-09-28", "180.00"));
+      expect((await annual(actor)).netWorthInYear)
+        .toEqual({ status: "recorded", asOf: "2026-09-28", value: kwacha("180.00"), change: kwacha("-20.00") });
+    } finally {
+      netWorth.mockRestore();
       clock.mockRestore();
       await actor.cleanup();
     }

@@ -44,7 +44,7 @@ import type {
 } from "../../modules/reports/reports.validation";
 import type { QueryWithUser } from "./types";
 import { footAnnualBreakdown } from "./annualBreakdown";
-import { compareAnnualFigures, netWorthInPeriod, sameDayInYear } from "./annualComparison";
+import { annualNetWorth, compareAnnualFigures, netWorthInPeriod, sameDayInYear } from "./annualComparison";
 import { capturedMonthlyChange, latestCapturesByMonth } from "./annualNetWorthCaptures";
 import {
   moneyFromDto,
@@ -279,6 +279,7 @@ export class CompositeReportRepository extends BaseReportRepository {
       baseCurrency,
       monthsInRange,
       totals,
+      netWorthInYear: annualNetWorth(netWorthData, { from, to: through }, baseCurrency),
       monthly,
       cumulativeSeries,
       comparison,
