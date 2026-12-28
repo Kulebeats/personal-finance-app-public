@@ -41,6 +41,12 @@ describe("recap worth availability", () => {
     expect(screen.getAllByText(/ZMW.*20/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/%/)).not.toBeInTheDocument();
   });
+  it("shows the change from its exact amount, not the rounded number", () => {
+    state.worth = { status: "available", currency: "ZMW", current: 100000000000000.01, currentMoney: { amount: "100000000000000.01", currency: "ZMW" },
+      previous: 0, change: 100000000000000.01, changeMoney: { amount: "100000000000000.01", currency: "ZMW" }, changePercent: null, trend: "up", series: [] };
+    render(<NetWorthStep />);
+    expect(screen.getAllByText(/ZMW.*100,000,000,000,000\.01/)).toHaveLength(2);
+  });
   it.each(["checking", "error"])("explains a withdrawn %s projection without a blank step", status => {
     state.worth = null;
     state.checking = status === "checking";

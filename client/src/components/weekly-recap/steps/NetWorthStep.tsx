@@ -96,7 +96,6 @@ export default function NetWorthStep() {
 function NetWorthFigures({ netWorth }: { netWorth: RecapWorth }) {
   const { formatCurrency } = useFormatters();
   const isPositive = netWorth.change !== null && netWorth.change >= 0;
-  const formatWorth = (value: number) => formatCapturedWorth(value, netWorth.currency, formatCurrency);
   const previousWorth = formatPreviousWorth(netWorth, formatCurrency);
   const chartPoints = netWorth.series.filter(point => !point.currency || point.currency === netWorth.currency);
 
@@ -125,7 +124,7 @@ function NetWorthFigures({ netWorth }: { netWorth: RecapWorth }) {
           )}
           <span>
             {isPositive ? "+" : ""}
-            {formatWorth(netWorth.change)}
+            {formatCapturedWorth(netWorth.changeMoney?.amount ?? netWorth.change, netWorth.changeMoney?.currency ?? netWorth.currency, formatCurrency)}
             {netWorth.changePercent !== null && ` (${netWorth.changePercent.toFixed(1)}%)`}
           </span>
         </div>}
