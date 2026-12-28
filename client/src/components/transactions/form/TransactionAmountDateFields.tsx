@@ -1,6 +1,8 @@
+import { useState } from "react";
 import { UseFormReturn } from "react-hook-form";
-import { format } from "date-fns";
+import { format, startOfDay } from "date-fns";
 import { CalendarIcon } from "lucide-react";
+import { calendarDateAsLocalDate, useHouseholdCalendarToday } from "@/lib/calendarZone";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,6 +33,11 @@ export function TransactionAmountDateFields({
   currency,
   type,
 }: TransactionAmountDateFieldsProps) {
+  // Opening the picker samples the current household day even if the form stayed mounted overnight.
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
+  const today = calendarDateAsLocalDate(useHouseholdCalendarToday());
+  const earliestDay = new Date(1900, 0, 1);
+
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
       <FormField
@@ -69,7 +76,7 @@ export function TransactionAmountDateFields({
         render={({ field }) => (
           <FormItem className="flex flex-col">
             <FormLabel>Date</FormLabel>
-            <Popover>
+            <Popover open={datePickerOpen} onOpenChange={setDatePickerOpen}>
               <PopoverTrigger asChild>
                 <FormControl>
                   <Button
@@ -92,10 +99,13 @@ export function TransactionAmountDateFields({
                 <Calendar
                   mode="single"
                   selected={field.value}
+                  today={today}
+                  defaultMonth={field.value ?? today}
                   onSelect={field.onChange}
-                  disabled={(date) =>
-                    date > new Date() || date < new Date("1900-01-01")
-                  }
+                  disabled={(date) => {
+                    const day = startOfDay(date);
+                    return day > today || day < earliestDay;
+                  }}
                   initialFocus
                 />
               </PopoverContent>
