@@ -9,13 +9,18 @@ const fakes = vi.hoisted(() => ({
     { id: "available-goal", householdId: "available", type: "save_up", status: "on_track", name: "Synthetic A", targetDate: "2026-11-26" },
   ],
 }));
-vi.mock("../../../db", () => ({
-  db: { select: () => ({ from: () => ({ where: async () => {
+vi.mock("../../../db", () => {
+  const readGoals = async () => {
     fakes.afterGoalRead();
     return fakes.goals;
-  } }) }) },
-  pool: {},
-}));
+  };
+  // The deadline job also reads each goal's household time zone, through a join.
+  const readGoalsWithZone = async () => (await readGoals()).map(goal => ({ goal, timeZone: "Africa/Lusaka" }));
+  return {
+    db: { select: () => ({ from: () => ({ where: readGoals, innerJoin: () => ({ where: readGoalsWithZone }) }) }) },
+    pool: {},
+  };
+});
 vi.mock("../../../services/notification/audience", async original => ({
   ...await original<typeof import("../../../services/notification/audience")>(),
   notifiableMembers: fakes.members,
@@ -83,6 +88,7 @@ describe("registered goal notices", () => {
 
     const finishRun = vi.fn();
     expect(await runScheduledJob(job, { ...deps, finishRun }, new Date(before))).toMatchObject({ status: "failed" });
+    expect(fakes.afterGoalRead).toHaveBeenCalledOnce();
     expect(finishRun).toHaveBeenCalledWith("synthetic-run", expect.objectContaining({ isOk: false }));
     expect(fakes.publish).not.toHaveBeenCalled();
   });
