@@ -61,13 +61,19 @@ describe("parseReceiptText", () => {
     expect(readExplicitReceiptTotal(text)).toEqual({ amount: "45.50", currency: "ZMW" });
   });
 
-  it.each(["CASH KINGS", "TIP TOP TYRES", "Balance Beauty Salon", "Total Lusaka"])(
+  it.each(["CASH KINGS", "CASH KINGS BRANCH 2", "CASH & CARRY 2", "TIP TOP TYRES", "Balance Beauty Salon", "Total Lusaka"])(
     "leaves the shop blank rather than naming the street when %s is unclear", (store) => {
       const text = `${store}\nCairo Road\n2026-12-20\nBread 45.50\nTOTAL ZMW 45.50`;
       expect(parseReceiptText(text).merchantName).toBeUndefined();
       expect(parseReceiptText(text).amount).toBe("45.50");
       // A shop printed above it is still the shop.
       expect(parseReceiptText(`SHOPRITE\n${text}`).merchantName).toBe("SHOPRITE");
+    });
+
+  it.each(["CASH GIVEN ZMW 50.00", "CASH ZMW 50", "CARD USED 45.50", "CHANGE K4.50"])(
+    "still reads the shop below the payment line %s", (payment) => {
+      const parsed = parseReceiptText(`${payment}\nSHOPRITE\n2026-12-20\nTOTAL ZMW 45.50`);
+      expect(parsed).toMatchObject({ merchantName: "SHOPRITE", amount: "45.50", currency: "ZMW" });
     });
 
   it("recognizes the shop after a tax invoice title", () => {

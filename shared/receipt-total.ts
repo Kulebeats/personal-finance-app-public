@@ -36,6 +36,8 @@ const STOREFRONT_SUFFIX =
 const STOREFRONT_COMPOUND = /^(?:cash\s+(?:&|and)\s+carry|cash\s+crusaders|tip\s+top|change\s+alley|total\s*energies(?:\s.*)?)$/i;
 const MASKED_CARD = /^(?:(?:card|visa|mastercard)\s*[:=]?\s*)?(?:[x*•·][\s-]*){4,}\d{0,4}$/i;
 const MONEY_IN_CONTINUATION = new RegExp(String.raw`[\d\p{Sc}]|\b${SETTLEMENT_STATUS}\b`, "iu");
+// A printed amount, unlike the bare digits of a branch or street number.
+const PRINTED_AMOUNT = new RegExp(String.raw`\p{Sc}|\d[.,]\d{2}(?!\d)|\b${SETTLEMENT_STATUS}\b`, "iu");
 const TOTAL_VALUE = /^(?:([A-Z]{3})\s*)?([K$£€RP])?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{0,2})?)(?:\s+([A-Z]{3}))?$/i;
 
 // The denominations offered when creating an account. A symbol alone cannot
@@ -100,7 +102,9 @@ export function isUnclearStorefront(rawLine: string): boolean {
   if (!heading || RECEIPT_HEADING.test(line) || PAPERWORK_HEADING.test(line) || MASKED_CARD.test(line)) return false;
 
   const detail = line.slice(heading[1].length).trim();
-  return !/^[:=]/.test(detail) && !OTHER_TOTAL.test(detail) && !hasMoneyContext(detail) && isReceiptSummaryLine(line);
+  const code = /^[A-Z]{3}(?![A-Z])/i.exec(detail)?.[0].toUpperCase();
+  return !/^[:=]/.test(detail) && !OTHER_TOTAL.test(detail) && !PRINTED_AMOUNT.test(detail) &&
+    !(code && currencySymbols.has(code)) && isReceiptSummaryLine(line);
 }
 
 export function isReceiptSummaryLine(line: string): boolean {
