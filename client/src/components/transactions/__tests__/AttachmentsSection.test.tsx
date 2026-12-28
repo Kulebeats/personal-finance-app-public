@@ -4,26 +4,30 @@
  * NEW-37: the saved-files list of a transaction. Its buttons never submit the
  * edit form around it, a delete asks first, and a failed load says so.
  */
+import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createDataQueryClient } from "@/lib/queryClient";
 import { AttachmentsSection } from "../AttachmentsSection";
 
-const { toast, upload, remove, refetch, download, list } = vi.hoisted(() => ({
-  toast: vi.fn(), upload: vi.fn(), remove: vi.fn(), refetch: vi.fn(), download: vi.fn(),
-  list: vi.fn(),
+const { toast, genericErrorToast, upload, remove, refetch, download, list } = vi.hoisted(() => ({
+  toast: vi.fn(), genericErrorToast: vi.fn(), upload: vi.fn(), remove: vi.fn(),
+  refetch: vi.fn(), download: vi.fn(), list: vi.fn(),
 }));
 
+vi.mock("sonner", () => ({ toast: { error: genericErrorToast } }));
+vi.mock("@/lib/api", () => ({ apiCall: upload }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast }) }));
-vi.mock("@/hooks/useAttachments", () => ({
+vi.mock("@/hooks/useAttachments", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/useAttachments")>()),
   useAttachments: list,
-  useUploadAttachment: () => ({ mutateAsync: upload }),
   useDeleteAttachment: () => ({ mutate: remove, isPending: false }),
 }));
 vi.mock("@/lib/protected-media", () => ({
   downloadProtectedResource: download,
   reportProtectedMediaError: vi.fn(),
-  useProtectedObjectUrl: () => ({ url: "blob:synthetic", error: null }),
+  useProtectedObjectUrl: (source: string | null) => ({ url: source ? `blob:synthetic${source}` : null, error: null }),
 }));
 vi.mock("@/components/session/ProtectedImage", () => ({
   ProtectedImage: ({ src, alt }: { src: string; alt: string }) => <img src={src} alt={alt} />,
@@ -42,7 +46,11 @@ beforeEach(() => {
   list.mockReturnValue({ data: [receipt], isLoading: false, error: null, refetch });
 });
 
-const renderSection = () => render(<form onSubmit={submit}><AttachmentsSection transactionId="txn-1" /></form>);
+const renderSection = (onBoundaryError?: (withdraw: boolean) => void) => render(
+  <QueryClientProvider client={createDataQueryClient(onBoundaryError)}>
+    <form onSubmit={submit}><AttachmentsSection transactionId="txn-1" /></form>
+  </QueryClientProvider>,
+);
 
 describe("saved attachments", () => {
   it("downloads from the file's own address without saving the transaction", async () => {
@@ -85,6 +93,37 @@ describe("saved attachments", () => {
     await waitFor(() => expect(opener).toHaveFocus());
   });
 
+  it("announces an image display failure and preserves keyboard download and navigation", async () => {
+    const user = userEvent.setup();
+    list.mockReturnValue({
+      data: [receipt, { ...receipt, id: "file-2", originalFilename: "second.png" }],
+      isLoading: false, error: null, refetch,
+    });
+    renderSection();
+    const opener = screen.getByRole("button", { name: "Preview synthetic.png" });
+    opener.focus();
+    await user.keyboard("{Enter}");
+
+    const preview = within(await screen.findByRole("dialog", { name: "synthetic.png" }));
+    const downloadButton = preview.getByRole("button", { name: "Download attachment" });
+    downloadButton.focus();
+    fireEvent.error(preview.getByRole("img", { name: "synthetic.png" }));
+
+    expect(preview.getByRole("alert")).toHaveTextContent("This image could not be displayed.");
+    expect(preview.queryByRole("img", { name: "synthetic.png" })).not.toBeInTheDocument();
+    expect(downloadButton).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(download).toHaveBeenCalledExactlyOnceWith(
+      "/api/transactions/txn-1/attachments/file-1/download", "synthetic.png",
+    );
+    expect(submit).not.toHaveBeenCalled();
+
+    await user.keyboard("{ArrowRight}");
+    expect(await screen.findByRole("dialog", { name: "second.png" })).toBeInTheDocument();
+    expect(preview.getByRole("img", { name: "second.png" })).toBeInTheDocument();
+    expect(preview.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("offers a PDF as a download, since the site allows no embedded frames", async () => {
     const user = userEvent.setup();
     list.mockReturnValue({
@@ -121,5 +160,34 @@ describe("saved attachments", () => {
 
     expect(toast).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title, variant: "destructive" }));
     expect(upload).not.toHaveBeenCalled();
+  });
+
+  it("announces a refused upload once and lets the same file be chosen again", async () => {
+    const response = Promise.withResolvers<never>();
+    upload.mockReturnValueOnce(response.promise).mockResolvedValueOnce({ success: true, data: receipt });
+    const boundary = vi.fn();
+    const user = userEvent.setup();
+    const { container } = renderSection(boundary);
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File(["synthetic payload"], "synthetic.png", { type: "image/png" });
+
+    await user.upload(input, file);
+    expect(await screen.findByRole("button", { name: "Uploading..." })).toBeDisabled();
+    response.reject(Object.assign(new Error("Internal refusal detail"), { status: 403, code: "FORBIDDEN" }));
+
+    expect(await screen.findByRole("button", { name: "Upload attachment" })).toBeEnabled();
+    expect(input).toHaveValue("");
+    expect(toast).toHaveBeenCalledExactlyOnceWith({
+      title: "Upload failed",
+      description: "You don't have permission to do this in this household.",
+      variant: "destructive",
+    });
+    expect(genericErrorToast).not.toHaveBeenCalled();
+    expect(boundary).toHaveBeenCalledExactlyOnceWith(false);
+
+    await user.upload(input, file);
+    await waitFor(() => expect(toast).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Attachment uploaded" })));
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(submit).not.toHaveBeenCalled();
   });
 });

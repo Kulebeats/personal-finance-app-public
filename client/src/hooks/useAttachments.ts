@@ -89,6 +89,7 @@ export function useUploadAttachment(
   const { toast } = useToast();
 
   return useMutation({
+    meta: { suppressErrorToast: !options.silent },
     mutationFn: async (vars: UploadAttachmentVars | File) => {
       const resolvedTransactionId = resolveTransactionId(vars, transactionId);
       const file = typeof vars === "object" && "file" in vars ? vars.file : vars;

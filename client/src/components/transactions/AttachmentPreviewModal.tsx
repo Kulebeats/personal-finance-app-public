@@ -49,13 +49,14 @@ export function AttachmentPreviewModal({
   openerRef,
 }: AttachmentPreviewModalProps) {
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
-  const [imageLoading, setImageLoading] = useState(true);
+  const [imageResult, setImageResult] = useState<{ url: string; status: "loaded" | "failed" } | null>(null);
 
   const currentAttachment = attachments[currentIndex];
   const isImage = currentAttachment?.mimeType.startsWith("image/");
   const isPdf = currentAttachment?.mimeType === "application/pdf";
   const source = open && isImage ? `/api/transactions/${transactionId}/attachments/${currentAttachment.id}/download` : null;
   const { url: previewUrl, error: previewError } = useProtectedObjectUrl(source);
+  const imageStatus = imageResult && imageResult.url === previewUrl ? imageResult.status : "loading";
 
   // Navigation handlers
   const goToNext = () => {
@@ -89,11 +90,6 @@ export function AttachmentPreviewModal({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [open, attachments.length]);
-
-  // Reset loading state when attachment changes
-  useEffect(() => {
-    setImageLoading(true);
-  }, [currentIndex]);
 
   // Reset current index when modal opens with new initialIndex
   useEffect(() => {
@@ -166,6 +162,7 @@ export function AttachmentPreviewModal({
             )}
 
             <Button
+              type="button"
               variant="ghost"
               size="icon"
               onClick={handleDownload}
@@ -180,19 +177,23 @@ export function AttachmentPreviewModal({
         {/* Content area */}
         <div className="flex-1 overflow-hidden bg-muted/30 flex items-center justify-center relative">
           {previewError && <p role="alert">{userErrorMessage(previewError, "The attachment could not be loaded.")}</p>}
+          {imageStatus === "failed" && (
+            <p role="alert" className="p-4">This image could not be displayed. You can still download the attachment.</p>
+          )}
           {isImage && (
             <>
-              {imageLoading && !previewError && (
+              {imageStatus === "loading" && !previewError && (
                 <div className="absolute inset-0 flex items-center justify-center">
                   <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
                 </div>
               )}
-              {previewUrl && <img
+              {previewUrl && imageStatus !== "failed" && <img
+                key={previewUrl}
                 src={previewUrl}
                 alt={currentAttachment.originalFilename}
                 className="max-w-full max-h-full object-contain"
-                onLoad={() => setImageLoading(false)}
-                onError={() => setImageLoading(false)}
+                onLoad={() => setImageResult({ url: previewUrl, status: "loaded" })}
+                onError={() => setImageResult({ url: previewUrl, status: "failed" })}
               />}
             </>
           )}

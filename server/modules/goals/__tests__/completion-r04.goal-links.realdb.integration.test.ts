@@ -1,15 +1,21 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, inArray } from "drizzle-orm";
 import request from "supertest";
 import { accounts, auditLogs, goalActivityLog, goalContributions, goals, transactionGoalLinks, transactions } from "@shared/schema";
 import { db, pool } from "../../../db";
+import { businessAuditService } from "../../../services/BusinessAuditService";
 import { a, actors, app, b, ids, reset, roles, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
 
 const sharedGoalId = randomUUID();
 const foreignGoalId = randomUUID();
 const goalIds = [sharedGoalId, foreignGoalId];
 type Viewer = Role | "outsider";
+const manualLinkSources = [
+  ["shared", null],
+  ["private transaction", "transaction"],
+  ["private account", "account"],
+] as const;
 
 function getLinks(goalId: string, viewer: Viewer) {
   return request(app).get(`/api/goals/${goalId}/transactions`).set("Cookie", actors.get(viewer)!.cookie);
@@ -24,16 +30,48 @@ async function clearGoals() {
   await db.delete(goals).where(inArray(goals.id, goalIds));
 }
 
-async function persistedState() {
+async function persistedState(reader: Pick<typeof db, "select"> = db) {
   return {
-    audit: await db.select().from(auditLogs).where(inArray(auditLogs.entityId, goalIds)).orderBy(auditLogs.id),
-    activity: await db.select().from(goalActivityLog).where(inArray(goalActivityLog.goalId, goalIds)).orderBy(goalActivityLog.id),
-    contributions: await db.select().from(goalContributions).where(inArray(goalContributions.goalId, goalIds)).orderBy(goalContributions.id),
-    goals: await db.select().from(goals).where(inArray(goals.id, goalIds)).orderBy(goals.id),
-    links: await db.select().from(transactionGoalLinks).where(inArray(transactionGoalLinks.goalId, goalIds)).orderBy(transactionGoalLinks.id),
-    transactions: await db.select().from(transactions).where(inArray(transactions.id, [ids.privateTx, ids.sharedTx, ids.foreignTx])).orderBy(transactions.id),
-    accounts: await db.select().from(accounts).where(inArray(accounts.id, [ids.privateAccount, ids.sharedAccount, ids.foreignAccount])).orderBy(accounts.id),
+    audit: await reader.select().from(auditLogs).where(inArray(auditLogs.entityId, goalIds)).orderBy(auditLogs.id),
+    activity: await reader.select().from(goalActivityLog).where(inArray(goalActivityLog.goalId, goalIds)).orderBy(goalActivityLog.id),
+    contributions: await reader.select().from(goalContributions).where(inArray(goalContributions.goalId, goalIds)).orderBy(goalContributions.id),
+    goals: await reader.select().from(goals).where(inArray(goals.id, goalIds)).orderBy(goals.id),
+    links: await reader.select().from(transactionGoalLinks).where(inArray(transactionGoalLinks.goalId, goalIds)).orderBy(transactionGoalLinks.id),
+    transactions: await reader.select().from(transactions).where(inArray(transactions.id, [ids.privateTx, ids.sharedTx, ids.foreignTx])).orderBy(transactions.id),
+    accounts: await reader.select().from(accounts).where(inArray(accounts.id, [ids.privateAccount, ids.sharedAccount, ids.foreignAccount])).orderBy(accounts.id),
   };
+}
+
+async function prepareManualContribution(privateSource: "transaction" | "account" | null) {
+  const actor = actors.get("member")!;
+  await db.delete(transactionGoalLinks).where(eq(transactionGoalLinks.transactionId, ids.sharedTx));
+  await db.update(transactions).set({
+    type: "income", currency: "ZMW", ownerUserId: actor.id, isPrivate: privateSource === "transaction",
+  }).where(eq(transactions.id, ids.sharedTx));
+  await db.update(accounts).set({ ownerUserId: actor.id, isPrivate: privateSource === "account" }).where(eq(accounts.id, ids.sharedAccount));
+  return actor;
+}
+
+type GoalLinkAction = "LINK" | "UNLINK";
+
+async function failAfterGoalAudit(action: GoalLinkAction, write: () => request.Test) {
+  const original = businessAuditService.log.bind(businessAuditService);
+  const staged: Array<Awaited<ReturnType<typeof persistedState>>> = [];
+  const fault = vi.spyOn(businessAuditService, "log").mockImplementation(async entry => {
+    if (entry.entityType !== "goal" || entry.entityId !== sharedGoalId || entry.action !== action ||
+        entry.details?.transactionId !== ids.sharedTx) return original(entry);
+    if (!entry.tx) throw new Error("Missing manual goal link audit transaction");
+    await original(entry);
+    staged.push(await persistedState(entry.tx));
+    throw new Error("Synthetic failure after manual goal link audit insert");
+  });
+  try {
+    await write().expect(500);
+  } finally {
+    fault.mockRestore();
+  }
+  expect(staged).toHaveLength(1);
+  return staged[0];
 }
 
 async function goalState() {
@@ -213,16 +251,8 @@ describe("R04 goal transaction links respect the current actor's transaction and
     expect(after.audit).toHaveLength(before.audit.length + 1);
   });
 
-  it.each([
-    ["shared", "member", null],
-    ["private transaction", "member", "transaction"],
-    ["private account", "member", "account"],
-  ] as const)("audits a manual link and unlink of a %s source to the right audience", async (_label, viewer, hidden) => {
-    const actor = actors.get(viewer)!;
-    await db.delete(transactionGoalLinks).where(eq(transactionGoalLinks.transactionId, ids.sharedTx));
-    await db.update(transactions).set({ type: "income", currency: "ZMW", ownerUserId: actor.id, isPrivate: hidden === "transaction" })
-      .where(eq(transactions.id, ids.sharedTx));
-    await db.update(accounts).set({ ownerUserId: actor.id, isPrivate: hidden === "account" }).where(eq(accounts.id, ids.sharedAccount));
+  it.each(manualLinkSources)("audits a manual link and unlink of a %s source to the right audience", async (_label, hidden) => {
+    const actor = await prepareManualContribution(hidden);
     const path = `/api/goals/${sharedGoalId}/transactions`;
 
     await request(app).post(path).set("Cookie", actor.cookie)
@@ -233,6 +263,60 @@ describe("R04 goal transaction links respect the current actor's transaction and
     expect(rows.map(row => row.action).sort()).toEqual(["LINK", "UNLINK"]);
     for (const row of rows) {
       expect(row).toMatchObject({ householdId: hidden ? null : a, userId: actor.id, entityId: sharedGoalId, details: { transactionId: ids.sharedTx } });
+    }
+  });
+
+  it.each(manualLinkSources)("rolls back manual LINK and UNLINK of a %s source after the real audit insert", async (_label, hidden) => {
+    const actor = await prepareManualContribution(hidden);
+    const path = `/api/goals/${sharedGoalId}/transactions`;
+    const headers = { Cookie: actor.cookie, "X-Capital-Subject": actor.id, "X-Capital-Household": a };
+    const contribution = { goalId: sharedGoalId, transactionId: ids.sharedTx, amount: "11.11", appliedDelta: "11.11" };
+
+    for (const action of ["LINK", "UNLINK"] as const) {
+      const linking = action === "LINK";
+      const write = linking
+        ? () => request(app).post(path).set(headers).send({
+          transactionId: ids.sharedTx, linkType: "contribution", confirmOverfund: true,
+        })
+        : () => request(app).delete(`${path}/${ids.sharedTx}`).set(headers);
+      const before = await persistedState();
+      const staged = await failAfterGoalAudit(action, write);
+      expect(await persistedState(), `${action} rollback`).toEqual(before);
+
+      await write().expect(linking ? 201 : 200);
+      const committed = await persistedState();
+      for (const [phase, state] of [["staged", staged], ["committed", committed]] as const) {
+        const witness = `${action} ${phase}`;
+        const [linked, unlinked] = linking ? [state, before] : [before, state];
+        const link = linked.links.find(row => row.goalId === sharedGoalId && row.transactionId === ids.sharedTx);
+        expect(link, witness).toMatchObject({ ...contribution, linkType: "contribution", linkedBy: actor.id });
+        expect(unlinked.links, witness).toEqual(linked.links.filter(row => row.id !== link?.id));
+        expect(linked.contributions, witness).toMatchObject([{ ...contribution, createdBy: actor.id }]);
+        expect(unlinked.contributions, witness).toEqual([]);
+        expect(linked.goals.find(row => row.id === sharedGoalId)?.currentAmount, witness).toBe("11.11");
+        expect(unlinked.goals.find(row => row.id === sharedGoalId)?.currentAmount, witness).toBe("0.00");
+        expect(state.transactions, witness).toEqual(before.transactions);
+        expect(state.accounts, witness).toEqual(before.accounts);
+
+        const audit = state.audit.filter(row => !before.audit.some(prior => prior.id === row.id));
+        expect(audit, witness).toMatchObject([{
+          action, entityType: "goal", entityId: sharedGoalId, userId: actor.id, householdId: hidden ? null : a,
+          details: {
+            transactionId: ids.sharedTx, linkId: link?.id, linkType: "contribution",
+            ...(linking ? { amount: "11.11", sourceAmount: "11.11", sourceCurrency: "ZMW", fxRate: null, appliedDelta: "11.11" }
+              : { reversedDelta: "-11.11", rebalanced: [] }),
+          },
+        }]);
+        const activity = state.activity.filter(row => !before.activity.some(prior => prior.id === row.id));
+        expect(activity, witness).toMatchObject([{
+          goalId: sharedGoalId, createdBy: actor.id,
+          activityType: linking ? "transaction_linked" : "transaction_unlinked",
+          amount: linking ? "11.11" : "-11.11",
+          previousBalance: linking ? "0.00" : "11.11",
+          newBalance: linking ? "11.11" : "0.00",
+          metadata: { transactionId: ids.sharedTx, linkType: "contribution" },
+        }]);
+      }
     }
   });
 

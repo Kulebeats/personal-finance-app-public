@@ -20,25 +20,21 @@ interface AttachmentsSectionProps {
 
 export function AttachmentsSection({ transactionId }: AttachmentsSectionProps) {
   const { toast } = useToast();
-  const [isUploading, setIsUploading] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewIndex, setPreviewIndex] = useState(0);
   const [pendingDelete, setPendingDelete] = useState<Attachment | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewOpenerRef = useRef<HTMLElement | null>(null);
   const { data: attachments, isLoading, error, refetch } = useAttachments(transactionId);
-  const uploadMutation = useUploadAttachment(transactionId);
+  const { mutate: uploadAttachment, isPending: isUploading } = useUploadAttachment(transactionId);
   const deleteMutation = useDeleteAttachment(transactionId);
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
     if (!file) return;
 
-    // Clear the choice on a refusal, so the same file can be picked again.
-    const refuse = (title: string, description: string) => {
-      e.target.value = "";
-      toast({ title, description, variant: "destructive" });
-    };
+    // Clear the choice so the same file can be picked again after a refusal.
+    event.currentTarget.value = "";
     const validTypes = [
       "image/jpeg",
       "image/png",
@@ -46,22 +42,16 @@ export function AttachmentsSection({ transactionId }: AttachmentsSectionProps) {
       "application/pdf",
     ];
     if (!validTypes.includes(file.type)) {
-      refuse("File type not allowed", "Choose a JPG, PNG or PDF file.");
+      toast({ title: "File type not allowed", description: "Choose a JPG, PNG or PDF file.", variant: "destructive" });
       return;
     }
 
     if (file.size > 5 * 1024 * 1024) {
-      refuse("File too large", "Attachments must be 5MB or smaller.");
+      toast({ title: "File too large", description: "Attachments must be 5MB or smaller.", variant: "destructive" });
       return;
     }
 
-    setIsUploading(true);
-    try {
-      await uploadMutation.mutateAsync(file);
-    } finally {
-      setIsUploading(false);
-      e.target.value = ""; // Reset input
-    }
+    uploadAttachment(file);
   };
 
   const fileUrl = (attachmentId: string) =>
