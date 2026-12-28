@@ -146,6 +146,8 @@ export function useRuleEditorState({
     try {
       await onSave(draft);
       onOpenChange(false);
+    } catch {
+      // The save reports its own error; the editor stays open with the draft for a retry.
     } finally {
       setIsSaving(false);
     }

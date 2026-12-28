@@ -323,6 +323,37 @@ describe("add_tags can never submit an empty or foreign id list", () => {
 });
 
 describe("Rule editor closing", () => {
+  it("stays open with the draft when the save fails, and closes once a retry succeeds", async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const onSave = vi.fn().mockRejectedValueOnce(new Error("Synthetic save failure")).mockResolvedValue(undefined);
+    const rule: Rule = {
+      id: "rule-1", householdId: "h1", name: "Tag it", conditionLogic: "all", enabled: true, applyToPast: false, priority: 0,
+      conditions: [{ type: "merchant_name", operator: "contains", value: "Shoprite", enabled: true }],
+      actions: [{ type: "add_tags", value: [TAG_FOOD], enabled: true }],
+      createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z",
+    };
+    // Pre-existing: the editor dialog has no Description.
+    globalThis.expectConsoleMessage?.("warn", /Missing `Description`/);
+    render(
+      <RuleEditorModal open onOpenChange={onOpenChange} rule={rule} onSave={onSave}
+        categories={[]} merchants={[]} accounts={[]} goals={[]} members={[]} />,
+      { wrapper },
+    );
+    await user.type(screen.getByRole("textbox", { name: "Rule Name" }), " now");
+    const save = screen.getByRole("button", { name: "Save Changes" });
+    await user.click(save);
+
+    await vi.waitFor(() => expect(save).toBeEnabled());
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Rule Name" })).toHaveValue("Tag it now");
+
+    await user.click(save);
+    await vi.waitFor(() => expect(onOpenChange).toHaveBeenCalledExactlyOnceWith(false));
+    expect(onSave.mock.calls[1][0]).toEqual(onSave.mock.calls[0][0]);
+  });
+
   function openNewRule() {
     const onOpenChange = vi.fn();
     // Pre-existing: the editor dialog has no Description.

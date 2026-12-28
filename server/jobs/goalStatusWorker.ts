@@ -130,6 +130,10 @@ async function recalculateGoal(goalId: string, householdId: string, today: strin
   });
 }
 
+/**
+ * Recomputes every active goal. One goal's failure is logged and counted, and the
+ * rest still run, so a scheduled run can journal a partial failure (A-21).
+ */
 export async function runGoalStatusRecalculation() {
   const activeGoals = await db
     .select({ id: goals.id, householdId: goals.householdId })
@@ -138,23 +142,30 @@ export async function runGoalStatusRecalculation() {
 
   let updatedCount = 0;
   let statusChanges = 0;
+  let failed = 0;
   const todayFor = householdDates();
 
   for (const goal of activeGoals) {
-    // The household's calendar date, never the host's or UTC's (NEW-15).
-    const today = await todayFor(goal.householdId);
-    if (today === null) continue;
-    const result = await recalculateGoal(goal.id, goal.householdId, today);
-    if (result.updated) updatedCount += 1;
-    if (result.statusChanged) statusChanges += 1;
+    try {
+      // The household's calendar date, never the host's or UTC's (NEW-15).
+      const today = await todayFor(goal.householdId);
+      if (today === null) continue;
+      const result = await recalculateGoal(goal.id, goal.householdId, today);
+      if (result.updated) updatedCount += 1;
+      if (result.statusChanged) statusChanges += 1;
+    } catch (error) {
+      failed += 1;
+      logger.error("Goal status recalculation failed for a goal", { job: "goal-status", goalId: goal.id, error });
+    }
   }
 
   logger.info("Goal status recalculation complete", {
-    job: "goal-status", outcome: "success",
+    job: "goal-status", outcome: failed > 0 ? "partial_failure" : "success",
     totalGoals: activeGoals.length,
     updatedCount,
     statusChanges,
+    failed,
   });
 
-  return { totalGoals: activeGoals.length, updatedCount, statusChanges };
+  return { totalGoals: activeGoals.length, updatedCount, statusChanges, failed };
 }

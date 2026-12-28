@@ -96,14 +96,19 @@ describe("goal status job", () => {
     }]);
   }, 30_000);
 
-  it("leaves the goal unchanged when its audit row fails", async () => {
-    const goalId = await insertReachedGoal();
-    const before = await goalRow(goalId);
-    failAuditOf(goalId);
+  it("leaves a goal unchanged when its audit row fails, counts it, and still updates the others", async () => {
+    const goalIds = [await insertReachedGoal(), await insertReachedGoal(), await insertReachedGoal()];
+    const failingId = goalIds[1];
+    const before = await goalRow(failingId);
+    failAuditOf(failingId);
 
-    await expect(runGoalStatusRecalculation()).rejects.toThrow("Synthetic audit failure");
-    expect(await goalRow(goalId)).toEqual(before);
-    expect(await auditsOf(goalId)).toEqual([]);
+    expect(await runGoalStatusRecalculation()).toMatchObject({ failed: 1 });
+    expect(await goalRow(failingId)).toEqual(before);
+    expect(await auditsOf(failingId)).toEqual([]);
+    for (const goalId of [goalIds[0], goalIds[2]]) {
+      expect(await goalRow(goalId)).toMatchObject({ status: "completed", isCompleted: true });
+      expect(await auditsOf(goalId)).toHaveLength(1);
+    }
   }, 30_000);
 });
 
