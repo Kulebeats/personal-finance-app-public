@@ -163,7 +163,7 @@ describe("NEW-34 the annual report's comparison with last year", () => {
         .toEqual({ status: "recorded", asOf: "2026-08-31", value: kwacha("200.00"), change: null });
       await db.insert(netWorthSnapshots).values(capture("2026-09-28", "180.00"));
       expect((await annual(actor)).netWorthInYear)
-        .toEqual({ status: "recorded", asOf: "2026-09-28", value: kwacha("180.00"), change: kwacha("-20.00") });
+        .toEqual({ status: "recorded", asOf: "2026-09-28", value: kwacha("180.00"), change: { from: "2026-08-31", amount: kwacha("-20.00") } });
     } finally {
       netWorth.mockRestore();
       clock.mockRestore();

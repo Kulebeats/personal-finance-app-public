@@ -38,10 +38,11 @@ export function annualNetWorth(report: ReportsNetWorthResponse, period: { from: 
   if (report.incomplete) return { status: "incomplete", asOf: null, value: null, change: null };
   const value = moneyFromDto(last.y, currency);
   const live = report.historyCoverage === "current_only";
-  const change = !live && first.x < last.x ? value.subtract(moneyFromDto(first.y, currency)) : null;
+  const change = !live && first.x < last.x
+    ? { from: first.x, amount: toMoneyDtoSafe(value.subtract(moneyFromDto(first.y, currency)), currency) } : null;
   return {
     status: live ? "live" : "recorded", asOf: last.x,
-    value: toMoneyDtoSafe(value, currency), change: change && toMoneyDtoSafe(change, currency),
+    value: toMoneyDtoSafe(value, currency), change,
   };
 }
 

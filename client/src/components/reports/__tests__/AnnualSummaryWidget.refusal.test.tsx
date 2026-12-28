@@ -193,7 +193,7 @@ it("plots only contiguous verified net-worth changes, preserving a genuine zero"
   mount();
 
   const netWorth = await screen.findByRole("heading", { name: "ZMW 205.00" });
-  expect(screen.getByText("+ZMW 135.00 YTD")).toBeInTheDocument();
+  expect(screen.getByText("Latest value")).toBeInTheDocument();
   const points = Array.from(netWorth.parentElement!.querySelectorAll("polyline"), (line) =>
     line.getAttribute("points")!.split(" ").map((point) => point.split(",").map(Number)));
   expect(points.map((line) => line.length)).toEqual([2, 2]);
@@ -232,14 +232,14 @@ it("keeps totals and cashflow when an older server sends no captured net-worth c
 
   const netWorth = await screen.findByRole("heading", { name: "ZMW 205.00" });
   expect(netWorth.parentElement!.querySelector("polyline, circle")).toBeNull();
-  expect(screen.getByText("+ZMW 135.00 YTD")).toBeInTheDocument();
+  expect(screen.getByText("Latest value")).toBeInTheDocument();
   const cashflow = screen.getByRole("heading", { name: "ZMW 1200.00" });
   expect(cashflow.parentElement!.querySelectorAll("polyline")).toHaveLength(1);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it.each([
-  [{ status: "recorded", asOf: "2026-09-28", value: money(180), change: money(-20) }, "ZMW 180.00", "ZMW -20.00 YTD"],
+  [{ status: "recorded", asOf: "2026-09-28", value: money(180), change: { from: "2026-08-31", amount: money(-20) } }, "ZMW 180.00", "ZMW -20.00 since 31 Aug 2026"],
   [{ status: "recorded", asOf: "2026-09-28", value: money(180), change: null }, "ZMW 180.00", "As of 28 Sept 2026"],
   [{ status: "live", asOf: "2026-09-29", value: money(180), change: null }, "ZMW 180.00", "Today's value. No history available yet"],
   [{ status: "not_recorded", asOf: null, value: null, change: null }, "Not available", "No net worth history available for 2026"],
@@ -251,7 +251,7 @@ it.each([
   expect(await screen.findByRole("heading", { name: value })).toBeInTheDocument();
   expect(screen.getByText(subtitle)).toBeInTheDocument();
   expect(screen.queryByText("ZMW 205.00")).not.toBeInTheDocument();
-  expect(screen.queryByText("+ZMW 135.00 YTD")).not.toBeInTheDocument();
+  expect(screen.queryByText(/135\.00/)).not.toBeInTheDocument();
 });
 
 it("withholds the summary if a response omits the elapsed-month divisor", async () => {

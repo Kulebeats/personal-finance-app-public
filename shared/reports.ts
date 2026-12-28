@@ -28,10 +28,11 @@ export type AnnualComparedFigure =
 
 /**
  * The year's own net worth. `recorded` is its latest capture and `live` is today's value in a year
- * with no usable capture; otherwise there is no figure. `change` needs two captures in the year.
+ * with no usable capture; otherwise there is no figure. `change` runs from the year's first capture
+ * (`from`) to `asOf`, so it is not the whole year to date.
  */
 export type AnnualNetWorth =
-  | { status: "recorded" | "live"; asOf: string; value: MoneyDto; change: MoneyDto | null }
+  | { status: "recorded" | "live"; asOf: string; value: MoneyDto; change: { from: string; amount: MoneyDto } | null }
   | { status: "not_recorded" | "incomplete"; asOf: null; value: null; change: null };
 
 export type ReportsAnnualResponse = {

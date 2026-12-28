@@ -20,9 +20,9 @@ export function annualNetWorthCard(
   { year, totals, netWorthInYear }: Pick<ReportsAnnualResponse, "year" | "totals" | "netWorthInYear">,
   formatCurrency: (amount: number) => string,
 ): { value: number | null; subtitle: string } {
-  // An older server sends only the totals.
-  const shown: AnnualNetWorth = netWorthInYear
-    ?? { status: "recorded", asOf: "", value: totals.netWorth, change: totals.totalNetWorthChange };
+  // An older server sends only the totals, without the days they belong to.
+  if (!netWorthInYear) return { value: toMoneyNumber(totals.netWorth), subtitle: "Latest value" };
+  const shown: AnnualNetWorth = netWorthInYear;
   if (shown.value === null) {
     return { value: null, subtitle: shown.status === "incomplete"
       ? "Some assets couldn't be valued" : `No net worth history available for ${year}` };
@@ -30,8 +30,8 @@ export function annualNetWorthCard(
   const value = toMoneyNumber(shown.value);
   if (shown.status === "live") return { value, subtitle: "Today's value. No history available yet" };
   if (!shown.change) return { value, subtitle: `As of ${formatDay(shown.asOf, FULL_DAY)}` };
-  const change = toMoneyNumber(shown.change);
-  return { value, subtitle: `${change >= 0 ? "+" : ""}${formatCurrency(change)} YTD` };
+  const change = toMoneyNumber(shown.change.amount);
+  return { value, subtitle: `${change >= 0 ? "+" : ""}${formatCurrency(change)} since ${formatDay(shown.change.from, FULL_DAY)}` };
 }
 
 /** The period the changes compare with, or undefined when nothing is compared or an older server did not say. */
