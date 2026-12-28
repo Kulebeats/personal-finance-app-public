@@ -1,7 +1,4 @@
 import Decimal from "decimal.js";
-import { db } from "../db";
-import { fxRates } from "@shared/schema";
-import { eq, and, desc } from "drizzle-orm";
 import { getLatestFxRates } from "../core/calculations";
 import { CalculationError } from "../core/calculations/errors";
 import { HttpError } from "../core/errors";
@@ -139,33 +136,6 @@ export class FXAttributionService {
     holdingId: string): Promise<AttributionResult | null> {
     const [result] = await attributeVisible(caller, session, { holdingId });
     return result ?? null;
-  }
-
-  /**
-   * Get historical FX rates for charting
-   */
-  async getHistoricalFX(
-    fromCurrency: string,
-    toCurrency: string,
-    limit: number = 365
-  ): Promise<{ date: string; rate: number }[]> {
-    const rates = await db
-      .select({
-        date: fxRates.date,
-        rate: fxRates.rate,
-      })
-      .from(fxRates)
-      .where(
-        and(
-          eq(fxRates.fromCurrency, fromCurrency),
-          eq(fxRates.toCurrency, toCurrency)
-        )
-      )
-      .orderBy(desc(fxRates.date))
-      .limit(limit);
-
-    // Return chronological for charts
-    return rates.map((r) => ({ date: r.date, rate: Number(r.rate) })).reverse();
   }
 }
 

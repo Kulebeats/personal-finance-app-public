@@ -1,7 +1,7 @@
 import { readVisibleHoldings, valueVisibleHoldings, type HoldingReadSession } from "./investmentHoldingRead";
 import { postInvestmentLotSale } from "./investmentLotSale";
 import { checkRecordedDisposals, recordPurchaseLot } from "./investmentTradeHistory";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "../../db";
 import {
   securities,
@@ -9,7 +9,6 @@ import {
   accounts,
   investmentManualTradeReceipts,
   investmentTransactions,
-  fxRates,
   type InsertInvestmentTransaction,
 
 } from "@shared/schema";
@@ -50,7 +49,7 @@ import { createDeclaredOpeningHolding } from "./investmentHoldingOpening";
 import { updateDeclaredHolding } from "./investmentHoldingUpdate";
 import { deleteAuthorizedHolding } from "./investmentHoldingDeletion";
 import { recordHouseholdSecurityPrice } from "./investmentSecurityPriceWrite";
-import { listVisibleFxRates, recordHouseholdFxRate } from "./investmentFxRateWrite";
+import { listVisibleFxRates, readHouseholdFxHistory, recordHouseholdFxRate } from "./investmentFxRateWrite";
 import { readHouseholdSecurities, readVisibleSecurityPriceHistory } from "./investmentSecurityRead";
 import { insertCatalogueSecurity } from "./investmentSecurityCreate";
 import type { InvestmentReadSession } from "./investmentReadAuthority";
@@ -111,26 +110,8 @@ export class InvestmentService {
     return recordHouseholdFxRate(input, caller, ipAddress, session);
   }
 
-  async getFxHistorical(options: FxHistoricalQuery) {
-    const { from, to, limit } = options;
-
-    const results = await db
-      .select({
-        date: fxRates.date,
-        rate: fxRates.rate,
-      })
-      .from(fxRates)
-      .where(
-        and(eq(fxRates.fromCurrency, from), eq(fxRates.toCurrency, to))
-      )
-      .orderBy(desc(fxRates.date))
-      .limit(limit);
-
-    // Return in chronological order for charts
-    return results.reverse().map((r) => ({
-      date: r.date,
-      rate: Number(r.rate),
-    }));
+  async getFxHistorical(householdId: string, options: FxHistoricalQuery) {
+    return readHouseholdFxHistory(householdId, options);
   }
 
   // =========================================================================

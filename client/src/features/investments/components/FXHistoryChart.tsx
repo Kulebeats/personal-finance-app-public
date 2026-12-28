@@ -14,19 +14,28 @@ import {
 interface FXHistoryChartProps {
   data?: { date: string; rate: number }[];
   isLoading: boolean;
+  isError?: boolean;
 }
 
-export function FXHistoryChart({ data, isLoading }: FXHistoryChartProps) {
+/** Rate dates are calendar dates: shown as recorded, not shifted into the browser's zone. */
+const formatDay = (date: string) =>
+  new Date(date).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+
+export function FXHistoryChart({ data, isLoading, isError = false }: FXHistoryChartProps) {
   return (
     <Card>
       <CardHeader className="pb-2">
         <CardTitle className="text-sm font-medium flex items-center gap-2">
-          <History className="h-4 w-4" /> USD/ZMW Trend (30d)
+          <History className="h-4 w-4" /> USD/ZMW Trend
         </CardTitle>
       </CardHeader>
       <CardContent className="h-[180px] w-full pt-4">
         {isLoading ? (
           <Skeleton className="w-full h-full" />
+        ) : isError ? (
+          <p role="alert" className="text-sm text-muted-foreground">The exchange rate history could not be loaded.</p>
+        ) : !data?.length ? (
+          <p className="text-sm text-muted-foreground">No exchange rates are recorded yet.</p>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={data}>
@@ -53,12 +62,7 @@ export function FXHistoryChart({ data, isLoading }: FXHistoryChartProps) {
                 dataKey="date"
                 axisLine={false}
                 tickLine={false}
-                tickFormatter={(val) =>
-                  new Date(val).toLocaleDateString("en-GB", {
-                    day: "numeric",
-                    month: "short",
-                  })
-                }
+                tickFormatter={formatDay}
                 tick={{
                   fontSize: 10,
                   fill: "hsl(var(--muted-foreground))",
@@ -79,7 +83,7 @@ export function FXHistoryChart({ data, isLoading }: FXHistoryChartProps) {
                   border: "1px solid hsl(var(--border))",
                   borderRadius: "8px",
                 }}
-                labelFormatter={(val) => new Date(val).toLocaleDateString()}
+                labelFormatter={(val) => formatDay(String(val))}
               />
               <Area
                 type="monotone"

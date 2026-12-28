@@ -38,8 +38,8 @@ export const investmentKeys = {
     [...investmentKeys.all, "analytics", "fx-attribution"] as const,
   performance: (timeframe: string) =>
     [...investmentKeys.all, "analytics", "performance", timeframe] as const,
-  fxHistorical: (from: string, to: string) =>
-    [...investmentKeys.all, "analytics", "fx-historical", from, to] as const,
+  fxHistorical: (from: string, to: string, limit: number) =>
+    [...investmentKeys.all, "analytics", "fx-historical", from, to, limit] as const,
   taxYear: () => [...investmentKeys.all, "tax", "year"] as const,
   taxSummary: (year: number) =>
     [...investmentKeys.all, "tax", "summary", year] as const,

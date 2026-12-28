@@ -3,10 +3,12 @@ import { fxRates, householdFxRateOverrides } from "@shared/schema";
 import { ConflictError, ForbiddenError, UnauthorizedError, ValidationError } from "../../core/errors";
 import { db } from "../../db";
 import type { HouseholdContext } from "../../middleware/householdGuard";
+import { resolvedFxRate } from "../../repositories/fx/resolvedFxRate";
 import { businessAuditService } from "../../services/BusinessAuditService";
+import { householdToday } from "../../services/householdCalendarToday";
 import { withTransaction } from "../../utils/withTransaction";
 import { lockInvestmentWriterIdentity, type InvestmentSourceSession } from "./investmentTransactionAccess";
-import { createFxRateSchema, type ListFxRatesQuery } from "./investments.validation";
+import { createFxRateSchema, type FxHistoricalQuery, type ListFxRatesQuery } from "./investments.validation";
 
 /** One row of the rates a household can see: its own manual rates and the shared provider rows. */
 export interface VisibleFxRate {
@@ -123,4 +125,25 @@ export async function listVisibleFxRates(householdId: string, filters: ListFxRat
       date: row.date, validThrough: null, source: row.source, scope: "shared" as const,
     })),
   ];
+}
+
+/**
+ * The rate this household's own figures use on each date a rate was recorded, oldest
+ * first (R12): its manual rate where one covers the date, else the shared provider rate.
+ */
+export async function readHouseholdFxHistory(householdId: string, { from, to, limit }: FxHistoricalQuery) {
+  const today = await householdToday(db, householdId);
+  const rate = resolvedFxRate(householdId, sql`${from}::text`, to, sql`points.on_date`);
+  const { rows } = await db.execute<{ date: string; rate: string }>(sql`
+    SELECT to_char(priced.on_date, 'YYYY-MM-DD') AS date, priced.rate::text AS rate
+    FROM (SELECT points.on_date, ${rate} AS rate FROM (
+      SELECT shared.date AS on_date FROM ${fxRates} shared
+      WHERE shared.from_currency = ${from}::text AND shared.to_currency = ${to}::text
+      UNION
+      SELECT own.effective_date FROM ${householdFxRateOverrides} own
+      WHERE own.household_id = ${householdId}::uuid AND own.from_currency = ${from}::text AND own.to_currency = ${to}::text
+    ) points WHERE points.on_date <= ${today}::date) priced
+    WHERE priced.rate IS NOT NULL ORDER BY priced.on_date DESC LIMIT ${limit}`);
+  // The chart plots numbers; no amount is converted with them.
+  return rows.map((row) => ({ date: row.date, rate: Number(row.rate) })).reverse();
 }

@@ -43,7 +43,7 @@ const COLORS = [
 export function FXImpactPanel() {
   const { data: attribution, isLoading: attributionLoading, isError, error, isFetching, refetch } =
     useFXAttribution();
-  const { data: fxHistory, isLoading: historyLoading } = useFXHistorical(
+  const { data: fxHistory, isLoading: historyLoading, isError: historyFailed } = useFXHistorical(
     "USD",
     "ZMW",
     30,
@@ -222,7 +222,7 @@ export function FXImpactPanel() {
             </Card>
           </div>
 
-          <FXHistoryChart data={fxHistory} isLoading={historyLoading} />
+          <FXHistoryChart data={fxHistory} isLoading={historyLoading} isError={historyFailed} />
         </div>
 
         <Card>

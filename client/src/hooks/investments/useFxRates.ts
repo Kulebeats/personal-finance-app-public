@@ -67,13 +67,14 @@ export function useFXHistorical(
   limit: number = 365
 ) {
   return useQuery({
-    queryKey: investmentKeys.fxHistorical(from, to),
+    queryKey: investmentKeys.fxHistorical(from, to, limit),
     queryFn: async () => {
       const response = await apiRequest(
         "GET",
         `/api/investments/analytics/fx-historical?from=${from}&to=${to}&limit=${limit}`
       );
-      return response.json() as Promise<{ date: string; rate: number }[]>;
+      const { data } = await response.json() as { data: { date: string; rate: number }[] };
+      return data;
     },
     staleTime: 15 * 60 * 1000, // FX rates don't change every second
   });

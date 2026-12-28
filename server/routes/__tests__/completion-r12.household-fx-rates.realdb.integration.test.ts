@@ -215,6 +215,24 @@ describe("R12 household-scoped manual exchange rates", () => {
     expect(ratesUsed(holdingsB.body)).toEqual([30]);
   });
 
+  it("charts the rate each household's figures use, one point a day, and never another household's", async () => {
+    const shared = (date: string, rate: string) => ({ fromCurrency: FOREIGN, toCurrency: BASE, date, rate, source: "yahoo_finance" });
+    await db.insert(fxRates).values([
+      shared("1991-03-10", "10"), shared("1991-03-20", "12"), shared("1991-04-02", "14"), shared(utcDay(30), "99"),
+    ]);
+    await writeRate("aOwner", "20").expect(201); // 15 to 31 March
+
+    const history = async (name: ActorName, limit = 30) => (await as(name, "get", "/api/investments/analytics/fx-historical")
+      .query({ from: FOREIGN, to: BASE, limit }).expect(200)).body.data;
+    expect(await history("aOwner")).toEqual([
+      { date: "1991-03-10", rate: 10 }, { date: DATE, rate: 20 }, { date: "1991-03-20", rate: 20 }, { date: "1991-04-02", rate: 14 },
+    ]);
+    expect(await history("bOwner")).toEqual([
+      { date: "1991-03-10", rate: 10 }, { date: "1991-03-20", rate: 12 }, { date: "1991-04-02", rate: 14 },
+    ]);
+    expect(await history("bOwner", 1)).toEqual([{ date: "1991-04-02", rate: 14 }]);
+  });
+
   it("answers a missing rate with a 422 on the report, summary, budget and holdings paths, never a rate of 1", async () => {
     const report = await cashflow("bOwner").expect(422);
     expect(report.body.error.code).toBe("MISSING_FX_RATE");

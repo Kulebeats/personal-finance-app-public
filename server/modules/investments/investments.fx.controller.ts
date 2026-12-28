@@ -71,7 +71,7 @@ async function getFxHistorical(
       throw new ValidationError("Invalid request data", parsed.error.errors);
     }
 
-    const history = await investmentService.getFxHistorical(parsed.data);
+    const history = await investmentService.getFxHistorical(req.householdContext!.householdId, parsed.data);
     return success(res, history);
   } catch (error) {
     next(error);
