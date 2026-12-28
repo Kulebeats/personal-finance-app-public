@@ -19,6 +19,7 @@ import { hashPassword } from "../../../auth";
 import { removeUploadObject } from "../../../core/storage/upload-objects";
 import { receiptRepository } from "../../../repositories/ReceiptRepository";
 import { createSignedHousehold, insertAccount, type SignedHousehold } from "../../../__tests__/signed-household-fixture";
+import { optInToReceiptAutomation, qualifiedOcr } from "./receipt-automation.fixture";
 
 const PASSWORD = "SyntheticReceiptOcrDedup123!";
 const HIDDEN_IMAGE = Buffer.from(
@@ -158,6 +159,8 @@ describe("A-14 POST /api/receipts/:id/ocr-results binds the write to read visibi
 
   it("does not change matching state when the OCR writer loses their grant after the OCR commit", async () => {
     const receiptId = await insertReceipt(Buffer.from("synthetic OCR match grant"), null);
+    await optInToReceiptAutomation(member.userId);
+    await db.update(pendingReceipts).set({ uploadedBy: member.userId }).where(eq(pendingReceipts.id, receiptId));
     const memberGrant = and(eq(householdMembers.householdId, owner.householdId), eq(householdMembers.userId, member.userId));
     const original = receiptRepository.updateVisibleOcrResults.bind(receiptRepository);
     const cut = vi.spyOn(receiptRepository, "updateVisibleOcrResults").mockImplementationOnce(async (...args) => {
@@ -167,13 +170,14 @@ describe("A-14 POST /api/receipts/:id/ocr-results binds the write to read visibi
     });
     try {
       await request(owner.app).post(`/api/receipts/${receiptId}/ocr-results`).set(member.headers)
-        .send({ merchantName: "Stored while permitted", confidence: 0.9 }).expect(200);
+        .send({ merchantName: "Stored while permitted", ...qualifiedOcr("12.00", "2026-11-20", owner.currency) }).expect(200);
       const [row] = await db.select().from(pendingReceipts).where(eq(pendingReceipts.id, receiptId));
       expect(row.ocrData).toMatchObject({ merchantName: "Stored while permitted" });
       expect(row.matchStatus).toBe("pending");
       expect(row.ocrErrorMessage).toBeNull();
     } finally {
       cut.mockRestore();
+      await db.update(pendingReceipts).set({ uploadedBy: owner.userId }).where(eq(pendingReceipts.id, receiptId));
       await db.update(householdMembers).set({ role: "member" }).where(memberGrant);
     }
   });
@@ -184,8 +188,10 @@ describe("A-14 POST /api/receipts/:id/ocr-results binds the write to read visibi
     const amount = "432.10";
     const hiddenAmount = "9876.54";
     const date = "2026-11-20";
-    await db.update(transactions).set({ amount, isPrivate: false }).where(eq(transactions.id, targetId));
+    await db.update(transactions).set({ amount, currency: owner.currency, isPrivate: false }).where(eq(transactions.id, targetId));
     const receiptId = await insertReceipt(Buffer.from("synthetic OCR matching privacy change"), null);
+    await optInToReceiptAutomation(member.userId);
+    await db.update(pendingReceipts).set({ uploadedBy: member.userId }).where(eq(pendingReceipts.id, receiptId));
     const original = receiptRepository.findTransactionsForMatch.bind(receiptRepository);
     const cut = vi.spyOn(receiptRepository, "findTransactionsForMatch").mockImplementationOnce(async (...args) => {
       const candidates = await original(...args);
@@ -197,7 +203,7 @@ describe("A-14 POST /api/receipts/:id/ocr-results binds the write to read visibi
     });
     try {
       const result = await request(owner.app).post(`/api/receipts/${receiptId}/ocr-results`).set(member.headers)
-        .send({ amount, date, confidence: 0.9 }).expect(200);
+        .send({ ...qualifiedOcr(amount, date, owner.currency), merchantName: "Synthetic private purchase" }).expect(200);
       expect(cut).toHaveBeenCalledOnce();
       expect(result.body.data).toMatchObject({ ocrStored: true, autoMatched: false });
       expect(result.body.data.matchedTransactionId).toBeUndefined();
@@ -205,6 +211,7 @@ describe("A-14 POST /api/receipts/:id/ocr-results binds the write to read visibi
       expect(JSON.stringify(result.body)).not.toContain(ids.privateTransaction);
     } finally {
       cut.mockRestore();
+      await db.update(pendingReceipts).set({ uploadedBy: owner.userId }).where(eq(pendingReceipts.id, receiptId));
     }
 
     const manual = await request(owner.app).post(`/api/receipts/${receiptId}/match`).set(member.headers)

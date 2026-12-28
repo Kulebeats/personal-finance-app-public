@@ -1,10 +1,11 @@
 import { toastActionError } from "@/lib/actionErrorToast";
 import { throwIfResNotOk } from "@/lib/queryClient";
 import { protectedFetch } from "@/lib/protected-fetch";
+import { captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { ReceiptDto } from "@shared/receipt-dto";
-import { OcrExtractedData } from "../lib/receiptParser";
+import type { OcrExtractedData } from "@shared/schema";
 // apiCall attaches the x-csrf-token header (raw fetch 403s under CSRF
 // enforcement) and self-heals on a stale token.
 import { apiCall } from "@/lib/api";
@@ -27,6 +28,16 @@ export interface UseReceiptsOptions {
 }
 
 type RequestError = Error & { status?: number };
+type ReceiptMutationContext = { operation: OperationLifetime | null; signal: AbortSignal };
+
+function isCurrentMutation(context: ReceiptMutationContext | undefined): boolean {
+  return !context || (!context.signal.aborted &&
+    context.operation === captureOperationLifetime() && context.operation?.active !== false);
+}
+
+export type ReceiptTransactionAction =
+  | { receiptAction: "reviewed" }
+  | { receiptAction: "automatic"; receiptCurrency: string; receiptScanId: string };
 
 export function useReceipts(options: UseReceiptsOptions = {}) {
   const queryKey = receiptKeys.list(JSON.stringify(options));
@@ -113,6 +124,8 @@ export function useUploadReceipt() {
   });
 }
 
+export const MAX_RECEIPT_OCR_TEXT_LENGTH = 10_000;
+
 export function useStoreOcrResults() {
   const queryClient = useQueryClient();
 
@@ -122,17 +135,27 @@ export function useStoreOcrResults() {
       ocrData: OcrExtractedData;
       confidence: number;
       rawText?: string;
+      allowAutomaticMatch?: boolean;
+      context?: ReceiptMutationContext;
     }) => {
-      return apiCall<{ success: boolean; data: { autoMatched: boolean } }>(
+      vars.context?.signal.throwIfAborted();
+      const oversizedText = vars.rawText !== undefined && vars.rawText.length > MAX_RECEIPT_OCR_TEXT_LENGTH;
+      return apiCall<{
+        success: boolean;
+        data: { autoMatched: boolean; canAutoCreate?: boolean; receiptScanId?: string };
+      }>(
         `/receipts/${vars.receiptId}/ocr-results`,
         {
           method: "POST",
           body: JSON.stringify({
             ...vars.ocrData,
             confidence: vars.confidence,
-            rawText: vars.rawText,
+            rawText: oversizedText ? undefined : vars.rawText,
+            allowAutomaticMatch: !oversizedText && vars.allowAutomaticMatch === true,
           }),
-        }
+          signal: vars.context?.signal,
+        },
+        true, false, vars.context?.operation,
       );
     },
     onSuccess: (_, vars) => {
@@ -183,14 +206,18 @@ export function useCreateTransactionFromReceipt() {
         date: string;
         categoryId?: string;
         notes?: string;
-      };
+      } & ReceiptTransactionAction;
+      context?: ReceiptMutationContext;
     }) => {
+      vars.context?.signal.throwIfAborted();
       return apiCall<{ success: boolean; data: unknown }>(
         `/receipts/${vars.receiptId}/create-transaction`,
         {
           method: "POST",
           body: JSON.stringify(vars.data),
-        }
+          signal: vars.context?.signal,
+        },
+        true, false, vars.context?.operation,
       );
     },
     onSuccess: (_, vars) => {
@@ -204,10 +231,10 @@ export function useCreateTransactionFromReceipt() {
       queryClient.invalidateQueries({ queryKey: ["budgets"] });
       queryClient.invalidateQueries({ queryKey: ["categories"] });
       invalidateReportsForChange(queryClient, "transaction");
-      toast.success("Transaction created from receipt");
+      if (isCurrentMutation(vars.context)) toast.success("Transaction created from receipt");
     },
-    onError: (err) => {
-      toastActionError("The transaction could not be created from this receipt.", err);
+    onError: (err, vars) => {
+      if (isCurrentMutation(vars.context)) toastActionError("The transaction could not be created from this receipt.", err);
     },
   });
 }

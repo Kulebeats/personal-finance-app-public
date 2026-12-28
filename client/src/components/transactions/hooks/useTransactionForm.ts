@@ -29,6 +29,7 @@ import { useCreateRecurringTransaction } from "@/hooks/useRecurring";
 import { buildRecurringTransactionRequest, mapServerFieldErrors } from "@/lib/recurringTransactionRequest";
 import { useTransactionTags, useSetTransactionTags, useAddTagsToTransaction } from "@/hooks";
 import { useTransactionReceipt } from "@/hooks/useTransactionReceipt";
+import { useReceiptAutofill } from "./useReceiptAutofill";
 import { useTransactionAttachments } from "@/hooks/useTransactionAttachments";
 import { useSettings } from "@/contexts/SettingsContext";
 import { assertOperationLifetime, captureOperationLifetime, StaleOperationError, type OperationLifetime } from "@/lib/operation-lifetime";
@@ -170,13 +171,15 @@ export function useTransactionForm({
     },
   });
 
+  const { applyAutofill, clearAutofill, checkAutofill } = useReceiptAutofill(form, accounts);
+  const canScanReceipt = isOpen && form.watch("type") !== "transfer";
   const receipt = useTransactionReceipt({
+    draftScope: canScanReceipt ? transaction?.id ?? "new" : null,
+    onSelectionChange: clearAutofill,
     onAutofill: (data) => {
-      if (data.amount) form.setValue("amount", data.amount);
-      if (data.merchantName) {
-        form.setValue("merchantName", data.merchantName);
-      }
-      if (data.date) form.setValue("date", new Date(data.date));
+      if (!canScanReceipt || submission.current || ordinaryDraftState(createLifetime.current).pending ||
+        keyedCreateState(createLifetime.current).pending) return;
+      applyAutofill(data);
     },
   });
 
@@ -251,6 +254,7 @@ export function useTransactionForm({
     }
 
     if (!newOpen) {
+      receipt.clearReceipt?.();
       if (!isEditMode) {
         form.reset();
       }
@@ -268,6 +272,7 @@ export function useTransactionForm({
   // Submission Logic
   const submitTransaction = async (data: TransactionFormValues, originalRequest?: PreparedOrdinaryDraft, originalKeyed?: KeyedCreateOperation) => {
     if (submission.current) return;
+    if (!originalRequest && !originalKeyed && !checkAutofill(data)) return;
     if (data.isPrivate && !originalRequest) {
       const message = data.type === "transfer" ? "Private transactions require the ordinary income or expense form. Clear Private before creating a transfer."
         : !isEditMode && data.isRecurring ? "Private transactions cannot be created with a recurring template in this form. Turn off recurring or clear Private."
@@ -590,6 +595,7 @@ export function useTransactionForm({
         try {
           startAnotherOrdinaryDraft(createLifetime.current);
           startAnotherKeyedCreate(createLifetime.current);
+          receipt.clearReceipt?.();
           ++generation.current;
           setCreateError(null);
           refreshRecovery();

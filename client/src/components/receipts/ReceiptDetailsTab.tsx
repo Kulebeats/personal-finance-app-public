@@ -21,10 +21,12 @@ type ReceiptDetailsTabProps = {
     ocrConfidence?: number | string | null;
     ocrProcessedAt?: string | Date | null;
   };
-  accounts: Array<{ id: string; name: string }>;
+  accounts: Array<{ id: string; name: string; currency: string }>;
   accountsLoading: boolean;
-  hasAccounts: boolean;
   selectedAccountId: string;
+  accountCurrency?: string;
+  receiptCurrency?: string;
+  onReviewDirtyChange: (dirty: boolean) => void;
   onAccountChange: (accountId: string) => void;
   onRunOcr: () => void;
   onCreateTransaction: (data: OcrExtractedData) => void;
@@ -34,9 +36,11 @@ export function ReceiptDetailsTab({
   receipt,
   accounts,
   accountsLoading,
-  hasAccounts,
   selectedAccountId,
+  accountCurrency,
+  receiptCurrency,
   onAccountChange,
+  onReviewDirtyChange,
   onRunOcr,
   onCreateTransaction,
 }: ReceiptDetailsTabProps) {
@@ -53,7 +57,7 @@ export function ReceiptDetailsTab({
               <div className="text-sm text-muted-foreground">
                 Loading accounts...
               </div>
-            ) : hasAccounts ? (
+            ) : accounts.length > 0 ? (
               <Select value={selectedAccountId} onValueChange={onAccountChange}>
                 <SelectTrigger aria-label="Account">
                   <SelectValue placeholder="Select an account" />
@@ -61,7 +65,7 @@ export function ReceiptDetailsTab({
                 <SelectContent>
                   {accounts.map((account) => (
                     <SelectItem key={account.id} value={account.id}>
-                      {account.name}
+                      {account.name} ({account.currency})
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -73,6 +77,15 @@ export function ReceiptDetailsTab({
             )}
           </div>
         </div>
+        {receipt.ocrData && (
+          <p className="text-sm text-muted-foreground">
+            Receipt currency {receiptCurrency || "unknown"}.
+            {receiptCurrency && accountCurrency && receiptCurrency !== accountCurrency &&
+              ` Select a ${receiptCurrency} account to create a transaction from this receipt.`}
+            {!receiptCurrency && accountCurrency &&
+              ` Verify that the receipt total is in ${accountCurrency} before creating a transaction.`}
+          </p>
+        )}
         {receipt.ocrStatus === "pending" || receipt.ocrStatus === "none" || !receipt.ocrData ? (
           <div className="text-center py-10 border-2 border-dashed rounded-lg">
             <AlertCircle className="h-10 w-10 text-muted-foreground mx-auto mb-2" />
@@ -88,6 +101,7 @@ export function ReceiptDetailsTab({
         ) : (
           <ReceiptReviewForm
             initialData={receipt.ocrData}
+            onDirtyChange={onReviewDirtyChange}
             onSubmit={onCreateTransaction}
           />
         )}
@@ -117,7 +131,7 @@ export function ReceiptDetailsTab({
             </div>
             {isLowConfidence && (
               <p className="text-yellow-700 dark:text-yellow-300 ml-6 mb-2">
-                Please review extracted data carefully before saving
+                Check the extracted details before creating an expense
               </p>
             )}
             <p className="text-muted-foreground">

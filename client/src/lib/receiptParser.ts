@@ -2,12 +2,12 @@
  * Receipt Parser - Extract structured data from OCR text
  * This runs on client-side with Tesseract.js results
  *
- * Amounts extracted here are persisted (pending receipts → transactions), so
- * all monetary parsing goes through parseMoneyString (Decimal) rather than
- * raw float parsing.
+ * Labeled totals preserve the exact decimal digits from the receipt. Other
+ * monetary fields and confidence calculations use Decimal via parseMoneyString.
  */
 
 import type Decimal from "decimal.js";
+import { isReceiptSummaryLine, readReceiptTotalProposal } from "@shared/receipt-total";
 import { parseMoneyString } from "./money";
 
 export interface OcrExtractedData {
@@ -59,28 +59,42 @@ function toAmountString(value: Decimal): string {
  */
 export function parseReceiptText(rawText: string): OcrExtractedData {
   const lines = rawText
-    .split("\n")
+    .split(/\r\n?|\n/)
     .map((l) => l.trim())
     .filter(Boolean);
 
+  const evidenceLines = lines.filter(line => !isReceiptSummaryLine(line) && !isDateOrTimeLine(line));
+  const total = readReceiptTotalProposal(rawText);
   return {
-    merchantName: extractMerchantName(lines),
-    amount: extractTotal(lines),
+    merchantName: extractMerchantName(evidenceLines),
+    amount: total === undefined ? extractItemAmount(evidenceLines) : total?.amount,
+    currency: total?.currency,
     date: extractDate(lines),
     subtotal: extractSubtotal(lines),
     tax: extractTax(lines),
     tip: extractTip(lines),
-    lineItems: extractLineItems(lines),
+    lineItems: extractLineItems(evidenceLines),
     rawText,
   };
 }
 
-function extractMerchantName(lines: string[]): string | undefined {
-  for (const line of lines.slice(0, 5)) {
-    // Skip date/time lines
-    if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}/.test(line)) continue;
-    if (/^\d{1,2}:\d{2}/.test(line)) continue;
+const ITEM_WITH_AMOUNT = /^.+?\s+((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})$/;
+const MARKED_ITEM_PRICE =
+  /(?:^|\s|(?=\p{Sc}))(?:(\p{Sc}|[a-z]{3}|[krp])\s*)?(?:\d[\d.,]*|[.,]\d+)(?:\s*\(?(\p{Sc}|[a-z]{3}|[krp])\)?)?$/iu;
+const ISO_PRICE_CODES = typeof Intl.supportedValuesOf === "function" ? new Set(Intl.supportedValuesOf("currency")) : undefined;
 
+function hasCurrencyPrice(line: string): boolean {
+  const price = MARKED_ITEM_PRICE.exec(line);
+  if (!price) return false;
+  return price.slice(1).some(mark =>
+    mark !== undefined && (/^[\p{Sc}krp]$/iu.test(mark) || (ISO_PRICE_CODES?.has(mark.toUpperCase()) ?? mark.length === 3)));
+}
+
+function extractMerchantName(lines: string[]): string | undefined {
+  const candidates = lines.slice(0, 5)
+    .filter(line => /\p{L}/u.test(line) && !ITEM_WITH_AMOUNT.test(line) && !hasCurrencyPrice(line));
+
+  for (const line of candidates) {
     if (line.length > 3 && line.length < 50) {
       const upperRatio = (line.match(/[A-Z]/g) || []).length / line.length;
       if (upperRatio > 0.3 || /^[A-Z]/.test(line)) {
@@ -88,35 +102,19 @@ function extractMerchantName(lines: string[]): string | undefined {
       }
     }
   }
-  return lines[0]?.slice(0, 50);
+  return candidates[0]?.slice(0, 50);
 }
 
-function extractTotal(lines: string[]): string | undefined {
-  const totalPatterns = [
-    amountAfter("total"),
-    amountAfter(String.raw`amount\s*(?:due|paid)?`),
-    amountAfter("balance"),
-  ];
-
-  // Search from bottom up (total usually at end)
-  for (let i = lines.length - 1; i >= 0; i--) {
-    for (const pattern of totalPatterns) {
-      const match = lines[i].match(pattern);
-      if (match) {
-        return toAmountString(parseOcrAmount(match[1]));
-      }
-    }
-  }
-
-  // Fallback: find largest dollar amount
+function extractItemAmount(lines: string[]): string | undefined {
   const amounts = lines
-    .join(" ")
-    .match(/(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}/g)
-    ?.map((a) => parseOcrAmount(a))
-    .filter((a) => a.greaterThan(0) && a.lessThan(10000));
+    .filter(line => !hasCurrencyPrice(line))
+    .map((line) => line.match(ITEM_WITH_AMOUNT)?.[1])
+    .filter((amount): amount is string => amount !== undefined)
+    .map(parseOcrAmount)
+    .filter((amount) => amount.greaterThan(0) && amount.lessThan(10000));
 
-  if (amounts?.length) {
-    const largest = amounts.reduce((max, a) => (a.greaterThan(max) ? a : max));
+  if (amounts.length) {
+    const largest = amounts.reduce((max, amount) => (amount.greaterThan(max) ? amount : max));
     return toAmountString(largest);
   }
 
@@ -134,16 +132,20 @@ function calendarDate(year: string, month: string, day: string): string | undefi
 const numericDate = (year: string, first: string, second: string) =>
   calendarDate(year, first, second) ?? calendarDate(year, second, first);
 
-function extractDate(lines: string[]): string | undefined {
-  const datePatterns = [
-    // MM/DD/YYYY or MM-DD-YYYY
-    /(?:^|\D)(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/,
-    // MM/DD/YY
-    /(?:^|\D)(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2})\b/,
-    // Month DD, YYYY
-    /(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})/i,
-  ];
+const DATE_PATTERNS = [
+  /(?:^|\D)(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(?!\d)/,
+  /(?:^|\D)(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/,
+  /(?:^|\D)(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2})\b/,
+  /(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})/i,
+];
+const DATE_OR_TIME_LABEL = /^\W*(?:(?:date|time)\b|\d{1,2}:\d{2}\b)/i;
+const DAY_FIRST_MONTH = /\b\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{4}\b/i;
 
+function isDateOrTimeLine(line: string): boolean {
+  return DATE_OR_TIME_LABEL.test(line) || DAY_FIRST_MONTH.test(line) || DATE_PATTERNS.some(pattern => pattern.test(line));
+}
+
+function extractDate(lines: string[]): string | undefined {
   const monthMap: Record<string, string> = {
     jan: "01",
     feb: "02",
@@ -161,17 +163,17 @@ function extractDate(lines: string[]): string | undefined {
 
   for (const line of lines) {
     // YYYY-MM-DD
-    let match = line.match(/(?:^|\D)(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(?!\d)/);
+    let match = line.match(DATE_PATTERNS[0]);
     let date = match ? calendarDate(match[1], match[2], match[3]) : undefined;
     if (date) return date;
 
     // Pattern 1: MM/DD/YYYY
-    match = line.match(datePatterns[0]);
+    match = line.match(DATE_PATTERNS[1]);
     date = match ? numericDate(match[3], match[1], match[2]) : undefined;
     if (date) return date;
 
     // Pattern 2: MM/DD/YY
-    match = line.match(datePatterns[1]);
+    match = line.match(DATE_PATTERNS[2]);
     if (match) {
       const [, first, second, year] = match;
       date = numericDate(parseInt(year) > 50 ? `19${year}` : `20${year}`, first, second);
@@ -179,7 +181,7 @@ function extractDate(lines: string[]): string | undefined {
     }
 
     // Pattern 3: Month DD, YYYY
-    match = line.match(datePatterns[2]);
+    match = line.match(DATE_PATTERNS[3]);
     if (match) {
       const [, monthName, day, year] = match;
       const month = monthMap[monthName.toLowerCase().slice(0, 3)];
@@ -242,13 +244,6 @@ function extractLineItems(lines: string[]): OcrLineItem[] {
   const qtyPattern = /^(\d+)\s*[x×@]\s*(.+?)\s+\$?(\d+\.\d{2})\s*$/i;
 
   for (const line of lines) {
-    // Skip total/subtotal/tax lines
-    if (
-      /total|subtotal|tax|tip|balance|change|cash|card|visa|master/i.test(line)
-    ) {
-      continue;
-    }
-
     // Try quantity pattern first
     let match = line.match(qtyPattern);
     if (match) {

@@ -205,7 +205,7 @@ export const receiptsController = {
         );
       }
 
-      const { confidence, rawText, ...ocrData } = parseResult.data;
+      const { confidence, rawText, allowAutomaticMatch, ...ocrData } = parseResult.data;
 
       const matchResult = await receiptService.storeOcrResults(
         id,
@@ -214,6 +214,7 @@ export const receiptsController = {
         confidence,
         rawText,
         businessAuditService.getIpAddress(req),
+        allowAutomaticMatch,
       );
 
       return success(res, {
@@ -221,6 +222,8 @@ export const receiptsController = {
         ocrStored: true,
         autoMatched: matchResult.matched,
         matchedTransactionId: matchResult.transactionId,
+        ...(matchResult.canAutoCreate && matchResult.receiptScanId
+          ? { canAutoCreate: true, receiptScanId: matchResult.receiptScanId } : {}),
       });
     } catch (error) {
       logger.error(

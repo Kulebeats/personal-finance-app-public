@@ -75,9 +75,10 @@ export const ocrResultsSchema = z.object({
       })
     )
     .optional(),
-  rawText: z.string().trim().max(10000).optional(),
+  rawText: z.string().max(10000).optional(),
   currency: z.string().trim().length(3).optional(),
   paymentMethod: z.string().trim().max(100).optional(),
+  allowAutomaticMatch: z.boolean().optional(),
   // A percentage, as the scanner scores it, the column stores it and the preference compares it.
   confidence: z.number().min(0).max(100),
 });
@@ -92,6 +93,9 @@ export const createTransactionSchema = z.object({
   date: validDateSchema,
   categoryId: z.string().uuid("Invalid category ID format").optional(),
   notes: z.string().max(1000).optional(),
+  receiptAction: z.enum(["automatic", "reviewed"]).optional(),
+  receiptCurrency: z.string().regex(/^[A-Z]{3}$/).optional(),
+  receiptScanId: z.string().uuid().optional(),
 });
 
 /**

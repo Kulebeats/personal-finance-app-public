@@ -6,14 +6,17 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { and, eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { merchants, outboxEvents, pendingReceipts, transactions, type OcrExtractedData } from "@shared/schema";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { merchants, outboxEvents, pendingReceipts, transactions, userPreferences, type OcrExtractedData } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { receiptService } from "../../../services/ReceiptService";
+import { receiptRepository } from "../../../repositories/ReceiptRepository";
 import { MAX_MATCH_ATTEMPTS } from "../../../services/receipt/matching";
 import { a, actors, app, ids, reset, start, stop } from "../../tags/__tests__/completion-r04.tags.fixture";
+import { optInToReceiptAutomation, qualifiedOcr, queuedOcr } from "./receipt-automation.fixture";
 
 const MERCHANT_NAME = "Receipt Audit Merchant";
+const BANK_NAME = "raw bank text 0042";
 const signed = (call: request.Test, role: "owner" | "member" | "view_only" = "owner") => {
   const actor = actors.get(role)!;
   return call.set("Cookie", actor.cookie)
@@ -35,15 +38,15 @@ async function clean() {
   await db.delete(outboxEvents).where(eq(outboxEvents.householdId, a));
 }
 
-async function seed(ocrMerchant: string | undefined) {
+async function seed(ocrMerchant: string | undefined, uploader: "owner" | "member" = "owner") {
   merchantId = randomUUID(); receiptId = randomUUID(); transactionId = randomUUID();
   await db.insert(merchants).values({ id: merchantId, householdId: a, name: MERCHANT_NAME });
   await db.insert(transactions).values({
     id: transactionId, householdId: a, accountId: ids.sharedAccount, ownerUserId: actors.get("owner")!.id,
-    date: "2026-11-10", name: "raw bank text 0042", amount: "25.00", type: "expense", isPrivate: false,
+    date: "2026-11-10", name: BANK_NAME, amount: "25.00", currency: "ZMW", type: "expense", isPrivate: false,
   });
   await db.insert(pendingReceipts).values({
-    id: receiptId, householdId: a, uploadedBy: actors.get("owner")!.id, filename: "r.png", originalFilename: "r.png",
+    id: receiptId, householdId: a, uploadedBy: actors.get(uploader)!.id, filename: "r.png", originalFilename: "r.png",
     mimeType: "image/png", size: 10, storagePath: `receipts/${receiptId}.png`, ocrStatus: "completed",
     ocrData: { merchantName: ocrMerchant, amount: "25.00" },
   });
@@ -64,7 +67,8 @@ const retry = (id: string, role: "owner" | "member" | "view_only" = "member") =>
   signed(request(app).post("/api/receipts/" + id + "/retry-match"), role);
 
 async function seedRetryReceipt(ocrData: OcrExtractedData | null, fields?: Partial<Pick<
-  typeof pendingReceipts.$inferInsert, "matchStatus" | "matchedTransactionId" | "matchAttempts" | "ocrErrorMessage"
+  typeof pendingReceipts.$inferInsert, "matchStatus" | "matchedTransactionId" | "matchAttempts" | "ocrErrorMessage" |
+  "uploadedBy" | "ocrConfidence"
 >>) {
   const id = randomUUID();
   await db.insert(pendingReceipts).values({
@@ -146,17 +150,85 @@ describe("FIN-16 and NEW-32 receipt match audit (real HTTP/DB)", () => {
 
   it("writes one LINK and one OCR UPDATE when OCR results automatically match a posting", async () => {
     await seed(undefined);
+    await optInToReceiptAutomation(actors.get("owner")!.id);
     const response = await signed(request(app).post(`/api/receipts/${receiptId}/ocr-results`))
-      .send({ amount: "25.00", date: "2026-11-10", confidence: 0.9 }).expect(200);
+      .send({ ...qualifiedOcr("25.00", "2026-11-10"), merchantName: BANK_NAME }).expect(200);
     expect(response.body.data).toMatchObject({ autoMatched: true, matchedTransactionId: transactionId });
     const audits = await auditRows("receipt", receiptId);
     expect(audits.map(row => row.action).sort()).toEqual(["LINK", "UPDATE"]);
     expect(audits.find(row => row.action === "LINK")?.details).toMatchObject({ transactionId, method: "auto" });
   });
 
+  it.each(["wrong merchant", "multiple exact expenses"])("withholds after-OCR and explicit retry effects for %s", async reason => {
+    await seed(MERCHANT_NAME);
+    await optInToReceiptAutomation(actors.get("owner")!.id);
+    if (reason === "multiple exact expenses") {
+      await db.update(transactions).set({ name: MERCHANT_NAME }).where(eq(transactions.id, transactionId));
+      await db.insert(transactions).values({ householdId: a, accountId: ids.sharedAccount,
+        date: "2026-11-10", name: MERCHANT_NAME, amount: "25.00", currency: "ZMW", type: "expense", isPrivate: false });
+    }
+    const before = await db.select().from(transactions).where(eq(transactions.householdId, a)).orderBy(transactions.id);
+    const result = await signed(request(app).post(`/api/receipts/${receiptId}/ocr-results`))
+      .send({ ...qualifiedOcr("25.00", "2026-11-10"), merchantName: MERCHANT_NAME }).expect(200);
+    expect(result.body.data).toMatchObject({ autoMatched: false });
+    expect(result.body.data).not.toHaveProperty("canAutoCreate");
+    expect(result.body.data).not.toHaveProperty("receiptScanId");
+    expect((await retry(receiptId, "owner").expect(200)).body).toEqual(unmatchedResponse);
+    expect(await storedReceipt(receiptId)).toMatchObject({ matchedTransactionId: null, matchAttempts: 0, matchStatus: "no_match" });
+    expect(await db.select().from(transactions).where(eq(transactions.householdId, a)).orderBy(transactions.id)).toEqual(before);
+    expect((await auditRows("receipt", receiptId)).map(row => row.action)).toEqual(["UPDATE"]);
+    expect(await pool.query("select 1 from transaction_tags where transaction_id=$1", [transactionId]))
+      .toMatchObject({ rowCount: 0 });
+  });
+
+  it("holds a signed non-uploader scan and allows a selected same-currency link after review", async () => {
+    await seed(undefined);
+    await optInToReceiptAutomation(actors.get("owner")!.id);
+    await optInToReceiptAutomation(actors.get("member")!.id);
+    const result = await signed(request(app).post(`/api/receipts/${receiptId}/ocr-results`), "member")
+      .send({ ...qualifiedOcr("25.00", "2026-11-10"), merchantName: BANK_NAME }).expect(200);
+    expect(result.body.data).toMatchObject({ autoMatched: false });
+    expect(result.body.data).not.toHaveProperty("canAutoCreate");
+    expect(await storedReceipt(receiptId)).toMatchObject({ matchedTransactionId: null, matchAttempts: 0 });
+    const manual = () => signed(request(app).post(`/api/receipts/${receiptId}/match`), "member")
+      .send({ transactionId, skipAmountValidation: true });
+    await db.update(transactions).set({ currency: "USD" }).where(eq(transactions.id, transactionId));
+    await manual().expect(400);
+    expect((await auditRows("receipt", receiptId)).map(row => row.action)).toEqual(["UPDATE"]);
+    await db.update(transactions).set({ currency: "ZMW" }).where(eq(transactions.id, transactionId));
+    await manual().expect(200);
+    expect(await storedReceipt(receiptId)).toMatchObject({ matchedTransactionId: transactionId });
+  });
+
+  it("checks consent again after choosing an eligible transaction", async () => {
+    await seed(undefined);
+    const ownerId = actors.get("owner")!.id;
+    await optInToReceiptAutomation(ownerId);
+    const search = receiptRepository.findTransactionsForMatch.bind(receiptRepository);
+    const cut = vi.spyOn(receiptRepository, "findTransactionsForMatch").mockImplementationOnce(async (...args) => {
+      const candidates = await search(...args);
+      expect(candidates.map(row => row.id)).toContain(transactionId);
+      await db.update(userPreferences).set({ requireOcrReview: true }).where(eq(userPreferences.userId, ownerId));
+      return candidates;
+    });
+    try {
+      const result = await signed(request(app).post(`/api/receipts/${receiptId}/ocr-results`))
+        .send({ ...qualifiedOcr("25.00", "2026-11-10"), merchantName: BANK_NAME }).expect(200);
+      expect(cut).toHaveBeenCalledOnce();
+      expect(result.body.data).toMatchObject({ autoMatched: false });
+      expect(result.body.data).not.toHaveProperty("canAutoCreate");
+      expect(await storedReceipt(receiptId)).toMatchObject({ matchedTransactionId: null, matchAttempts: 0 });
+      expect((await auditRows("receipt", receiptId)).map(row => row.action)).toEqual(["UPDATE"]);
+    } finally {
+      cut.mockRestore();
+    }
+  });
+
   it("attributes the matching queue's LINK to the scheduler, with no human actor", async () => {
     await seed(undefined);
-    await db.update(pendingReceipts).set({ nextMatchAt: new Date(0) }).where(eq(pendingReceipts.id, receiptId));
+    await optInToReceiptAutomation(actors.get("owner")!.id);
+    await db.update(pendingReceipts).set({ nextMatchAt: new Date(0), ocrConfidence: "90.00",
+      ocrData: { ...queuedOcr("25.00", "2026-11-10"), merchantName: BANK_NAME } }).where(eq(pendingReceipts.id, receiptId));
     await receiptService.processMatchingQueue();
     const audits = await auditRows("receipt", receiptId);
     expect(audits).toHaveLength(1);
@@ -170,9 +242,11 @@ describe("FIN-16 and NEW-32 receipt match audit (real HTTP/DB)", () => {
 
   it.each([false, true])("attributes a queued merchant correction to the scheduler (private: %s)", async isPrivate => {
     await seed(MERCHANT_NAME);
-    await db.update(transactions).set({ name: `${MERCHANT_NAME} bank entry`, isPrivate }).where(eq(transactions.id, transactionId));
+    await optInToReceiptAutomation(actors.get("owner")!.id);
+    await db.update(transactions).set({ name: MERCHANT_NAME.toUpperCase(), isPrivate }).where(eq(transactions.id, transactionId));
     await db.update(pendingReceipts).set({
-      ocrData: { merchantName: MERCHANT_NAME, amount: "25.00", date: "2026-11-10" },
+      ocrData: { ...queuedOcr("25.00", "2026-11-10"), merchantName: MERCHANT_NAME },
+      ocrConfidence: "90.00",
       nextMatchAt: new Date(0),
     }).where(eq(pendingReceipts.id, receiptId));
     await receiptService.processMatchingQueue();
@@ -323,8 +397,9 @@ describe("FIN-16 and NEW-32 receipt match audit (real HTTP/DB)", () => {
   });
 
   it("keeps a successful explicit Retry on the existing LINK audit path", async () => {
-    await seed(undefined);
-    await db.update(pendingReceipts).set({ ocrData: { amount: "25.00", date: "2026-11-10" } })
+    await seed(undefined, "member");
+    await optInToReceiptAutomation(actors.get("member")!.id);
+    await db.update(pendingReceipts).set({ ocrData: { ...queuedOcr("25.00", "2026-11-10"), merchantName: BANK_NAME }, ocrConfidence: "90.00" })
       .where(eq(pendingReceipts.id, receiptId));
 
     expect((await retry(receiptId).expect(200)).body).toEqual({
@@ -337,11 +412,13 @@ describe("FIN-16 and NEW-32 receipt match audit (real HTTP/DB)", () => {
   });
 
   it("keeps unmatched after-OCR and queue attempts on their existing paths", async () => {
-    const signedOcr = await seedRetryReceipt(null);
-    const queue = await seedRetryReceipt(unmatchedOcr);
+    const signedOcr = await seedRetryReceipt(null, { uploadedBy: actors.get("member")!.id });
+    const queue = await seedRetryReceipt(queuedOcr("9876.54", "2026-11-03"), { ocrConfidence: "90.00" });
+    await optInToReceiptAutomation(actors.get("member")!.id);
+    await optInToReceiptAutomation(actors.get("owner")!.id);
 
     const ocr = await signed(request(app).post("/api/receipts/" + signedOcr + "/ocr-results"), "member")
-      .send({ ...unmatchedOcr, confidence: 0.9 }).expect(200);
+      .send({ ...unmatchedOcr, ...qualifiedOcr("9876.54", "2026-11-03") }).expect(200);
     expect(ocr.body.data).toMatchObject({ ocrStored: true, autoMatched: false });
     expect(await storedReceipt(signedOcr)).toMatchObject({ matchAttempts: 1, matchStatus: "pending" });
     expect(await auditRows("receipt", signedOcr)).toMatchObject([{

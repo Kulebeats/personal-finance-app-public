@@ -11,7 +11,7 @@ import {
   FormMessage,
 } from "../ui/form";
 import type { OcrExtractedData } from "@shared/schema";
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { MAX_MERCHANT_NAME_LENGTH, ReceiptMerchantPicker } from "./ReceiptMerchantPicker";
 import { notifyInvalidSubmit } from "@/lib/forms/notifyInvalidSubmit";
 
@@ -33,33 +33,32 @@ type ReceiptReview = z.infer<typeof receiptReviewSchema>;
 interface ReceiptReviewFormProps {
   initialData?: OcrExtractedData;
   onSubmit: (data: OcrExtractedData) => void;
+  onDirtyChange: (dirty: boolean) => void;
 }
 
 export function ReceiptReviewForm({
   initialData,
   onSubmit,
+  onDirtyChange,
 }: ReceiptReviewFormProps) {
+  const merchantName = initialData?.merchantName || "";
+  const amount = initialData?.amount || "";
+  const date = initialData?.date || "";
+  const tax = initialData?.tax || "";
   const form = useForm<ReceiptReview>({
     resolver: zodResolver(receiptReviewSchema),
-    defaultValues: {
-      merchantName: initialData?.merchantName || "",
-      amount: initialData?.amount || "",
-      date: initialData?.date || "",
-      tax: initialData?.tax || "",
-    },
+    defaultValues: { merchantName, amount, date, tax },
   });
+  const { reset, formState: { dirtyFields } } = form;
+  const hasDirtyFields = Object.keys(dirtyFields).length > 0;
 
-  // Update form when initialData changes (e.g. after OCR completes)
   useEffect(() => {
-    if (initialData) {
-      form.reset({
-        merchantName: initialData.merchantName || "",
-        amount: initialData.amount || "",
-        date: initialData.date || "",
-        tax: initialData.tax || "",
-      });
-    }
-  }, [initialData, form]);
+    reset({ merchantName, amount, date, tax }, { keepDirtyValues: true });
+  }, [reset, merchantName, amount, date, tax]);
+
+  useLayoutEffect(() => {
+    onDirtyChange(hasDirtyFields);
+  }, [onDirtyChange, hasDirtyFields]);
 
   return (
     <Form {...form}>

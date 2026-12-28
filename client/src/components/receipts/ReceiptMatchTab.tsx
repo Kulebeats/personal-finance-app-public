@@ -27,6 +27,7 @@ type ReceiptMatchTabProps = {
   onToggleTransaction: (transactionId: string) => void;
   onMatchTransaction: () => void;
   isMatching: boolean;
+  canMatch: boolean;
   receiptAmount?: string;
   receiptCurrency?: string;
 };
@@ -43,9 +44,9 @@ export function ReceiptMatchTab({
   onToggleTransaction,
   onMatchTransaction,
   isMatching,
+  canMatch,
   receiptAmount,
-  // A scan rarely says its currency; then the difference shows no symbol, not a guessed one.
-  receiptCurrency = "",
+  receiptCurrency,
 }: ReceiptMatchTabProps) {
   const receiptAmountNum = parseMoneyInputNumber(receiptAmount);
   return (
@@ -62,6 +63,7 @@ export function ReceiptMatchTab({
       </div>
 
       <p className="text-xs text-muted-foreground">
+        Receipt currency {receiptCurrency || "unknown"}.{" "}
         Showing transactions from{" "}
         {format(parseISO(transactionDateRange.startDate), "MMM d")} to{" "}
         {format(parseISO(transactionDateRange.endDate), "MMM d, yyyy")}
@@ -90,8 +92,9 @@ export function ReceiptMatchTab({
             {filteredTransactions.map((transaction) => {
               const isSelected = selectedTransactionId === transaction.id;
               const amountNum = Math.abs(toMoneyNumber(transaction.amount));
-              const currency = transaction.amount.currency || "USD";
-              const formattedAmount = formatCurrency(amountNum, currency);
+              const currency = transaction.amount.currency;
+              const currencyMismatch = !!receiptCurrency && receiptCurrency !== currency;
+              const formattedAmount = formatCurrency(amountNum, "");
               const signedAmount = transaction.type === "income" ? `+${formattedAmount}` : `-${formattedAmount}`;
               const dateStr = format(parseISO(transaction.date), "MMM d, yyyy");
 
@@ -100,14 +103,15 @@ export function ReceiptMatchTab({
                   key={transaction.id}
                   type="button"
                   onClick={() => onToggleTransaction(transaction.id)}
-                  className={`p-3 rounded-lg border cursor-pointer transition-colors w-full text-left
+                  disabled={currencyMismatch || !canMatch || isMatching}
+                  className={`p-3 rounded-lg border transition-colors w-full text-left enabled:cursor-pointer disabled:opacity-70
                     focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 ${
                     isSelected
                       ? "border-primary bg-primary/5"
                       : "border-border hover:border-muted-foreground/30 hover:bg-muted/30"
                   }`}
                   aria-pressed={isSelected}
-                  aria-label={`${transaction.name}, ${signedAmount}, ${dateStr}${isSelected ? ", currently selected" : ""}`}
+                  aria-label={`${transaction.name}, ${signedAmount} ${currency}, ${dateStr}${currencyMismatch ? ", requires " + receiptCurrency : ""}${isSelected ? ", currently selected" : ""}`}
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex-1 min-w-0">
@@ -129,7 +133,7 @@ export function ReceiptMatchTab({
                             : "text-foreground"
                         }`}
                       >
-                        {signedAmount}
+                        {signedAmount} {currency}
                       </p>
                       <p className="text-xs text-muted-foreground">
                         {dateStr}
@@ -142,21 +146,19 @@ export function ReceiptMatchTab({
                       Selected for matching
                     </div>
                   )}
-                  {receiptAmountNum !== null && (() => {
-                    const txnAmountNum = Math.abs(toMoneyNumber(transaction.amount));
-                    const diff = Math.abs(receiptAmountNum - txnAmountNum);
-                    if (diff > AMOUNT_MISMATCH_TOLERANCE) {
-                      return (
-                        <div className="mt-2 pt-2 border-t flex items-center gap-1 text-xs text-yellow-600 dark:text-yellow-400">
-                          <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                          <span>
-                            Amount differs by {formatCurrency(diff, receiptCurrency)}
-                          </span>
-                        </div>
-                      );
-                    }
-                    return null;
-                  })()}
+                  {currencyMismatch && (
+                    <div className="mt-2 pt-2 border-t flex items-center gap-1 text-xs text-yellow-600 dark:text-yellow-400">
+                      <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      Select a transaction in {receiptCurrency} to match this receipt.
+                    </div>
+                  )}
+                  {!currencyMismatch && receiptCurrency && receiptAmountNum !== null &&
+                    Math.abs(receiptAmountNum - amountNum) > AMOUNT_MISMATCH_TOLERANCE && (
+                    <div className="mt-2 pt-2 border-t flex items-center gap-1 text-xs text-yellow-600 dark:text-yellow-400">
+                      <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      Amount differs by {formatCurrency(Math.abs(receiptAmountNum - amountNum), receiptCurrency)}
+                    </div>
+                  )}
                 </button>
               );
             })}
@@ -169,7 +171,7 @@ export function ReceiptMatchTab({
           <Button
             className="w-full"
             onClick={onMatchTransaction}
-            disabled={isMatching}
+            disabled={isMatching || !canMatch}
           >
             {isMatching ? (
               <>

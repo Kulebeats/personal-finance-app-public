@@ -6,18 +6,11 @@
  * @module services/receipt/matching.service
  */
 
-import type { OcrExtractedData, Transaction } from "@shared/schema";
 import { receiptRepository } from "../../repositories/ReceiptRepository";
 import { logger } from "../../utils/logger";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../../utils/errorHandler";
-import {
-  buildMatchCriteria,
-  calculateMatchScore,
-  MAX_MATCH_ATTEMPTS,
-  RETRY_DELAY_MINUTES,
-} from "./matching";
-
-type MatchCandidate = Transaction;
+import { MAX_MATCH_ATTEMPTS, RETRY_DELAY_MINUTES } from "./matching";
+import { automaticReceiptMerchantMatches, readAutomaticReceiptTerms, type OcrMatchObservation } from "./automation";
 
 /**
  * Who asked for the match: a member's request, the automatic match after an
@@ -29,10 +22,7 @@ export type MatchOrigin = "request" | "after-ocr" | "queue";
 const isRefusedLink = (error: unknown): boolean => error instanceof ForbiddenError ||
   error instanceof NotFoundError || error instanceof ConflictError || error instanceof ValidationError;
 
-type ScoredCandidate = {
-  transaction: MatchCandidate;
-  score: number;
-};
+export type ReceiptMatchingResult = { matched: boolean; transactionId?: string; canAutoCreate?: true; receiptScanId?: string };
 
 export class ReceiptMatchingService {
   /**
@@ -41,11 +31,12 @@ export class ReceiptMatchingService {
   async attemptMatch(
     receiptId: string,
     householdId: string,
-    linkCallback?: (receiptId: string, transactionId: string, householdId: string, userId: string) => Promise<boolean>,
+    linkCallback?: (receiptId: string, transactionId: string, householdId: string, userId: string, observed: OcrMatchObservation) => Promise<boolean>,
     actorUserId?: string,
     origin: MatchOrigin = "request",
     requestIpAddress?: string,
-  ): Promise<{ matched: boolean; transactionId?: string }> {
+    scanId?: string,
+  ): Promise<ReceiptMatchingResult> {
     const receipt = actorUserId
       ? await receiptRepository.findForSignedMatch(receiptId, householdId, actorUserId)
       : await receiptRepository.findById(receiptId);
@@ -58,7 +49,11 @@ export class ReceiptMatchingService {
       return { matched: false };
     }
 
-    const ocrData = receipt.ocrData as OcrExtractedData;
+    const ocrData = receipt.ocrData;
+    const matchingUserId = actorUserId ?? receipt.uploadedBy;
+    const automaticTerms = readAutomaticReceiptTerms(receipt, matchingUserId);
+    if (!automaticTerms && origin !== "request") return { matched: false };
+    if (origin === "after-ocr" && automaticTerms?.scanId !== scanId) return { matched: false };
     const explicitRetry = origin === "request" && actorUserId
       ? { observed: receipt, ipAddress: requestIpAddress }
       : undefined;
@@ -72,32 +67,18 @@ export class ReceiptMatchingService {
       return { matched: false };
     }
 
-    // Build match criteria
-    const matchCriteria = buildMatchCriteria(ocrData);
+    // Explicit Retry keeps its audited miss path even when it cannot choose a posting.
+    const candidates = automaticTerms ? await receiptRepository.findTransactionsForMatch(
+      householdId, matchingUserId, { automaticTerms },
+    ) : [];
+    const [candidate] = candidates;
+    const exactMatch = candidates.length === 1 && candidate && automaticTerms && candidate.currency === automaticTerms.currency &&
+      automaticReceiptMerchantMatches(ocrData.merchantName, candidate.name);
 
-    // Search for matching transactions
-    const matchingUserId = actorUserId ?? receipt.uploadedBy;
-    const candidates = (await receiptRepository.findTransactionsForMatch(
-      householdId,
-      matchingUserId,
-      matchCriteria
-    )) as MatchCandidate[];
-
-    // Score candidates
-    const scored: ScoredCandidate[] = candidates.map((txn) => ({
-      transaction: txn,
-      score: calculateMatchScore(ocrData, txn),
-    }));
-
-    // Find best match (score >= 0.7)
-    const bestMatch = scored
-      .filter((s) => s.score >= 0.7)
-      .sort((a, b) => b.score - a.score)[0];
-
-    if (bestMatch && linkCallback) {
+    if (exactMatch && linkCallback) {
       try {
-        const linked = await linkCallback(receiptId, bestMatch.transaction.id, householdId, matchingUserId);
-        return linked ? { matched: true, transactionId: bestMatch.transaction.id } : { matched: false };
+        const linked = await linkCallback(receiptId, candidate.id, householdId, matchingUserId, receipt);
+        return linked ? { matched: true, transactionId: candidate.id } : { matched: false };
       } catch (error: unknown) {
         if (origin === "request" || !isRefusedLink(error)) throw error;
         // Automatic matching follows a committed OCR write. A denied or
@@ -109,6 +90,16 @@ export class ReceiptMatchingService {
       }
     }
 
+    if (candidates.length > 0 && !exactMatch) {
+      await receiptRepository.updateUnmatchedReceipt(receiptId, householdId, { matchStatus: "no_match" },
+        actorUserId, explicitRetry, receipt);
+      return { matched: false };
+    }
+
+    const canAutoCreate = origin === "after-ocr" && candidates.length === 0 &&
+      await receiptRepository.canCreateAfterOcr(receipt, matchingUserId);
+    if (origin === "after-ocr" && !canAutoCreate) return { matched: false };
+
     // No match - schedule retry
     const attempts = (receipt.matchAttempts || 0) + 1;
     if (attempts < MAX_MATCH_ATTEMPTS) {
@@ -119,16 +110,18 @@ export class ReceiptMatchingService {
         matchAttempts: attempts,
         lastMatchAttempt: new Date(),
         nextMatchAt,
-      }, actorUserId, explicitRetry);
+      }, actorUserId, explicitRetry, receipt);
     } else {
       await receiptRepository.updateUnmatchedReceipt(receiptId, householdId, {
         matchStatus: "no_match",
         matchAttempts: attempts,
         lastMatchAttempt: new Date(),
-      }, actorUserId, explicitRetry);
+      }, actorUserId, explicitRetry, receipt);
     }
 
-    return { matched: false };
+    return canAutoCreate && automaticTerms
+      ? { matched: false, canAutoCreate: true, receiptScanId: automaticTerms.scanId }
+      : { matched: false };
   }
 
   /**

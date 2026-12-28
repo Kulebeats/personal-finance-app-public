@@ -24,6 +24,8 @@ import {
   type ReceiptUpload,
 } from "./image";
 import { sanitizeOcrData, sanitizeText } from "./matching";
+import { proveAutomaticTotal, readReceiptSourceTotal, type StoredReceiptOcr } from "./automation";
+import type { ReceiptMatchingResult } from "./matching.service";
 import { sanitizeUploadExtension } from "../../core/uploads";
 import type { HouseholdContext } from "../../core/authz/implicit-household-context";
 import { removeReceiptFile } from "../../core/storage/receipt-files";
@@ -178,11 +180,17 @@ export class ReceiptUploadService {
     ocrData: OcrExtractedData,
     confidence: number,
     rawText?: string,
-    attemptMatch?: (receiptId: string, householdId: string) => Promise<{ matched: boolean; transactionId?: string }>,
+    attemptMatch?: (receiptId: string, householdId: string, scanId: string) => Promise<ReceiptMatchingResult>,
     ipAddress?: string,
-  ): Promise<{ matched: boolean; transactionId?: string }> {
-    // Sanitize extracted data
-    const sanitizedData = sanitizeOcrData(ocrData);
+    allowAutomaticMatch?: boolean,
+  ): Promise<ReceiptMatchingResult> {
+    // Establish evidence from the complete OCR source, before making a display excerpt.
+    const total = readReceiptSourceTotal(rawText);
+    const sanitizedData: StoredReceiptOcr = {
+      ...sanitizeOcrData(ocrData), explicitReceiptCurrency: total?.currency, verifiedAutomaticTotal: undefined,
+    };
+    const verifiedTotal = allowAutomaticMatch === true && sanitizedData.merchantName === ocrData.merchantName
+      ? proveAutomaticTotal(ocrData, total, confidence) : undefined;
     if (rawText) {
       sanitizedData.rawText = sanitizeText(rawText);
     }
@@ -202,12 +210,12 @@ export class ReceiptUploadService {
         hasMerchant: Boolean(ocrData.merchantName), itemsCount: ocrData.lineItems?.length ?? 0,
         hasRawText: Boolean(rawText),
       },
-    }));
+    }), verifiedTotal);
     if (!isStored) throw new NotFoundError("Receipt not found");
 
-    // Trigger matching attempt if callback provided
-    if (attemptMatch) {
-      return await attemptMatch(receiptId, actor.householdId);
+    // Bind this response to the OCR result it saved, even if a rescan commits first.
+    if (attemptMatch && verifiedTotal) {
+      return await attemptMatch(receiptId, actor.householdId, verifiedTotal.scanId);
     }
 
     return { matched: false };

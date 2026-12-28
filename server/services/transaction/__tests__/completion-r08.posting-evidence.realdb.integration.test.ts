@@ -12,6 +12,7 @@ import { transactionRepository } from "../../../repositories/TransactionReposito
 import { receiptRepository } from "../../../repositories/ReceiptRepository";
 import { buildMatchCriteria, calculateMatchScore } from "../../receipt/matching";
 import { ReceiptTransactionService, receiptTransactionService } from "../../receipt/transaction.service";
+import { optInToReceiptAutomation, qualifiedOcr } from "../../../modules/receipts/__tests__/receipt-automation.fixture";
 
 describe("R08 existing posting callers and historical evidence", () => {
   const householdId = randomUUID(), userId = randomUUID();
@@ -206,6 +207,7 @@ describe("R08 existing posting callers and historical evidence", () => {
 
   it.each(["after conversion", "during conversion"] as const)("preserves the signed receipt link when OCR finishes %s", async order => {
     const app = await getTestApp(), accountId = await account(true);
+    await optInToReceiptAutomation(userId);
     const [receipt] = await db.insert(pendingReceipts).values({ householdId, uploadedBy: userId,
       filename: "ocr.png", originalFilename: "ocr.png", mimeType: "image/png", size: 1, storagePath: "synthetic",
       matchAttempts: 4 }).returning();
@@ -213,8 +215,8 @@ describe("R08 existing posting callers and historical evidence", () => {
     const cookie = (login.headers["set-cookie"] as unknown as string[]).join("; ");
     const post = (action: string) => request(app).post(`/api/receipts/${receipt.id}/${action}`)
       .set("Cookie", cookie).set("X-Capital-Subject", userId).set("X-Capital-Household", householdId);
-    const body = { accountId, amount: "8.00", date: "2026-02-01", name: "OCR race receipt" };
-    const ocr = { confidence: 0.9, merchantName: "Synthetic" };
+    const body = { accountId, amount: "8.00", date: "2026-02-01", name: "OCR race receipt", receiptAction: "reviewed" };
+    const ocr = { ...qualifiedOcr("8.00", "2066-01-01", "USD"), merchantName: "Synthetic" };
     let transactionId: string;
     if (order === "after conversion") {
       transactionId = (await post("create-transaction").send(body).expect(201)).body.data.transactionId;
@@ -230,7 +232,7 @@ describe("R08 existing posting callers and historical evidence", () => {
         await gate;
         return candidates;
       });
-      const pending = post("ocr-results").send({ ...ocr, date: "2066-01-01" }).expect(200).then(response => response);
+      const pending = post("ocr-results").send(ocr).expect(200).then(response => response);
       try {
         await Promise.race([searching, pending.then(() => { throw new Error("Matcher did not reach its candidate read"); })]);
         transactionId = (await post("create-transaction").send(body).expect(201)).body.data.transactionId;
@@ -252,21 +254,26 @@ describe("R08 existing posting callers and historical evidence", () => {
 
   it.each([true, false])("publishes no candidate when conversion wins the OCR search (private account %s)", async isPrivate => {
     const app = await getTestApp(), accountId = await account(true), member = randomUUID();
+    let receiptId: string | undefined;
     await db.update(accounts).set({ isPrivate }).where(eq(accounts.id, accountId));
     await db.insert(users).values({ id: member, username: "r08-" + member, email: member + "@example.invalid",
       passwordHash: await hashPassword("SyntheticReceipt123!"), emailVerified: true });
     try {
       await db.insert(householdMembers).values({ householdId, userId: member, role: "member" });
+      await optInToReceiptAutomation(member);
       const login = async (id: string) => {
         const res = await request(app).post("/api/auth/login").send({ email: id + "@example.invalid", password: "SyntheticReceipt123!" }).expect(200);
         return (res.headers["set-cookie"] as unknown as string[]).join("; ");
       };
       const memberCookie = await login(member), ownerCookie = await login(userId);
-      const [receipt] = await db.insert(pendingReceipts).values({ householdId, uploadedBy: userId,
+      const [receipt] = await db.insert(pendingReceipts).values({ householdId, uploadedBy: member,
         filename: "positive.png", originalFilename: "positive.png", mimeType: "image/png", size: 1, storagePath: "synthetic" }).returning();
+      receiptId = receipt.id;
       const post = (action: string, id: string, cookie: string) => request(app).post(`/api/receipts/${receipt.id}/${action}`)
         .set("Cookie", cookie).set("X-Capital-Subject", id).set("X-Capital-Household", householdId);
-      const name = isPrivate ? "Amber Orchard" : "Copper Meadow", date = "2026-06-08", amount = "8.00";
+      const name = isPrivate ? "Amber Orchard" : "Copper Meadow";
+      const date = isPrivate ? "2026-06-08" : "2026-06-09";
+      const amount = "8.00";
       let resume!: () => void, reached!: () => void;
       const gate = new Promise<void>(resolve => { resume = resolve; });
       const searching = new Promise<void>(resolve => { reached = resolve; });
@@ -280,12 +287,12 @@ describe("R08 existing posting callers and historical evidence", () => {
         observedCandidates.push(...candidates.map(row => row.id));
         return candidates;
       });
-      const pending = post("ocr-results", member, memberCookie).send({ confidence: 0.95, merchantName: name, date, amount })
+      const pending = post("ocr-results", member, memberCookie).send({ ...qualifiedOcr(amount, date, "USD"), merchantName: name })
         .expect(200).then(res => res);
       let transactionId: string;
       try {
         await Promise.race([searching, pending.then(() => { throw new Error("OCR did not search"); })]);
-        const created = await post("create-transaction", userId, ownerCookie).send({ accountId, name, date, amount }).expect(201);
+        const created = await post("create-transaction", userId, ownerCookie).send({ accountId, name, date, amount, receiptAction: "reviewed" }).expect(201);
         transactionId = created.body.data.transactionId;
       } finally { resume(); search.mockRestore(); }
       const result = await pending;
@@ -294,7 +301,7 @@ describe("R08 existing posting callers and historical evidence", () => {
       const criteria = buildMatchCriteria({ merchantName: name, date, amount });
       const ownerCandidates = await actual(householdId, userId, criteria);
       const expected = ownerCandidates.find(row => row.id === transactionId);
-      expect(expected, "The original uploader can find the converted posting").toBeDefined();
+      expect(expected, "The posting owner can find the converted posting").toBeDefined();
       expect(calculateMatchScore({ merchantName: name, date, amount }, expected!)).toBeGreaterThanOrEqual(0.7);
       if (!isPrivate) {
         expect(observedCandidates).toContain(transactionId);
@@ -306,6 +313,7 @@ describe("R08 existing posting callers and historical evidence", () => {
       expect(links.rows).toEqual([{ user_id: userId }]);
       expect((await state(accountId)).accounts[0].balance).toBe("92.00");
     } finally {
+      if (receiptId) await db.update(pendingReceipts).set({ uploadedBy: userId }).where(eq(pendingReceipts.id, receiptId));
       await pool.query(`DELETE FROM "session" WHERE sess->>'userId'=$1`, [member]);
       await pool.query("DELETE FROM security_audit_logs WHERE user_id=$1", [member]);
       await db.delete(auditLogs).where(eq(auditLogs.userId, member));

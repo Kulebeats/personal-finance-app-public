@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { tags, transactionTags } from "@shared/schema";
 const state = vi.hoisted(() => ({ count: 0, usage: 0, inserted: true, updates: vi.fn(), inserts: vi.fn() }));
-vi.mock("../conversion-evidence", () => ({ receiptRequestHash: () => "a".repeat(64), lockedConversionResult: async () => undefined }));
+vi.mock("../conversion-evidence", () => ({ receiptRequestHash: () => "a".repeat(64), lockedConversionResult: async () => ({ receipt: { ocrData: null } }) }));
 vi.mock("../../BusinessAuditService", () => ({ businessAuditService: { log: vi.fn().mockResolvedValue(undefined) } }));
 vi.mock("../../../repositories/ReceiptRepository", () => ({ receiptRepository: { findForSignedMatch: async () => ({ householdId: "household" }) } }));
 vi.mock("../../../repositories/AccountRepository", () => ({ accountRepository: { findByIdWithVisibility: async () => ({ id: "account" }) } }));

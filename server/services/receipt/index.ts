@@ -9,8 +9,9 @@
 
 import type { OcrExtractedData, PendingReceipt } from "@shared/schema";
 import { receiptUploadService } from "./upload.service";
-import { receiptMatchingService, type MatchingQueueTotals, type MatchOrigin } from "./matching.service";
+import { receiptMatchingService, type MatchingQueueTotals, type MatchOrigin, type ReceiptMatchingResult } from "./matching.service";
 import { receiptTransactionService, type ReceiptLinkOptions } from "./transaction.service";
+import type { ReceiptConversionInput } from "./conversion-evidence";
 import { receiptQueryService } from "./query.service";
 import type { ReceiptUpload } from "./image";
 import type { HouseholdContext } from "../../core/authz/implicit-household-context";
@@ -59,15 +60,17 @@ export class ReceiptService {
     confidence: number,
     rawText?: string,
     ipAddress?: string,
-  ): Promise<{ matched: boolean; transactionId?: string }> {
+    allowAutomaticMatch?: boolean,
+  ): Promise<ReceiptMatchingResult> {
     return receiptUploadService.storeOcrResults(
       receiptId,
       actor,
       ocrData,
       confidence,
       rawText,
-      (rId, hId) => this.attemptMatch(rId, hId, actor.userId, "after-ocr", ipAddress),
+      (rId, hId, scanId) => this.attemptMatch(rId, hId, actor.userId, "after-ocr", ipAddress, scanId),
       ipAddress,
+      allowAutomaticMatch,
     );
   }
 
@@ -82,14 +85,16 @@ export class ReceiptService {
     actorUserId?: string,
     origin: MatchOrigin = "request",
     ipAddress?: string,
-  ): Promise<{ matched: boolean; transactionId?: string }> {
+    scanId?: string,
+  ): Promise<ReceiptMatchingResult> {
     return receiptMatchingService.attemptMatch(
       receiptId,
       householdId,
-      (rId, tId, hId, uId) => this.linkReceiptToTransaction(rId, tId, hId, uId, { origin, ipAddress }),
+      (rId, tId, hId, uId, observed) => this.linkReceiptToTransaction(rId, tId, hId, uId, { origin, ipAddress, observed }),
       actorUserId,
       origin,
       origin === "request" && actorUserId ? ipAddress : undefined,
+      scanId,
     );
   }
 
@@ -120,14 +125,7 @@ export class ReceiptService {
     receiptId: string,
     householdId: string,
     userId: string,
-    data: {
-      accountId: string;
-      name: string;
-      amount: string;
-      date: string;
-      categoryId?: string;
-      notes?: string;
-    },
+    data: ReceiptConversionInput,
     auditContext?: { ipAddress?: string },
   ): Promise<{ transactionId: string; replayed: boolean }> {
     return receiptTransactionService.createTransactionFromReceipt(

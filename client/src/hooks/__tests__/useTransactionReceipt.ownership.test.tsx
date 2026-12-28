@@ -42,7 +42,12 @@ describe("actual transaction-receipt ownership through prefetch and OCR", () => 
     const operation = createOperationLifetime({ subject: "a", household: "one" }); activateOperationLifetime(operation);
     const client = createDataQueryClient(undefined, operation); const autofill = vi.fn();
     const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
-    return { ...renderHook(() => useTransactionReceipt({ onAutofill: autofill }), { wrapper }), client, autofill };
+    const view = renderHook(
+      ({ draftScope, onAutofill = autofill }: { draftScope: string | null; onAutofill?: typeof autofill }) =>
+        useTransactionReceipt({ draftScope, onAutofill }),
+      { wrapper, initialProps: { draftScope: "new" } },
+    );
+    return { ...view, client, autofill };
   }
 
   it("does not start stale A OCR after B completed while A bytes were delayed", async () => {
@@ -74,6 +79,32 @@ describe("actual transaction-receipt ownership through prefetch and OCR", () => 
     await waitFor(() => expect(writes).toHaveLength(1));
     expect(writes[0]).toMatchObject({ url: "/api/receipts/B/ocr-results", body: { rawText: textB } });
     expect(view.autofill).toHaveBeenCalledOnce(); view.client.clear();
+  });
+
+  it("sends a delayed scan to the current form callback", async () => {
+    const bytesA = deferred<Blob>(); vi.mocked(responseA.blob).mockReturnValue(bytesA.promise);
+    const view = renderReceipt();
+    act(() => view.result.current.handleReceiptUploadSuccess("A"));
+    await waitFor(() => expect(responseA.blob).toHaveBeenCalled());
+
+    const updatedAutofill = vi.fn();
+    view.rerender({ draftScope: "new", onAutofill: updatedAutofill });
+    await act(async () => { bytesA.resolve(blobA); });
+
+    await waitFor(() => expect(updatedAutofill).toHaveBeenCalledWith(expect.objectContaining({ amount: "10.00" })));
+    expect(view.autofill).not.toHaveBeenCalled();
+    view.client.clear();
+  });
+
+  it("rejects an upload callback retained from a closed and reopened draft", () => {
+    const view = renderReceipt();
+    const oldUploadSuccess = view.result.current.handleReceiptUploadSuccess;
+    view.rerender({ draftScope: null });
+    view.rerender({ draftScope: "new" });
+    act(() => oldUploadSuccess("A"));
+    expect(view.result.current.linkedReceiptId).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+    view.client.clear();
   });
 
   it("clearing a receipt retires its prefetched bytes before any OCR worker starts", async () => {

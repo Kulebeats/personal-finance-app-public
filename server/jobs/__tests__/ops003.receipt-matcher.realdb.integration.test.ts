@@ -15,6 +15,7 @@ import { SCHEDULED_RUN_PREFIX } from "../../core/scheduling/jobJournal";
 import { SCHEDULED_JOBS } from "../../core/scheduling/jobRegistry";
 import { runScheduledJob } from "../../core/scheduling/scheduledJob";
 import { a, actors, ids, reset, start, stop } from "../../modules/tags/__tests__/completion-r04.tags.fixture";
+import { optInToReceiptAutomation, queuedOcr } from "../../modules/receipts/__tests__/receipt-automation.fixture";
 
 /** A slot no other test or real schedule uses, so its period starts empty. */
 const NOW = new Date("2001-03-14T04:00:00.250Z");
@@ -51,14 +52,15 @@ async function clean() {
 /** One posted expense and one queued receipt whose OCR amount matches it. */
 async function seed() {
   receiptId = randomUUID(); transactionId = randomUUID();
+  await optInToReceiptAutomation(actors.get("owner")!.id);
   await db.insert(transactions).values({
     id: transactionId, householdId: a, accountId: ids.sharedAccount, ownerUserId: actors.get("owner")!.id,
-    date: "2026-11-10", name: "raw bank text 0042", amount: "25.00", type: "expense", isPrivate: false,
+    date: "2026-11-10", name: "raw bank text 0042", amount: "25.00", currency: "ZMW", type: "expense", isPrivate: false,
   });
   await db.insert(pendingReceipts).values({
     id: receiptId, householdId: a, uploadedBy: actors.get("owner")!.id, filename: "r.png", originalFilename: "r.png",
     mimeType: "image/png", size: 10, storagePath: `receipts/${receiptId}.png`, ocrStatus: "completed",
-    ocrData: { amount: "25.00" }, nextMatchAt: new Date(0),
+    ocrData: { ...queuedOcr("25.00", "2026-11-10"), merchantName: "raw bank text 0042" }, ocrConfidence: "90.00", nextMatchAt: new Date(0),
   });
 }
 

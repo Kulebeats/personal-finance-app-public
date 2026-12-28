@@ -14,6 +14,9 @@ export interface ReceiptConversionInput {
   name: string;
   categoryId?: string;
   notes?: string;
+  receiptAction?: "automatic" | "reviewed";
+  receiptCurrency?: string;
+  receiptScanId?: string;
 }
 
 export function receiptRequestHash(input: ReceiptConversionInput): string {
@@ -30,7 +33,7 @@ export function receiptRequestHash(input: ReceiptConversionInput): string {
 /** Hold the receipt row through first posting or replay authorization. */
 export async function lockedConversionResult(
   tx: TransactionType, receiptId: string, householdId: string, userId: string, hash: string,
-): Promise<string | undefined> {
+) {
   await lockReceiptHousehold(tx, householdId);
   const actor = await lockTransactionCreateGrant(tx, householdId, { createActor: { householdId, userId } });
   if (!actor) throw new NotFoundError("Transaction");
@@ -44,21 +47,22 @@ export async function lockedConversionResult(
   ));
   if (!record) {
     if (receipt.linked || receipt.status === "matched") throw new ConflictError("Receipt is already linked");
-    return undefined;
+    return { receipt: locked };
   }
   await requireVisibleReceiptPosting(tx, actor, record.transactionId);
   if (record.requestVersion !== 1 || record.requestHash !== hash || receipt.linked !== record.transactionId || receipt.status !== "matched") {
     throw new ConflictError("Receipt conversion conflicts with the original request");
   }
-  return record.transactionId;
+  return { receipt: locked, transactionId: record.transactionId };
 }
 
 export async function requireVisibleReceiptPosting(
   tx: TransactionType, actor: NonNullable<Awaited<ReturnType<typeof lockTransactionCreateGrant>>>, transactionId: string,
-): Promise<void> {
-  const [visible] = await tx.select({ id: transactions.id }).from(transactions)
+): Promise<{ postingCurrency: string | null; accountCurrency: string }> {
+  const [visible] = await tx.select({ postingCurrency: transactions.currency, accountCurrency: accounts.currency }).from(transactions)
     .innerJoin(accounts, eq(accounts.id, transactions.accountId))
     .where(and(eq(transactions.id, transactionId), visibleTransactionPredicate(actor), visibleAccountPredicate(actor)))
     .for("share");
   if (!visible) throw new NotFoundError("Transaction");
+  return visible;
 }

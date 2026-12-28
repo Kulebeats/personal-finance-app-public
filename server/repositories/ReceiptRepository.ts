@@ -6,7 +6,7 @@ import {
   eq,
   gte,
   ilike,
-  isNotNull,
+  inArray,
   isNull,
   lte,
   ne,
@@ -23,13 +23,18 @@ import { lockTransactionCreateGrant } from "./TransactionCreateBoundary";
 import type { HouseholdContext } from "../middleware/householdGuard";
 import {
   accounts,
+  householdMembers,
   households,
   pendingReceipts,
   receiptConversionRecords,
   transactions,
+  userPreferences,
+  users,
   type OcrExtractedData,
   type PendingReceipt,
 } from "@shared/schema";
+import { lockAutomaticReceiptConsent, readAutomaticReceiptTerms, sameReceiptOcr,
+  type AutomaticReceiptTerms, type AutomaticTotal, type StoredReceiptOcr } from "../services/receipt/automation";
 
 type CreatePendingReceiptInput = {
   id?: string;
@@ -128,10 +133,12 @@ export class ReceiptRepository {
     data: UnmatchedReceiptUpdate,
     actorUserId?: string,
     explicitRetry?: ExplicitRetryAudit,
+    observedOcr?: PendingReceipt,
   ): Promise<void> {
     const write = (executor: typeof db | TransactionType) => executor.update(pendingReceipts).set({ ...data, updatedAt: new Date() }).where(and(
       eq(pendingReceipts.id, id), eq(pendingReceipts.householdId, householdId),
       ne(pendingReceipts.matchStatus, "matched"), isNull(pendingReceipts.matchedTransactionId),
+      observedOcr ? sql`${pendingReceipts.ocrData} IS NOT DISTINCT FROM ${JSON.stringify(observedOcr.ocrData)}::jsonb` : undefined,
       notExists(executor.select({ id: receiptConversionRecords.receiptId }).from(receiptConversionRecords)
         .where(eq(receiptConversionRecords.receiptId, pendingReceipts.id))),
     ));
@@ -266,12 +273,19 @@ export class ReceiptRepository {
     id: string,
     data: Pick<UpdatePendingReceiptInput, "ocrStatus" | "ocrData" | "ocrConfidence" | "ocrProcessedAt">,
     onWrite?: (tx: TransactionType) => Promise<void>,
+    automaticTotal?: AutomaticTotal,
   ): Promise<boolean> {
     return withTransaction(async (tx) => {
       const current = await lockReceiptWriter(tx, actor.householdId, actor.userId);
       if (!current) return false;
-      if (!await this.lockVisibleReceiptForWrite(tx, current, id)) return false;
-      await tx.update(pendingReceipts).set({ ...data, updatedAt: new Date() }).where(eq(pendingReceipts.id, id));
+      const receipt = await this.lockVisibleReceiptForWrite(tx, current, id);
+      if (!receipt) return false;
+      const consent = automaticTotal && receipt.uploadedBy === actor.userId &&
+        await lockAutomaticReceiptConsent(tx, actor.userId, automaticTotal.confidence);
+      const ocrData: StoredReceiptOcr | null | undefined = data.ocrData && {
+        ...data.ocrData, verifiedAutomaticTotal: consent ? automaticTotal : undefined,
+      };
+      await tx.update(pendingReceipts).set({ ...data, ocrData, updatedAt: new Date() }).where(eq(pendingReceipts.id, id));
       await onWrite?.(tx);
       return true;
     });
@@ -284,6 +298,21 @@ export class ReceiptRepository {
       const [receipt] = await tx.select().from(pendingReceipts)
         .where(and(eq(pendingReceipts.id, id), visibleReceiptPredicate(current))).limit(1);
       return receipt;
+    });
+  }
+
+  async canCreateAfterOcr(observed: PendingReceipt, userId: string): Promise<boolean> {
+    return withTransaction(async tx => {
+      const actor = await lockReceiptWriter(tx, observed.householdId, userId);
+      if (!actor) return false;
+      const locked = await this.lockVisibleReceiptForWrite(tx, actor, observed.id);
+      if (!locked || locked.matchedTransactionId || locked.matchStatus === "matched" || !sameReceiptOcr(observed, locked)) return false;
+      const terms = readAutomaticReceiptTerms(locked, userId);
+      if (!terms || !locked.ocrData?.merchantName || !await lockAutomaticReceiptConsent(tx, userId, terms.confidence)) return false;
+      const [conversion] = await tx.select({ id: receiptConversionRecords.receiptId }).from(receiptConversionRecords)
+        .where(eq(receiptConversionRecords.receiptId, locked.id));
+      if (conversion) return false;
+      return (await this.findTransactionsForMatch(locked.householdId, userId, { automaticTerms: terms }, tx)).length === 0;
     });
   }
 
@@ -324,23 +353,39 @@ export class ReceiptRepository {
   }
 
   /**
-   * Due receipts for receipts.match. A receipt with no OCR data cannot be
-   * matched and its attempt returns before nextMatchAt advances, so it is left
-   * out; otherwise abandoned uploads would fill every batch.
+   * Filter before the limit so held uploads and consent withdrawals cannot
+   * occupy every queue slot. The link still rechecks all terms under locks.
    */
   async findForMatching(limit: number = 50): Promise<PendingReceipt[]> {
-    return await db
-      .select()
+    const proof = sql`${pendingReceipts.ocrData}->'verifiedAutomaticTotal'`;
+    const confidence = sql`CASE WHEN jsonb_typeof(${proof}->'confidence') = 'number'
+      THEN (${proof}->>'confidence')::numeric END`;
+    const candidates = await db
+      .select({ receipt: pendingReceipts })
       .from(pendingReceipts)
+      .innerJoin(userPreferences, eq(userPreferences.userId, pendingReceipts.uploadedBy))
+      .innerJoin(users, eq(users.id, pendingReceipts.uploadedBy))
+      .innerJoin(householdMembers, and(eq(householdMembers.userId, pendingReceipts.uploadedBy),
+        eq(householdMembers.householdId, pendingReceipts.householdId)))
       .where(
         and(
           eq(pendingReceipts.matchStatus, "pending"),
+          isNull(pendingReceipts.matchedTransactionId),
           lte(pendingReceipts.nextMatchAt, new Date()),
-          isNotNull(pendingReceipts.ocrData),
+          eq(pendingReceipts.ocrStatus, "completed"),
+          eq(userPreferences.autoCreateFromReceipt, true),
+          eq(userPreferences.requireOcrReview, false),
+          isNull(users.erasedAt),
+          inArray(householdMembers.role, ["owner", "admin", "member"]),
+          sql`${userPreferences.ocrConfidenceThreshold} BETWEEN 0 AND 100`,
+          sql`${confidence} BETWEEN ${userPreferences.ocrConfidenceThreshold} AND 100`,
+          sql`${proof}->>'scanId' IS NOT NULL`,
+          sql`${pendingReceipts.ocrConfidence} BETWEEN ${userPreferences.ocrConfidenceThreshold} AND 100`,
         )
       )
-      .orderBy(asc(pendingReceipts.nextMatchAt))
+      .orderBy(asc(pendingReceipts.nextMatchAt), asc(pendingReceipts.id))
       .limit(limit);
+    return candidates.map(({ receipt }) => receipt);
   }
 
   async findTransactionsForMatch(
@@ -352,10 +397,13 @@ export class ReceiptRepository {
       dateMin?: Date;
       dateMax?: Date;
       merchantPattern?: string;
-    }
+      automaticTerms?: AutomaticReceiptTerms;
+    },
+    executor: Pick<typeof db, "select"> = db,
   ) {
     const conditions = [
       eq(transactions.householdId, householdId),
+      eq(accounts.householdId, householdId),
       isNull(transactions.deletedAt),
       or(
         eq(transactions.isPrivate, false),
@@ -366,6 +414,11 @@ export class ReceiptRepository {
         eq(accounts.ownerUserId, userId)
       ),
     ];
+    if (criteria.automaticTerms) {
+      const { amount, currency, date } = criteria.automaticTerms;
+      conditions.push(eq(transactions.type, "expense"), eq(transactions.amount, amount), eq(transactions.date, date),
+        or(eq(transactions.currency, currency), isNull(transactions.currency)), eq(accounts.currency, currency), isNull(accounts.deletedAt));
+    }
 
     if (criteria.amountMin !== undefined) {
       conditions.push(gte(transactions.amount, criteria.amountMin.toString()));
@@ -383,19 +436,19 @@ export class ReceiptRepository {
         lte(transactions.date, criteria.dateMax.toISOString().split("T")[0])
       );
     }
-    if (criteria.merchantPattern) {
+    if (criteria.merchantPattern && !criteria.automaticTerms) {
       conditions.push(
         ilike(transactions.name, `%${criteria.merchantPattern}%`)
       );
     }
 
-    const results = await db
+    const results = await executor
       .select()
       .from(transactions)
       .innerJoin(accounts, eq(transactions.accountId, accounts.id))
       .where(and(...conditions))
       .orderBy(desc(transactions.date), desc(transactions.createdAt), desc(transactions.id))
-      .limit(20);
+      .limit(criteria.automaticTerms ? 2 : 20);
 
     return results.map((row) => row.transactions);
   }

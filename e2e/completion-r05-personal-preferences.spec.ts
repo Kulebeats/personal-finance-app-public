@@ -107,13 +107,14 @@ testWithMutants("personal settings save all nine offered fields and survive a fr
   const save = page.getByRole("button", { name: "Save Preferences", exact: true });
   await expect(save).toBeDisabled();
 
+  const receiptAutomationLabel = "Automatically match or create transactions";
   const changedSwitches = [
     "Remember last used account",
     "Remember category per merchant",
     "Auto-fill today's date",
     "Skip duplicate transactions",
     "Auto-assign categories from rules",
-    "Auto-create transactions",
+    receiptAutomationLabel,
     "Require manual review",
   ];
   for (const label of changedSwitches) await page.getByRole("switch", { name: label }).click();
@@ -177,7 +178,7 @@ testWithMutants("personal settings save all nine offered fields and survive a fr
   expect(reloadResponse.status()).toBe(200);
   expect((await reloadResponse.json()).data.preferences).toMatchObject({ userId: fixture.userId, ...expectedPatch });
   for (const label of changedSwitches) {
-    await expect(page.getByRole("switch", { name: label })).toBeChecked({ checked: label === "Auto-create transactions" });
+    await expect(page.getByRole("switch", { name: label })).toBeChecked({ checked: label === receiptAutomationLabel });
   }
   await expect(page.getByRole("combobox", { name: "Default Transaction Type" })).toContainText("Income");
   await expect(page.getByRole("slider", { name: "OCR Confidence Threshold" })).toHaveAttribute("aria-valuenow", "0");

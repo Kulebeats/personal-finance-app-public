@@ -14,7 +14,6 @@ import {
   tags,
   transactionTags,
   transactions,
-  type OcrExtractedData,
 } from "@shared/schema";
 import {
   ensureMerchantAlias,
@@ -31,14 +30,17 @@ import {
 import { withTransaction, type TransactionType } from "../../utils/withTransaction";
 import { MATCH_AMOUNT_TOLERANCE } from "./matching";
 import { Money } from "../../core/money";
-import { lockedConversionResult, receiptRequestHash, requireVisibleReceiptPosting } from "./conversion-evidence";
+import { lockedConversionResult, receiptRequestHash, requireVisibleReceiptPosting, type ReceiptConversionInput } from "./conversion-evidence";
 import { businessAuditService } from "../BusinessAuditService";
 import type { MatchOrigin } from "./matching.service";
 import { lockTransactionCreateGrant } from "../../repositories/TransactionCreateBoundary";
+import { lockAccountForBalanceMutation } from "../../repositories/TransactionBalanceLock";
 import { auditTransactionUpdate, isPrivateTransactionAudit } from "../transaction/updateAudit";
 import { isPostgresError } from "../../utils/postgresError";
 import { isHouseholdRole } from "../../core/authz/capabilities";
 import { normalizeTagName } from "../../modules/tags/tags.name-guard";
+import { automaticReceiptMerchantMatches, lockAutomaticReceiptConsent, normalizeReceiptAmount, readAutomaticReceiptTerms, readStoredReceiptCurrency,
+  sameReceiptOcr, type OcrMatchObservation } from "./automation";
 
 const RECEIPT_IMPORT_TAG = normalizeTagName("Receipt Import");
 
@@ -46,6 +48,13 @@ export interface ReceiptLinkOptions {
   skipAmountValidation?: boolean;
   ipAddress?: string;
   origin?: MatchOrigin;
+  observed?: OcrMatchObservation;
+}
+
+function requireReceiptCurrency(expected: string | undefined, account: string, posting?: string | null): void {
+  if (expected && (expected !== account || (posting != null && expected !== posting))) {
+    throw new ValidationError("Receipt currency does not match the transaction account and posting currency");
+  }
 }
 
 function assertReceiptAmount(receiptAmount: string, transactionAmount: string): void {
@@ -85,7 +94,7 @@ export class ReceiptTransactionService {
       visibilityUserId
     );
     if (!preview) throw new NotFoundError("Transaction not found");
-    const merchantName = (receipt.ocrData as OcrExtractedData | null)?.merchantName;
+    const merchantName = receipt.ocrData?.merchantName;
     const merchantMatch = merchantName && !preview.merchantId
       ? await resolveMerchantMatch({ householdId, rawName: merchantName })
       : undefined;
@@ -108,12 +117,25 @@ export class ReceiptTransactionService {
         throw new ConflictError("Receipt is already matched to another transaction");
       }
 
-      const [posting] = await tx.select({ amount: transactions.amount, merchantId: transactions.merchantId })
+      const [posting] = await tx.select({ amount: transactions.amount, merchantId: transactions.merchantId,
+        date: transactions.date, type: transactions.type, name: transactions.name })
         .from(transactions).where(and(eq(transactions.id, transactionId), eq(transactions.householdId, householdId))).for("update");
       if (!posting) throw new NotFoundError("Transaction not found");
-      await requireVisibleReceiptPosting(tx, actor, transactionId);
-      const ocrData = locked.ocrData as OcrExtractedData | null;
-      if (ocrData?.amount && !options?.skipAmountValidation) assertReceiptAmount(ocrData.amount, posting.amount);
+      const { accountCurrency, postingCurrency } = await requireVisibleReceiptPosting(tx, actor, transactionId);
+      const ocrData = locked.ocrData;
+      if (options?.origin) {
+        const terms = readAutomaticReceiptTerms(locked, visibilityUserId);
+        if (!terms || !options.observed || !sameReceiptOcr(options.observed, locked) ||
+          terms.currency !== accountCurrency || terms.currency !== postingCurrency || terms.date !== posting.date ||
+          terms.amount !== normalizeReceiptAmount(posting.amount) || posting.type !== "expense" ||
+          !automaticReceiptMerchantMatches(ocrData?.merchantName, posting.name) ||
+          !await lockAutomaticReceiptConsent(tx, visibilityUserId, terms.confidence)) return false;
+        const candidates = await receiptRepository.findTransactionsForMatch(householdId, visibilityUserId, { automaticTerms: terms }, tx);
+        if (candidates.length !== 1 || candidates[0].id !== transactionId) return false;
+      } else {
+        requireReceiptCurrency(readStoredReceiptCurrency(ocrData), accountCurrency, postingCurrency);
+        if (ocrData?.amount && !options?.skipAmountValidation) assertReceiptAmount(ocrData.amount, posting.amount);
+      }
 
       if (merchantMatch?.merchant && !posting.merchantId && ocrData?.merchantName === merchantName) {
         if (merchantMatch.aliasCandidate) {
@@ -161,14 +183,7 @@ export class ReceiptTransactionService {
     receiptId: string,
     householdId: string,
     userId: string,
-    data: {
-      accountId: string;
-      name: string;
-      amount: string;
-      date: string;
-      categoryId?: string;
-      notes?: string;
-    },
+    data: ReceiptConversionInput,
     auditContext?: { ipAddress?: string },
   ): Promise<{ transactionId: string; replayed: boolean }> {
     // R6-08 review: a receipt the caller cannot read is missing before any
@@ -199,8 +214,29 @@ export class ReceiptTransactionService {
     const resolvedMerchantId = merchantMatch.merchant?.id ?? null;
 
     const result = await withTransaction(async (tx) => {
-      const existingId = await lockedConversionResult(tx, receiptId, householdId, userId, requestHash);
-      if (existingId) return { transactionId: existingId, replayed: true };
+      const locked = await lockedConversionResult(tx, receiptId, householdId, userId, requestHash);
+      if (locked.transactionId) return { transactionId: locked.transactionId, replayed: true };
+      const savedReceipt = locked.receipt;
+      if (!data.receiptAction && (savedReceipt.ocrData || savedReceipt.ocrStatus === "completed")) {
+        throw new ValidationError("Review the receipt in a current client before creating its transaction");
+      }
+      const receiptCurrency = readStoredReceiptCurrency(savedReceipt.ocrData);
+      if (receiptCurrency || data.receiptAction === "automatic") {
+        const lockedAccount = await lockAccountForBalanceMutation(tx, data.accountId, householdId);
+        if (lockedAccount.isPrivate && lockedAccount.ownerUserId !== userId) throw new NotFoundError("Account not found");
+        requireReceiptCurrency(receiptCurrency, lockedAccount.currency);
+        if (data.receiptAction === "automatic") {
+          const terms = readAutomaticReceiptTerms(savedReceipt, userId);
+          if (!terms || terms.scanId !== data.receiptScanId || terms.currency !== data.receiptCurrency ||
+            terms.amount !== normalizeReceiptAmount(data.amount) || terms.date !== data.date ||
+            savedReceipt.ocrData?.merchantName !== data.name ||
+            !await lockAutomaticReceiptConsent(tx, userId, terms.confidence)) {
+            throw new ValidationError("Review the receipt before creating its transaction");
+          }
+          const candidates = await receiptRepository.findTransactionsForMatch(householdId, userId, { automaticTerms: terms }, tx);
+          if (candidates.length > 0) throw new ValidationError("Review the receipt and its matching transactions before creating a new one");
+        }
+      }
       const { transaction } =
         await transactionRepository.createWithinTransaction(tx, {
           householdId,

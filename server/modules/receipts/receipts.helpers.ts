@@ -10,17 +10,20 @@
 
 import type { PendingReceipt } from "@shared/schema";
 import type { ReceiptDto } from "@shared/receipt-dto";
+import type { StoredReceiptOcr } from "../../services/receipt/automation";
 
 const iso = (value: Date | null): string | null => (value ? value.toISOString() : null);
 
 export function toReceiptDto(receipt: PendingReceipt): ReceiptDto {
+  const stored: StoredReceiptOcr = receipt.ocrData ?? {};
+  const { verifiedAutomaticTotal: _total, explicitReceiptCurrency, ...ocrData } = stored;
   return {
     id: receipt.id,
     originalFilename: receipt.originalFilename,
     mimeType: receipt.mimeType,
     size: receipt.size,
     ocrStatus: receipt.ocrStatus,
-    ocrData: receipt.ocrData ?? null,
+    ocrData: receipt.ocrData ? { ...ocrData, currency: explicitReceiptCurrency ?? ocrData.currency } : null,
     ocrConfidence: receipt.ocrConfidence ?? null,
     ocrProcessedAt: iso(receipt.ocrProcessedAt),
     matchStatus: receipt.matchStatus,

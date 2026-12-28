@@ -36,7 +36,7 @@ it.each([
   ["autoFillTodayDate", "Auto-fill today's date", false],
   ["skipDuplicateImports", "Skip duplicate transactions", false],
   ["autoAssignCategoriesFromRules", "Auto-assign categories from rules", false],
-  ["autoCreateFromReceipt", "Auto-create transactions", true],
+  ["autoCreateFromReceipt", "Automatically match or create transactions", true],
   ["requireOcrReview", "Require manual review", false],
 ] as const)("saves only the edited offered %s field after acknowledgement", async (field, label, value) => {
   mocks.api.mockResolvedValueOnce(personalEnvelope({ [field]: value })); mount();

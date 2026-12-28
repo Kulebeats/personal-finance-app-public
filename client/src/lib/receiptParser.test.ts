@@ -1,11 +1,11 @@
 /**
  * Receipt parser money-precision tests.
  *
- * The amounts extracted here become persisted pending-receipt/transaction
- * values, so extraction must go through Decimal parsing (parseMoneyString)
- * and produce exact 2-dp money strings.
+ * OCR proposals become pending receipt data. Monetary amounts preserve
+ * precision and use canonical two-decimal strings.
  */
 import { describe, expect, it } from "vitest";
+import { readExplicitReceiptTotal } from "@shared/receipt-total";
 import { calculateConfidence, parseReceiptText } from "./receiptParser";
 
 const RECEIPT = [
@@ -30,8 +30,7 @@ describe("parseReceiptText", () => {
     expect(parsed.tip).toBe("5.00");
   });
 
-  it("handles a trailing decimal point captured by the amount regex", () => {
-    // (\d+\.?\d*) can capture "76." when OCR drops the cents.
+  it("keeps a manual amount proposal when OCR drops the cents", () => {
     const parsed = parseReceiptText("STORE\nTotal: 76.");
     expect(parsed.amount).toBe("76.00");
   });
@@ -82,7 +81,173 @@ describe("parseReceiptText on Zambian receipts", () => {
   });
 });
 
+describe("readExplicitReceiptTotal", () => {
+  it.each([
+    { text: "TOTAL: ZMW 1,234.50", amount: "1234.50", currency: "ZMW" },
+    { text: "Grand Total 45.5 eur", amount: "45.50", currency: "EUR" },
+    { text: "Amount due: ZAR 980", amount: "980.00", currency: "ZAR" },
+    { text: "Amount paid GBP 9.25", amount: "9.25", currency: "GBP" },
+    { text: "TOTAL USD $45.50", amount: "45.50", currency: "USD" },
+    { text: "TOTAL K45.50 ZMW", amount: "45.50", currency: "ZMW" },
+    { text: "TOTAL P45.50 BWP", amount: "45.50", currency: "BWP" },
+    {
+      text: "TOTAL GBP 45.50\nAmount paid 45.5 GBP",
+      amount: "45.50",
+      currency: "GBP",
+    },
+    {
+      text: [
+        "TOTAL ENERGY SHOP", "*** SUBTOTAL USD 44.50 ***", "TOTAL TAX 1.00",
+        "TOTAL USD 45.50", "BALANCE USD 0.00", "TOTAL CASH TENDERED USD 50.00",
+      ].join("\n"),
+      amount: "45.50",
+      currency: "USD",
+    },
+  ])("reads $text from an explicit total", ({ text, amount, currency }) => {
+    expect(readExplicitReceiptTotal(text)).toEqual({ amount, currency });
+    expect(parseReceiptText(text)).toMatchObject({ amount, currency });
+  });
+
+  it.each([
+    "GRANDTOTAL USD 80.00",
+    "AMOUNTDUE USD 80.00",
+    "AMOUNTPAID USD 80.00",
+    "TOTALUSD 80.00",
+    "TOTALK80.00",
+    "GRAND-TOTAL USD 80.00",
+    "*** TOTAL USD 80.00 ***",
+    "TOTAL USD 80.00 ***",
+    "AMOUNT PAYABLE USD 80.00",
+    "TOTAL PAYABLE USD 80.00",
+    "PAYMENT DUE USD 80.00",
+    "BALANCE DUE USD 80.00",
+    "BALANCE OUTSTANDING USD 80.00",
+    "DUE AMOUNT USD 80.00",
+    "Amount to pay USD 80.00",
+    "Net payable USD 80.00",
+    "Minimum payment due USD 80.00",
+  ])("withholds automatic and fallback amounts around a recognizable competing total: %s", (competing) => {
+    const valid = "TOTAL USD 45.50";
+    for (const candidate of [competing, `${valid}\n${competing}`, `${competing}\n${valid}`]) {
+      const text = `STORE\nBread 12.50\n${candidate}`;
+      expect(readExplicitReceiptTotal(text)).toBeUndefined();
+      expect(parseReceiptText(text).amount).toBeUndefined();
+    }
+  });
+
+  it.each([
+    "TOTAL 45.50",
+    "TOTAL $45.50",
+    "TOTAL K45.50",
+    "CURRENCY ZMW\nTOTAL K45.50",
+    "TOTAL ZMW 45.",
+    "TOTAL ZMW 45,50",
+    "TOTAL ZMW 12,34.50",
+    "TOTAL USD 45.500",
+    "TOTAL USD 45.50abc",
+    "TOTAL USD 45.50 80.00",
+    "TOTAL XYZ 45.50",
+    "TOTAL USD 0.00",
+    "TOTAL USD 000.0",
+    "TOTAL USD 45.50\nTOTAL PAID EUR 80.00",
+    "TOTAL PAID EUR 80.00\nTOTAL USD 45.50",
+    "TOTAL USD 45.50\nTOTAL DUE 80.00",
+    "TOTAL DUE 80.00\nTOTAL USD 45.50",
+    "TOTAL USD 45.50\nTOTAL PAYABLE USD 80.00",
+    "TOTAL EUR 45.50 USD",
+    "TOTAL USD K45.50",
+    "TOTAL USD 45.50\nTOTAL USD 44.50",
+    "TOTAL USD 45.50\nTOTAL ZMW 45.50",
+    "TOTAL USD 45.50\nAmount paid 45.50",
+    "TOTAL USD 45.50\nAmount paid 44.50",
+    "TOTAL USD 45.50\nAmount paid USD 45,50",
+    "TOTAL USD 45.50\nTOTAL USD lO.50",
+    "TOTAL USD 45.50\nGrand total:\nUSD 44.50",
+    "SUBTOTAL ZMW 45.50",
+    "Balance USD 45.50",
+    "Total tax USD 45.50",
+    "Amount USD 45.50",
+    "Item A 45.50",
+  ])("requires an unambiguous amount and ISO currency on a total line in %s", (text) => {
+    expect(readExplicitReceiptTotal(text)).toBeUndefined();
+  });
+});
+
+describe("manual receipt amount proposals", () => {
+  it.each(["TOTAL 45.50", "TOTAL K45.50", "TOTAL $45.50", "TOTAL ZMW 45."])(
+    "keeps the amount in %s without supplying a currency",
+    (line) => {
+      const parsed = parseReceiptText(line);
+      expect(parsed.amount).toBe(line.endsWith(".") ? "45.00" : "45.50");
+      expect(parsed.currency).toBeUndefined();
+    },
+  );
+
+  it.each([
+    "TOTAL USD 45,50",
+    "TOTAL USD 45.500",
+    "TOTAL USD 45.50abc",
+    "TOTAL USD 45.50 80.00",
+    "TOTAL USD 45.50\nTOTAL USD 44.50",
+    "TOTAL DUE USD 45.50",
+    "TOTAL PAID USD 45.50",
+    "TOTAL PAYABLE USD 45.50",
+  ])("leaves a malformed or conflicting total unset in %s", (text) => {
+    expect(parseReceiptText(`STORE\nBread 12.50\n${text}`).amount).toBeUndefined();
+  });
+
+  it("does not promote a subtotal or balance to the receipt total", () => {
+    const parsed = parseReceiptText("STORE\nSubtotal: 450.00\nBalance: 400.00");
+    expect(parsed.amount).toBeUndefined();
+    expect(parsed.subtotal).toBe("450.00");
+  });
+});
+
 describe("calculateConfidence", () => {
+  it("counts an amount-paid line once, at its total role", () => {
+    const date = new Date().toISOString().slice(0, 10);
+    const parsed = parseReceiptText(`TOTAL ENERGY SHOP\n${date}\nAmount paid USD 45.50`);
+    expect(parsed).toMatchObject({ amount: "45.50", merchantName: "TOTAL ENERGY SHOP", date, lineItems: [] });
+    expect(calculateConfidence(parsed)).toBe(75);
+  });
+
+  it("requires merchant and item evidence beyond a date and financial summary", () => {
+    const date = new Date().toISOString().slice(0, 10);
+    const parsed = parseReceiptText([
+      "AMOUNT PAID USD 45.50", `Date: ${date}`, "SUBTOTAL 45.50", "CASH 50.00", "CHANGE 4.50",
+    ].join("\n"));
+    expect(parsed).toMatchObject({ amount: "45.50", date, lineItems: [] });
+    expect(parsed.merchantName).toBeUndefined();
+    expect(calculateConfidence(parsed)).toBe(55);
+  });
+
+  it("keeps multiword tender and tax labels out of the 75-point receipt", () => {
+    const date = new Date().toISOString().slice(0, 10);
+    const parsed = parseReceiptText(
+      `CREDIT CARD USD 45.50\nSALES TAX 3.00\nSTORE\n${date}\nTOTAL USD 45.50`,
+    );
+    expect(parsed).toMatchObject({ merchantName: "STORE", date, amount: "45.50", lineItems: [] });
+    expect(calculateConfidence(parsed)).toBe(75);
+  });
+
+  it.each([
+    "BREAD K45.50", "BREAD K 45.50", "BREAD 45.50 K", "BREAD ZMW 45.50",
+    "BREAD ZMW45.50", "BREAD 45.50 ZMW", "BREAD 45.50USD", "BREAD 45.50 (USD)",
+    "BREAD$45.50", "BREAD 45.50 €", "BREAD cad 45.50",
+  ])("keeps a currency-marked item out of merchant and manual total evidence: %s", (item) => {
+    const date = new Date().toISOString().slice(0, 10);
+    const parsed = parseReceiptText(`${date}\n${item}\nTOTAL ZMW 45.50`);
+    expect(parsed.merchantName).toBeUndefined();
+    expect(calculateConfidence(parsed)).toBeLessThan(75);
+    expect(parseReceiptText(`${date}\n${item}`).amount).toBeUndefined();
+  });
+
+  it("keeps dates and settlement lines out of item fallback", () => {
+    const parsed = parseReceiptText("Date: 2026-11-25 80.00\nBALANCE 50.00\n*** SUBTOTAL 45.50 ***");
+    expect(parsed).toMatchObject({ date: "2026-11-25", lineItems: [] });
+    expect(parsed.merchantName).toBeUndefined();
+    expect(parsed.amount).toBeUndefined();
+  });
   it("awards the consistency bonus when subtotal + tax + tip equals total", () => {
     const consistent = calculateConfidence({
       merchantName: "SHOPRITE LUSAKA",

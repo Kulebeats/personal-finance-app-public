@@ -9,7 +9,7 @@ type ReceiptFooterProps = {
     ocrStatus?: string | null;
     matchStatus?: string | null;
   } | null;
-  selectedAccountId: string;
+  canPost: boolean;
   onDelete: () => void;
   isCreatingTransaction: boolean;
 };
@@ -17,7 +17,7 @@ type ReceiptFooterProps = {
 export function ReceiptFooter({
   activeTab,
   receipt,
-  selectedAccountId,
+  canPost,
   onDelete,
   isCreatingTransaction,
 }: ReceiptFooterProps) {
@@ -36,7 +36,7 @@ export function ReceiptFooter({
         <Button
           type="submit"
           form={RECEIPT_REVIEW_FORM_ID}
-          disabled={!selectedAccountId || isCreatingTransaction}
+          disabled={!canPost || isCreatingTransaction}
         >
           {isCreatingTransaction && <Loader2 className="h-4 w-4 mr-2 animate-spin" aria-hidden="true" />}
           Create Transaction

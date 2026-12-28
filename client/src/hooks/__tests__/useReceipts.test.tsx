@@ -156,6 +156,33 @@ describe("useReceipts mutations", () => {
     expect(init?.method).toBe("POST");
     expect(headerOf(init, "x-csrf-token")).toBe("test-csrf");
     expect(headerOf(init, "Content-Type")).toBe("application/json");
+    expect(JSON.parse(String(init?.body))).toMatchObject({ allowAutomaticMatch: false });
+  });
+
+  it.each([
+    { length: 10_000, retainText: true },
+    { length: 10_001, retainText: false },
+  ])("uses the full OCR text and consent only within the request limit ($length)", async ({ length, retainText }) => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ success: true, data: {} }));
+    const { result } = renderHook(useStoreOcrResults, { wrapper: createWrapper() });
+    const rawText = "x".repeat(length);
+
+    await act(async () => {
+      await result.current.mutateAsync({
+        receiptId: "r-1",
+        ocrData: { merchantName: "Shoprite", amount: "150.00", currency: "ZMW", rawText },
+        confidence: 90,
+        rawText,
+        allowAutomaticMatch: true,
+      });
+    });
+
+    const [, init] = mockFetch.mock.calls[0];
+    expect(JSON.parse(String(init?.body))).toEqual({
+      merchantName: "Shoprite", amount: "150.00", currency: "ZMW", confidence: 90,
+      allowAutomaticMatch: retainText,
+      ...(retainText ? { rawText } : {}),
+    });
   });
 
   it("useMatchReceipt POSTs JSON with x-csrf-token", async () => {
@@ -194,12 +221,14 @@ describe("useReceipts mutations", () => {
           name: "Shoprite",
           amount: "150.00",
           date: "2026-07-01",
+          receiptAction: "reviewed",
         },
       });
     });
 
     const [url, init] = mockFetch.mock.calls[0];
     expect(url).toBe("/api/receipts/r-1/create-transaction");
+    expect(JSON.parse(String(init?.body))).toMatchObject({ receiptAction: "reviewed" });
     expect(init?.method).toBe("POST");
     expect(headerOf(init, "x-csrf-token")).toBe("test-csrf");
   });

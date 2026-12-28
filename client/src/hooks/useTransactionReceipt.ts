@@ -1,5 +1,5 @@
 import { toastActionError } from "@/lib/actionErrorToast";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { withProtectedBlob, reportProtectedMediaError } from "@/lib/protected-media";
 import { assertOperationLifetime, captureOperationLifetime, StaleOperationError, type OperationLifetime } from "@/lib/operation-lifetime";
 import { toast } from "sonner";
@@ -8,7 +8,9 @@ import { useMatchReceipt, useStoreOcrResults } from "./useReceipts";
 import type { OcrExtractedData } from "../lib/receiptParser";
 
 export interface UseTransactionReceiptOptions {
+  draftScope?: string | null;
   onAutofill?: (data: OcrExtractedData) => void;
+  onSelectionChange?: () => void;
 }
 
 interface ReceiptAction {
@@ -17,7 +19,12 @@ interface ReceiptAction {
 }
 
 export function useTransactionReceipt(options: UseTransactionReceiptOptions = {}) {
-  const { onAutofill } = options;
+  const callbacks = useRef(options);
+  useLayoutEffect(() => { callbacks.current = options; }, [options]);
+  const { draftScope } = options;
+  const [scopeRevision, advanceScope] = useState(0);
+  const scope = useMemo(() => ({}), [draftScope, scopeRevision]);
+  const currentScope = useRef<object | null>(scope);
   const [scanModalOpen, setScanModalOpen] = useState(false);
   const [linkedReceiptId, setLinkedReceiptIdState] = useState<string | null>(null);
   const linkedReceiptIdRef = useRef<string | null>(null);
@@ -28,17 +35,29 @@ export function useTransactionReceipt(options: UseTransactionReceiptOptions = {}
     onError: error => toast.error(`OCR Failed: ${error}`),
   });
 
-  useEffect(() => () => { actionRef.current = null; linkedReceiptIdRef.current = null; }, []);
+  useEffect(() => () => { currentScope.current = null; actionRef.current = null; linkedReceiptIdRef.current = null; }, []);
 
   const selectReceipt = useCallback((next: string | null) => {
     // Retire receipt purpose before any Blob prefetch or worker preparation.
+    const previous = linkedReceiptIdRef.current;
     actionRef.current = null;
-    cancelProcessing();
     linkedReceiptIdRef.current = next;
+    cancelProcessing();
     setLinkedReceiptIdState(next);
+    if (previous !== null) callbacks.current.onSelectionChange?.();
   }, [cancelProcessing]);
 
-  const clearReceipt = useCallback(() => selectReceipt(null), [selectReceipt]);
+  useLayoutEffect(() => {
+    currentScope.current = scope;
+    if (linkedReceiptIdRef.current !== null) selectReceipt(null);
+    setScanModalOpen(false);
+  }, [scope, selectReceipt]);
+
+  const clearReceipt = useCallback(() => {
+    currentScope.current = null;
+    selectReceipt(null);
+    advanceScope(revision => revision + 1);
+  }, [selectReceipt]);
   const assertReceiptAction = useCallback((action: ReceiptAction) => {
     assertOperationLifetime(action.operation);
     if (actionRef.current !== action || linkedReceiptIdRef.current !== action.receiptId) throw new StaleOperationError();
@@ -51,11 +70,12 @@ export function useTransactionReceipt(options: UseTransactionReceiptOptions = {}
         if (actionRef.current === action) toastActionError("Failed to store OCR results", error);
       },
     });
-    onAutofill?.(data);
-    toast.success("Receipt scanned and form autofilled!");
-  }, [assertReceiptAction, onAutofill, storeOcr]);
+    callbacks.current.onAutofill?.(data);
+    toast.success("Receipt scanned.");
+  }, [assertReceiptAction, storeOcr]);
 
   const handleReceiptUploadSuccess = useCallback((receiptId: string) => {
+    if (draftScope === null || scope !== currentScope.current) return;
     selectReceipt(receiptId);
     const action: ReceiptAction = { receiptId, operation: captureOperationLifetime() };
     actionRef.current = action;
@@ -67,7 +87,7 @@ export function useTransactionReceipt(options: UseTransactionReceiptOptions = {}
         onSuccess: (data, confidence, rawText) => handleOcrSuccess(action, data, confidence, rawText),
       });
     }, action.operation).catch(reportProtectedMediaError);
-  }, [assertReceiptAction, handleOcrSuccess, processImage, selectReceipt]);
+  }, [assertReceiptAction, draftScope, handleOcrSuccess, processImage, scope, selectReceipt]);
 
   const linkReceiptToTransaction = useCallback(async (transactionId: string) => {
     const receiptId = linkedReceiptIdRef.current;

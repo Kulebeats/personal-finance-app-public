@@ -5,11 +5,13 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { pendingReceipts } from "@shared/schema";
+import { eq } from "drizzle-orm";
+import { pendingReceipts, transactions, userPreferences } from "@shared/schema";
 import { db, pool } from "../../../db";
 import {
   createSignedHousehold, insertAccount, type SignedHousehold,
 } from "../../../__tests__/signed-household-fixture";
+import { optInToReceiptAutomation, qualifiedOcr } from "./receipt-automation.fixture";
 
 let fx: SignedHousehold;
 
@@ -23,9 +25,15 @@ async function insertReceipt(): Promise<string> {
 
 const VENDOR = "Synthetic receipt vendor";
 
-function convert(receiptId: string, accountId: string, amount: string, name = VENDOR) {
+function convert(receiptId: string, accountId: string, amount: string, name = VENDOR, extras: Record<string, unknown> = {}) {
   return request(fx.app).post(`/api/receipts/${receiptId}/create-transaction`).set(fx.headers).send({
-    accountId, name, amount, date: "2026-03-12",
+    accountId, name, amount, date: "2026-03-12", ...extras,
+  });
+}
+
+function scan(receiptId: string, overrides: Record<string, unknown> = {}) {
+  return request(fx.app).post(`/api/receipts/${receiptId}/ocr-results`).set(fx.headers).send({
+    ...qualifiedOcr("25.00", "2026-03-12", fx.currency), merchantName: VENDOR, ...overrides,
   });
 }
 
@@ -154,5 +162,99 @@ describe("NEW-18 receipt create-transaction (real Postgres)", () => {
     expect(after.receipt).toEqual({ match_status: "pending", matched_transaction_id: null });
     expect(after.conversions).toEqual([]);
     expect(await conversionTrail(receiptId, accountId)).toEqual(trailBefore);
+  });
+
+  it("withholds old unmarked OCR conversion and allows an explicit correction in the proven denomination", async () => {
+    const accountId = await insertAccount(fx);
+    const foreignAccount = await insertAccount({ ...fx, currency: "ZMW" });
+    const receiptId = await insertReceipt();
+    const draft = await scan(receiptId, { allowAutomaticMatch: undefined, currency: "ZMW" }).expect(200);
+    expect(draft.body.data).toMatchObject({ autoMatched: false });
+    expect(draft.body.data).not.toHaveProperty("canAutoCreate");
+    const detail = await request(fx.app).get(`/api/receipts/${receiptId}`).set(fx.headers).expect(200);
+    expect(detail.body.data.ocrData.currency).toBe(fx.currency);
+    expect(detail.body.data.ocrData).not.toHaveProperty("explicitReceiptCurrency");
+    const before = await state(receiptId, accountId);
+    const trail = await conversionTrail(receiptId, accountId);
+    const foreignBefore = await state(receiptId, foreignAccount);
+    await convert(receiptId, accountId, "25.00").expect(400);
+    await convert(receiptId, foreignAccount, "27.00", VENDOR, { receiptAction: "reviewed" }).expect(400);
+    expect(await state(receiptId, accountId)).toEqual(before);
+    expect(await state(receiptId, foreignAccount)).toEqual(foreignBefore);
+    expect(await conversionTrail(receiptId, accountId)).toEqual(trail);
+    await convert(receiptId, accountId, "27.00", VENDOR, { receiptAction: "reviewed" }).expect(201);
+    expect((await state(receiptId, accountId)).balance).toBe("73.00");
+  });
+
+  it("holds conflicting printed totals from matching and automatic conversion despite eligible preferences", async () => {
+    const accountId = await insertAccount(fx);
+    const receiptId = await insertReceipt();
+    const transactionId = randomUUID();
+    const date = "2026-04-06";
+    await optInToReceiptAutomation(fx.userId);
+    await db.insert(transactions).values({ id: transactionId, accountId, householdId: fx.householdId, ownerUserId: fx.userId,
+      amount: "45.50", currency: fx.currency, date, name: VENDOR, type: "expense" });
+    const before = await state(receiptId, accountId);
+    const refused = await scan(receiptId, { date, amount: "45.50",
+      rawText: `TOTAL ${fx.currency} 45.50\nGRANDTOTAL ${fx.currency} 80.00` }).expect(200);
+    expect(refused.body.data).toMatchObject({ ocrStored: true, autoMatched: false });
+    expect(refused.body.data).not.toHaveProperty("receiptScanId");
+    expect(refused.body.data).not.toHaveProperty("canAutoCreate");
+    expect(await state(receiptId, accountId)).toEqual(before);
+    const trail = await conversionTrail(receiptId, accountId);
+    expect(trail.audits).toHaveLength(1);
+    expect(trail.outbox).toEqual([]);
+    await convert(receiptId, accountId, "45.50", VENDOR, {
+      date, receiptAction: "automatic", receiptCurrency: fx.currency, receiptScanId: randomUUID(),
+    }).expect(400);
+    expect(await state(receiptId, accountId)).toEqual(before);
+    expect(await conversionTrail(receiptId, accountId)).toEqual(trail);
+  });
+
+  it("binds automatic creation to the cleared scan, current consent, intended terms and absence of matching expenses", async () => {
+    const accountId = await insertAccount(fx);
+    const receiptId = await insertReceipt();
+    const date = "2026-04-07";
+    const scanCandidate = (overrides: Record<string, unknown> = {}) => scan(receiptId, { date, ...overrides });
+    const createCandidate = (amount = "25.00", name = VENDOR, extras: Record<string, unknown> = {}) =>
+      convert(receiptId, accountId, amount, name, { date, ...extras });
+    await optInToReceiptAutomation(fx.userId, 90);
+
+    const low = await scanCandidate({ confidence: 89.999 }).expect(200);
+    expect(low.body.data).not.toHaveProperty("canAutoCreate");
+    const initial = await scanCandidate().expect(200);
+    expect(initial.body.data).toMatchObject({ canAutoCreate: true, receiptScanId: expect.any(String) });
+    const current = await scanCandidate().expect(200);
+    expect(current.body.data.receiptScanId).not.toBe(initial.body.data.receiptScanId);
+    const intent = { receiptAction: "automatic", receiptCurrency: fx.currency, receiptScanId: current.body.data.receiptScanId };
+    const before = await state(receiptId, accountId);
+    const trail = await conversionTrail(receiptId, accountId);
+    await createCandidate("25.00", VENDOR, { ...intent, receiptScanId: initial.body.data.receiptScanId }).expect(400);
+    await createCandidate("24.99", VENDOR, intent).expect(400);
+    await createCandidate("25.00", "Edited merchant", intent).expect(400);
+    await db.update(userPreferences).set({ requireOcrReview: true }).where(eq(userPreferences.userId, fx.userId));
+    await createCandidate("25.00", VENDOR, intent).expect(400);
+    expect(await state(receiptId, accountId)).toEqual(before);
+    expect(await conversionTrail(receiptId, accountId)).toEqual(trail);
+    await optInToReceiptAutomation(fx.userId, 90);
+
+    const postingId = randomUUID();
+    await db.insert(transactions).values({ id: postingId, accountId, householdId: fx.householdId, ownerUserId: fx.userId,
+      amount: "25.00", currency: fx.currency, date, name: "Renamed expense", type: "expense" });
+    const withExisting = await state(receiptId, accountId);
+    await createCandidate("25.00", VENDOR, intent).expect(400);
+    expect(await state(receiptId, accountId)).toEqual(withExisting);
+    expect(await conversionTrail(receiptId, accountId)).toEqual(trail);
+    await db.delete(transactions).where(eq(transactions.id, postingId));
+
+    const made = await createCandidate("25.00", VENDOR, intent).expect(201);
+    const after = await state(receiptId, accountId);
+    expect(after.balance).toBe("75.00");
+    expect(after.postings).toHaveLength(1);
+    expect(after.conversions).toEqual([{ transaction_id: made.body.data.transactionId }]);
+    await db.update(userPreferences).set({ autoCreateFromReceipt: false }).where(eq(userPreferences.userId, fx.userId));
+    const replay = await createCandidate().expect(200);
+    expect(replay.body.data.transactionId).toBe(made.body.data.transactionId);
+    expect(await state(receiptId, accountId)).toEqual(after);
   });
 });

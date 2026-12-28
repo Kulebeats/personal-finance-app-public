@@ -24,12 +24,13 @@ import { MAX_MATCH_ATTEMPTS } from "../matching";
 const HOUSEHOLD = "11111111-1111-1111-1111-111111111111";
 const RECEIPT = "22222222-2222-2222-2222-222222222222";
 const UPLOADER = "44444444-4444-4444-4444-444444444444";
-const OCR = { merchantName: "Synthetic Shop", amount: "25.00", date: "2026-11-10" };
-const CANDIDATE = { id: "33333333-3333-3333-3333-333333333333", name: "Synthetic Shop", amount: "25.00", date: "2026-11-10" };
+const OCR = { merchantName: "Synthetic Shop", amount: "25.00", date: "2026-11-10", currency: "ZMW",
+  explicitReceiptCurrency: "ZMW", verifiedAutomaticTotal: { amount: "25.00", currency: "ZMW", confidence: 90, scanId: RECEIPT } };
+const CANDIDATE = { id: "33333333-3333-3333-3333-333333333333", name: "Synthetic Shop", amount: "25.00", date: "2026-11-10", currency: "ZMW" };
 
 function queueWith(matchAttempts: number): void {
   const receipt = { id: RECEIPT, householdId: HOUSEHOLD, uploadedBy: UPLOADER, matchStatus: "pending",
-    matchedTransactionId: null, ocrData: OCR, matchAttempts };
+    matchedTransactionId: null, ocrStatus: "completed", ocrConfidence: "90.00", ocrData: OCR, matchAttempts };
   repo.findForMatching.mockResolvedValue([receipt]);
   repo.findById.mockResolvedValue(receipt);
   repo.findTransactionsForMatch.mockResolvedValue([CANDIDATE]);
