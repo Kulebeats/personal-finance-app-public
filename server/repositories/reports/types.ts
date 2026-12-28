@@ -20,6 +20,9 @@ export type SpendingBreakdownSnapshot = {
   activeAccountsOnly?: boolean;
 };
 
+/** One report's reads: one transaction, and one household date however long they take. */
+export type ReportSnapshot = { tx: TransactionType; today: string };
+
 /**
  * Report context with household and user info
  */

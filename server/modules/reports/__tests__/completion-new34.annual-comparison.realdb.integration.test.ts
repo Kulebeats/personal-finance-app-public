@@ -8,6 +8,7 @@ import {
 } from "@shared/schema";
 import { createSignedHousehold, insertAccount, type SignedHousehold } from "../../../__tests__/signed-household-fixture";
 import { db } from "../../../db";
+import { SpendingReportRepository } from "../../../repositories/reports/SpendingReportRepository";
 import { calendarClock } from "../../../services/householdCalendarToday";
 
 async function annual(actor: SignedHousehold,
@@ -102,6 +103,63 @@ describe("NEW-34 the annual report's comparison with last year", () => {
       // A year that has not begun has nothing to compare.
       expect(await at("2026-09-29T12:00:00Z", 2027)).toBeUndefined();
     } finally {
+      clock.mockRestore();
+      await actor.cleanup();
+    }
+  }, 30_000);
+
+  it("leaves out a capture dated tomorrow for the household, in the totals, the chart and the comparison", async () => {
+    const actor = await createSignedHousehold("new34-annual-west", "ZMW");
+    // 03:00 UTC on 30 September is still 29 September in Los Angeles.
+    const clock = vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2026-09-30T03:00:00Z"));
+    try {
+      await db.update(households).set({ timeZone: "America/Los_Angeles" }).where(eq(households.id, actor.householdId));
+      const capture = (date: string, netWorth: string) => ({
+        date, netWorth, totalAssets: netWorth, totalLiabilities: "0.00", householdId: actor.householdId, currency: "ZMW",
+      });
+      await db.insert(netWorthSnapshots).values([
+        capture("2025-09-29", "100.00"), capture("2025-09-30", "900.00"),
+        capture("2026-09-29", "150.00"), capture("2026-09-30", "200.00"),
+      ]);
+
+      const { comparison, totals, cumulativeSeries } = await annual(actor);
+      expect(comparison).toMatchObject({ previousRange: { from: "2025-01-01", to: "2025-09-29" }, netWorthChangePct: 50 });
+      expect(comparison?.noBasis).not.toContain("netWorth");
+      expect(totals.netWorth.amount).toBe("150.00");
+      expect(cumulativeSeries.find(({ id }) => id === "NetWorth")?.data.map(({ y }) => y.amount)).toEqual(["150.00"]);
+    } finally {
+      clock.mockRestore();
+      await actor.cleanup();
+    }
+  }, 30_000);
+
+  it("keeps one date and one set of rows when midnight and a write fall between its reads", async () => {
+    const actor = await createSignedHousehold("new34-annual-one-snapshot", "ZMW");
+    const clock = vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2026-09-29T23:59:59Z"));
+    const readBreakdown = SpendingReportRepository.prototype.getSpendingBreakdown;
+    const breakdown = vi.spyOn(SpendingReportRepository.prototype, "getSpendingBreakdown");
+    try {
+      const accountId = await insertAccount(actor);
+      const income = (date: string, amount: string) => ({
+        date, amount, householdId: actor.householdId, ownerUserId: actor.userId, accountId,
+        name: "Synthetic snapshot income", type: "income" as const, currency: "ZMW",
+      });
+      await db.insert(transactions).values([
+        income("2025-09-29", "50.00"), income("2025-09-30", "400.00"), income("2026-09-29", "100.00"), income("2026-09-30", "30.00"),
+      ]);
+      breakdown.mockImplementationOnce(async function (this: SpendingReportRepository, ...args) {
+        clock.mockReturnValue(new Date("2026-09-30T00:00:01Z"));
+        await db.insert(transactions).values(income("2026-09-28", "900.00"));
+        return readBreakdown.apply(this, args);
+      });
+
+      const report = await annual(actor);
+      expect(breakdown).toHaveBeenCalledTimes(2);
+      expect(report.totals.income.amount).toBe("100.00");
+      expect(report.breakdown.income.map(({ value }) => value.amount)).toEqual(["100.00"]);
+      expect(report.comparison).toMatchObject({ previousRange: { to: "2025-09-29" }, incomeChangePct: 100 });
+    } finally {
+      breakdown.mockRestore();
       clock.mockRestore();
       await actor.cleanup();
     }

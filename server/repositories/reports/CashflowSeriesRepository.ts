@@ -27,7 +27,7 @@ import { BaseReportRepository } from "./BaseReportRepository";
 import { bucketKeys, bucketLabel } from "./cashflowBuckets";
 import type { ReportsCashflowResponse } from "@shared/reports";
 import type { ReportsCashflowQuery } from "../../modules/reports/reports.validation";
-import type { QueryWithUser } from "./types";
+import type { QueryWithUser, ReportSnapshot } from "./types";
 import {
   moneyFromValue,
   percentOf,
@@ -60,7 +60,9 @@ export class CashflowSeriesRepository extends BaseReportRepository {
   async getCashflow(
     householdId: string,
     query: QueryWithUser<ReportsCashflowQuery>,
+    snapshot?: ReportSnapshot,
   ): Promise<ReportsCashflowResponse> {
+    if (snapshot) return (await this.readCashflow(snapshot.tx, householdId, query, snapshot.today)).report;
     return db.transaction(async tx => (await this.readCashflow(tx, householdId, query)).report,
       { isolationLevel: "repeatable read", accessMode: "read only" });
   }
@@ -78,7 +80,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
 
   /** The report with the household date it counted to, so a caller reading more never asks the clock again. */
   protected async readCashflow(
-    tx: TransactionType, householdId: string, query: QueryWithUser<ReportsCashflowQuery>,
+    tx: TransactionType, householdId: string, query: QueryWithUser<ReportsCashflowQuery>, knownToday?: string,
   ): Promise<{ report: ReportsCashflowResponse; today: string }> {
     const {
       from,
@@ -101,7 +103,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
     const currency = await this.getHouseholdCurrency(householdId, tx);
     const merchantFilterId = merchantId ?? null;
     // VAL-04: a posting dated after the household's today is not an actual yet, nor is its rate needed.
-    const today = await householdToday(tx, householdId);
+    const today = knownToday ?? await householdToday(tx, householdId);
     const countedTo = to < today ? to : today;
 
     const truncInterval = interval === "week" ? "week" : interval;

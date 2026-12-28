@@ -2,9 +2,12 @@ import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
 
 // Mock db before imports
 vi.mock("../../../db", () => {
+  // The annual report's own transaction reads the household's zone; its sub-reports are mocked.
+  const tx = { select: () => ({ from: () => ({ where: async () => [{ timeZone: null }] }) }) };
   const mockDb = {
     select: vi.fn(),
     execute: vi.fn(),
+    transaction: async (read: (reader: typeof tx) => Promise<unknown>) => read(tx),
   };
   return { db: mockDb };
 });

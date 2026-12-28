@@ -16,9 +16,9 @@
  */
 
 import { db } from "../../db";
-import { ForbiddenError } from "../../core/errors";
+import { ConflictError, ForbiddenError } from "../../core/errors";
 import { readAccountActor } from "../AccountReadAudience";
-import { actualsThrough } from "../../services/householdCalendarToday";
+import { actualsThrough, householdToday } from "../../services/householdCalendarToday";
 import type { TransactionType } from "../../utils/withTransaction";
 import { BaseReportRepository } from "./BaseReportRepository";
 import { SpendingReportRepository } from "./SpendingReportRepository";
@@ -87,35 +87,47 @@ export class CompositeReportRepository extends BaseReportRepository {
       timezone,
     } = query;
 
-    const baseCurrency = await this.getHouseholdCurrency(householdId);
-    const toMoneyValue = (value: Money) => toMoneyDtoSafe(value, baseCurrency);
-
     const from = `${year}-01-01`;
     const to = `${year}-12-31`;
     // The totals, their breakdowns and last year's totals count the same rows.
     const countedRows = { includePending, includeTransfers, timezone };
 
-    // Get cashflow data using injected repository
-    const cashflowData = await this.cashflow.getCashflow(householdId, {
-      from,
-      to,
-      interval: "month",
-      scope,
-      userId,
-      ...countedRows,
-    });
+    // The totals, their rows and last year's totals come from one snapshot and one household date, so a
+    // write or midnight between two reads cannot pass for a remainder.
+    const { baseCurrency, through, cashflowData, incomeBreakdown, expenseBreakdown, previousRange, previousCashflow } =
+      await db.transaction(async (tx) => {
+        const baseCurrency = await this.getHouseholdCurrency(householdId, tx);
+        const today = await householdToday(tx, householdId);
+        const through = to < today ? to : today;
+        const cashflowQuery = { interval: "month" as const, scope, userId, ...countedRows };
+        const cashflowData = await this.cashflow.getCashflow(householdId, { from, to, ...cashflowQuery }, { tx, today });
+        const breakdownQuery = { from, to: through, includeOther: true, scope, userId, ...countedRows };
+        const incomeBreakdown = await this.spending.getSpendingBreakdown(
+          householdId, { ...breakdownQuery, groupBy: "category", type: "income" }, { tx, currency: baseCurrency });
+        const expenseBreakdown = await this.spending.getSpendingBreakdown(
+          householdId, { ...breakdownQuery, groupBy: "categoryGroup", type: "expense" }, { tx, currency: baseCurrency });
+        // An unfinished year is compared with the same days of the other one; a year not begun with nothing.
+        const previousRange = compareYear && through >= from
+          ? { from: `${compareYear}-01-01`, to: sameDayInYear(compareYear, through) } : undefined;
+        const previousCashflow = previousRange
+          && await this.cashflow.getCashflow(householdId, { ...previousRange, ...cashflowQuery }, { tx, today });
+        return { baseCurrency, through, cashflowData, incomeBreakdown, expenseBreakdown, previousRange, previousCashflow };
+      }, { isolationLevel: "repeatable read", accessMode: "read only" });
+    const toMoneyValue = (value: Money) => toMoneyDtoSafe(value, baseCurrency);
+    // Captures are dated in UTC, so one can be a day ahead of the household: it is not in this report yet.
+    const readNetWorth = async (range: { from: string; to: string }) => {
+      const report = await this.netWorth.getNetWorth(householdId, { ...range, interval: "month", scope, userId });
+      if (report.range.baseCurrency !== baseCurrency) {
+        throw new ConflictError("The household currency changed while this report was being prepared. Try again.");
+      }
+      return report;
+    };
     // Cashflow counts started household months, including months with no activity.
     // Keep the annual report's minimum divisor for a wholly future year.
     const monthsInRange = Math.max(1, cashflowData.range.elapsedPeriods ?? 0);
 
     // Get net worth for beginning and end of year
-    const netWorthData = await this.netWorth.getNetWorth(householdId, {
-      from,
-      to,
-      interval: "month",
-      scope,
-      userId,
-    });
+    const netWorthData = await readNetWorth({ from, to: through });
 
     const netWorthSeries = netWorthData.series[0]?.data || [];
     const beginningNetWorth = netWorthSeries[0]?.y
@@ -157,7 +169,7 @@ export class CompositeReportRepository extends BaseReportRepository {
       avgMonthlyNetWorthChange: toMoneyValue(avgMonthlyNetWorthChange),
     };
 
-    const capturesByMonthStart = latestCapturesByMonth(netWorthData, from, to);
+    const capturesByMonthStart = latestCapturesByMonth(netWorthData, from, through);
     const monthly = cashflowData.series.map((s, idx) => {
       const prevNetWorth =
         idx > 0 && netWorthSeries[idx - 1]?.y
@@ -243,43 +255,9 @@ export class CompositeReportRepository extends BaseReportRepository {
       { id: "NetWorth", data: nwSeriesData },
     ];
 
-    // Get breakdowns using spending repository
-    const incomeBreakdown = await this.spending.getSpendingBreakdown(
-      householdId,
-      {
-        from,
-        to,
-        groupBy: "category",
-        type: "income",
-        includeOther: true,
-        scope,
-        userId,
-        ...countedRows,
-      }
-    );
-
-    const expenseBreakdown = await this.spending.getSpendingBreakdown(
-      householdId,
-      {
-        from,
-        to,
-        groupBy: "categoryGroup",
-        type: "expense",
-        includeOther: true,
-        scope,
-        userId,
-        ...countedRows,
-      }
-    );
-
     let comparison: ReportsAnnualResponse["comparison"];
-    // An unfinished year is compared with the same days of the other one; a year not begun with nothing.
-    const through = compareYear ? await actualsThrough(db, householdId, to) : to;
-    if (compareYear && through >= from) {
-      const previousRange = { from: `${compareYear}-01-01`, to: sameDayInYear(compareYear, through) };
-      const previousQuery = { ...previousRange, interval: "month" as const, scope, userId };
-      const previousCashflow = await this.cashflow.getCashflow(householdId, { ...previousQuery, ...countedRows });
-      const previousNetWorth = await this.netWorth.getNetWorth(householdId, previousQuery);
+    if (previousRange && previousCashflow) {
+      const previousNetWorth = await readNetWorth(previousRange);
       const previousIncome = moneyFromDto(previousCashflow.totals.income, baseCurrency);
       const previousExpenses = moneyFromDto(previousCashflow.totals.expenses, baseCurrency);
       comparison = compareAnnualFigures({
