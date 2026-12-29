@@ -1,10 +1,7 @@
 import type { ReportsCompareMode, ReportsInterval } from "@shared/reports";
-import type { MoneyDto } from "@shared/money";
 import { calendarDaysBetween, shiftCalendarDate } from "@shared/household-calendar";
-import { Money } from "../../core/money";
 import { sameDayInYear } from "./annualComparison";
 import { bucketStart } from "./cashflowBuckets";
-import { moneyFromDto } from "./moneyUtils";
 
 type DateRange = { from: string; to: string };
 type ComparedMode = Exclude<ReportsCompareMode, "none">;
@@ -20,19 +17,15 @@ export function comparedRange({ from, to }: DateRange, mode: ComparedMode): Date
 }
 
 /**
- * The compared days' amounts under the buckets of the current range. Each day joins the bucket of the day it
- * is compared with, so the buckets add up to the compared total even where the two ranges touch a different
- * number of weeks or months. A bucket with no compared day (a 29 February) is absent.
+ * The bucket of the current range that a compared day belongs to: the bucket of the day it is compared with.
+ * The buckets then add up to the compared total even where the two ranges touch a different number of weeks
+ * or months. No compared day falls on a 29 February the earlier year did not have.
  */
-export function comparedByBucket(
-  days: ReadonlyArray<{ periodStart: string; expenses: MoneyDto }>,
-  current: DateRange, previous: DateRange, mode: ComparedMode, interval: ReportsInterval, currency: string,
-): Map<string, Money> {
-  return days.reduce((buckets, { periodStart, expenses }) => {
-    const comparedWith = mode === "previous_year" ? sameDayYearsAway(periodStart, 1)
-      : shiftCalendarDate(current.from, calendarDaysBetween(previous.from, periodStart));
-    // 28 February stands in for a range that starts on 29 February.
-    const bucket = bucketStart(comparedWith < current.from ? current.from : comparedWith, interval);
-    return buckets.set(bucket, (buckets.get(bucket) ?? Money.zero(currency)).add(moneyFromDto(expenses, currency)));
-  }, new Map<string, Money>());
+export function comparedBucket(
+  day: string, current: DateRange, previous: DateRange, mode: ComparedMode, interval: ReportsInterval,
+): string {
+  const comparedWith = mode === "previous_year" ? sameDayYearsAway(day, 1)
+    : shiftCalendarDate(current.from, calendarDaysBetween(previous.from, day));
+  // 28 February stands in for a range that starts on 29 February.
+  return bucketStart(comparedWith < current.from ? current.from : comparedWith, interval);
 }

@@ -1,7 +1,8 @@
+import { eq } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ReportsSpendingTrendResponse } from "@shared/reports";
-import { transactions } from "@shared/schema";
+import { householdFxRateOverrides, transactions } from "@shared/schema";
 import { createSignedHousehold, insertAccount, type SignedHousehold } from "../../../__tests__/signed-household-fixture";
 import { db } from "../../../db";
 
@@ -30,8 +31,8 @@ describe("NEW-34 signed spending trend comparison", () => {
   }, 30_000);
   afterAll(() => owner?.cleanup());
 
-  async function trend(query: Record<string, string>): Promise<ReportsSpendingTrendResponse> {
-    const response = await request(owner.app).get("/api/reports/spending/trend").set(owner.headers)
+  async function trend(query: Record<string, string>, actor = owner): Promise<ReportsSpendingTrendResponse> {
+    const response = await request(actor.app).get("/api/reports/spending/trend").set(actor.headers)
       .query({ scope: "household", ...query }).expect(200);
     return response.body.data;
   }
@@ -73,6 +74,39 @@ describe("NEW-34 signed spending trend comparison", () => {
     const leapDay = await trend({ from: "2024-02-29", to: "2024-02-29", interval: "day", compare: "previous_year" });
     expect(leapDay.series).toEqual([{ date: "2024-02-29", current: money("11.00"), previous: money("7.00") }]);
   });
+
+  it("rounds an earlier bucket once, like the current one", async () => {
+    const actor = await createSignedHousehold("new34-trend-rounding", "ZMW");
+    try {
+      const accountId = await insertAccount(actor, { currency: "USD" });
+      await db.insert(householdFxRateOverrides).values({
+        householdId: actor.householdId, actorUserId: actor.userId, fromCurrency: "USD", toCurrency: "ZMW",
+        rate: "25.004", effectiveDate: "2026-01-01", validThrough: "2026-03-01",
+      });
+      const days = ["2026-01-10", "2026-01-20", "2026-01-21", "2026-01-23", "2026-02-04", "2026-02-06", "2026-02-10", "2026-02-20"];
+      await db.insert(transactions).values(days.map(date => ({
+        householdId: actor.householdId, ownerUserId: actor.userId, accountId, type: "expense" as const,
+        currency: "USD", name: "Synthetic USD expense", date, amount: "1.00",
+      })));
+
+      // Four dollars each side: 100.016, never four days of 25.00.
+      const month = await trend({ from: "2026-02-01", to: "2026-02-28", interval: "month", compare: "previous_period" }, actor);
+      expect(month.series).toEqual([{ date: "2026-02-01", current: money("100.02"), previous: money("100.02") }]);
+      expect(month.totals).toMatchObject({ current: money("100.02"), previous: money("100.02"), changePct: 0 });
+
+      // Wednesday to Tuesday: the first and last weeks are partial, and so are the ones they are compared with.
+      const weeks = await trend({ from: "2026-02-04", to: "2026-02-17", interval: "week", compare: "previous_period" }, actor);
+      expect(weeks.series).toEqual([
+        { date: "2026-02-02", current: money("50.01"), previous: money("50.01") },
+        { date: "2026-02-09", current: money("25.00"), previous: money("0.00") },
+        { date: "2026-02-16", current: money("0.00"), previous: money("0.00") },
+      ]);
+    } finally {
+      await actor.cleanup(async () => {
+        await db.delete(householdFxRateOverrides).where(eq(householdFxRateOverrides.householdId, actor.householdId));
+      });
+    }
+  }, 30_000);
 
   it("sends no earlier figures when nothing is compared", async () => {
     const report = await trend({ from: "2026-03-01", to: "2026-03-31", interval: "month", compare: "none" });

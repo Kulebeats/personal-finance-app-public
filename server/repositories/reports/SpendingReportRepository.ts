@@ -37,7 +37,7 @@ import {
 // Import cashflow for trend comparison
 import { CashflowReportRepository } from "./CashflowReportRepository";
 import { footToTotal } from "./footing";
-import { comparedByBucket, comparedRange } from "./trendComparison";
+import { comparedBucket, comparedRange } from "./trendComparison";
 import {
   assertSpendingInputs, bookedSpendingCurrency, spendingBreakdownSelection, withSpendingBreakdownSnapshot,
 } from "./spendingBreakdownInputs";
@@ -279,24 +279,23 @@ export class SpendingReportRepository extends BaseReportRepository {
     });
     const currentTotal = currentCashflow.totals.expenses;
 
-    // The compared days are read one by one, then placed under the current range's buckets.
+    // The compared days are gathered under the current range's buckets before anything is rounded.
     let previousTotal: MoneyDto | undefined;
-    let previousByDate = new Map<string, Money>();
+    let previousByDate = new Map<string, MoneyDto>();
 
     if (compare !== "none") {
       const previousRange = comparedRange({ from, to }, compare);
-      const previousCashflow = await this.cashflowRepo.getCashflow(householdId, {
+      const previousCashflow = await this.cashflowRepo.getCashflowByDay(householdId, {
         ...previousRange,
-        interval: "day",
         includePending,
         includeTransfers,
         merchantId,
         timezone,
         userId,
         scope,
-      });
+      }, day => comparedBucket(day, { from, to }, previousRange, compare, interval));
       previousTotal = previousCashflow.totals.expenses;
-      previousByDate = comparedByBucket(previousCashflow.series, { from, to }, previousRange, compare, interval, currency);
+      previousByDate = new Map(previousCashflow.series.map(s => [s.periodStart, s.expenses]));
     }
 
     const currentTotalMoney = moneyFromDto(currentTotal, currency);
@@ -323,14 +322,11 @@ export class SpendingReportRepository extends BaseReportRepository {
             ? changePct
             : undefined,
       },
-      series: currentCashflow.series.map((s) => {
-        const previous = previousByDate.get(s.periodStart);
-        return {
-          date: s.periodStart,
-          current: s.expenses,
-          previous: previous && toMoneyDtoSafe(previous, currency),
-        };
-      }),
+      series: currentCashflow.series.map((s) => ({
+        date: s.periodStart,
+        current: s.expenses,
+        previous: previousByDate.get(s.periodStart),
+      })),
     };
   }
 
