@@ -59,7 +59,8 @@ function netWorth(history: number): ReportsNetWorthResponse {
     latest: { date: "2026-03-15", netWorth: amount(0), assets: amount(0), liabilities: amount(0) },
     series: [{
       id: "Net Worth",
-      data: [{ x: "2026-01-31", y: amount(history) }, { x: "2026-03-15", y: amount(0) }],
+      // Two January readings: only the later one stands for the month.
+      data: [{ x: "2026-01-02", y: amount(5) }, { x: "2026-01-31", y: amount(history) }, { x: "2026-03-15", y: amount(0) }],
     }],
   };
 }
@@ -269,6 +270,22 @@ describe("Annual forecast report freshness", () => {
       await act(async () => releaseMarch(ok(forecast("income", 1111))));
       expect(points()).toEqual(april);
     }
+  });
+
+  it.each([
+    ["the server projected nothing", []],
+    ["an earlier projection is still cached", forecast("net-worth", 9401).projection],
+  ])("draws no forecast from a net worth that leaves investments out when %s", async (_case, projection) => {
+    overrides.set(netWorthPath, Promise.resolve(ok({ ...netWorth(231), incomplete: true, omittedValuations: ["holdings"] })));
+    overrides.set(forecastPath, Promise.resolve(ok({ ...forecast("net-worth", 1), projection })));
+    mountWidget();
+    await screen.findByTestId("forecast-points");
+    expect(screen.getByText(/investment holdings have no current value/)).toBeTruthy();
+    expect(points()).toEqual([
+      { x: "2026-01", History: 231, Forecast: null, "Lower Bound": null, "Upper Bound": null },
+      { x: "2026-02", History: null, Forecast: null, "Lower Bound": null, "Upper Bound": null },
+      { x: "2026-03", History: 0, Forecast: null, "Lower Bound": null, "Upper Bound": null },
+    ]);
   });
 
   it("shows an empty state when both successful reports have no points", async () => {

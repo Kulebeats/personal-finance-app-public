@@ -1,7 +1,7 @@
 import type { MoneyDto } from "@shared/money";
 import {
   DEFAULT_CUSTOM_CHART_PERIOD, canUseCustomChartMetric, customChartComparison, customChartGroup,
-  type CustomChartPeriod, type CustomChartQueryConfig, type ReportsCashflowResponse, type ReportsCustomResponse,
+  type CustomChartPeriod, type CustomChartQueryConfig, type ReportsCashflowResponse, type ReportsCustomResponse, type ReportsNetWorthResponse,
 } from "@shared/reports";
 import { ValidationError } from "../../core/errors";
 import { Money } from "../../core/money";
@@ -10,6 +10,7 @@ import { shiftCalendarDate } from "@shared/household-calendar";
 import { addCalendarMonths } from "../../services/goal/goalCalendarDays";
 import { householdToday, HouseholdCalendarUnavailable } from "../../services/householdCalendarToday";
 import { moneyFromDto, percentOf } from "./moneyUtils";
+import { monthOf, monthsBetween } from "./netWorthGaps";
 import type { SpendingReportRepository } from "./SpendingReportRepository";
 import type { CashflowReportRepository } from "./CashflowReportRepository";
 import type { NetWorthReportRepository } from "./NetWorthReportRepository";
@@ -24,6 +25,28 @@ export type AnalyticsForecastContext = {
   cashflow: Pick<CashflowReportRepository, "getCashflow">;
   netWorth: Pick<NetWorthReportRepository, "getNetWorth">;
 };
+
+/** How far into its month a date falls, up to 1 on the last day. */
+function monthShare(date: string): number {
+  const nextMonth = addCalendarMonths(monthOf(date) + "-01", 1);
+  const lastDay = shiftCalendarDate(nextMonth, -1);
+  return Number.parseInt(date.slice(8, 10), 10) / Number.parseInt(lastDay.slice(8, 10), 10);
+}
+
+/**
+ * Net worth is captured daily, so each month's last capture stands for it, placed by its own date.
+ * Counting captures as months would stretch a few days' change over the whole forecast.
+ */
+function monthlyBalances(captures: ReportsNetWorthResponse["series"][number]["data"], firstForecastMonth: string) {
+  const lastOfMonth = new Map(captures.map((capture) => [monthOf(capture.x), capture]));
+  const balances = [...lastOfMonth.values()];
+  const firstDate = balances[0]?.x ?? firstForecastMonth;
+  return {
+    points: balances.map(({ x, y }) => ({ x: monthsBetween(firstDate, x) + monthShare(x), y })),
+    // Each forecast month is valued at its end.
+    firstX: monthsBetween(firstDate, firstForecastMonth) + 1,
+  };
+}
 
 export async function getForecast(
   ctx: AnalyticsForecastContext,
@@ -60,7 +83,7 @@ export async function getForecast(
     from = addCalendarMonths(currentMonth, -baselineMonths);
     to = shiftCalendarDate(currentMonth, -1);
   } else if (householdDay !== undefined) {
-    from = addCalendarMonths(householdDay, -baselineMonths);
+    from = addCalendarMonths(`${householdDay.slice(0, 7)}-01`, 1 - baselineMonths);
     to = householdDay;
   } else {
     // Preserve the date range for invalid saved zones. Each history reader still
@@ -73,6 +96,9 @@ export async function getForecast(
   }
 
   let dataPoints: Array<{ x: number; y: number }> = [];
+  let firstForecastDay = householdDay;
+  let firstX: number | undefined;
+  let isPartialValue = false;
   const toNumber = (value?: MoneyDto) =>
     value ? moneyFromDto(value, currency).toNumber() : 0;
 
@@ -84,10 +110,12 @@ export async function getForecast(
       scope: scope as "household" | "mine",
       userId,
     });
-    dataPoints = (nwData.series[0]?.data || []).map((d, i) => ({
-      x: i,
-      y: toNumber(d.y),
-    }));
+    // This month already has a balance, so the forecast starts with the next one.
+    firstForecastDay = addCalendarMonths(`${to.slice(0, 7)}-01`, 1);
+    const monthly = monthlyBalances(nwData.series[0]?.data ?? [], firstForecastDay);
+    dataPoints = monthly.points.map(({ x, y }) => ({ x, y: toNumber(y) }));
+    firstX = monthly.firstX;
+    isPartialValue = nwData.incomplete === true;
   } else if (
     metric === "expenses" ||
     metric === "income" ||
@@ -129,15 +157,17 @@ export async function getForecast(
     dataPoints,
     projectionMonths,
     confidenceLevel,
-    householdDay,
+    firstForecastDay,
     // Every metric except these two is net worth or net savings, which can be negative.
     metric !== "income" && metric !== "expenses",
+    firstX,
   );
 
   return {
     metric,
     baseline: result.baseline,
-    projection: result.projection,
+    // FIN-14: a total that leaves investments out says nothing about where net worth is heading.
+    projection: isPartialValue ? [] : result.projection,
     confidenceLevel,
   };
 }

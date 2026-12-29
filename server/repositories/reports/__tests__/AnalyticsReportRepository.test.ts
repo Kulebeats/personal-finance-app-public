@@ -264,9 +264,9 @@ describe("AnalyticsReportRepository", () => {
           {
             id: "Net Worth",
             data: [
-              { x: "Jan", y: money(50000) },
-              { x: "Feb", y: money(52000) },
-              { x: "Mar", y: money(54000) },
+              { x: "2026-01-31", y: money(50000) },
+              { x: "2026-02-28", y: money(52000) },
+              { x: "2026-03-31", y: money(54000) },
             ],
           },
         ],
