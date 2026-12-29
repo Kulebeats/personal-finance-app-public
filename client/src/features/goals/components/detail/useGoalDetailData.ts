@@ -14,11 +14,9 @@ import {
   usePayoffScenarios,
   useCalculatePayoff,
   useUnlinkTransaction,
-  useDebtStrategy,
   type PayoffScenario,
 } from "@/hooks/useGoals";
 import { parseMoney } from "@/lib/utils";
-import { isGoalProgressHidden } from "../GoalProgressHidden";
 import type { ScenarioKey } from "../GoalDetailTypes";
 import { useGoalDetailRead } from "./useGoalDetailRead";
 
@@ -90,7 +88,6 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     open && isPayDownGoal ? goalId : ""
   );
   const calculatePayoff = useCalculatePayoff(goalId);
-  const debtStrategy = useDebtStrategy();
 
   // Derived values
   const goalCurrency = goal?.currency ?? "ZMW";
@@ -103,12 +100,6 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     () => accounts.filter((account) => account.currency === goalCurrency),
     [accounts, goalCurrency]
   );
-
-  const payDownGoalMap = useMemo(() => {
-    const map = new Map<string, (typeof payDownGoals)[number]>();
-    payDownGoals.forEach((item) => map.set(item.id, item));
-    return map;
-  }, [payDownGoals]);
 
   // Amount calculations
   const targetAmount = goal ? parseAmount(goal.targetAmount) : 0;
@@ -132,24 +123,6 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     (assignment) =>
       assignment.assignmentType === "full_balance" && assignment.autoUpdate
   );
-
-  // Debt strategy inputs
-  const debtInputs = useMemo(
-    () =>
-      payDownGoals
-        // A withheld balance would enter the strategy as zero.
-        .filter((item) => item.interestRate && item.minimumPayment && !isGoalProgressHidden(item))
-        .map((item) => ({
-          id: item.id,
-          balance: Math.abs(parseAmount(item.currentAmount)),
-          rate: parseAmount(item.interestRate),
-          minPayment: parseAmount(item.minimumPayment),
-        }))
-        .filter((item) => item.balance > 0 && item.minPayment >= 0),
-    [payDownGoals]
-  );
-
-  const canRunStrategies = debtInputs.length >= 2;
 
   // Scenario keys
   const availableScenarioKeys = useMemo<ScenarioKey[]>(() => {
@@ -248,11 +221,8 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
 
     // Pay down specific
     payDownGoals,
-    payDownGoalMap,
     debtAccountId,
     paymentTransactions,
-    debtInputs,
-    canRunStrategies,
     isPayDownGoal,
 
     // Amount calculations
@@ -290,7 +260,6 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     // Mutations
     assignAccount,
     unlinkTransaction,
-    debtStrategy,
   };
 }
 

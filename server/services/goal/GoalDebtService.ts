@@ -1,5 +1,7 @@
 ﻿import { ValidationError } from "../../utils/errorHandler";
-import { debtPayoffCalculator } from "../DebtPayoffCalculator";
+import { db } from "../../db";
+import { debtPayoffCalculator, type StrategyDebt } from "../DebtPayoffCalculator";
+import { householdToday } from "../householdCalendarToday";
 import { GoalContributionService } from "./GoalContributionService";
 import { Money } from "../../core/money";
 import type { HouseholdContext } from "../../middleware/householdGuard";
@@ -48,7 +50,8 @@ export class GoalDebtService extends GoalContributionService {
       balanceMoney.toNumber(),
       apr,
       data.monthlyPayment,
-      data.oneTimePayment ?? 0
+      data.oneTimePayment ?? 0,
+      await householdToday(db, actor.householdId),
     );
   }
 
@@ -84,6 +87,7 @@ export class GoalDebtService extends GoalContributionService {
       minimumPayment: minimumPaymentMoney.toNumber(),
       currentPayment: currentPaymentMoney.toNumber(),
       oneTimePayment: oneTimePaymentMoney.toNumber(),
+      today: await householdToday(db, actor.householdId),
     });
   }
 
@@ -93,19 +97,16 @@ export class GoalDebtService extends GoalContributionService {
   }
 
   async calculateDebtStrategy(
+    householdId: string,
     method: "snowball" | "avalanche",
-    debts: Array<{
-      id: string;
-      balance: number;
-      rate: number;
-      minPayment: number;
-    }>
+    debts: StrategyDebt[],
   ) {
+    const today = await householdToday(db, householdId);
     if (method === "snowball") {
-      return debtPayoffCalculator.calculateSnowball(debts);
+      return debtPayoffCalculator.calculateSnowball(debts, today);
     }
 
-    return debtPayoffCalculator.calculateAvalanche(debts);
+    return debtPayoffCalculator.calculateAvalanche(debts, today);
   }
 
   /**

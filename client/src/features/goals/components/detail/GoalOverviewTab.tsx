@@ -12,10 +12,11 @@ import {
 } from "@/components/ui/select";
 import type { PayoffScenario } from "@/hooks/useGoals";
 
-import { DebtStrategyPanel } from "../DebtStrategyPanel";
+import { DebtStrategyComparison } from "../DebtStrategyComparison";
 import { GoalDetailsSection } from "../GoalDetailsSection";
 import { GoalProgressChart } from "../GoalProgressChart";
-import type { ScenarioKey, StrategyRow } from "../GoalDetailTypes";
+import type { ScenarioKey } from "../GoalDetailTypes";
+import type { DebtStrategies } from "./useDebtStrategies";
 import type { GoalDetailData } from "./useGoalDetailData";
 
 export interface GoalOverviewTabProps {
@@ -41,11 +42,7 @@ export interface GoalOverviewTabProps {
   setCustomOneTime: Dispatch<SetStateAction<string>>;
   handleCustomPayoff: () => void;
   calculatePayoff: GoalDetailData["calculatePayoff"];
-  handleRunStrategies: () => void;
-  canRunStrategies: boolean;
-  debtStrategy: GoalDetailData["debtStrategy"];
-  snowballRows: StrategyRow[];
-  avalancheRows: StrategyRow[];
+  debtStrategies: DebtStrategies;
   contributionEnabled: boolean;
   hasAutoSyncAssignments: boolean;
   canContribute: boolean;
@@ -75,11 +72,7 @@ export function GoalOverviewTab({
   setCustomOneTime,
   handleCustomPayoff,
   calculatePayoff,
-  handleRunStrategies,
-  canRunStrategies,
-  debtStrategy,
-  snowballRows,
-  avalancheRows,
+  debtStrategies,
   contributionEnabled,
   hasAutoSyncAssignments,
   canContribute,
@@ -177,51 +170,13 @@ export function GoalOverviewTab({
               {calculatePayoff.data ? (
                 <div className="text-xs text-muted-foreground">
                   Payoff date: {calculatePayoff.data.payoffDate ?? "N/A"} |{" "}
-                  Interest: {formatCurrency(calculatePayoff.data.totalInterest)}
+                  Interest: {calculatePayoff.data.payoffDate ? formatCurrency(calculatePayoff.data.totalInterest) : "N/A"}
                 </div>
               ) : null}
             </div>
           </div>
 
-          <div className="border rounded-lg p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="text-sm font-medium">
-                  Debt strategy comparison
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  Uses your current pay down goals.
-                </div>
-              </div>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={handleRunStrategies}
-                disabled={!canRunStrategies || debtStrategy.isPending}
-              >
-                {debtStrategy.isPending ? "Running..." : "Run strategies"}
-              </Button>
-            </div>
-            {!canRunStrategies ? (
-              <p className="text-xs text-muted-foreground">
-                Add at least two pay down goals to compare snowball and
-                avalanche.
-              </p>
-            ) : (
-              <div className="grid gap-3 md:grid-cols-2">
-                <DebtStrategyPanel
-                  title="Snowball"
-                  rows={snowballRows}
-                  formatCurrency={formatCurrency}
-                />
-                <DebtStrategyPanel
-                  title="Avalanche"
-                  rows={avalancheRows}
-                  formatCurrency={formatCurrency}
-                />
-              </div>
-            )}
-          </div>
+          <DebtStrategyComparison strategies={debtStrategies} formatCurrency={formatCurrency} />
         </div>
       ) : null}
 

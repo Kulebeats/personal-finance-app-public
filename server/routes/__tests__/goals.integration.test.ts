@@ -935,6 +935,7 @@ describe("Goals Integration", () => {
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(mockGoalService.calculateDebtStrategy).toHaveBeenCalledWith(
+        expect.any(String),
         "snowball",
         [{ id: debtId, balance: 1000, rate: 12, minPayment: 50 }]
       );

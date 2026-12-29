@@ -63,7 +63,7 @@ function remainingAndPercent(goal: Goal) {
 
 /**
  * A debt goal's projected interest, in the goal's own currency.
- * debtPayoffCalculator.calculatePayoff takes numbers (legacy boundary).
+ * debtPayoffCalculator.simulatePayoff takes numbers (legacy boundary).
  */
 function projectedInterestFor(goal: Goal): Money {
   const balance = new Money(goal.currentAmount).abs().toNumber();
@@ -73,7 +73,7 @@ function projectedInterestFor(goal: Goal): Money {
     return Money.zero();
   }
   const oneTimePayment = goal.oneTimePayment ? new Money(goal.oneTimePayment) : Money.zero();
-  const scenario = debtPayoffCalculator.calculatePayoff(
+  const scenario = debtPayoffCalculator.simulatePayoff(
     balance, apr, monthlyPaymentMoney.toNumber(), oneTimePayment.toNumber(),
   );
   return new Money(scenario.totalInterest);
@@ -296,7 +296,7 @@ export class GoalQueryService extends GoalBaseService {
           : Money.zero();
 
         // Convert to numbers at the boundary for debtPayoffCalculator (legacy API)
-        const scenario = debtPayoffCalculator.calculatePayoff(
+        const scenario = debtPayoffCalculator.simulatePayoff(
           balanceMoney.toNumber(),
           apr,
           monthlyPaymentMoney.toNumber(),

@@ -1,11 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { parseMoney } from "@/lib/utils";
 
-import type {
-  DebtStrategyResult,
-  ScenarioKey,
-  StrategyRow,
-} from "../GoalDetailTypes";
+import type { ScenarioKey } from "../GoalDetailTypes";
+import { useDebtStrategies } from "./useDebtStrategies";
 import { getScenarioData, useGoalDetailData } from "./useGoalDetailData";
 
 function parseAmount(value?: string | number | null) {
@@ -25,10 +22,7 @@ export function useGoalDetailState(
   const [customOneTime, setCustomOneTime] = useState("");
   const [scenarioKey, setScenarioKey] = useState<ScenarioKey>("current");
 
-  const [snowballStrategy, setSnowballStrategy] =
-    useState<DebtStrategyResult | null>(null);
-  const [avalancheStrategy, setAvalancheStrategy] =
-    useState<DebtStrategyResult | null>(null);
+  const debtStrategies = useDebtStrategies(data.goal, data.payDownGoals);
 
   const scenarioData = useMemo(
     () =>
@@ -79,24 +73,6 @@ export function useGoalDetailState(
     );
   };
 
-  const handleRunStrategies = async () => {
-    if (data.debtInputs.length < 2) return;
-    try {
-      const snowball = await data.debtStrategy.mutateAsync({
-        method: "snowball",
-        debts: data.debtInputs,
-      });
-      const avalanche = await data.debtStrategy.mutateAsync({
-        method: "avalanche",
-        debts: data.debtInputs,
-      });
-      setSnowballStrategy(snowball);
-      setAvalancheStrategy(avalanche);
-    } catch {
-      return;
-    }
-  };
-
   useEffect(() => {
     if (scenarioKey === "custom") {
       const hasCustom =
@@ -106,44 +82,6 @@ export function useGoalDetailState(
       }
     }
   }, [data.calculatePayoff.data, data.payoffScenarios.data, scenarioKey]);
-
-  const snowballRows = useMemo<StrategyRow[]>(
-    () =>
-      snowballStrategy
-        ? [...snowballStrategy]
-            .sort((a, b) => a.payoffOrder - b.payoffOrder)
-            .map((item) => {
-              const goalItem = data.payDownGoalMap.get(item.debtId);
-              return {
-                id: item.debtId,
-                order: item.payoffOrder,
-                name: goalItem?.name ?? "Unknown",
-                balance: goalItem ? parseAmount(goalItem.currentAmount) : null,
-                payoffDate: item.payoffDate,
-              };
-            })
-        : [],
-    [snowballStrategy, data.payDownGoalMap]
-  );
-
-  const avalancheRows = useMemo<StrategyRow[]>(
-    () =>
-      avalancheStrategy
-        ? [...avalancheStrategy]
-            .sort((a, b) => a.payoffOrder - b.payoffOrder)
-            .map((item) => {
-              const goalItem = data.payDownGoalMap.get(item.debtId);
-              return {
-                id: item.debtId,
-                order: item.payoffOrder,
-                name: goalItem?.name ?? "Unknown",
-                balance: goalItem ? parseAmount(goalItem.currentAmount) : null,
-                payoffDate: item.payoffDate,
-              };
-            })
-        : [],
-    [avalancheStrategy, data.payDownGoalMap]
-  );
 
   return {
     assignmentType,
@@ -162,8 +100,6 @@ export function useGoalDetailState(
     canAssign,
     handleAssign,
     handleCustomPayoff,
-    handleRunStrategies,
-    snowballRows,
-    avalancheRows,
+    debtStrategies,
   };
 }

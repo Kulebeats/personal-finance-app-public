@@ -179,11 +179,7 @@ function GoalDetailDialog({
             setCustomOneTime={state.setCustomOneTime}
             handleCustomPayoff={state.handleCustomPayoff}
             calculatePayoff={data.calculatePayoff}
-            handleRunStrategies={state.handleRunStrategies}
-            canRunStrategies={data.canRunStrategies}
-            debtStrategy={data.debtStrategy}
-            snowballRows={state.snowballRows}
-            avalancheRows={state.avalancheRows}
+            debtStrategies={state.debtStrategies}
             contributionEnabled={data.contributionEnabled}
             hasAutoSyncAssignments={data.hasAutoSyncAssignments}
             canContribute={data.canContribute}

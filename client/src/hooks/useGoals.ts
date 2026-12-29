@@ -207,7 +207,7 @@ export interface PayoffScenario {
   totalInterest: number;
   totalPayment: number;
   monthsToPayoff: number | null;
-  interestSavedVsMinimum: number;
+  interestSavedVsMinimum: number | null;
   schedule: PaymentScheduleItem[];
 }
 
