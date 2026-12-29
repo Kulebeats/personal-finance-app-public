@@ -1,6 +1,7 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReportsNetWorthResponse } from "@shared/reports";
 import NetWorthWidget from "../NetWorthWidget";
 
 // Mock the hooks
@@ -20,13 +21,26 @@ vi.mock("@/hooks/use-reports", () => ({
 
 vi.mock("@/contexts/SettingsContext", () => ({
   useFormatters: () => ({
-    formatCurrency: (val: number) => `$${val.toLocaleString()}`,
+    formatCurrency: (val: `${number}`, currency: string) => {
+      expect(currency).toBe("USD");
+      return `$${new Intl.NumberFormat("en-US").format(val)}`;
+    },
   }),
 }));
 
 // Get the mocked hook for manipulation in tests
 import { useReportsNetWorth } from "@/hooks/use-reports";
 const mockedUseReportsNetWorth = vi.mocked(useReportsNetWorth);
+
+function report(amount: string, history: Array<[string, string]>): ReportsNetWorthResponse {
+  const money = (value: string) => ({ amount: value, currency: "USD" });
+  const date = history[history.length - 1]?.[0] ?? "2026-01-01";
+  return {
+    range: { from: "2026-01-01", to: "2026-12-31", interval: "month", baseCurrency: "USD" },
+    latest: { date, netWorth: money(amount), assets: money(amount), liabilities: money("0.00") },
+    series: history.length ? [{ id: "Net Worth", data: history.map(([x, y]) => ({ x, y: money(y) })) }] : [],
+  };
+}
 
 const createWrapper = () => {
   const queryClient = new QueryClient({
@@ -84,19 +98,9 @@ describe("NetWorthWidget", () => {
   });
 
   it("renders net worth data correctly", () => {
-    const mockData = {
-      latest: { netWorth: 50000 },
-      series: [
-        {
-          id: "Net Worth",
-          data: [
-            { x: "2026-01-01", y: 40000 },
-            { x: "2026-02-01", y: 45000 },
-            { x: "2026-03-01", y: 50000 },
-          ],
-        },
-      ],
-    };
+    const mockData = report("50000.00", [
+      ["2026-01-01", "40000.00"], ["2026-02-01", "45000.00"], ["2026-03-01", "50000.00"],
+    ]);
 
     mockedUseReportsNetWorth.mockReturnValue({
       data: mockData,
@@ -121,19 +125,9 @@ describe("NetWorthWidget", () => {
   });
 
   it("shows negative percentage for declining net worth", () => {
-    const mockData = {
-      latest: { netWorth: 30000 },
-      series: [
-        {
-          id: "Net Worth",
-          data: [
-            { x: "2026-01-01", y: 40000 },
-            { x: "2026-02-01", y: 35000 },
-            { x: "2026-03-01", y: 30000 },
-          ],
-        },
-      ],
-    };
+    const mockData = report("30000.00", [
+      ["2026-01-01", "40000.00"], ["2026-02-01", "35000.00"], ["2026-03-01", "30000.00"],
+    ]);
 
     mockedUseReportsNetWorth.mockReturnValue({
       data: mockData,
@@ -152,10 +146,7 @@ describe("NetWorthWidget", () => {
   });
 
   it("handles empty data gracefully", () => {
-    const mockData = {
-      latest: { netWorth: 0 },
-      series: [],
-    };
+    const mockData = report("0.00", []);
 
     mockedUseReportsNetWorth.mockReturnValue({
       data: mockData,
@@ -174,7 +165,7 @@ describe("NetWorthWidget", () => {
   describe("incomplete total notice (FIN-14)", () => {
     const withData = (extra: Record<string, unknown>) => {
       mockedUseReportsNetWorth.mockReturnValue({
-        data: { latest: { netWorth: 730 }, series: [{ id: "Net Worth", data: [{ x: "2026-11-17", y: 730 }] }], ...extra },
+        data: { ...report("730.00", [["2026-11-17", "730.00"]]), ...extra },
         isLoading: false,
         error: null,
         refetch: mockRefetch,
@@ -191,6 +182,14 @@ describe("NetWorthWidget", () => {
       );
     });
 
+    it.each([false, undefined])("discloses recorded omissions when incomplete is %s", incomplete => {
+      withData({ historyCoverage: "current_only", incomplete, omittedValuations: ["bonds"] });
+      expect(screen.getByText("$730")).toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Some bonds have no current value, so this total leaves them out.",
+      );
+    });
+
     it("shows no notice when the total is complete", () => {
       withData({ incomplete: false, omittedValuations: [] });
       expect(screen.queryByText(/leaves them out/)).not.toBeInTheDocument();
@@ -203,8 +202,9 @@ describe("NetWorthWidget", () => {
   });
   describe("today's value only (NEW-34, RC-14)", () => {
     const render730 = (historyCoverage: "current_only" | "snapshots") => {
+      const date = historyCoverage === "current_only" ? "2027-01-01" : "2026-11-28";
       mockedUseReportsNetWorth.mockReturnValue({
-        data: { latest: { netWorth: 730 }, series: [{ id: "Net Worth", data: [{ x: "2026-11-28", y: 730 }] }], historyCoverage },
+        data: { ...report("730.00", [[date, "730.00"]]), historyCoverage },
         isLoading: false,
         error: null,
         refetch: mockRefetch,
@@ -214,8 +214,9 @@ describe("NetWorthWidget", () => {
       render(<NetWorthWidget />, { wrapper: createWrapper() });
     };
 
-    it("says no snapshot history is recorded, and shows no change badge", () => {
+    it("shows today's value outside the requested historical range without a change badge", () => {
       render730("current_only");
+      expect(screen.getByText("$730")).toBeInTheDocument();
       expect(screen.getByText("No snapshot history is recorded yet: this is today's value.")).toBeInTheDocument();
       expect(screen.queryByText(/%$/)).not.toBeInTheDocument();
     });

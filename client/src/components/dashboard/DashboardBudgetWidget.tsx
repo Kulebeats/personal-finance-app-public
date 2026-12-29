@@ -1,5 +1,6 @@
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ArrowRight, Loader2 } from "lucide-react";
+import Decimal from "decimal.js";
 import { Link } from "wouter";
 import { useFormatters } from "@/contexts/SettingsContext";
 import {
@@ -8,7 +9,7 @@ import {
   useLastNMonthsRange,
   useCurrentYearRange,
 } from "@/hooks/use-reports";
-import { toMoneyNumber } from "@/lib/money";
+import { moneyValueToDecimal } from "@/lib/money";
 import {
   Select,
   SelectContent,
@@ -18,6 +19,7 @@ import {
 } from "@/components/ui/select";
 import { useState } from "react";
 import { WidgetErrorState } from "./WidgetErrorState";
+import { isCashflowMoney } from "./cashflowMoney";
 
 export default function DashboardBudgetWidget() {
   const { formatCurrency } = useFormatters();
@@ -28,9 +30,10 @@ export default function DashboardBudgetWidget() {
 
   const rangeOptions = {
     month: {
-      label: new Date().toLocaleString("default", {
+      label: new Date(`${monthFrom}T00:00:00Z`).toLocaleDateString("default", {
         month: "long",
         year: "numeric",
+        timeZone: "UTC",
       }),
       from: monthFrom,
       to: monthTo,
@@ -48,47 +51,48 @@ export default function DashboardBudgetWidget() {
   };
 
   const selectedRange = rangeOptions[rangeKey];
+  const { from, to } = selectedRange;
+  const interval = "month";
+  const { data, isLoading, isPending, error, refetch } = useReportsCashflow({ from, to, interval });
 
-  const { data, isLoading, error, refetch } = useReportsCashflow({
-    from: selectedRange.from,
-    to: selectedRange.to,
-    interval: "month",
-  });
-
-  const income = toMoneyNumber(data?.totals.income ?? 0);
-  const expenses = Math.abs(toMoneyNumber(data?.totals.expenses ?? 0));
-  const netFlow = income - expenses;
-  const savingsRate =
-    income > 0 ? Math.round((netFlow / income) * 100) : 0;
-
-  // Calculate percentages for progress bars
-  // Cap at 100% for visual sanity if expenses exceed income or income is 0
-  const incomePercent = 100; // Income is always full bar relative to itself
-  const expensePercent =
-    income > 0
-      ? Math.min((expenses / income) * 100, 100)
-      : expenses > 0
-      ? 100
-      : 0;
-
-  if (isLoading) {
+  if (isLoading || isPending) {
     return (
       <Card className="shadow-sm border-border/50 bg-card h-full flex flex-col justify-center items-center p-6">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+        <div role="status" aria-label="Loading budget summary">
+          <Loader2 aria-hidden="true" className="h-6 w-6 animate-spin text-muted-foreground" />
+        </div>
       </Card>
     );
   }
 
-  if (error) {
+  const range = data?.range;
+  const currency = range?.baseCurrency;
+  const income = data?.totals?.income;
+  const expenses = data?.totals?.expenses;
+  const netFlow = data?.totals?.savings;
+  if (error || !range || range.from !== from || range.to !== to || range.interval !== interval ||
+    !isCashflowMoney(income, currency) || !isCashflowMoney(expenses, currency) || !isCashflowMoney(netFlow, currency)) {
     return (
       <WidgetErrorState
         title="Unable to load budget summary"
         message="We couldn't fetch income and expense totals."
-        onRetry={() => refetch()}
+        onRetry={() => { void refetch(); }}
         className="shadow-sm border-border/50 h-full"
       />
     );
   }
+
+  const incomeValue = moneyValueToDecimal(income);
+  const expenseMagnitude = moneyValueToDecimal(expenses).abs();
+  const hasIncome = incomeValue.gt(0);
+  const netIsNegative = netFlow.amount.startsWith("-");
+  // Match Math.round at a half tie, including for losses, without rounding the operands to floats.
+  const savingsRate = hasIncome
+    ? moneyValueToDecimal(netFlow).times(100).div(incomeValue).toDecimalPlaces(0, Decimal.ROUND_HALF_CEIL).toFixed(0)
+    : "0";
+  const expensePercent = hasIncome
+    ? Decimal.min(expenseMagnitude.times(100).div(incomeValue), 100).toFixed()
+    : expenseMagnitude.gt(0) ? "100" : "0";
 
   return (
     <Card className="shadow-sm border-border/50 bg-card h-full flex flex-col">
@@ -140,11 +144,11 @@ export default function DashboardBudgetWidget() {
           <div className="h-3 w-full bg-muted/50 rounded-full overflow-hidden">
             <div
               className="h-full bg-emerald-500 rounded-full shadow-[0_0_10px_rgba(16,185,129,0.3)]"
-              style={{ width: `${incomePercent}%` }}
+              style={{ width: "100%" }}
             />
           </div>
           <div className="text-sm font-bold text-foreground mt-1">
-            {formatCurrency(income)}{" "}
+            {formatCurrency(income.amount, income.currency)}{" "}
             <span className="font-medium text-muted-foreground">earned</span>
           </div>
         </div>
@@ -161,7 +165,7 @@ export default function DashboardBudgetWidget() {
             />
           </div>
           <div className="text-sm font-bold text-foreground mt-1">
-            {formatCurrency(expenses)}{" "}
+            {formatCurrency(expenseMagnitude.toFixed() as `${number}`, expenses.currency)}{" "}
             <span className="font-medium text-muted-foreground">spent</span>
           </div>
         </div>
@@ -172,13 +176,13 @@ export default function DashboardBudgetWidget() {
             <span className="text-muted-foreground">Net cashflow</span>
             <span
               className={
-                netFlow >= 0
-                  ? "text-emerald-600 dark:text-emerald-400 font-semibold"
-                  : "text-rose-600 dark:text-rose-400 font-semibold"
+                netIsNegative
+                  ? "text-rose-600 dark:text-rose-400 font-semibold"
+                  : "text-emerald-600 dark:text-emerald-400 font-semibold"
               }
             >
-              {netFlow >= 0 ? "+" : ""}
-              {formatCurrency(netFlow)}
+              {netIsNegative ? "" : "+"}
+              {formatCurrency(netFlow.amount, netFlow.currency)}
             </span>
           </div>
           <div className="flex items-center justify-between mt-1 text-xs text-muted-foreground">

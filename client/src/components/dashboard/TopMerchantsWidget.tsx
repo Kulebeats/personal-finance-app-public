@@ -5,9 +5,9 @@ import {
   useReportsSpendingBreakdown,
 } from "@/hooks/use-reports";
 import { useFormatters } from "@/contexts/SettingsContext";
-import { toMoneyNumber } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { WidgetErrorState } from "./WidgetErrorState";
+import { readSpendingBreakdown } from "./spendingBreakdown";
 
 /**
  * Editorial-styled Top Merchants Widget
@@ -60,38 +60,32 @@ const RANK_STYLES = [
 
 export default function TopMerchantsWidget() {
   const { from, to } = useCurrentMonthRange();
-  const { data, isLoading, error, refetch } = useReportsSpendingBreakdown(
-    {
-      from,
-      to,
-      groupBy: "merchant",
-      limit: 5,
-    },
-    { enabled: true }
-  );
+  const request = { from, to, groupBy: "merchant", limit: 5 } as const;
+  const { data, isLoading, isPending, error, refetch } = useReportsSpendingBreakdown(request, { enabled: true });
   const { formatCurrency } = useFormatters();
 
-  if (error) {
+  const waiting = isLoading || isPending;
+  const breakdown = waiting || error ? null : readSpendingBreakdown(data, request);
+  if (!waiting && !breakdown) {
     return (
       <WidgetErrorState
         title="Unable to load merchants"
         message="We couldn't fetch merchant spending."
-        onRetry={() => refetch()}
+        onRetry={() => { void refetch({ cancelRefetch: false }); }}
         className="h-full"
       />
     );
   }
 
-  const items = data?.items ?? [];
-  const maxPercent = items.length > 0 ? items[0].percent : 0;
+  const maxPercent = breakdown?.items[0]?.percent ?? 0;
 
   return (
-    <Card className="widget-editorial border-border/30 h-full flex flex-col overflow-hidden">
+    <Card className="widget-editorial border-border/30 h-full min-h-0 min-w-0 flex flex-col overflow-hidden">
       {/* Art Deco corner flourish */}
       <div className="widget-flourish" />
 
-      <CardHeader className="pb-3 pt-5 px-5 relative z-10">
-        <div className="flex items-baseline justify-between">
+      <CardHeader className="pb-3 pt-5 px-5 relative z-10 shrink-0">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2">
           <h3 className="font-display text-lg font-semibold tracking-tight text-foreground">
             Top Merchants
           </h3>
@@ -103,21 +97,33 @@ export default function TopMerchantsWidget() {
         <div className="mt-3 h-px bg-gradient-to-r from-[hsl(var(--widget-gold)/0.5)] via-[hsl(var(--border))] to-transparent" />
       </CardHeader>
 
-      <CardContent className="flex-1 min-h-0 px-5 pb-5">
-        {isLoading ? (
+      <CardContent
+        role="region"
+        aria-label="Merchant spending"
+        tabIndex={breakdown?.items.length ? 0 : undefined}
+        onKeyDown={event => {
+          if (event.target === event.currentTarget && (event.key === " " || event.key === "Enter")) event.stopPropagation();
+        }}
+        onPointerDown={event => {
+          if (event.pointerType === "touch") event.stopPropagation();
+        }}
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 pb-5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        {waiting ? (
           <div className="flex h-full items-center justify-center">
-            <div className="flex flex-col items-center gap-3">
+            <div role="status" aria-label="Loading merchant spending" className="flex flex-col items-center gap-3">
               <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
               <span className="text-xs font-body text-muted-foreground tracking-wide">
                 Loading merchants...
               </span>
             </div>
           </div>
-        ) : items.length ? (
+        ) : breakdown && breakdown.items.length > 0 ? (
           <div className="space-y-3">
-            {items.map((item, index) => {
+            {breakdown.items.map((item, index) => {
               const rankStyle = RANK_STYLES[index] || RANK_STYLES[4];
-              const barWidth = maxPercent > 0 ? (item.percent / maxPercent) * 100 : 0;
+              const barWidth = maxPercent > 0 && item.percent > 0 && !item.value.amount.startsWith("-")
+                ? Math.min((item.percent / maxPercent) * 100, 100) : 0;
 
               return (
                 <div
@@ -148,12 +154,12 @@ export default function TopMerchantsWidget() {
 
                     {/* Merchant info */}
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-baseline justify-between gap-2 mb-1.5">
-                        <span className="font-body text-sm font-medium text-foreground truncate">
+                      <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                        <span className="min-w-0 font-body text-sm font-medium text-foreground [overflow-wrap:anywhere]">
                           {item.label}
                         </span>
-                        <span className="font-display text-sm font-semibold text-foreground flex-shrink-0">
-                          {formatCurrency(toMoneyNumber(item.value))}
+                        <span className="min-w-0 font-display text-sm font-semibold text-foreground [overflow-wrap:anywhere]">
+                          {formatCurrency(item.value.amount, item.value.currency)}
                         </span>
                       </div>
 
@@ -182,18 +188,16 @@ export default function TopMerchantsWidget() {
             })}
 
             {/* Total spending footer */}
-            {data?.total && (
-              <div className="pt-3 mt-3 border-t border-dashed border-[hsl(var(--widget-gold)/0.3)]">
-                <div className="flex items-center justify-between">
-                  <span className="font-body text-[10px] uppercase tracking-[0.15em] text-muted-foreground">
-                    Total Spending
-                  </span>
-                  <span className="font-display text-base font-semibold text-[hsl(var(--widget-expense))]">
-                    {formatCurrency(toMoneyNumber(data.total))}
-                  </span>
-                </div>
+            <div className="pt-3 mt-3 border-t border-dashed border-[hsl(var(--widget-gold)/0.3)]">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                <span className="min-w-0 font-body text-[10px] uppercase tracking-[0.15em] text-muted-foreground [overflow-wrap:anywhere]">
+                  Total Spending
+                </span>
+                <span className="min-w-0 font-display text-base font-semibold text-[hsl(var(--widget-expense))] [overflow-wrap:anywhere]">
+                  {formatCurrency(breakdown.total.amount, breakdown.total.currency)}
+                </span>
               </div>
-            )}
+            </div>
           </div>
         ) : (
           <div className="flex h-full flex-col items-center justify-center text-center">

@@ -5,6 +5,7 @@ import { useReportsAnnual } from "@/hooks/use-reports";
 import { annualChangePct, comparedPeriodLabel } from "@/lib/annualComparison";
 import { cn } from "@/lib/utils";
 import { useCalendarYearMonth } from "@/lib/calendarZone";
+import { userErrorMessage } from "@/lib/errorCopy";
 import { WidgetErrorState } from "./WidgetErrorState";
 
 function isReportAmount(value: unknown, currency: string): value is { amount: `${number}`; currency: string } {
@@ -26,18 +27,21 @@ export default function AnnualSummaryWidget() {
   // The household calendar's year, never the browser's (NEW-15).
   const { year: currentYear } = useCalendarYearMonth();
 
-  const { data: annualData, isLoading, isPending, error, refetch } = useReportsAnnual({
+  const { data: annualData, isLoading, isPending, isPlaceholderData, isError, fetchStatus, error, refetch } = useReportsAnnual({
     year: currentYear,
     compareYear: currentYear - 1,
   });
 
-  if (isLoading || isPending) {
+  const paused = fetchStatus === "paused";
+  const refreshing = fetchStatus === "fetching";
+  const failed = isError || !!error;
+  if (!failed && (isLoading || isPending || isPlaceholderData)) {
     return (
       <Card className="h-full widget-editorial border-border/30 flex items-center justify-center">
         <div role="status" className="flex flex-col items-center gap-3">
-          <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+          {!paused && <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" aria-hidden="true" />}
           <span className="text-xs font-body text-muted-foreground tracking-wide">
-            Loading annual data...
+            {paused ? "Connect to the internet to load annual data." : "Loading annual data..."}
           </span>
         </div>
       </Card>
@@ -50,14 +54,16 @@ export default function AnnualSummaryWidget() {
   const expenses = totals?.expenses;
   const savingsContributions = totals?.savingsContributions;
   const netSavings = totals?.netSavings;
-  if (error || typeof currency !== "string" || !currency || currency.trim() !== currency ||
+  if (failed || typeof currency !== "string" || !currency || currency.trim() !== currency ||
     !isReportAmount(income, currency) || !isReportAmount(expenses, currency) ||
     !isReportAmount(savingsContributions, currency) || !isReportAmount(netSavings, currency)) {
+    const message = paused ? "Connect to the internet to retry annual data."
+      : refreshing ? "Retrying annual data…" : userErrorMessage(error, "We couldn't fetch annual report data.");
     return (
       <WidgetErrorState
         title="Unable to load annual summary"
-        message="We couldn't fetch annual report data."
-        onRetry={() => { void refetch(); }}
+        message={message}
+        onRetry={paused || refreshing ? undefined : () => { void refetch({ cancelRefetch: false }); }}
         className="h-full"
       />
     );
@@ -122,6 +128,11 @@ export default function AnnualSummaryWidget() {
           </span>
         </div>
         {comparedPeriod && <p className="font-body text-xs text-muted-foreground mt-1">{comparedPeriod}</p>}
+        {(paused || refreshing) && (
+          <p role="status" className="font-body text-xs text-muted-foreground mt-1">
+            {paused ? "Offline. Showing last saved annual data." : "Refreshing annual data…"}
+          </p>
+        )}
         {/* Elegant separator line */}
         <div className="mt-3 h-px bg-gradient-to-r from-[hsl(var(--widget-gold)/0.5)] via-[hsl(var(--border))] to-transparent" />
       </CardHeader>
