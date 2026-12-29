@@ -34,7 +34,17 @@ export function toCashflowBars(series: ReportsCashflowResponse["series"]) {
 }
 
 export function toNetWorthPoints(data: ReportsNetWorthResponse["series"][number]["data"]) {
-  return data.map((d) => ({ x: shortMonthLabel(d.x), y: toMoneyNumber(d.y) }));
+  const points: Array<{ x: string; y: number }> = [];
+  if (!Array.isArray(data)) return points;
+  for (const point of data) {
+    const amount = point?.y?.amount;
+    if (typeof point?.x !== "string" || typeof point.y?.currency !== "string" || typeof amount !== "string" ||
+        amount.trim() !== amount || !/^-?\d+(?:\.\d+)?$/.test(amount)) return [];
+    const value = Number(amount);
+    if (!Number.isFinite(value)) return [];
+    points.push({ x: shortMonthLabel(point.x), y: value });
+  }
+  return points;
 }
 
 export function toSavingsRateBars(series: ReportsSavingsRateResponse["series"]) {
