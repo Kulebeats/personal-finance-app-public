@@ -30,10 +30,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useCreateGrzTBill } from "@/hooks/useGrzSecurities";
-import { useAccounts } from "@/hooks/useAccounts";
 import { TBillSettlementAccountField } from "./TBillSettlementAccountField";
+import { useGrzEntryAccounts, type GrzEntryDraft } from "./useGrzEntryAccounts";
 import { Loader2 } from "lucide-react";
-import { useHouseholdCalendarToday } from "@/lib/calendarZone";
+import { householdCalendarToday, useHouseholdCalendarToday } from "@/lib/calendarZone";
 import { shiftCalendarDate } from "@shared/household-calendar";
 import { LONGER_THAN_TENOR, tbillDaysHeld } from "./tbillTerm";
 import { tbillFormSchema } from "./AddGrzTBillModalData";
@@ -59,9 +59,8 @@ export function AddGrzTBillModal({
   const open = isControlled ? controlledOpen : internalOpen;
   const setOpen = isControlled ? setControlledOpen : setInternalOpen;
 
-  const createTBill = useCreateGrzTBill();
-  const { data: accounts = [] } = useAccounts(undefined, open);
-  const settlementAccounts = accounts.filter(account => account.currency === "ZMW" && account.isAsset && !account.isArchived);
+  const settlement = useGrzEntryAccounts(open, false, setOpen, onSuccess);
+  const createTBill = useCreateGrzTBill(input => settlement.canSend(input.accountId ?? null));
 
   const today = useHouseholdCalendarToday(); // NEW-15: the server's day, UTC for a legacy household
   const form = useForm<z.infer<typeof formSchema>>({
@@ -78,7 +77,7 @@ export function AddGrzTBillModal({
   });
   useEffect(() => { // On open untouched dates (and their defaults) move to today, for a zone that arrived late.
     const defaults = form.formState.defaultValues, purchase = form.getValues("purchaseDate"), tenor = Number(form.getValues("tenorDays"));
-    if (!open || purchase !== defaults?.purchaseDate) return;
+    if (!open || settlement.hasPending() || purchase !== defaults?.purchaseDate) return;
     form.reset({ ...defaults, purchaseDate: today, maturityDate: shiftCalendarDate(today, 91) }, { keepValues: true });
     form.setValue("purchaseDate", today); // maturity follows only while it is still auto-calculated
     if (form.getValues("maturityDate") === shiftCalendarDate(purchase, tenor)) form.setValue("maturityDate", shiftCalendarDate(today, tenor));
@@ -91,7 +90,9 @@ export function AddGrzTBillModal({
   const [purchased, matures, tenorDays] = form.watch(["purchaseDate", "maturityDate", "tenorDays"]);
   const daysHeld = tbillDaysHeld(purchased, matures);
 
-  async function onSubmit(values: z.infer<typeof formSchema>) {
+  async function onSubmit(values: z.infer<typeof formSchema>, draft: GrzEntryDraft) {
+    const entry = settlement.begin(values.accountId, draft);
+    if (!entry) return;
     try {
       // The server works out the yield from the price and the dates.
       await createTBill.mutateAsync({
@@ -101,25 +102,31 @@ export function AddGrzTBillModal({
         status: "active",
       });
 
-      form.reset();
-      setOpen?.(false);
-      onSuccess?.();
-    } catch (error) {
-      console.error(error);
+      settlement.acknowledge(entry, () => {
+        const purchaseDate = householdCalendarToday();
+        form.reset({ ...form.formState.defaultValues, purchaseDate, maturityDate: shiftCalendarDate(purchaseDate, 91) });
+      });
+    } catch {
+      // The creation hook reports the refusal or unconfirmed result.
+    } finally {
+      settlement.finish(entry);
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={settlement.changeOpen}>
       <DialogTrigger asChild>{children}</DialogTrigger>
-      <DialogContent className="sm:max-w-[425px]">
+      <DialogContent className="sm:max-w-[425px] max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Add Treasury Bill</DialogTitle>
           <DialogDescription>Use the figures from your purchase confirmation and choose the ZMW account the bill matures into.</DialogDescription>
         </DialogHeader>
 
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+          <form className="space-y-4" onSubmit={event => {
+            const draft = settlement.captureDraft(form.getValues);
+            return form.handleSubmit(values => onSubmit(values, draft))(event);
+          }}>
             <FormField
               control={form.control}
               name="tbillName"
@@ -135,7 +142,12 @@ export function AddGrzTBillModal({
             />
 
             <FormField control={form.control} name="accountId" render={({ field }) => (
-              <TBillSettlementAccountField value={field.value} onChange={field.onChange} accounts={settlementAccounts} />
+              <TBillSettlementAccountField
+                value={settlement.choice.id ?? ""}
+                onChange={id => { if (settlement.select(id)) field.onChange(id); }}
+                accounts={settlement.accounts}
+                read={{ phase: settlement.phase, online: settlement.online, lost: settlement.choice.lost, retry: settlement.retry }}
+              />
             )} />
 
             <div className="grid grid-cols-2 gap-4">
@@ -259,13 +271,13 @@ export function AddGrzTBillModal({
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setOpen?.(false)}
+                onClick={() => settlement.changeOpen(false)}
               >
                 Cancel
               </Button>
               <Button
                 type="submit"
-                disabled={createTBill.isPending}
+                disabled={createTBill.isPending || settlement.blocked}
                 className="bg-orange-600 hover:bg-orange-700 text-white"
               >
                 {createTBill.isPending && (

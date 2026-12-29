@@ -1,5 +1,5 @@
 import { userErrorMessage } from "@/lib/errorCopy";
-import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { apiRequest } from "../lib/queryClient";
 import { apiCall } from "@/lib/api";
 import { useToast } from "@/hooks/use-toast";
@@ -12,6 +12,7 @@ import { transactionKeys } from "./useTransactions";
 import { reportKeys } from "./use-reports";
 import { investmentKeys } from "./investments/keys";
 import { HouseholdActionOfflineError, useHouseholdActionMutation } from "./household-action-online";
+import { useCreateGrzRecord } from "./useCreateGrzRecord";
 
 // The server responds with the V7 envelope: { success: true, data: T }.
 interface ApiEnvelope<T> {
@@ -127,30 +128,13 @@ export function useGrzPolicy() {
   return useQuery({ ...bondListQuery, select: (list: GrzBondList) => list.policy });
 }
 
-export function useCreateGrzBond() {
-  const queryClient = useQueryClient();
-  const { toast } = useToast();
-
-  return useMutation({
-    mutationFn: async (data: GrzBondInput) => {
-      const response = await apiRequest("POST", "/api/grz/bonds", data);
-      const envelope: ApiEnvelope<GrzBond> = await response.json();
-      return envelope.data;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: grzKeys.bonds() });
-      toast({
-        title: "Bond Record Added",
-        description: "Your GRZ bond has been recorded.",
-      });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Error",
-        description: userErrorMessage(error, "Failed to add bond"),
-        variant: "destructive",
-      });
-    },
+export function useCreateGrzBond(canSubmit?: (input: GrzBondInput) => boolean) {
+  return useCreateGrzRecord<GrzBond, GrzBondInput>({
+    endpoint: "/grz/bonds",
+    queryKey: grzKeys.bonds(),
+    success: { title: "Bond Record Added", description: "Your GRZ bond has been recorded." },
+    failure: "Failed to add bond",
+    canSubmit,
   });
 }
 
@@ -271,29 +255,12 @@ export function useGrzTBills() {
   });
 }
 
-export function useCreateGrzTBill() {
-  const queryClient = useQueryClient();
-  const { toast } = useToast();
-
-  return useMutation({
-    mutationFn: async (data: GrzTBillInput) => {
-      const response = await apiRequest("POST", "/api/grz/tbills", data);
-      const envelope: ApiEnvelope<GrzTBill> = await response.json();
-      return envelope.data;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: grzKeys.tbills() });
-      toast({
-        title: "T-Bill Record Added",
-        description: "Your Treasury Bill has been recorded.",
-      });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Error",
-        description: userErrorMessage(error, "Failed to add T-Bill"),
-        variant: "destructive",
-      });
-    },
+export function useCreateGrzTBill(canSubmit?: (input: GrzTBillInput) => boolean) {
+  return useCreateGrzRecord<GrzTBill, GrzTBillInput>({
+    endpoint: "/grz/tbills",
+    queryKey: grzKeys.tbills(),
+    success: { title: "T-Bill Record Added", description: "Your Treasury Bill has been recorded." },
+    failure: "Failed to add T-Bill",
+    canSubmit,
   });
 }
