@@ -64,7 +64,6 @@ export function MerchantsSection({
     value: toMoneyNumber(item.value),
     color: item.color || CHART_COLORS[index % CHART_COLORS.length],
   }));
-  const categoryTotalValue = toMoneyNumber(categoryTotal);
   let topMerchant: { item: MerchantItem; amount: ReturnType<typeof moneyValueToDecimal> } | undefined;
   for (const item of items) {
     const amount = moneyValueToDecimal(item.value);
@@ -167,7 +166,7 @@ export function MerchantsSection({
             selectedMerchantId={selectedMerchantId}
             onMerchantSelect={onMerchantSelect}
             total={total}
-            categoryTotalValue={categoryTotalValue}
+            categoryTotal={categoryTotal}
             currency={currency}
           />
         </>

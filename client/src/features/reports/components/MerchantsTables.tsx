@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import { toMoneyNumber, type MoneyValue } from "@/lib/money";
+import type { MoneyValue } from "@/lib/money";
 import { formatCurrency } from "../utils/reportFormatters";
 import { formatMerchantShare } from "./merchantShare";
 import type { MerchantItem } from "./merchants.types";
@@ -10,7 +10,7 @@ type MerchantsTablesProps = {
   selectedMerchantId: string | null;
   onMerchantSelect: (id: string) => void;
   total: MoneyValue;
-  categoryTotalValue: number;
+  categoryTotal: MoneyValue;
   currency: string | null;
 };
 
@@ -20,7 +20,7 @@ export function MerchantsTables({
   selectedMerchantId,
   onMerchantSelect,
   total,
-  categoryTotalValue,
+  categoryTotal,
   currency,
 }: MerchantsTablesProps) {
   return (
@@ -78,11 +78,7 @@ export function MerchantsTables({
                   {formatCurrency(item.value, currency)}
                 </td>
                 <td className="py-2 text-right text-muted-foreground">
-                  {(
-                    (toMoneyNumber(item.value) / (categoryTotalValue || 1)) *
-                    100
-                  ).toFixed(1)}
-                  %
+                  {formatMerchantShare(item.value, categoryTotal)}%
                 </td>
               </tr>
             ))}
