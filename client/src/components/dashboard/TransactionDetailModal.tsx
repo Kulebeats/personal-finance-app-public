@@ -10,8 +10,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { useFormatters } from "@/contexts/SettingsContext";
 import type { Transaction } from "@/lib/api";
-import { toMoneyNumber } from "@/lib/money";
 import { transactionDay } from "./transactionDay";
+import { dashboardTransferDirection, formatDashboardTransactionAmount } from "./dashboardTransactionDisplay";
 
 // Loaded on first use, so the editor adds nothing to the dashboard's own download.
 const AddTransactionModal = lazy(() =>
@@ -37,8 +37,7 @@ export function TransactionDetailModal({ transaction, onClose }: TransactionDeta
   const { formatCurrency, formatDate } = useFormatters();
   const [editing, setEditing] = useState<Transaction | null>(null);
 
-  const amount = transaction ? toMoneyNumber(transaction.amount) : 0;
-  const signedAmount = transaction?.type === "expense" ? -amount : amount;
+  const direction = transaction ? dashboardTransferDirection(transaction) : null;
 
   return (
     <>
@@ -53,15 +52,15 @@ export function TransactionDetailModal({ transaction, onClose }: TransactionDeta
                   : "Choose Edit to change or delete this transaction."}
               </DialogDescription>
             </DialogHeader>
-            <p className="text-center text-3xl font-bold">
-              {transaction.type === "income" ? "+" : ""}
-              {formatCurrency(signedAmount, transaction.amount.currency)}
+            <p className="min-w-0 text-center text-3xl font-bold [overflow-wrap:anywhere]">
+              {formatDashboardTransactionAmount(transaction, formatCurrency)}
             </p>
             <dl className="grid gap-3">
               <DetailRow label="Name" value={transaction.name} />
+              {direction && <DetailRow label="Type" value={direction} />}
               <DetailRow label="Date" value={formatDate(transactionDay(transaction.date))} />
               {transaction.accountName && <DetailRow label="Account" value={transaction.accountName} />}
-              <DetailRow label="Category" value={transaction.categoryName || "Uncategorized"} />
+              {!direction && <DetailRow label="Category" value={transaction.categoryName || "Uncategorized"} />}
               {transaction.notes && <DetailRow label="Notes" value={transaction.notes} />}
             </dl>
             <DialogFooter>
