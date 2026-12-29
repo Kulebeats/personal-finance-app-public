@@ -5,7 +5,8 @@
  */
 
 import { userErrorMessage } from "@/lib/errorCopy";
-import { calendarToday, useCalendarTimeZone } from "@/lib/calendarZone";
+import { useCalendarYearMonth } from "@/lib/calendarZone";
+import { useBudgetRecognitionDay } from "@/features/budget/hooks/useBudgetRecognitionDay";
 import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import type { MoneyDto } from "@shared/money";
@@ -467,14 +468,31 @@ export function useDeleteBudget() {
 
 // Helper for current month budgets
 export function useCurrentMonthBudgets() {
-  useCalendarTimeZone(); // NEW-15: re-derive when the household zone arrives.
-  // NEW-15: the calendar zone's month.
-  const [year, month] = calendarToday().split("-").map((part) => parseInt(part, 10));
-  const progress = useBudgetProgress(year, month);
-  const unavailableBudgets = useUnavailableBudgets(year, month);
+  const { year, month } = useCalendarYearMonth();
+  const { recognitionDay } = useBudgetRecognitionDay();
+  const progress = useBudgetProgress(year, month, recognitionDay);
+  const unavailableBudgets = useUnavailableBudgets(year, month, recognitionDay);
+  const data = progress.data;
+  const rows = Array.isArray(data) && data.every(row =>
+    row !== null && typeof row === "object" && !Array.isArray(row),
+  ) ? data : undefined;
   // Without a flex row, both modes show the available category/group progress.
-  const needsMode = Boolean(progress.data?.some(budget => budget.isFlexBucket) || unavailableBudgets.some(isUnavailableFlexBudget));
+  const needsMode = !progress.error && rows !== undefined && (
+    rows.some(budget => budget.isFlexBucket) || unavailableBudgets.some(isUnavailableFlexBudget)
+  );
   const settings = useBudgetSettings(needsMode);
-  return { ...progress, unavailableBudgets, budgetSystem: settings.data?.budgetSystem,
-    isLoading: progress.isLoading || (needsMode && settings.isLoading) };
+  const settingsError = needsMode ? settings.error : null;
+
+  return {
+    ...progress,
+    data: rows,
+    unavailableBudgets,
+    budgetSystem: needsMode ? settings.data?.budgetSystem : undefined,
+    settingsError,
+    refetchSettings: settings.refetch,
+    isLoading: !progress.error && !settingsError && (
+      progress.isPending || progress.fetchStatus === "paused" ||
+      (needsMode && (settings.isPending || settings.fetchStatus !== "idle"))
+    ),
+  };
 }

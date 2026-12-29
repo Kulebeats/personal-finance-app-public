@@ -7,33 +7,43 @@ import {
   ArrowRight,
   Loader2,
 } from "lucide-react";
+import Decimal from "decimal.js";
 import { Link } from "wouter";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { useCurrentMonthBudgets } from "@/hooks/useBudgets";
-import { sumMoneyValues } from "@/lib/money";
-import { carriedLabel } from "@/features/budget/budgetLimits";
+import { isParsableMoneyString, sumMoneyValues } from "@/lib/money";
 import { commonBudgetCurrency } from "@/features/budget/budgetMoneyDisplay";
 import { isUnavailableFlexBudget } from "@/hooks/useUnavailableBudgets";
 import { WidgetErrorState } from "./WidgetErrorState";
 
+const STATUS_CARD =
+  "relative col-span-1 flex flex-col items-center justify-center gap-4 overflow-hidden rounded-xl border border-border " +
+  "bg-gradient-to-br from-background to-muted/30 p-6 text-center md:col-span-2";
+
 export default function BudgetStatusWidget() {
   const { formatCurrency } = useFormatters();
-  const { data: budgets = [], unavailableBudgets = [], budgetSystem, isLoading, error, refetch } = useCurrentMonthBudgets();
+  const {
+    data: budgets, unavailableBudgets = [], budgetSystem, isLoading,
+    error, refetch, settingsError, refetchSettings,
+  } = useCurrentMonthBudgets();
 
   if (isLoading) {
     return (
-      <Card className="col-span-1 md:col-span-2 bg-linear-to-br from-background to-muted/30 rounded-xl border border-border p-6 flex flex-col items-center justify-center text-center gap-4 relative overflow-hidden min-h-[200px]">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+      <Card className={cn(STATUS_CARD, "min-h-[200px]")}>
+        <div role="status">
+          <Loader2 aria-hidden="true" className="h-6 w-6 animate-spin text-muted-foreground" />
+          <span className="sr-only">Loading budget status…</span>
+        </div>
       </Card>
     );
   }
 
-  if (error) {
+  if (error || settingsError || !Array.isArray(budgets)) {
     return (
       <WidgetErrorState
         title="Unable to load budget status"
         message="We couldn't calculate your budget progress."
-        onRetry={() => refetch()}
+        onRetry={() => settingsError && !error ? refetchSettings() : refetch()}
         className="col-span-1 md:col-span-2 h-full"
       />
     );
@@ -45,10 +55,18 @@ export default function BudgetStatusWidget() {
   const showFlex = hasFlexScope && budgetSystem === "flex";
   const scopedBudgets = budgets.filter(budget => Boolean(budget.isFlexBucket) === showFlex);
   const withheld = unavailableBudgets.some(budget => isUnavailableFlexBudget(budget) === showFlex);
-  const amounts = scopedBudgets.flatMap(({ amount, spent }) => [amount, spent]);
+  const amounts = scopedBudgets.flatMap(({ amount, spent, rolloverIn }) =>
+    rolloverIn === undefined ? [amount, spent] : [amount, spent, rolloverIn],
+  );
   const currency = commonBudgetCurrency(amounts);
-  const legacyNumbers = amounts.every(amount => typeof amount === "string" || typeof amount === "number");
-  if ((hasFlexScope && budgetSystem !== "category" && budgetSystem !== "flex") || withheld || (currency === null && !legacyNumbers)) {
+  const validDtoAmounts = currency !== null && amounts.every(({ amount }) => /^-?\d+(?:\.\d{1,2})?$/.test(amount));
+  const validLegacyAmounts = amounts.every(amount =>
+    (typeof amount === "string" || typeof amount === "number") && isParsableMoneyString(amount),
+  );
+  if (
+    (hasFlexScope && budgetSystem !== "category" && budgetSystem !== "flex") ||
+    withheld || (!validDtoAmounts && !validLegacyAmounts)
+  ) {
     return (
       <WidgetErrorState
         title="Budget status unavailable"
@@ -58,23 +76,41 @@ export default function BudgetStatusWidget() {
     );
   }
 
-  // Aggregate the confirmed same-unit amounts. The scalar-only legacy payload
-  // keeps the prior display path.
-  // Money carried over from earlier months can be spent, so it counts here as it does on the Budget page.
-  const totalCarried = sumMoneyValues(scopedBudgets.map(budget => budget.rolloverIn)).toNumber();
-  const carriedNote = carriedLabel(totalCarried, (amount) => formatCurrency(amount, currency ?? undefined));
-  const totalBudgetDecimal = sumMoneyValues([...scopedBudgets.map(budget => budget.amount), totalCarried]);
-  const totalSpentDecimal = sumMoneyValues(scopedBudgets.map(budget => budget.spent));
-  const totalBudget = totalBudgetDecimal.toNumber();
-  const totalSpent = totalSpentDecimal.toNumber();
+  const viewBudgets = (
+    <Link
+      href="/budget"
+      className="group flex items-center gap-1 text-sm font-medium text-primary hover:underline max-md:min-h-11"
+    >
+      View budgets
+      <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+    </Link>
+  );
+  if (scopedBudgets.length === 0) {
+    return (
+      <Card className={STATUS_CARD}>
+        <h3 className="text-lg font-semibold text-foreground">Budget Status</h3>
+        <p className="text-sm text-muted-foreground">No budgets to show</p>
+        {viewBudgets}
+      </Card>
+    );
+  }
 
-  // Avoid division by zero
-  const percentage =
-    totalBudget > 0
-      ? Math.min(Math.round((totalSpent / totalBudget) * 100), 100)
-      : totalSpent > 0 || totalBudget < 0
-      ? 100
-      : 0;
+  // The scalar-only legacy caller still uses the numeric formatter path.
+  const formatTotal = (amount: Decimal) => formatCurrency(
+    currency === null ? amount.toNumber() : amount.toFixed(2) as `${number}`,
+    currency ?? undefined,
+  );
+  const totalCarried = sumMoneyValues(scopedBudgets.map(budget => budget.rolloverIn));
+  const totalBudget = sumMoneyValues(scopedBudgets.map(budget => budget.amount)).plus(totalCarried);
+  const totalSpent = sumMoneyValues(scopedBudgets.map(budget => budget.spent));
+  const carriedNote = totalCarried.isZero() ? null : totalCarried.gt(0)
+    ? `Includes ${formatTotal(totalCarried)} carried over`
+    : `Less ${formatTotal(totalCarried.abs())} overspent earlier`;
+
+  const roundedPercent = totalBudget.gt(0)
+    ? totalSpent.times(100).div(totalBudget).toDecimalPlaces(0, Decimal.ROUND_HALF_UP)
+    : totalSpent.gt(0) || totalBudget.lt(0) ? 100 : 0;
+  const percentage = Decimal.max(0, Decimal.min(100, roundedPercent)).toNumber();
 
   // Logic from PDF:
   // Green: Under budget (0-70%)
@@ -91,7 +127,7 @@ export default function BudgetStatusWidget() {
     statusColor = "bg-rose-500";
     statusTextColor = "text-rose-600 dark:text-rose-400";
     statusBgColor = "bg-rose-50 dark:bg-rose-900/30";
-    statusMessage = totalSpent > totalBudget ? "You are over budget." : "You have almost used your budget.";
+    statusMessage = totalSpent.gt(totalBudget) ? "You are over budget." : "You have almost used your budget.";
     Icon = AlertCircle;
   } else if (percentage >= 70) {
     statusColor = "bg-amber-500";
@@ -102,58 +138,59 @@ export default function BudgetStatusWidget() {
   }
 
   return (
-    <Card className="col-span-1 md:col-span-2 bg-gradient-to-br from-background to-muted/30 rounded-xl border border-border p-6 flex flex-col items-center justify-center text-center gap-4 relative overflow-hidden">
-      {/* Decorative background element */}
-      <div className={cn("absolute top-0 left-0 w-full h-1", statusColor)} />
-
-      <div
-        className={cn(
-          "w-12 h-12 rounded-full flex items-center justify-center mb-1",
-          statusBgColor,
-          statusTextColor
-        )}
-      >
-        <Icon className="w-6 h-6" />
-      </div>
-
-      <div>
-        <h3 className="text-lg font-semibold text-foreground">Budget Status</h3>
-        <p className="text-muted-foreground text-sm max-w-xs mx-auto mt-1">
-          You've spent{" "}
-          <span className="font-bold text-foreground">
-            {formatCurrency(totalSpent, currency ?? undefined)}
-          </span>{" "}
-          of your{" "}
-          <span className="font-bold text-foreground">
-            {formatCurrency(totalBudget, currency ?? undefined)}
-          </span>{" "}
-          {showFlex ? "flex budget." : "monthly budget."}
-        </p>
-        {carriedNote && <p className="text-xs text-muted-foreground mt-1">{carriedNote}</p>}
-        <p className={cn("text-sm font-medium mt-1", statusTextColor)}>
-          {statusMessage}
-        </p>
-      </div>
-
-      <div className="w-full max-w-sm bg-muted/50 h-3 rounded-full overflow-hidden shadow-inner border border-border/50 relative">
+    <Card
+      role="region"
+      aria-label="Budget progress"
+      tabIndex={0}
+      className={cn(
+        STATUS_CARD,
+        "block h-full min-h-0 overflow-y-auto p-0 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+      )}
+      onKeyDown={event => {
+        if (event.target === event.currentTarget && (event.key === " " || event.key === "Enter")) event.stopPropagation();
+      }}
+      onPointerDown={event => {
+        if (event.pointerType === "touch") event.stopPropagation();
+      }}
+    >
+      <div className="flex min-h-full min-w-0 flex-col items-center justify-center gap-4 p-6">
+        <div className={cn("absolute top-0 left-0 h-1 w-full", statusColor)} />
         <div
           className={cn(
-            "h-full rounded-full transition-all duration-500",
-            statusColor
+            "mb-1 flex h-12 w-12 shrink-0 items-center justify-center rounded-full",
+            statusBgColor,
+            statusTextColor,
           )}
-          style={{ width: `${percentage}%` }}
-        />
-      </div>
+        >
+          <Icon className="w-6 h-6" />
+        </div>
 
-      {/* Audit v2 P2: this widget summarized budget status but had no way to
-          drill into the underlying budgets - link out to the Budget page. */}
-      <Link
-        href="/budget"
-        className="group flex items-center gap-1 text-sm font-medium text-primary hover:underline max-md:min-h-11"
-      >
-        View budgets
-        <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
-      </Link>
+        <div className="min-w-0 [overflow-wrap:anywhere]">
+          <h3 className="text-lg font-semibold text-foreground">Budget Status</h3>
+          <p className="mx-auto mt-1 max-w-xs text-sm text-muted-foreground">
+            You've spent{" "}
+            <span className="font-bold text-foreground">{formatTotal(totalSpent)}</span>{" "}
+            of your{" "}
+            <span className="font-bold text-foreground">{formatTotal(totalBudget)}</span>{" "}
+            {showFlex ? "flex budget." : "monthly budget."}
+          </p>
+          {carriedNote && <p className="mt-1 text-xs text-muted-foreground">{carriedNote}</p>}
+          <p className={cn("mt-1 text-sm font-medium", statusTextColor)}>{statusMessage}</p>
+        </div>
+
+        <div
+          role="progressbar"
+          aria-label="Budget used"
+          aria-valuenow={percentage}
+          className="relative h-3 w-full max-w-sm shrink-0 overflow-hidden rounded-full border border-border/50 bg-muted/50 shadow-inner"
+        >
+          <div
+            className={cn("h-full rounded-full transition-all duration-500", statusColor)}
+            style={{ width: `${percentage}%` }}
+          />
+        </div>
+        {viewBudgets}
+      </div>
     </Card>
   );
 }
