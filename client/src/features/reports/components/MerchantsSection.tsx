@@ -7,12 +7,13 @@
 import { Card } from "@/components/ui/card";
 import { type ChartConfig } from "@/components/ui/chart";
 import { Loader2 } from "lucide-react";
-import { toMoneyNumber, type MoneyValue } from "@/lib/money";
+import { moneyValueToDecimal, toMoneyNumber, type MoneyValue } from "@/lib/money";
 import { PRIMARY_CHART_COLOR } from "../utils/chartTheme";
 import { formatCurrency } from "../utils/reportFormatters";
 import { CHART_COLORS } from "../constants";
 import { MerchantsFilters } from "./MerchantsFilters";
 import { MerchantsTables } from "./MerchantsTables";
+import { formatMerchantShare } from "./merchantShare";
 import { MerchantsChartsRow } from "./MerchantsSection/components/MerchantsChartsRow";
 import { MerchantTrendChart } from "./MerchantsSection/components/MerchantTrendChart";
 import type {
@@ -63,8 +64,17 @@ export function MerchantsSection({
     value: toMoneyNumber(item.value),
     color: item.color || CHART_COLORS[index % CHART_COLORS.length],
   }));
-  const totalValue = toMoneyNumber(total);
   const categoryTotalValue = toMoneyNumber(categoryTotal);
+  let topMerchant: { item: MerchantItem; amount: ReturnType<typeof moneyValueToDecimal> } | undefined;
+  for (const item of items) {
+    const amount = moneyValueToDecimal(item.value);
+    if (!amount.isFinite()) continue;
+    // Break equal amounts by merchant ID, as the report ranking does.
+    if (!topMerchant || amount.gt(topMerchant.amount) || (amount.eq(topMerchant.amount) && item.id < topMerchant.item.id)) {
+      topMerchant = { item, amount };
+    }
+  }
+  const topShare = topMerchant ? formatMerchantShare(topMerchant.item.value, total) : "0.0";
 
   const barChartConfig: ChartConfig = {
     spend: { label: "Spend", color: PRIMARY_CHART_COLOR },
@@ -120,18 +130,12 @@ export function MerchantsSection({
             </Card>
             <Card className="p-4">
               <p className="text-xs text-muted-foreground">Top merchant</p>
-              <p className="text-lg font-semibold">{items[0]?.label || "-"}</p>
+              <p className="text-lg font-semibold">{topMerchant?.item.label || "-"}</p>
             </Card>
             <Card className="p-4">
               <p className="text-xs text-muted-foreground">Top share</p>
               <p className="text-lg font-semibold">
-                {items[0] && totalValue !== 0
-                  ? (
-                      (toMoneyNumber(items[0].value) / totalValue) *
-                      100
-                    ).toFixed(1)
-                  : "0.0"}
-                %
+                {topShare}%
               </p>
             </Card>
           </div>
@@ -162,7 +166,7 @@ export function MerchantsSection({
             categoryItems={categoryItems}
             selectedMerchantId={selectedMerchantId}
             onMerchantSelect={onMerchantSelect}
-            totalValue={totalValue}
+            total={total}
             categoryTotalValue={categoryTotalValue}
             currency={currency}
           />
