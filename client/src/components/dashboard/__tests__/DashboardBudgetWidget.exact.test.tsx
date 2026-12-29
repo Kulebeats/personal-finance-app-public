@@ -119,7 +119,7 @@ it("requests and displays the selected household ranges and leaves the Budget li
   expect(screen.queryByText("+$1.500,00", { exact: true })).not.toBeInTheDocument();
 
   await user.click(screen.getByRole("combobox", { name: "Budget period" }));
-  await user.click(screen.getByRole("option", { name: "YTD" }));
+  await user.click(screen.getByRole("option", { name: "Year" }));
   expect(await screen.findByText("+$3.000,00", { exact: true })).toBeInTheDocument();
   expect(screen.queryByText("+$1.900,25", { exact: true })).not.toBeInTheDocument();
   expect(read.mock.calls).toEqual([monthlyRead, ["GET", requestUrl(lastThree)], ["GET", requestUrl(year)]]);

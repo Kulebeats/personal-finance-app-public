@@ -16,7 +16,6 @@ import {
   useLastNMonthsRange,
   useCurrentYearRange,
 } from "@/hooks/use-reports";
-import { toMoneyNumber } from "@/lib/money";
 import {
   Select,
   SelectContent,
@@ -27,13 +26,14 @@ import {
 import { useState } from "react";
 import { WidgetErrorState } from "./WidgetErrorState";
 import { SpendingTrendLegend } from "./DashboardSpendingWidget/components/SpendingTrendLegend";
+import { readSpendingTrend, type TrendPoint } from "./DashboardSpendingWidget/spendingTrend";
 
 export default function DashboardSpendingWidget() {
   const { formatCurrency } = useFormatters();
   const { from: monthFrom, to: monthTo } = useCurrentMonthRange();
   const { from: last3From, to: last3To } = useLastNMonthsRange(3);
   const { from: yearFrom, to: yearTo, year } = useCurrentYearRange();
-  const [rangeKey, setRangeKey] = useState<"month" | "last3" | "ytd">("month");
+  const [rangeKey, setRangeKey] = useState<"month" | "last3" | "year">("month");
   const [compareKey, setCompareKey] = useState<"previous" | "none">(
     "previous"
   );
@@ -51,8 +51,8 @@ export default function DashboardSpendingWidget() {
       to: last3To,
       interval: "week" as const,
     },
-    ytd: {
-      label: `YTD ${year}`,
+    year: {
+      label: `Year ${year}`,
       from: yearFrom,
       to: yearTo,
       interval: "month" as const,
@@ -62,98 +62,55 @@ export default function DashboardSpendingWidget() {
   const selectedRange = rangeOptions[rangeKey];
   const compare =
     compareKey === "previous" ? ("previous_period" as const) : undefined;
-  const showCompare = compareKey === "previous";
-
-  const { data: trendData, isLoading, error, refetch } = useReportsSpendingTrend({
+  const request = {
     from: selectedRange.from,
     to: selectedRange.to,
     interval: selectedRange.interval,
     compare,
-  });
-
-  const parseLocalDate = (value: string): Date => {
-    if (value.includes("T")) {
-      return new Date(value);
-    }
-    const [yearValue, monthValue, dayValue] = value
-      .split("-")
-      .map(Number);
-    if (!yearValue || !monthValue || !dayValue) {
-      return new Date(value);
-    }
-    return new Date(yearValue, monthValue - 1, dayValue);
   };
-
-  const formatTickLabel = (value: string) => {
-    const date = parseLocalDate(value);
-    if (selectedRange.interval === "month") {
-      return date.toLocaleDateString(undefined, { month: "short" });
-    }
-    if (selectedRange.interval === "week") {
-      return date.toLocaleDateString(undefined, {
-        month: "short",
-        day: "numeric",
-      });
-    }
-    return date.toLocaleDateString(undefined, { day: "numeric" });
-  };
-
-  const chartData =
-    trendData?.series.map((item) => ({
-      day: formatTickLabel(item.date),
-      current: toMoneyNumber(item.current),
-      previous: showCompare ? toMoneyNumber(item.previous ?? 0) : 0,
-    })) ?? [];
-
-  const currentTotal = toMoneyNumber(trendData?.totals.current ?? 0);
-
-  if (isLoading) {
-    return (
-      <Card className="shadow-sm border-border/50 bg-card h-full flex flex-col justify-center items-center p-6">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-      </Card>
-    );
-  }
-
-  if (error) {
-    return (
-      <WidgetErrorState
-        title="Unable to load spending trend"
-        message="We couldn't fetch this report."
-        onRetry={() => refetch()}
-        className="shadow-sm border-border/50 h-full"
-      />
-    );
-  }
+  const { data, isLoading, isPending, error, refetch } = useReportsSpendingTrend(request);
+  const waiting = isLoading || isPending;
+  const trend = waiting || error ? null : readSpendingTrend(data, request);
 
   return (
-    <Card className="shadow-sm border-border/50 bg-card h-full flex flex-col">
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 pb-6 space-y-0 flex-shrink-0">
-        <div className="flex items-baseline gap-2">
+    <Card
+      role="region"
+      aria-label="Spending trend"
+      tabIndex={0}
+      onKeyDown={event => {
+        if (event.target === event.currentTarget && (event.key === " " || event.key === "Enter")) event.stopPropagation();
+      }}
+      onPointerDown={event => {
+        if (event.pointerType === "touch") event.stopPropagation();
+      }}
+      className="h-full min-h-0 min-w-0 overflow-y-auto border-border/50 bg-card shadow-sm focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+    >
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0 pb-3">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
           <CardTitle className="text-lg font-bold text-foreground">
             Spending
           </CardTitle>
-          <span className="text-lg text-foreground font-normal">
-            {formatCurrency(currentTotal)}
-          </span>
+          {trend && <span className="min-w-0 text-lg font-normal text-foreground [overflow-wrap:anywhere]">
+            {formatCurrency(trend.total.amount, trend.total.currency)}
+          </span>}
           <span className="text-sm text-muted-foreground">
             {selectedRange.label}
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Select
             value={rangeKey}
             onValueChange={(value) =>
-              setRangeKey(value as "month" | "last3" | "ytd")
+              setRangeKey(value as keyof typeof rangeOptions)
             }
           >
-            <SelectTrigger aria-label="Spending period" className="h-8 w-[140px] text-xs">
+            <SelectTrigger aria-label="Spending period" className="h-11 w-[140px] max-w-full text-xs sm:h-8">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="month">This month</SelectItem>
               <SelectItem value="last3">Last 3 months</SelectItem>
-              <SelectItem value="ytd">YTD</SelectItem>
+              <SelectItem value="year">Year</SelectItem>
             </SelectContent>
           </Select>
           <Select
@@ -162,7 +119,7 @@ export default function DashboardSpendingWidget() {
               setCompareKey(value as "previous" | "none")
             }
           >
-            <SelectTrigger aria-label="Compare with" className="h-8 w-[150px] text-xs">
+            <SelectTrigger aria-label="Compare with" className="h-11 w-[150px] max-w-full text-xs sm:h-8">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -172,16 +129,27 @@ export default function DashboardSpendingWidget() {
           </Select>
         </div>
       </CardHeader>
-      <CardContent className="flex-1 min-h-0 flex flex-col">
-        <div className="flex-1 w-full min-h-0">
-          {chartData.length === 0 ? (
-            <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-              No spending data for this period.
-            </div>
-          ) : (
+      <CardContent className="min-w-0 pb-4">
+        {waiting ? (
+          <div role="status" aria-label="Loading spending trend" className="flex min-h-24 items-center justify-center">
+            <Loader2 aria-hidden="true" className="h-6 w-6 animate-spin text-muted-foreground" />
+          </div>
+        ) : !trend ? (
+          <WidgetErrorState
+            title="Unable to load spending trend"
+            message="We couldn't fetch this report."
+            onRetry={() => { void refetch({ cancelRefetch: false }); }}
+            className="border-0 shadow-none"
+          />
+        ) : trend.points.length === 0 ? (
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            No spending data for this period.
+          </p>
+        ) : (
+          <div className="h-[180px] w-full min-w-0">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart
-                data={chartData}
+                data={trend.points}
                 margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
               >
                 <defs>
@@ -229,7 +197,8 @@ export default function DashboardSpendingWidget() {
                   axisLine={false}
                   tickLine={false}
                   tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
-                  tickFormatter={(value) => formatCurrency(value)}
+                  domain={[(min: number) => Math.min(0, min), (max: number) => Math.max(0, max)]}
+                  tickFormatter={value => formatCurrency(value, trend.currency)}
                 />
                 <Tooltip
                   contentStyle={{
@@ -239,7 +208,13 @@ export default function DashboardSpendingWidget() {
                     boxShadow: "var(--shadow-md)",
                   }}
                   itemStyle={{ color: "hsl(var(--foreground))" }}
-                  formatter={(value: number) => [formatCurrency(value), ""]}
+                  formatter={(_value, _name, entry): [string, string] => {
+                    const point = entry.payload as TrendPoint | undefined;
+                    const previous = entry.dataKey === "previous";
+                    const money = previous ? point?.amounts.previous : point?.amounts.current;
+                    return [money ? formatCurrency(money.amount, money.currency) : "Unavailable",
+                      previous ? "Previous period" : "Selected period"];
+                  }}
                   labelFormatter={(label) => {
                     if (selectedRange.interval === "month") {
                       return label;
@@ -250,10 +225,12 @@ export default function DashboardSpendingWidget() {
                     return `Day ${label}`;
                   }}
                 />
-                {showCompare && (
+                {(trend.comparison === "available" || trend.comparison === "partial") && (
                   <Area
                     type="monotone"
                     dataKey="previous"
+                    connectNulls={false}
+                    dot={trend.comparison === "partial" || trend.points.length === 1}
                     stroke="hsl(var(--chart-neutral))"
                     strokeWidth={2}
                     fillOpacity={1}
@@ -269,6 +246,7 @@ export default function DashboardSpendingWidget() {
                   fillOpacity={1}
                   fill="url(#colorCurrent)"
                   name="Selected period"
+                  dot={trend.points.length === 1}
                   activeDot={{
                     r: 6,
                     strokeWidth: 0,
@@ -277,9 +255,9 @@ export default function DashboardSpendingWidget() {
                 />
               </AreaChart>
             </ResponsiveContainer>
-          )}
-        </div>
-        <SpendingTrendLegend showCompare={showCompare} />
+          </div>
+        )}
+        {trend && <SpendingTrendLegend comparison={trend.comparison} />}
       </CardContent>
     </Card>
   );

@@ -1,6 +1,7 @@
 import { render, screen, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReportsSpendingTrendResponse } from "@shared/reports";
 import DashboardSpendingWidget from "../DashboardSpendingWidget";
 
 // Mock the hooks
@@ -27,15 +28,30 @@ vi.mock("@/hooks/use-reports", () => ({
   })),
 }));
 
-vi.mock("@/contexts/SettingsContext", () => ({
-  useFormatters: () => ({
-    formatCurrency: (val: number) => `$${val.toLocaleString()}`,
-  }),
-}));
+vi.mock("@/contexts/SettingsContext", async () => {
+  const { formatCurrency } = await import("@/lib/format");
+  return { useFormatters: () => ({
+    formatCurrency: (value: number | `${number}`, currency = "ZMW") => formatCurrency(value, currency, "US"),
+  }) };
+});
 
 // Get the mocked hook for manipulation in tests
 import { useReportsSpendingTrend } from "@/hooks/use-reports";
 const mockedUseReportsSpendingTrend = vi.mocked(useReportsSpendingTrend);
+
+const money = (amount: string) => ({ amount, currency: "USD" });
+
+function showReport(current: string, series: ReportsSpendingTrendResponse["series"], previous?: string) {
+  const data: ReportsSpendingTrendResponse = {
+    range: { from: "2026-01-01", to: "2026-01-31", interval: "day", baseCurrency: "USD" },
+    compare: "previous_period",
+    totals: { current: money(current), ...(previous === undefined ? {} : { previous: money(previous) }) },
+    series,
+  };
+  mockedUseReportsSpendingTrend.mockReturnValue({
+    data, isLoading: false, error: null, refetch: mockRefetch, status: "success", fetchStatus: "idle",
+  } as unknown as ReturnType<typeof useReportsSpendingTrend>);
+}
 
 const createWrapper = () => {
   const queryClient = new QueryClient({
@@ -83,15 +99,7 @@ describe("DashboardSpendingWidget", () => {
   });
 
   it("renders empty state when no data", () => {
-    mockedUseReportsSpendingTrend.mockReturnValue({
-      data: {
-        series: [],
-        totals: { current: { amount: "0", currency: "USD" } },
-      },
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsSpendingTrend>);
+    showReport("0.00", [], "0.00");
 
     render(<DashboardSpendingWidget />, { wrapper: createWrapper() });
 
@@ -99,29 +107,10 @@ describe("DashboardSpendingWidget", () => {
   });
 
   it("renders chart with data and handles MoneyDto correctly", () => {
-    mockedUseReportsSpendingTrend.mockReturnValue({
-      data: {
-        series: [
-          {
-            date: "2026-01-15",
-            current: { amount: "1500.50", currency: "USD" },
-            previous: { amount: "1200.00", currency: "USD" },
-          },
-          {
-            date: "2026-01-22",
-            current: { amount: "2000.75", currency: "USD" },
-            previous: { amount: "1800.00", currency: "USD" },
-          },
-        ],
-        totals: {
-          current: { amount: "3501.25", currency: "USD" },
-          previous: { amount: "3000.00", currency: "USD" },
-        },
-      },
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsSpendingTrend>);
+    showReport("3501.25", [
+      { date: "2026-01-15", current: money("1500.50"), previous: money("1200.00") },
+      { date: "2026-01-22", current: money("2000.75"), previous: money("1800.00") },
+    ], "3000.00");
 
     render(<DashboardSpendingWidget />, { wrapper: createWrapper() });
 
@@ -130,53 +119,21 @@ describe("DashboardSpendingWidget", () => {
     expect(screen.getByText("$3,501.25")).toBeInTheDocument();
   });
 
-  it("switches between range options", () => {
-    mockedUseReportsSpendingTrend.mockReturnValue({
-      data: {
-        series: [
-          {
-            date: "2026-01-15",
-            current: { amount: "1500.00", currency: "USD" },
-          },
-        ],
-        totals: {
-          current: { amount: "1500.00", currency: "USD" },
-        },
-      },
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsSpendingTrend>);
+  it("offers a spending period control", () => {
+    showReport("1500.00", [{ date: "2026-01-15", current: money("1500.00") }], "0.00");
 
     render(<DashboardSpendingWidget />, { wrapper: createWrapper() });
 
     // Should display the current range
     expect(screen.getByText("Spending")).toBeInTheDocument();
 
-    // Verify range selector is present with correct value
-    const rangeSelects = screen.getAllByRole("combobox");
-    expect(rangeSelects.length).toBeGreaterThan(0);
+    expect(screen.getByRole("combobox", { name: "Spending period" })).toHaveTextContent("This month");
   });
 
-  it("toggles comparison mode", () => {
-    mockedUseReportsSpendingTrend.mockReturnValue({
-      data: {
-        series: [
-          {
-            date: "2026-01-15",
-            current: { amount: "1500.00", currency: "USD" },
-            previous: { amount: "1200.00", currency: "USD" },
-          },
-        ],
-        totals: {
-          current: { amount: "1500.00", currency: "USD" },
-          previous: { amount: "1200.00", currency: "USD" },
-        },
-      },
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsSpendingTrend>);
+  it("offers comparison and shows both known series", () => {
+    showReport("1500.00", [
+      { date: "2026-01-15", current: money("1500.00"), previous: money("1200.00") },
+    ], "1200.00");
 
     render(<DashboardSpendingWidget />, { wrapper: createWrapper() });
 
@@ -187,29 +144,14 @@ describe("DashboardSpendingWidget", () => {
     // Verify comparison selector is present
     const compareSelects = screen.getAllByRole("combobox");
     expect(compareSelects.length).toBe(2);
+    expect(screen.getByRole("combobox", { name: "Compare with" })).toBeInTheDocument();
   });
 
   it("handles date parsing correctly for different formats", () => {
-    mockedUseReportsSpendingTrend.mockReturnValue({
-      data: {
-        series: [
-          {
-            date: "2026-01-15",
-            current: { amount: "100.00", currency: "USD" },
-          },
-          {
-            date: "2026-01-15T00:00:00Z",
-            current: { amount: "200.00", currency: "USD" },
-          },
-        ],
-        totals: {
-          current: { amount: "300.00", currency: "USD" },
-        },
-      },
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsSpendingTrend>);
+    showReport("300.00", [
+      { date: "2026-01-15", current: money("100.00") },
+      { date: "2026-01-16T00:00:00Z", current: money("200.00") },
+    ], "0.00");
 
     render(<DashboardSpendingWidget />, { wrapper: createWrapper() });
 

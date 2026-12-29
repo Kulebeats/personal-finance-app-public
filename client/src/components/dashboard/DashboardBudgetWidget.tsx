@@ -26,7 +26,7 @@ export default function DashboardBudgetWidget() {
   const { from: monthFrom, to: monthTo } = useCurrentMonthRange();
   const { from: last3From, to: last3To } = useLastNMonthsRange(3);
   const { from: yearFrom, to: yearTo, year } = useCurrentYearRange();
-  const [rangeKey, setRangeKey] = useState<"month" | "last3" | "ytd">("month");
+  const [rangeKey, setRangeKey] = useState<"month" | "last3" | "year">("month");
 
   const rangeOptions = {
     month: {
@@ -43,8 +43,8 @@ export default function DashboardBudgetWidget() {
       from: last3From,
       to: last3To,
     },
-    ytd: {
-      label: `YTD ${year}`,
+    year: {
+      label: `Year ${year}`,
       from: yearFrom,
       to: yearTo,
     },
@@ -121,7 +121,7 @@ export default function DashboardBudgetWidget() {
           <Select
             value={rangeKey}
             onValueChange={(value) =>
-              setRangeKey(value as "month" | "last3" | "ytd")
+              setRangeKey(value as "month" | "last3" | "year")
             }
           >
             <SelectTrigger aria-label="Budget period" className="h-8 w-[140px] text-xs">
@@ -130,7 +130,7 @@ export default function DashboardBudgetWidget() {
             <SelectContent>
               <SelectItem value="month">This month</SelectItem>
               <SelectItem value="last3">Last 3 months</SelectItem>
-              <SelectItem value="ytd">YTD</SelectItem>
+              <SelectItem value="year">Year</SelectItem>
             </SelectContent>
           </Select>
         </div>
