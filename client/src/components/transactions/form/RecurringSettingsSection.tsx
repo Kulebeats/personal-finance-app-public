@@ -1,7 +1,4 @@
 import { UseFormReturn } from "react-hook-form";
-import { format } from "date-fns";
-import { CalendarIcon } from "lucide-react";
-import { cn } from "@/lib/utils";
 import {
   FormControl,
   FormDescription,
@@ -17,18 +14,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import { Button } from "@/components/ui/button";
-import { Calendar } from "@/components/ui/calendar";
 import { Input } from "@/components/ui/input";
 import { TransactionFormValues } from "./schema";
 import { RecurringToggleField } from "./RecurringToggleField";
 import { RecurringReminderFields } from "./RecurringReminderFields";
 import { RecurringAutomationFields } from "./RecurringAutomationFields";
+import { RecurringEndDateField } from "./RecurringEndDateField";
 
 interface RecurringSettingsSectionProps {
   form: UseFormReturn<TransactionFormValues>;
@@ -139,44 +130,11 @@ export function RecurringSettingsSection({
               </>
             )}
 
-            <FormField
+            <RecurringEndDateField
               control={form.control}
               name="recurringEndDate"
-              render={({ field }) => (
-                <FormItem className="flex flex-col">
-                  <FormLabel>End Date (Optional)</FormLabel>
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <FormControl>
-                        <Button
-                          variant={"outline"}
-                          className={cn(
-                            "w-full pl-3 text-left font-normal",
-                            !field.value && "text-muted-foreground"
-                          )}
-                        >
-                          {field.value ? (
-                            format(field.value, "PPP")
-                          ) : (
-                            <span>No end date</span>
-                          )}
-                          <CalendarIcon className="ml-auto h-4 w-4 opacity-50" />
-                        </Button>
-                      </FormControl>
-                    </PopoverTrigger>
-                    <PopoverContent className="w-auto p-0" align="start">
-                      <Calendar
-                        mode="single"
-                        selected={field.value}
-                        onSelect={field.onChange}
-                        disabled={(date) => date < new Date()}
-                        initialFocus
-                      />
-                    </PopoverContent>
-                  </Popover>
-                  <FormMessage />
-                </FormItem>
-              )}
+              label="End Date (Optional)"
+              placeholder="No end date"
             />
           </div>
 
