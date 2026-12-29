@@ -1,5 +1,5 @@
 import Decimal from "decimal.js";
-import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lte } from "drizzle-orm";
 import { householdFxRateOverrides, type fxRates } from "@shared/schema";
 import { readValuationDay, type RateDay } from "../../../services/householdCalendarToday";
 import type { db } from "../../../db";
@@ -72,7 +72,8 @@ export async function readLatestFxRates(
         lte(fxRatesTable.date, utcDate),
       )
     )
-    .orderBy(fxRatesTable.fromCurrency, desc(fxRatesTable.date));
+    // Shared rows can tie on date. Use the same lower UUID as the dated resolvers.
+    .orderBy(fxRatesTable.fromCurrency, desc(fxRatesTable.date), asc(fxRatesTable.id));
 
   const rateMap = new Map<string, number>();
 
