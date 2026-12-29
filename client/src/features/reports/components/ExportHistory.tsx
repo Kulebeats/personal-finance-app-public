@@ -5,22 +5,31 @@
  */
 
 import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { captureOperationLifetime } from "@/lib/operation-lifetime";
 import { downloadProtectedResource, reportProtectedMediaError } from "@/lib/protected-media";
 import { Download, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatExportRange } from "../utils/reportFormatters";
 import { getReportsExportDownloadUrl } from "@/hooks/use-reports";
 import type { ReportsExportItem } from "@shared/reports";
+import { isCurrentExportOperation } from "../hooks/useReportExportHistory";
 
 interface ExportHistoryProps {
-  exports: ReportsExportItem[];
+  exports?: ReportsExportItem[];
   isLoading: boolean;
+  isPaused?: boolean;
+  onRetry?: () => void;
+  canDownload?: (id: string) => boolean;
   onClose: () => void;
 }
 
 export function ExportHistory({
   exports,
   isLoading,
+  isPaused,
+  onRetry,
+  canDownload,
   onClose,
 }: ExportHistoryProps) {
   return (
@@ -42,10 +51,17 @@ export function ExportHistory({
         </button>
       </div>
 
-      {isLoading ? (
-        <div className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="w-4 h-4 animate-spin" />
+      {isPaused ? (
+        <p role="status" className="text-sm text-muted-foreground">Waiting for a connection to load export history.</p>
+      ) : isLoading ? (
+        <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 aria-hidden="true" className="w-4 h-4 animate-spin" />
           Loading export history...
+        </div>
+      ) : !exports ? (
+        <div className="space-y-2 text-sm">
+          <p role="alert">Unable to load export history.</p>
+          {onRetry && <Button type="button" variant="outline" size="sm" onClick={onRetry}>Retry</Button>}
         </div>
       ) : exports.length > 0 ? (
         <div className="overflow-x-auto">
@@ -62,13 +78,13 @@ export function ExportHistory({
             </thead>
             <tbody>
               {exports.map((item) => {
-                const createdLabel = new Date(
+                const createdLabel = item.createdAt ? new Date(
                   item.createdAt
                 ).toLocaleDateString("en-US", {
                   month: "short",
                   day: "numeric",
                   year: "numeric",
-                });
+                }) : "--";
                 const statusClass = cn(
                   "px-2 py-0.5 rounded-full text-xs font-medium",
                   item.status === "completed"
@@ -102,8 +118,13 @@ export function ExportHistory({
                     <td className="py-2 text-right">
                       {item.status === "completed" && item.id ? (
                         <button
+                          type="button"
                           onClick={() => {
-                            void downloadProtectedResource(getReportsExportDownloadUrl(item.id)).catch(reportProtectedMediaError);
+                            if (canDownload && !canDownload(item.id)) return;
+                            const operation = captureOperationLifetime();
+                            void downloadProtectedResource(getReportsExportDownloadUrl(item.id), undefined, operation).catch(error => {
+                              if (isCurrentExportOperation(operation)) reportProtectedMediaError(error);
+                            });
                           }}
                           className="inline-flex items-center gap-1 text-xs text-primary hover:text-primary/80"
                         >

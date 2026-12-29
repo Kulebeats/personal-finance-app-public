@@ -11,12 +11,12 @@ import {
   useReportsCashflow,
   useReportsNetWorth,
   useReportsSavingsRate,
-  useReportsExports,
 } from "@/hooks/use-reports";
 import { toMoneyNumber } from "@/lib/money";
 import { CHART_COLORS } from "../constants";
 import { toCashflowBars, toNetWorthPoints, toSavingsRateBars } from "../chartSeries";
 import { ReportTab } from "../types";
+import { useReportExportHistory } from "./useReportExportHistory";
 
 interface UseReportsDataOptions {
   activeTab: ReportTab;
@@ -90,13 +90,7 @@ export function useReportsData({
     { enabled: activeTab === "savings" },
   );
 
-  // Export history
-  const {
-    data: exportHistory,
-    isLoading: exportHistoryLoading,
-    error: exportHistoryError,
-    refetch: refetchExportHistory,
-  } = useReportsExports({ limit: 25 }, { enabled: showExportHistory });
+  const exportHistory = useReportExportHistory(showExportHistory);
 
   // Transform spending data for pie chart
   const pieData = useMemo(() => {
@@ -147,7 +141,10 @@ export function useReportsData({
     cashflowData,
     netWorthData,
     savingsData,
-    exportHistory,
+    exportHistory: exportHistory.data,
+    exportHistoryPaused: exportHistory.paused,
+    canDownloadExport: exportHistory.canDownload,
+    refreshExportHistory: exportHistory.refreshAfterCreation,
     // Transformed data
     pieData,
     barData,
@@ -164,7 +161,7 @@ export function useReportsData({
       totals: totalsLoading,
       netWorth: netWorthLoading,
       savings: savingsLoading,
-      exportHistory: exportHistoryLoading,
+      exportHistory: exportHistory.loading,
     },
     // Query error states. Previously discarded entirely: a failed report
     // query just rendered an empty chart with no visible error and no retry
@@ -175,7 +172,7 @@ export function useReportsData({
       cashflow: cashflowError,
       netWorth: netWorthError,
       savings: savingsError,
-      exportHistory: exportHistoryError,
+      exportHistory: exportHistory.error,
     },
     refetch: {
       sankey: refetchSankey,
@@ -183,7 +180,7 @@ export function useReportsData({
       cashflow: refetchCashflow,
       netWorth: refetchNetWorth,
       savings: refetchSavings,
-      exportHistory: refetchExportHistory,
+      exportHistory: exportHistory.retry,
     },
   };
 }

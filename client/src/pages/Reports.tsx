@@ -34,6 +34,7 @@ import {
 import { useActiveReportTabStatus } from "./Reports/useActiveReportTabStatus";
 import { buildReportExportRequest } from "./Reports/buildReportExportRequest";
 import { ReportChartCard } from "./Reports/ReportChartCard";
+import { isCurrentExportOperation } from "@/features/reports/hooks/useReportExportHistory";
 
 export default function Reports() {
   // Core state
@@ -116,10 +117,11 @@ export default function Reports() {
         format: "csv",
         ...payload,
       });
+      if (!isCurrentExportOperation(operation)) return;
+      void reportsData.refreshExportHistory(operation).catch(() => { /* The history card reports list failures. */ });
       await downloadProtectedResource(getReportsExportDownloadUrl(exportId), undefined, operation);
     } catch (error) {
-      // FIX UX-REPORTS-EXPORT-001: Add toast notification for export failures
-      console.error(error);
+      if (!isCurrentExportOperation(operation)) return;
       toast({
         title: "Export Failed",
         description: userErrorMessage(error, "The report could not be exported. Try again."),
@@ -167,8 +169,11 @@ export default function Reports() {
 
         {showExportHistory && (
           <ExportHistory
-            exports={reportsData.exportHistory?.exports ?? []}
+            exports={reportsData.exportHistory?.exports}
             isLoading={reportsData.isLoading.exportHistory}
+            isPaused={reportsData.exportHistoryPaused}
+            onRetry={reportsData.refetch.exportHistory}
+            canDownload={reportsData.canDownloadExport}
             onClose={() => setShowExportHistory(false)}
           />
         )}
