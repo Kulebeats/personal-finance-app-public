@@ -75,7 +75,7 @@ function svg(inner: string): Buffer {
 }
 
 async function rowForUrl(logoUrl: string) {
-  const rows = await db.select().from(merchantLogoUploads).where(eq(merchantLogoUploads.filePath, logoUrl.slice(1)));
+  const rows = await db.select().from(merchantLogoUploads).where(eq(merchantLogoUploads.filePath, path.normalize(logoUrl.slice(1))));
   return rows[0];
 }
 

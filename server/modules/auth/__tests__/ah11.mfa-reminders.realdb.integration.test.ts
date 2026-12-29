@@ -89,7 +89,8 @@ describe("AH-11 MFA grace reminders", () => {
   });
 
   it("reminds a member whose MFA flag is NULL, whom the grace gate treats as not enrolled", async () => {
-    const unset = await member("6 days", { mfaEnabled: null });
+    // Not a whole number of days: the deadline is on the database's clock, the count on this process's.
+    const unset = await member("5 days 12 hours", { mfaEnabled: null });
 
     await sendMfaGraceReminders();
 

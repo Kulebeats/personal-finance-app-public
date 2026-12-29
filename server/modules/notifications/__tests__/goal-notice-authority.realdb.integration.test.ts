@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import { and, eq, inArray } from "drizzle-orm";
 import {
@@ -10,6 +10,7 @@ import { NOTIFICATION_TYPES } from "@shared/notificationTypes";
 import { hashPassword } from "../../../auth";
 import { db, pool } from "../../../db";
 import { getTestApp } from "../../../__tests__/fixtures";
+import { notificationService } from "../../../services/NotificationService";
 
 type Member = { id: string; cookie: string };
 const householdId = randomUUID();
@@ -85,6 +86,8 @@ const inboxIds = (response: { body: { data: Array<{ id: string }> } }) =>
 
 beforeAll(async () => {
   app = await getTestApp();
+  // Sent in the background after each sign-in, so it could land after the inbox is cleared below.
+  vi.spyOn(notificationService, "triggerNewLogin").mockResolvedValue(undefined);
   await db.insert(households).values({ id: householdId, name: "Synthetic goal notices", currency: "ZMW" });
   owner = await addMember("owner");
   recipient = await addMember("member");
@@ -138,6 +141,7 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
+  vi.restoreAllMocks();
   if (userIds.length > 0) await db.delete(notifications).where(inArray(notifications.userId, userIds));
   await db.delete(goals).where(eq(goals.householdId, householdId));
   await db.delete(accounts).where(eq(accounts.householdId, householdId));

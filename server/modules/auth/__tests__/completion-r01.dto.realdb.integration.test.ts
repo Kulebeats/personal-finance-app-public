@@ -86,7 +86,8 @@ describe("R01 purpose-specific HTTP DTOs", () => {
   });
   it("MFA completion returns only public identity fields", async () => {
     const code = vi.spyOn(authMfaService, "generateMfaCode").mockReturnValue("123456");
-    await db.update(users).set({ mfaEnabled: true, mfaMethod: "email" }).where(eq(users.id, owner.id));
+    // Without a mail service a challenge keeps any code already stored, so clear the fixture's sentinel.
+    await db.update(users).set({ mfaEnabled: true, mfaMethod: "email", mfaCode: null, mfaCodeExpiry: null }).where(eq(users.id, owner.id));
     try {
       const pending = await login(owner.email);
       expect(pending.response.body.data.requiresMfa).toBe(true);

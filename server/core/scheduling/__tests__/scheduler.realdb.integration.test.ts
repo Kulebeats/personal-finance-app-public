@@ -185,10 +185,12 @@ describe("scheduler against real Postgres", () => {
 
   it("detects a lock lost mid-run, closes the run as LOCK_LOST and leaves readiness without a success", async () => {
     const { gate, release } = deferred();
-    const job = definition("lost", 7, async () => { await gate; return { processed: 1 }; });
+    const work = vi.fn(async () => { await gate; return { processed: 1 }; });
+    const job = definition("lost", 7, work);
 
     const outcome = runScheduledJob(job, withTiming({ heartbeatMs: 100 }));
-    await vi.waitFor(async () => expect(await heldBy(7)).toHaveLength(1));
+    // The lock is held before the start is recorded: wait for the work, or the loss is refused as a start instead.
+    await vi.waitFor(() => expect(work).toHaveBeenCalledOnce());
     const [holder] = await heldBy(7);
     await pool.query("SELECT pg_terminate_backend($1)", [holder]);
     // The lock is gone the moment the connection is: another runner could now take it.
