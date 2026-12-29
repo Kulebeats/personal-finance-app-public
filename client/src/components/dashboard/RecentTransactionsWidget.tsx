@@ -19,7 +19,8 @@ import { Link } from "wouter";
 import { useTransactions } from "@/hooks/useTransactions";
 import { useFormatters } from "@/contexts/SettingsContext";
 import type { Transaction } from "@/lib/api";
-import { calendarDaysAgo, calendarToday, useCalendarTimeZone } from "@/lib/calendarZone";
+import { useCalendarDay } from "@/lib/calendarZone";
+import { shiftCalendarDate } from "@shared/household-calendar";
 import { dashboardTransferDirection, formatDashboardTransactionAmount } from "./dashboardTransactionDisplay";
 
 const categoryIcons: Record<string, LucideIcon> = {
@@ -33,17 +34,18 @@ const categoryIcons: Record<string, LucideIcon> = {
 
 const RECENT_COUNT = 5;
 
-function recentDayLabel(date: string): string {
-  if (date === calendarToday()) return "Today";
-  if (date === calendarDaysAgo(1)) return "Yesterday";
+function recentDayLabel(date: string, today: string, yesterday: string): string {
+  if (date === today) return "Today";
+  if (date === yesterday) return "Yesterday";
   return transactionDay(date).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
 export default function RecentTransactionsWidget() {
-  useCalendarTimeZone(); // Re-derive "today" when the household zone arrives.
+  const today = useCalendarDay();
+  const yesterday = shiftCalendarDate(today, -1);
   const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
   const { data, isLoading: transactionsLoading, error, refetch } =
-    useTransactions({ endDate: calendarToday(), limit: RECENT_COUNT });
+    useTransactions({ endDate: today, limit: RECENT_COUNT });
   const { formatCurrency } = useFormatters();
   const transactions = data?.transactions ?? [];
 
@@ -114,7 +116,7 @@ export default function RecentTransactionsWidget() {
                       </div>
                       {direction && <div className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{direction}</div>}
                       <div className="text-xs text-muted-foreground">
-                        {recentDayLabel(t.date)}
+                        {recentDayLabel(t.date, today, yesterday)}
                       </div>
                     </div>
 

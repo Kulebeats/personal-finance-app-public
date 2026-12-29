@@ -31,7 +31,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import { apiCall } from "@/lib/api";
-import { calendarMonthRange, calendarToday, getCalendarTimeZone, useCalendarTimeZone, useCalendarYearMonth } from "@/lib/calendarZone";
+import { calendarMonthRange, getCalendarTimeZone, useCalendarDay, useCalendarYearMonth } from "@/lib/calendarZone";
 import { householdMonthRange } from "@shared/household-calendar";
 import { useSettings } from "@/contexts/SettingsContext";
 import type {
@@ -1336,11 +1336,9 @@ export function useLastNMonthsRange(months: number): {
   from: string;
   to: string;
 } {
-  useCalendarTimeZone(); // NEW-15: re-derive when the household zone arrives.
-  const now = new Date();
-  const to = calendarToday(now);
-  const { from } = calendarMonthRange(1 - months, now);
-
+  const to = useCalendarDay();
+  // Use the already selected calendar day for month arithmetic.
+  const { from } = householdMonthRange(new Date(`${to}T00:00:00Z`), "UTC", 1 - months);
   return { from, to };
 }
 
