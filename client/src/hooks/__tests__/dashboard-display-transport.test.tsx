@@ -7,6 +7,7 @@ import { useDashboardWidgets } from "../useDashboardWidgets";
 import { useDisplaySettings, useUpdateDisplaySettings } from "../use-settings";
 
 const mocks = vi.hoisted(() => ({ api: vi.fn(), fetch: vi.fn(), success: vi.fn(), error: vi.fn() }));
+const privateDiagnostic = "Private dashboard request diagnostic";
 vi.mock("@/lib/api", () => ({ apiCall: mocks.api, securityApi: {} }));
 vi.mock("@/lib/protected-fetch", () => ({ protectedFetch: mocks.fetch }));
 vi.mock("sonner", () => ({ toast: { success: mocks.success, error: mocks.error } }));
@@ -48,14 +49,17 @@ it("rejects a malformed successful PUT before cache or success toast, then retri
   expect(screen.getByTestId("state")).toHaveTextContent("saved");
   expect(mocks.api).toHaveBeenCalledTimes(2);
   expect(mocks.success).toHaveBeenCalledTimes(1);
+  expect(mocks.success).toHaveBeenCalledWith("Dashboard layout saved");
   client.clear();
 });
 
 it("retries an initial GET failure without persisting the visible default layout", async () => {
-  mocks.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "Layout unavailable" } }), { status: 503 }))
+  mocks.fetch.mockResolvedValueOnce(Response.json({ error: { message: privateDiagnostic } }, { status: 503 }))
     .mockResolvedValueOnce(new Response(JSON.stringify({ success: true, data: { settings } })));
   const client = renderLayout();
-  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Layout unavailable"));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(/try again|retry|refresh/i);
+  expect(alert).not.toHaveTextContent(privateDiagnostic);
   expect(screen.getByTestId("state")).toHaveTextContent("idle");
   vi.useFakeTimers();
   fireEvent.click(screen.getByText("Toggle account"));
@@ -217,7 +221,7 @@ it("keeps a cached layout read-only through a paused mount and failed read until
   activateOperationLifetime(createOperationLifetime({ subject: settings.userId }));
   const { client, wrapper } = hookWrapper();
   client.setQueryData(displayKey, cachedDashboard);
-  const failed = Response.json({ error: { message: "Layout refresh failed" } }, { status: 503 });
+  const failed = Response.json({ error: { message: privateDiagnostic } }, { status: 503 });
   mocks.fetch.mockResolvedValueOnce(failed)
     .mockResolvedValueOnce(Response.json(acknowledge(updatedDashboard)));
   const wasOnline = onlineManager.isOnline();
@@ -236,7 +240,9 @@ it("keeps a cached layout read-only through a paused mount and failed read until
     expect(mocks.api).not.toHaveBeenCalled();
 
     await act(async () => { onlineManager.setOnline(true); });
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Layout refresh failed"));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/try again|retry|refresh/i);
+    expect(alert).not.toHaveTextContent(privateDiagnostic);
     expect(screen.getByTestId("state")).toHaveTextContent("idle");
     expect(client.getQueryData(displayKey)).toEqual(cachedDashboard);
     expect(visibleWidgetIds()).toEqual(pausedWidgets);
@@ -431,7 +437,9 @@ it("accepts a general display update acknowledgement containing only the recap n
   expect(returned).toEqual(updated);
   expect(client.getQueryData(["displaySettings"])).toEqual(updated);
   expect(mocks.api).toHaveBeenCalledWith("/settings/display", { method: "PUT", body: JSON.stringify({ theme: "dark" }) });
+  expect(mocks.api).toHaveBeenCalledTimes(1);
   expect(mocks.success).toHaveBeenCalledTimes(1);
+  expect(mocks.success).toHaveBeenCalledWith("Display settings updated successfully");
   client.clear();
 });
 

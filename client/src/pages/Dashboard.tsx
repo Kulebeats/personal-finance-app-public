@@ -38,7 +38,6 @@ import DashboardTransactionsWidget from "@/components/dashboard/DashboardTransac
 import TopMerchantsWidget from "@/components/dashboard/TopMerchantsWidget";
 import InvestmentSummaryWidget from "@/components/dashboard/InvestmentSummaryWidget";
 
-// ... imports
 import WeeklyRecapWidget from "@/components/weekly-recap/WeeklyRecapWidget";
 
 import {
@@ -129,7 +128,6 @@ function SortableWidget({
       style={style}
       className={cn("h-full relative group", className)}
     >
-      {/* Drag Handle overlay only appears on hover if needed, but sticking to whole item drag for now or header drag */}
       <div {...attributes} {...listeners} className="h-full">
         {children}
       </div>
@@ -149,6 +147,8 @@ export default function Dashboard() {
     saveStatus,
     saveError,
     retrySave,
+    retrySaveDisabled,
+    waitingToRetrySave,
     loadError,
     retryLoad,
   } = useDashboardWidgets();
@@ -169,7 +169,6 @@ export default function Dashboard() {
   const [customizing, setCustomizing] = useState(false);
   const [recapOpen, setRecapOpen] = useState(false); // State for wizard
 
-  // Default sensors
   const sensors = useSensors(
     useSensor(PointerSensor, {
       activationConstraint: {
@@ -185,8 +184,6 @@ export default function Dashboard() {
     const { active, over } = event;
 
     if (over && active.id !== over.id) {
-      // Create new sorted array for immediate visual feedback if needed,
-      // but the hook handles the state update and save
       reorderWidgets(active.id as string, over.id as string);
     }
   };
@@ -233,8 +230,11 @@ export default function Dashboard() {
         <div className="mb-4 flex items-center gap-3">
           {saveStatus === "error" ? (
             <>
-              <p role="alert">Dashboard layout is not saved. {saveError}</p>
-              <Button variant="outline" onClick={retrySave}>Retry Save</Button>
+              <div>
+                <p role="alert">{saveError ?? "Dashboard layout save could not be confirmed."}</p>
+                {waitingToRetrySave && <p role="status">Waiting for the earlier dashboard save to finish.</p>}
+              </div>
+              <Button variant="outline" onClick={retrySave} disabled={retrySaveDisabled}>Retry Save</Button>
             </>
           ) : (
             <p role="status" aria-live="polite">

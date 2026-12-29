@@ -1,11 +1,24 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
 import {
   useDisplaySettings,
   useUpdateDisplaySettings,
 } from "@/hooks/use-settings";
 import { WidgetConfig } from "@/components/dashboard/CustomizeDashboardModal";
 import { arrayMove } from "@dnd-kit/sortable";
+import { toast } from "sonner";
 import { assertOperationLifetime, captureOperationLifetime } from "@/lib/operation-lifetime";
+import { userErrorMessage } from "@/lib/errorCopy";
+import type { HttpError } from "@/lib/queryClient";
+import { HouseholdActionOfflineError, isHouseholdActionOnline, subscribeHouseholdConnectivity } from "./household-action-online";
+
+const OFFLINE_SAVE = "Reconnect, then choose Retry Save to save your dashboard changes.";
+const UNCONFIRMED_SAVE = "We couldn’t confirm your dashboard changes. Choose Retry Save to try again.";
+const sameLayout = (a: WidgetConfig[], b: WidgetConfig[]) => JSON.stringify(a) === JSON.stringify(b);
+
+function clearDebounce(queue: { timer: ReturnType<typeof setTimeout> | null }) {
+  if (queue.timer !== null) clearTimeout(queue.timer);
+  queue.timer = null;
+}
 
 const DEFAULT_WIDGETS: WidgetConfig[] = [
   { id: "weekly-recap", label: "Weekly Recap", enabled: true },
@@ -74,11 +87,16 @@ function widgetsFromSettings(rawWidgets: unknown): WidgetConfig[] {
 export function useDashboardWidgets() {
   const { data: settings, isLoading, isFetching, fetchStatus, error: settingsError, refetch } = useDisplaySettings();
   const waitingForRead = isLoading || isFetching || fetchStatus === "paused";
-  const { mutateAsync: updateSettings } = useUpdateDisplaySettings();
+  const layoutMayHaveSent = useRef<boolean | undefined>(undefined);
+  const { mutateAsync: updateSettings } = useUpdateDisplaySettings(mayHaveSent => {
+    layoutMayHaveSent.current = mayHaveSent;
+  });
   const [widgets, setWidgets] = useState<WidgetConfig[]>(DEFAULT_WIDGETS);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [saveStatus, setSaveStatus] = useState<"idle" | "unsaved" | "saving" | "saved" | "error">("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [isSavePending, setIsSavePending] = useState(false);
+  const [online, setOnline] = useState(isHouseholdActionOnline);
   const save = useRef(updateSettings);
   save.current = updateSettings;
   const operation = useRef(captureOperationLifetime());
@@ -89,33 +107,54 @@ export function useDashboardWidgets() {
   const rawWidgets = canUseSettings ? settings?.dashboardWidgets?.widgets : undefined;
   const storedWidgets = useMemo(() => widgetsFromSettings(rawWidgets), [rawWidgets]);
   const hasEditableLayout = operationIsCurrent && hasLoaded;
-  const readError = settingsError?.message ?? (wrongSubject ? "Refresh to verify your dashboard layout." : null);
+  const readError = settingsError ? userErrorMessage(settingsError, "Refresh to verify your dashboard layout.")
+    : wrongSubject ? "Refresh to verify your dashboard layout." : null;
   const queue = useRef({
     active: true,
-    pending: false,
+    pending: null as WidgetConfig[] | null,
     failed: false,
+    uncertain: false,
     draft: DEFAULT_WIDGETS,
     acknowledged: DEFAULT_WIDGETS,
     timer: null as ReturnType<typeof setTimeout> | null,
   });
-  const sameLayout = (a: WidgetConfig[], b: WidgetConfig[]) => JSON.stringify(a) === JSON.stringify(b);
+  const requireRetry = useCallback((message: string, uncertain = false) => {
+    const current = queue.current;
+    clearDebounce(current);
+    current.uncertain ||= uncertain;
+    if (!current.pending && !current.uncertain && sameLayout(current.draft, current.acknowledged)) {
+      current.failed = false;
+      setSaveError(null);
+      setSaveStatus("idle");
+      return;
+    }
+    current.failed = true;
+    setSaveError(message);
+    setSaveStatus("error");
+  }, []);
 
   const saveLatest = useCallback(async function persistLatest(force = false): Promise<void> {
     const current = queue.current;
     if (!current.active || current.pending || (current.failed && !force)) return;
     try { assertOperationLifetime(operation.current); } catch { return; }
-    if (current.timer) clearTimeout(current.timer);
-    current.timer = null;
+    if (operation.current !== captureOperationLifetime()) return;
+    clearDebounce(current);
     if (!force && sameLayout(current.draft, current.acknowledged)) return;
+    if (!isHouseholdActionOnline()) {
+      requireRetry(OFFLINE_SAVE);
+      return;
+    }
 
     const sent = current.draft;
-    current.pending = true;
+    current.pending = sent;
     current.failed = false;
+    layoutMayHaveSent.current = undefined;
+    setIsSavePending(true);
     setSaveError(null);
     setSaveStatus("saving");
     try {
       const acknowledged = await save.current({ dashboardWidgets: { widgets: sent, version: 1 } });
-      if (!current.active) return;
+      if (!current.active || operation.current !== captureOperationLifetime()) return;
       assertOperationLifetime(operation.current);
       const stored = acknowledged?.dashboardWidgets;
       if (!stored || stored.version !== 1 || !Array.isArray(stored.widgets) || stored.widgets.length !== sent.length ||
@@ -123,10 +162,15 @@ export function useDashboardWidgets() {
         throw new Error("Dashboard layout was not acknowledged. Retry saving.");
       }
       current.acknowledged = sent;
-      current.pending = false;
+      current.pending = null;
+      current.uncertain = false;
+      setIsSavePending(false);
       if (sameLayout(current.draft, sent)) {
+        current.failed = false;
+        setSaveError(null);
         setSaveStatus("saved");
-      } else {
+        toast.success("Dashboard layout saved");
+      } else if (!current.failed) {
         setSaveStatus("unsaved");
         // A newer draft whose debounce already expired follows this acknowledgement.
         if (!current.timer) void persistLatest();
@@ -134,21 +178,36 @@ export function useDashboardWidgets() {
     } catch (error) {
       if (!current.active) return;
       try { assertOperationLifetime(operation.current); } catch { return; }
-      current.pending = false;
-      current.failed = true;
-      setSaveError(error instanceof Error ? error.message : "Unable to save dashboard layout");
-      setSaveStatus("error");
+      if (operation.current !== captureOperationLifetime()) return;
+      current.pending = null;
+      setIsSavePending(false);
+      const status = (error as HttpError | undefined)?.status;
+      if (error instanceof HouseholdActionOfflineError) {
+        requireRetry(OFFLINE_SAVE, layoutMayHaveSent.current === true);
+      } else {
+        const message = typeof status === "number" && status >= 400 && status < 500
+          ? userErrorMessage(error, UNCONFIRMED_SAVE) : UNCONFIRMED_SAVE;
+        requireRetry(message, layoutMayHaveSent.current !== false);
+      }
     }
-  }, []);
+  }, [requireRetry]);
 
   // SessionBoundary keys this hook's tree by lifetime; discard its timer and response on unmount.
-  useEffect(() => {
-    queue.current.active = true;
+  useLayoutEffect(() => {
+    const current = queue.current;
+    current.active = true;
+    const unsubscribe = subscribeHouseholdConnectivity(connected => {
+      setOnline(connected);
+      if (!connected && current.active && !current.failed && operation.current === captureOperationLifetime() &&
+        !sameLayout(current.draft, current.pending ?? current.acknowledged)) requireRetry(OFFLINE_SAVE);
+    });
+    setOnline(isHouseholdActionOnline());
     return () => {
-      queue.current.active = false;
-      if (queue.current.timer) clearTimeout(queue.current.timer);
+      current.active = false;
+      clearDebounce(current);
+      unsubscribe();
     };
-  }, []);
+  }, [requireRetry]);
 
   useEffect(() => {
     // Cached widgets can render during reconciliation. Editing starts after the read succeeds.
@@ -159,42 +218,41 @@ export function useDashboardWidgets() {
     setHasLoaded(true);
   }, [canUseSettings, storedWidgets, hasLoaded, waitingForRead, settingsError]);
 
-  useEffect(() => {
-    if (!hasLoaded) return;
+  const changeDraft = (next: WidgetConfig[]) => {
     const current = queue.current;
-    current.draft = widgets;
-    if (current.timer) clearTimeout(current.timer);
-    current.timer = null;
-    if (current.failed) return; // Explicit Retry resumes after a failure, without a retry loop.
-    if (!current.pending && sameLayout(widgets, current.acknowledged)) {
+    if (!hasEditableLayout || !current.active || operation.current !== captureOperationLifetime() ||
+      operation.current?.active === false || sameLayout(next, current.draft)) return;
+    current.draft = next;
+    setWidgets(next);
+    clearDebounce(current);
+    if (!current.pending && !current.uncertain && sameLayout(next, current.acknowledged)) {
+      current.failed = false;
+      setSaveError(null);
       setSaveStatus(status => status === "saved" ? status : "idle");
+      return;
+    }
+    if (current.failed) return; // Explicit Retry resumes after a failure, without a retry loop.
+    if (!isHouseholdActionOnline()) {
+      requireRetry(OFFLINE_SAVE);
       return;
     }
     setSaveStatus(current.pending ? "saving" : "unsaved");
     current.timer = setTimeout(() => { current.timer = null; void saveLatest(); }, 1000);
-  }, [widgets, hasLoaded, saveLatest]);
+  };
 
   const toggleWidget = (id: string) => {
-    if (!hasEditableLayout) return;
-    setWidgets((prev) =>
-      prev.map((w) => (w.id === id ? { ...w, enabled: !w.enabled } : w))
-    );
+    changeDraft(queue.current.draft.map(w => w.id === id ? { ...w, enabled: !w.enabled } : w));
   };
 
   const reorderWidgets = (activeId: string, overId: string) => {
-    if (!hasEditableLayout) return;
-    setWidgets((items) => {
-      const oldIndex = items.findIndex((item) => item.id === activeId);
-      const newIndex = items.findIndex((item) => item.id === overId);
-      if (oldIndex < 0 || newIndex < 0 || oldIndex === newIndex) return items;
-      return arrayMove(items, oldIndex, newIndex);
-    });
+    const items = queue.current.draft;
+    const oldIndex = items.findIndex(item => item.id === activeId);
+    const newIndex = items.findIndex(item => item.id === overId);
+    if (oldIndex < 0 || newIndex < 0 || oldIndex === newIndex) return;
+    changeDraft(arrayMove(items, oldIndex, newIndex));
   };
 
-  const resetToDefault = () => {
-    if (!hasEditableLayout) return;
-    setWidgets(DEFAULT_WIDGETS);
-  };
+  const resetToDefault = () => changeDraft(DEFAULT_WIDGETS);
 
   return {
     widgets: hasEditableLayout ? widgets : storedWidgets,
@@ -204,6 +262,8 @@ export function useDashboardWidgets() {
     saveStatus,
     saveError,
     isDirty: saveStatus === "unsaved" || saveStatus === "saving" || saveStatus === "error",
+    retrySaveDisabled: isSavePending || !online,
+    waitingToRetrySave: saveStatus === "error" && isSavePending,
     retrySave: () => { if (queue.current.failed) void saveLatest(true); },
     loadError: hasEditableLayout ? null : readError,
     retryLoad: () => {
