@@ -13,6 +13,7 @@ import {
 } from "@/hooks/use-reports";
 import { useMerchants } from "@/hooks/use-settings";
 import { DEFAULT_MERCHANT_LIMIT } from "../constants";
+import { useMerchantBreakdownRead } from "./useMerchantBreakdownRead";
 import {
   sumMoneyDto,
   toMoneyNumber,
@@ -79,11 +80,8 @@ export function useMerchantFilters({
   }, [range, customFrom, customTo, monthRange, quarterRange, yearRange]);
 
   // API calls
-  const { data: merchantBreakdown, isLoading: isLoadingMerchants, isError: isMerchantError } =
-    useReportsSpendingBreakdown(
-      { from: dateRange.from, to: dateRange.to, groupBy: "merchant", limit },
-      { enabled }
-    );
+  const primary = useMerchantBreakdownRead({ ...dateRange, limit }, enabled);
+  const merchantBreakdown = primary.data;
 
   const { data: categoryBreakdown, isLoading: isLoadingCategories } =
     useReportsSpendingBreakdown(
@@ -94,19 +92,6 @@ export function useMerchantFilters({
         limit: 12,
       },
       { enabled }
-    );
-
-  const trendMerchantId =
-    selectedMerchantId === NO_MERCHANT_ID ? null : selectedMerchantId;
-  const { data: trendData, isLoading: isLoadingTrend } =
-    useReportsSpendingTrend(
-      {
-        from: dateRange.from,
-        to: dateRange.to,
-        interval: "month",
-        merchantId: trendMerchantId ?? undefined,
-      },
-      { enabled: enabled && Boolean(trendMerchantId) }
     );
 
   // Derived data
@@ -175,6 +160,19 @@ export function useMerchantFilters({
     );
   }, [filteredItems, selectedMerchantId]);
 
+  const visibleSelection = selectedMerchant ? selectedMerchantId : null;
+  const trendMerchantId = visibleSelection === NO_MERCHANT_ID ? null : visibleSelection;
+  const { data: trendData, isLoading: isLoadingTrend } =
+    useReportsSpendingTrend(
+      {
+        from: dateRange.from,
+        to: dateRange.to,
+        interval: "month",
+        merchantId: trendMerchantId ?? undefined,
+      },
+      { enabled: enabled && Boolean(trendMerchantId) }
+    );
+
   const usesFilteredTotal =
     search.trim().length > 0 ||
     maxValue !== undefined ||
@@ -201,7 +199,7 @@ export function useMerchantFilters({
     return sumIn(categoryItems.map((item) => item.value), baseCurrency);
   }, [categoryItems, categoryBreakdown, merchantBreakdown]);
   const formattedTrendData = useMemo(() => {
-    if (!trendData?.series?.length) return [];
+    if (!merchantBreakdown || !trendData?.series?.length) return [];
     return [
       {
         id: selectedMerchant?.label || "Merchant spend",
@@ -211,7 +209,7 @@ export function useMerchantFilters({
         })),
       },
     ];
-  }, [trendData, selectedMerchant]);
+  }, [trendData, selectedMerchant, merchantBreakdown]);
 
   // Effects
   useEffect(() => {
@@ -221,6 +219,7 @@ export function useMerchantFilters({
   }, [range, monthRange.from, monthRange.to]);
 
   useEffect(() => {
+    if (!merchantBreakdown) return;
     if (filteredItems.length === 0) {
       setSelectedMerchantId(null);
       return;
@@ -235,7 +234,7 @@ export function useMerchantFilters({
         ) ?? filteredItems[0];
       setSelectedMerchantId(first.entityId || first.id);
     }
-  }, [filteredItems, selectedMerchantId]);
+  }, [filteredItems, merchantBreakdown, selectedMerchantId]);
 
   return {
     // Filter state
@@ -269,12 +268,15 @@ export function useMerchantFilters({
     categoryTotal,
     dateRange,
     // Selection
-    selectedMerchantId,
+    selectedMerchantId: visibleSelection,
     selectedMerchantLabel: selectedMerchant?.label || null,
     onMerchantSelect: setSelectedMerchantId,
     // Loading states
-    merchantBreakdownAvailable: merchantBreakdown !== undefined && !isMerchantError,
-    isLoading: isLoadingMerchants,
+    merchantBreakdownAvailable: merchantBreakdown !== undefined,
+    merchantBreakdownStatus: primary.status,
+    canExportCurrentView: primary.canExport,
+    retryMerchantBreakdown: primary.retry,
+    isLoading: primary.status === "loading" || primary.status === "paused",
     isCategoryLoading: isLoadingCategories,
     isTrendLoading: isLoadingTrend,
   };

@@ -20,6 +20,7 @@ import { toast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { WidgetErrorState } from "@/components/dashboard/WidgetErrorState";
 import { userErrorMessage } from "@/lib/errorCopy";
+import { MerchantsFilters } from "@/features/reports/components/MerchantsFilters";
 
 // Feature module imports
 import {
@@ -101,8 +102,9 @@ export default function Reports() {
   };
 
   const exportDisabled = activeTab === "merchants" && !merchantData.merchantBreakdownAvailable;
+  const merchantStatus = merchantData.merchantBreakdownStatus ?? "ready";
   const handleExport = async () => {
-    if (exportDisabled) return;
+    if (exportDisabled || (activeTab === "merchants" && merchantData.canExportCurrentView?.() === false)) return;
     const operation = captureOperationLifetime();
     const { reportType, payload } = buildReportExportRequest({
       activeTab,
@@ -194,7 +196,25 @@ export default function Reports() {
           <AnnualDashboard aggregation={aggregation} />
         ) : activeTab === "merchants" ? (
           <Card className="p-6 shadow-sm min-h-[600px] flex flex-col">
-            <MerchantsSection
+            {merchantStatus !== "ready" ? (
+              <div className="space-y-4">
+                <MerchantsFilters filters={merchantData.filters} />
+                {merchantStatus === "error" ? (
+                  <WidgetErrorState
+                    title="Unable to load merchant spending"
+                    message="Merchant spending could not be loaded for this range."
+                    onRetry={merchantData.retryMerchantBreakdown}
+                    className="border-none shadow-none"
+                  />
+                ) : (
+                  <p role="status" className="text-sm text-muted-foreground">
+                    {merchantStatus === "paused"
+                      ? "Waiting for a connection to load merchant spending."
+                      : "Loading merchant spending…"}
+                  </p>
+                )}
+              </div>
+            ) : <MerchantsSection
               items={merchantData.items}
               categoryItems={merchantData.categoryItems}
               trendData={merchantData.trendData}
@@ -208,7 +228,7 @@ export default function Reports() {
               isTrendLoading={merchantData.isTrendLoading}
               currency={reportsData.currency}
               filters={merchantData.filters}
-            />
+            />}
           </Card>
         ) : (
           <ReportChartCard
