@@ -38,6 +38,7 @@ import {
 import { CashflowReportRepository } from "./CashflowReportRepository";
 import { footToTotal } from "./footing";
 import { comparedBucket, comparedRange } from "./trendComparison";
+import { bucketMerchantTrend, type MerchantSpendingDay, type MerchantTrendComparison } from "./merchantTrendBuckets";
 import {
   assertSpendingInputs, bookedSpendingCurrency, spendingBreakdownSelection, withSpendingBreakdownSnapshot,
 } from "./spendingBreakdownInputs";
@@ -263,6 +264,11 @@ export class SpendingReportRepository extends BaseReportRepository {
       scope = "household",
     } = query;
 
+    if (merchantId !== undefined) {
+      return withSpendingBreakdownSnapshot(householdId, userId, scope, true,
+        snapshot => this.readMerchantTrend(householdId, { ...query, merchantId }, snapshot));
+    }
+
     const currency = await this.getHouseholdCurrency(householdId);
 
     // Get current period data
@@ -328,6 +334,39 @@ export class SpendingReportRepository extends BaseReportRepository {
         previous: previousByDate.get(s.periodStart),
       })),
     };
+  }
+
+  private async readMerchantTrend(
+    householdId: string,
+    query: QueryWithUser<ReportsSpendingTrendQuery> & { merchantId: string },
+    { tx, currency }: SpendingBreakdownSnapshot,
+  ): Promise<ReportsSpendingTrendResponse> {
+    const { from, to, interval = "month", compare = "none" } = query;
+    const comparison: MerchantTrendComparison | undefined = compare === "none" ? undefined
+      : { mode: compare, range: comparedRange({ from, to }, compare) };
+    const firstDate = comparison?.range.from ?? from;
+    const countedTo = await actualsThrough(tx, householdId, to);
+    const { effectiveTransactions, scopedEntries } = spendingBreakdownSelection(householdId, {
+      ...query, from: firstDate, to: countedTo, groupBy: "merchant", type: "expense",
+    }, true);
+    // Exclude dates between the two windows from row validation and rate lookup as well as the total.
+    const entries = comparison
+      ? sql`${scopedEntries} AND (et.date <= ${comparison.range.to}::date OR et.date >= ${from}::date)`
+      : scopedEntries;
+    await assertSpendingInputs(tx, effectiveTransactions, entries);
+    await this.assertFxRatesAvailable(householdId, currency, {
+      from: firstDate, to: countedTo,
+      rateSources: sql`${effectiveTransactions} SELECT ${bookedSpendingCurrency} AS currency, et.date AS rate_date ${entries}`,
+    }, tx);
+
+    const fxRate = this.buildFxRateExpr(bookedSpendingCurrency, currency, sql`et.date`, { householdId });
+    const { rows } = await tx.execute<MerchantSpendingDay>(sql`
+      ${effectiveTransactions}
+      SELECT to_char(et.date, 'YYYY-MM-DD') AS day, SUM(et.amount * ${fxRate})::text AS amount
+      ${entries}
+      GROUP BY et.date
+    `);
+    return bucketMerchantTrend(rows, { from, to, interval, baseCurrency: currency }, comparison);
   }
 
   /**
