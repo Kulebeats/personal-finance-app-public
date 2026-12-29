@@ -4,7 +4,7 @@
 
 import { useMemo } from "react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid } from "recharts";
-import { formatCurrency, toMoneyNumber, type MoneyValue } from "@/lib/money";
+import { isCurrencyCode } from "@shared/denomination";
 import {
   ChartContainer,
   ChartTooltip,
@@ -14,7 +14,7 @@ import {
 
 interface TrendPoint {
   period: string;
-  total: MoneyValue | number;
+  total: number | string | { amount: string; currency?: string | null } | null;
 }
 
 interface MerchantDetailChartProps {
@@ -27,18 +27,33 @@ const chartConfig = {
   Spend: { label: "Spend", color: SPEND_COLOR },
 } satisfies ChartConfig;
 
+function readAmount(total: unknown): number | `${number}` | null {
+  const amount = total && typeof total === "object" && "amount" in total ? total.amount : total;
+  if (typeof amount === "number") return Number.isFinite(amount) ? amount : null;
+  if (typeof amount !== "string") return null;
+  const decimal = amount.trim();
+  return /^[+-]?\d+(?:\.\d+)?$/.test(decimal) ? decimal as `${number}` : null;
+}
+
+function formatTrendTotal(total: unknown): string {
+  const amount = readAmount(total);
+  if (amount === null) return "Amount unavailable";
+
+  const currency = total && typeof total === "object" && "currency" in total ? total.currency : undefined;
+  const formatter = isCurrencyCode(currency) && currency.length === 3
+    ? new Intl.NumberFormat("en-ZM", { style: "currency", currency })
+    : new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return formatter.format(amount);
+}
+
 export function MerchantDetailChart({ trend }: MerchantDetailChartProps) {
   const rows = useMemo(() => {
     if (!trend?.length) return [];
-    return trend.map((point) => ({
-      x: point.period,
-      Spend: toMoneyNumber(point.total),
-    }));
-  }, [trend]);
-  // Every point is in the household base currency; a bare number carries none.
-  const currency = useMemo(() => {
-    const total = trend?.find((point) => typeof point.total === "object" && point.total !== null)?.total;
-    return typeof total === "object" && total !== null ? total.currency ?? "" : "";
+    return trend.map(({ period, total }) => {
+      const amount = readAmount(total);
+      const coordinate = amount === null ? null : Number(amount);
+      return { x: period, Spend: Number.isFinite(coordinate) ? coordinate : null, total };
+    });
   }, [trend]);
 
   if (!rows.length) {
@@ -72,7 +87,7 @@ export function MerchantDetailChart({ trend }: MerchantDetailChartProps) {
         <ChartTooltip
           content={
             <ChartTooltipContent
-              formatter={(value) => formatCurrency(Number(value), currency)}
+              formatter={(_value, _name, point) => formatTrendTotal(point.payload?.total)}
             />
           }
         />
