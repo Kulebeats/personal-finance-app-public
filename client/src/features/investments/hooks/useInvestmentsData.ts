@@ -8,7 +8,8 @@ import { useFormat } from "@/hooks/use-format";
 import { isCanonicalImportDate } from "@shared/import-date";
 import type { PerformanceDataPoint } from "@shared/investment-performance";
 import Decimal from "decimal.js";
-import { parseMoneyString, toMoneyNumber } from "@/lib/money";
+import { isZero } from "@/lib/money";
+import { isValuationMoney } from "../holding-valuation";
 
 export type Currency = "ZMW" | "USD";
 export type Timeframe = "1M" | "3M" | "YTD" | "1Y" | "ALL";
@@ -40,6 +41,7 @@ const ALLOCATION_COLORS: Record<string, string> = {
   unit_trust: "hsl(var(--chart-5))", // Amber
   other: "hsl(var(--chart-neutral))", // Gray
 };
+const AllocationDecimal = Decimal.clone({ precision: 40 });
 
 export function useInvestmentsData() {
   const [displayCurrency, setDisplayCurrency] = useState<Currency>("ZMW");
@@ -48,10 +50,10 @@ export function useInvestmentsData() {
   const { formatCurrency } = useFormat();
 
   const {
-    data: holdings = [],
+    data: holdingsResult,
     isLoading: holdingsLoading,
-    error: holdingsError,
   } = useHoldings({ baseCurrency: displayCurrency });
+  const holdings = Array.isArray(holdingsResult) ? holdingsResult : [];
 
   const { data: portfolioSummary, isLoading: summaryLoading, isError: summaryError } =
     usePortfolioSummary(displayCurrency);
@@ -62,25 +64,34 @@ export function useInvestmentsData() {
     : performanceQuery.isLoading ? "loading" : history === null ? "unavailable" : "ready";
 
   const isLoading = holdingsLoading || summaryLoading;
-  const holdingsCurrency = holdings.find(holding => holding.baseCurrency)?.baseCurrency ?? displayCurrency;
-  const summaryCurrency = portfolioSummary?.baseCurrency ?? displayCurrency;
+  const totalValue = isValuationMoney(portfolioSummary?.totalValue) ? portfolioSummary.totalValue : null;
+  const summaryCurrency = totalValue?.currency ?? displayCurrency;
+  const holdingsCurrency = holdings[0]?.currentValue?.currency ?? summaryCurrency;
   const summaryState: "loading" | "unavailable" | "ready" = summaryLoading ? "loading"
-    : summaryError || !portfolioSummary ? "unavailable" : "ready";
-  // MoneyDto from the server; the summary components receive display numbers.
-  const totalValue = portfolioSummary ? toMoneyNumber(portfolioSummary.totalValue) : 0;
-  const totalGainLoss = portfolioSummary?.totalGainLoss ? toMoneyNumber(portfolioSummary.totalGainLoss) : null;
-  const totalGainLossPercent = portfolioSummary?.totalGainLossPercent ?? null;
+    : summaryError || !totalValue ? "unavailable" : "ready";
+  const basis = portfolioSummary?.totalCostBasis;
+  const gain = portfolioSummary?.totalGainLoss;
+  const hasBasis = isValuationMoney(basis) && basis.currency === totalValue?.currency;
+  const totalGainLoss = hasBasis && isValuationMoney(gain) && gain.currency === basis.currency ? gain : null;
+  const returnPercent = portfolioSummary?.totalGainLossPercent;
+  const totalGainLossPercent = totalGainLoss && hasBasis && !isZero(basis) &&
+    typeof returnPercent === "number" && Number.isFinite(returnPercent) ? returnPercent : null;
 
   // Compute allocation from real holdings
   const allocationData = useMemo(() => {
-    if (holdings.length === 0) return [];
-
-    // Group holdings by security type, summed exactly from the MoneyDto strings
-    const byType = holdings.reduce<Record<string, Decimal>>((acc, h) => {
-      const type = h.security?.type || "other";
-      return { ...acc, [type]: (acc[type] ?? new Decimal(0)).plus(parseMoneyString(h.currentValue?.amount)) };
-    }, {});
-    const total = Object.values(byType).reduce((sum, value) => sum.plus(value), new Decimal(0));
+    if (!Array.isArray(holdingsResult)) return null;
+    const currency = holdingsResult[0]?.currentValue?.currency;
+    const byType = new Map<string, Decimal>();
+    for (const holding of holdingsResult) {
+      const value = holding.currentValue;
+      if (!isValuationMoney(value) || value.currency !== currency ||
+          (holding.baseCurrency !== undefined && holding.baseCurrency !== value.currency)) return null;
+      const type = holding.security?.type || "other";
+      byType.set(type, (byType.get(type) ?? new AllocationDecimal(0)).plus(value.amount));
+    }
+    if (!currency) return [];
+    const groups = [...byType.entries()];
+    const total = groups.reduce((sum, [, value]) => sum.plus(value), new AllocationDecimal(0));
 
     // Convert to allocation data format
     const typeLabels: Record<string, string> = {
@@ -93,17 +104,16 @@ export function useInvestmentsData() {
       other: "Other",
     };
 
-    return Object.entries(byType)
+    return groups.sort(([, a], [, b]) => b.comparedTo(a))
       .map(([type, value]) => ({
         name: typeLabels[type] || type,
         value: total.greaterThan(0)
           ? value.div(total).times(100).toDecimalPlaces(0, Decimal.ROUND_HALF_CEIL).toNumber()
           : 0,
-        amount: value.toNumber(),
+        amount: { amount: value.toFixed(), currency },
         color: ALLOCATION_COLORS[type] || ALLOCATION_COLORS.other,
-      }))
-      .sort((a, b) => b.value - a.value);
-  }, [holdings]);
+      }));
+  }, [holdingsResult]);
 
   return {
     // State

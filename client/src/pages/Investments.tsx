@@ -165,13 +165,11 @@ function InvestmentsContent() {
             </Card> : <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
               <HoldingsList
                 holdings={holdings}
-                displayCurrency={holdingsCurrency}
                 formatCurrency={formatCurrency}
               />
               <div className="space-y-6">
                 <TopMovers
                   holdings={holdings}
-                  displayCurrency={holdingsCurrency}
                   formatCurrency={formatCurrency}
                 />
               </div>
@@ -192,7 +190,8 @@ function InvestmentsContent() {
 
           {/* Allocation Tab */}
           <TabsContent value="allocation" className="mt-6">
-            {summaryState === "ready" && !holdingsLoading && !holdingsError && summaryCurrency === holdingsCurrency ? <InvestmentAllocation
+            {summaryState === "ready" && totalValue !== null && allocationData != null &&
+                !holdingsLoading && !holdingsError && summaryCurrency === holdingsCurrency ? <InvestmentAllocation
               data={allocationData}
               totalValue={totalValue}
               displayCurrency={holdingsCurrency}

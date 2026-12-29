@@ -52,7 +52,8 @@ function setup() {
     if (url.pathname === PERFORMANCE) return history(url.searchParams.get("timeframe"));
     if (url.pathname === "/api/investments/holdings") return Response.json({ success: true, data: [] });
     if (url.pathname === "/api/investments/portfolio/summary") return Response.json({ success: true, data: {
-      totalValue: { amount: "125.00", currency: "ZMW" }, totalGainLoss: { amount: "25.00", currency: "ZMW" },
+      totalValue: { amount: "125.00", currency: "ZMW" }, totalCostBasis: { amount: "100.00", currency: "ZMW" },
+      totalGainLoss: { amount: "25.00", currency: "ZMW" },
       totalGainLossPercent: 25,
     } });
     if (url.pathname === "/api/settings/display") return Response.json({ success: true, data: {

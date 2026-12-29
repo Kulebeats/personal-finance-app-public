@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { HoldingsList } from "../components/HoldingsList";
 import { formatCurrency } from "@/lib/format";
 import { TestWrapper } from "@/test/test-utils";
@@ -10,7 +10,12 @@ vi.mock("../components/RecordInvestmentTransactionModal", () => ({
 }));
 
 describe("HoldingsList", () => {
-  const mockFormatCurrency = (val: number, curr: string) => `${curr} ${val}`;
+  const money = (amount: string) => ({ amount, currency: "ZMW" });
+  const mockFormatCurrency = (val: number | `${number}`, curr: string) => {
+    const text = String(val);
+    const amount = text.includes(".") ? text.replace(/0+$/, "").replace(/\.$/, "") : text;
+    return `${curr} ${amount}`;
+  };
   const datedHolding: Holding = {
     id: "price-holding",
     householdId: "household",
@@ -41,13 +46,19 @@ describe("HoldingsList", () => {
       updatedAt: "2000-01-01T00:00:00Z",
     },
   };
-  const mockHoldings = [
+  const mockHoldings: Holding[] = [
     {
+      ...datedHolding,
       id: "1",
       quantity: "100",
-      currentValue: { amount: "1000.00", currency: "ZMW" },
+      costBasis: "909.09",
+      costBasisZmw: "909.09",
+      currentValue: money("1000.00"),
+      costBasisBase: money("909.09"),
+      gainLoss: money("90.91"),
       gainLossPercent: 10,
       security: {
+        ...datedHolding.security!,
         symbol: "AAPL",
         name: "Apple Inc",
         type: "stock",
@@ -55,11 +66,17 @@ describe("HoldingsList", () => {
       },
     },
     {
+      ...datedHolding,
       id: "2",
       quantity: "50",
-      currentValue: { amount: "2000.00", currency: "ZMW" },
+      costBasis: "1904.76",
+      costBasisZmw: "1904.76",
+      currentValue: money("2000.00"),
+      costBasisBase: money("1904.76"),
+      gainLoss: money("95.24"),
       gainLossPercent: 5,
       security: {
+        ...datedHolding.security!,
         symbol: "GOOGL",
         name: "Alphabet Inc",
         type: "stock",
@@ -72,7 +89,7 @@ describe("HoldingsList", () => {
     render(
       <TestWrapper>
         <HoldingsList
-          holdings={mockHoldings as any}
+          holdings={mockHoldings}
           displayCurrency="ZMW"
           formatCurrency={mockFormatCurrency}
         />
@@ -169,7 +186,7 @@ describe("HoldingsList", () => {
     render(
       <TestWrapper>
         <HoldingsList
-          holdings={mockHoldings as any}
+          holdings={mockHoldings}
           displayCurrency="ZMW"
           formatCurrency={mockFormatCurrency}
         />
@@ -182,11 +199,54 @@ describe("HoldingsList", () => {
     expect(rows[2]).toHaveTextContent("AAPL");
   });
 
+  it("ranks confirmed returns before zero or unknown cost basis in both directions", () => {
+    const valuations = [
+      { symbol: "ZERO-COST", value: "155.00", basis: "0.00", gain: "155.00", percent: 0 },
+      { symbol: "LOSS", value: "75.00", basis: "100.00", gain: "-25.00", percent: -25 },
+      { symbol: "UNKNOWN-COST", value: "145.00", basis: null, gain: null, percent: null },
+      { symbol: "FLAT", value: "120.00", basis: "120.00", gain: "0.00", percent: 0 },
+      { symbol: "PROFIT", value: "150.00", basis: "100.00", gain: "50.00", percent: 50 },
+    ];
+    const holdings: Holding[] = valuations.map(({ symbol, value, basis, gain, percent }) => ({
+      ...datedHolding,
+      id: symbol,
+      currentValue: money(value),
+      costBasis: basis,
+      costBasisZmw: basis,
+      costBasisBase: basis === null ? null : money(basis),
+      gainLoss: gain === null ? null : money(gain),
+      gainLossPercent: percent,
+      security: { ...datedHolding.security!, symbol },
+    }));
+    render(<TestWrapper>
+      <HoldingsList holdings={holdings} displayCurrency="ZMW"
+        formatCurrency={(amount, currency, digits) => formatCurrency(amount, currency, "US", digits)} />
+    </TestWrapper>);
+
+    const sortGainLoss = screen.getByRole("button", { name: "Gain/Loss" });
+    const gainColumn = screen.getAllByRole("columnheader").findIndex(header => header.contains(sortGainLoss));
+    const row = (symbol: string) => screen.getByRole("row", { name: new RegExp(`\\b${symbol}\\b`) });
+    const gainCell = (symbol: string) => within(within(row(symbol)).getAllByRole("cell")[gainColumn]);
+
+    for (const expected of [["PROFIT", "FLAT", "LOSS"], ["LOSS", "FLAT", "PROFIT"]]) {
+      fireEvent.click(sortGainLoss);
+      const rows = screen.getAllByRole("row").slice(1);
+      expect(rows).toHaveLength(5);
+      expect(rows.slice(0, 3)).toEqual(expected.map(row));
+      expect(rows.slice(3)).toEqual(expect.arrayContaining([row("ZERO-COST"), row("UNKNOWN-COST")]));
+      expect(gainCell("FLAT").getByText("0.0%", { exact: true })).toBeVisible();
+      for (const symbol of ["ZERO-COST", "UNKNOWN-COST"]) {
+        expect(gainCell(symbol).getByText("Unavailable", { exact: true })).toBeVisible();
+        expect(gainCell(symbol).queryByText(/%$/)).not.toBeInTheDocument();
+      }
+    }
+  });
+
   it("sorts by name when header clicked", () => {
     render(
       <TestWrapper>
         <HoldingsList
-          holdings={mockHoldings as any}
+          holdings={mockHoldings}
           displayCurrency="ZMW"
           formatCurrency={mockFormatCurrency}
         />

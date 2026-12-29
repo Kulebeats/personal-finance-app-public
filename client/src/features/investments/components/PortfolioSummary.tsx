@@ -1,16 +1,18 @@
-import { Card } from "@/components/ui/card";
 import { Plus } from "lucide-react";
+import { moneyValueToDecimal } from "@/lib/money";
 import { cn } from "@/lib/utils";
+import type { MoneyDto } from "@shared/money";
+import { formatValuationMoney, type InvestmentCurrencyFormatter } from "../holding-valuation";
 
 interface PortfolioSummaryProps {
-  totalValue: number;
-  totalGainLoss: number | null;
+  totalValue: MoneyDto | number | null;
+  totalGainLoss: MoneyDto | number | null;
   totalGainLossPercent: number | null;
   displayCurrency: "ZMW" | "USD";
   summaryCurrency?: string;
   summaryState?: "loading" | "unavailable" | "ready";
   onCurrencyChange: (currency: "ZMW" | "USD") => void;
-  formatCurrency: (amount: number, currency: string) => string;
+  formatCurrency: InvestmentCurrencyFormatter;
   onAddHolding: () => void;
 }
 
@@ -25,28 +27,31 @@ export function PortfolioSummary({
   formatCurrency,
   onAddHolding,
 }: PortfolioSummaryProps) {
+  const gainDirection = moneyValueToDecimal(totalGainLoss).comparedTo(0);
+
   return (
     <div data-primary-controls className="flex items-center justify-between">
       <div>
         <h1 className="text-2xl font-bold text-foreground tracking-tight">
           Investments
         </h1>
-        {summaryState === "ready" ? <p className="text-muted-foreground">
+        {summaryState === "ready" && totalValue !== null ? <p className="text-muted-foreground">
           Total Value:{" "}
           <span className="font-bold text-foreground">
-            {formatCurrency(totalValue, summaryCurrency)}
+            {formatValuationMoney(totalValue, summaryCurrency, formatCurrency)}
           </span>{" "}
-          {totalGainLoss === null || totalGainLossPercent === null ? (
+          {totalGainLoss === null ? (
             <span className="text-sm ml-2">Gain/loss unavailable</span>
           ) : <span
             className={cn(
               "font-medium text-sm ml-2",
-              totalGainLoss >= 0 ? "text-emerald-600" : "text-rose-600"
+              gainDirection > 0 && "text-emerald-600",
+              gainDirection < 0 && "text-rose-600"
             )}
           >
-            {totalGainLoss >= 0 ? "+" : ""}
-            {formatCurrency(totalGainLoss, summaryCurrency)} (
-            {totalGainLossPercent.toFixed(1)}%)
+            {gainDirection > 0 ? "+" : ""}
+            {formatValuationMoney(totalGainLoss, summaryCurrency, formatCurrency)}
+            {totalGainLossPercent !== null && ` (${totalGainLossPercent.toFixed(1)}%)`}
           </span>}
         </p> : <p className="text-muted-foreground" role={summaryState === "loading" ? "status" : "alert"}>
           {summaryState === "loading" ? "Loading portfolio valuation…" : "Portfolio valuation unavailable."}
