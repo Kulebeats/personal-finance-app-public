@@ -200,7 +200,7 @@ export default function DashboardSpendingWidget() {
                   domain={[(min: number) => Math.min(0, min), (max: number) => Math.max(0, max)]}
                   tickFormatter={value => formatCurrency(value, trend.currency)}
                 />
-                <Tooltip
+                <Tooltip<number, string>
                   contentStyle={{
                     backgroundColor: "hsl(var(--popover))",
                     borderColor: "hsl(var(--border))",
