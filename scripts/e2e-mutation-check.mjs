@@ -178,6 +178,9 @@ const SPECS = [
     m('books fee-inclusive fractional trades from the holding dialog and reads back the FIFO gain', 'buy', 'POST', '/api/investments/transactions', 'transactionDate')] },
   { spec: 'e2e/completion-r13-opening-retry.spec.ts', config: COMPLETION, mutants: [
     m('recovers a committed opening through the other page control after losing its acknowledgement', 'custody-account', 'POST', ACCOUNTS, 'initialBalance')] },
+  { spec: 'e2e/completion-r16-quiet-hours.spec.ts', config: COMPLETION, mutants: [
+    m('a signed-in user reviews and saves overnight quiet hours once', 'quiet-hours-enabled',
+      'PUT', '/api/notifications/quiet-hours', 'enabled')] },
   { spec: 'e2e/production-csrf.spec.ts', config: PRODUCTION, mutants: [
     m('a write from a second browser context without the session\'s CSRF token is refused', 'account', 'POST', ACCOUNTS, 'initialBalance'),
     m('e-mail verification works from a fresh browser that never held the registering session', 'register', 'POST', '/api/auth/register', 'fullName')] },
