@@ -8,10 +8,44 @@
 
 import { useQuery } from "@tanstack/react-query";
 import type { PerformanceDataPoint } from "@shared/investment-performance";
+import type { MoneyDto } from "@shared/money";
 import { apiRequest } from "../../lib/queryClient";
 import { investmentKeys } from "./keys";
 import type { PortfolioSummary, AttributionResult } from "./types";
 import { valuationQueryPolicy } from "./valuationQueryPolicy";
+
+interface PortfolioSummaryEnvelope {
+  success: true;
+  data: PortfolioSummary;
+  meta?: { baseCurrency?: string };
+}
+
+function isSummaryMoney(value: unknown, currency?: string): value is MoneyDto {
+  if (!value || typeof value !== "object" || !("amount" in value) || !("currency" in value)) return false;
+  return typeof value.amount === "string" && /^-?\d+(?:\.\d+)?$/.test(value.amount) &&
+    typeof value.currency === "string" && value.currency.trim().length > 0 &&
+    (currency === undefined || value.currency === currency);
+}
+
+function readPortfolioSummary(body: unknown): PortfolioSummaryEnvelope {
+  const envelope = body as PortfolioSummaryEnvelope | null;
+  if (envelope?.success !== true || !envelope.data || typeof envelope.data !== "object" ||
+      Array.isArray(envelope.data) || !isSummaryMoney(envelope.data.totalValue)) {
+    throw new Error("Portfolio summary unavailable");
+  }
+
+  const { data, meta } = envelope;
+  const currency = data.totalValue.currency;
+  if ((meta !== undefined && (!meta || typeof meta !== "object" || Array.isArray(meta))) ||
+      (meta?.baseCurrency !== undefined && meta.baseCurrency !== currency) ||
+      (data.baseCurrency !== undefined && data.baseCurrency !== currency) ||
+      (data.totalCostBasis != null && !isSummaryMoney(data.totalCostBasis, currency)) ||
+      (data.totalGainLoss != null && !isSummaryMoney(data.totalGainLoss, currency)) ||
+      (data.totalGainLossPercent != null && !Number.isFinite(data.totalGainLossPercent))) {
+    throw new Error("Portfolio summary unavailable");
+  }
+  return envelope;
+}
 
 export function usePortfolioSummary(baseCurrency?: string) {
   return useQuery({
@@ -25,10 +59,9 @@ export function usePortfolioSummary(baseCurrency?: string) {
         ? `/api/investments/portfolio/summary?${query}`
         : "/api/investments/portfolio/summary";
       const response = await apiRequest("GET", url);
-      return response.json();
+      return readPortfolioSummary(await response.json());
     },
-    select: (data: { data: PortfolioSummary; meta?: { baseCurrency?: string } }) =>
-      ({ ...data.data, baseCurrency: data.meta?.baseCurrency ?? data.data.baseCurrency }),
+    select: ({ data }) => ({ ...data, baseCurrency: data.totalValue.currency }),
   });
 }
 
