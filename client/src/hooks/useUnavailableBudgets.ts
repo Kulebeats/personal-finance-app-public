@@ -10,12 +10,15 @@
  */
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 
+export type BudgetDirection = "income" | "expense";
+
 export interface UnavailableBudget {
   id: string;
   name: string;
   categoryId: string | null;
   categoryGroupId: string | null;
   currency: string;
+  budgetDirection?: BudgetDirection;
   reason: { code: string; message: string };
   /** The budget's own flag, sent only with BUDGET_ROLLOVER_HISTORY_UNAVAILABLE. */
   rolloverEnabled?: boolean;

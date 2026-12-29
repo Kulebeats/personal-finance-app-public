@@ -49,12 +49,19 @@ export default function BudgetStatusWidget() {
     );
   }
 
+  const hasInvalidDirection = [...budgets, ...unavailableBudgets].some(({ budgetDirection }) =>
+    budgetDirection !== undefined && budgetDirection !== "income" && budgetDirection !== "expense",
+  );
   // The flex row covers the same expenses as the flexible categories' own rows,
   // so only one scope can supply progress.
   const hasFlexScope = budgets.some(budget => budget.isFlexBucket) || unavailableBudgets.some(isUnavailableFlexBudget);
   const showFlex = hasFlexScope && budgetSystem === "flex";
-  const scopedBudgets = budgets.filter(budget => Boolean(budget.isFlexBucket) === showFlex);
-  const withheld = unavailableBudgets.some(budget => isUnavailableFlexBudget(budget) === showFlex);
+  const scopedBudgets = budgets.filter(budget =>
+    budget.budgetDirection !== "income" && Boolean(budget.isFlexBucket) === showFlex,
+  );
+  const withheld = unavailableBudgets.some(budget =>
+    budget.budgetDirection !== "income" && isUnavailableFlexBudget(budget) === showFlex,
+  );
   const amounts = scopedBudgets.flatMap(({ amount, spent, rolloverIn }) =>
     rolloverIn === undefined ? [amount, spent] : [amount, spent, rolloverIn],
   );
@@ -64,7 +71,7 @@ export default function BudgetStatusWidget() {
     (typeof amount === "string" || typeof amount === "number") && isParsableMoneyString(amount),
   );
   if (
-    (hasFlexScope && budgetSystem !== "category" && budgetSystem !== "flex") ||
+    hasInvalidDirection || (hasFlexScope && budgetSystem !== "category" && budgetSystem !== "flex") ||
     withheld || (!validDtoAmounts && !validLegacyAmounts)
   ) {
     return (

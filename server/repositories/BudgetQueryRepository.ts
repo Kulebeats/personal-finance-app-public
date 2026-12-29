@@ -11,14 +11,21 @@ import { assembleBudgetSpentBatch, type BudgetSpentBatch } from "./BudgetSpendBa
 import { unbudgetedSpend, type UnbudgetedSpend } from "./BudgetUnbudgetedSpend";
 import { firstLimitMonth, limitEvidence, monthBounds, monthsBefore, provesLimitFor, type LimitEvidence } from "./budgets/BudgetLimitHistory";
 
-export type BudgetProgressRow = Budget & { amount: string; spent: Money; remaining: Money; percentUsed: number; rolloverIn: Money };
-type Options = { context: BudgetReadContext; currency?: string; autoRolloverBudget?: boolean; rolloverPercentage?: number; rolloverOnly?: boolean; observedAt?: Date };
+type BudgetDirection = "income" | "expense";
+type BudgetDirectionMetadata = { budgetDirection?: BudgetDirection };
+export type BudgetProgressRow = Budget & BudgetDirectionMetadata & {
+  amount: string; spent: Money; remaining: Money; percentUsed: number; rolloverIn: Money;
+};
+type Options = {
+  context: BudgetReadContext; currency?: string; autoRolloverBudget?: boolean; rolloverPercentage?: number;
+  rolloverOnly?: boolean; observedAt?: Date; includeBudgetDirection?: boolean;
+};
 export const BUDGET_CURRENCY_MISMATCH = "BUDGET_CURRENCY_MISMATCH";
 export const BUDGET_ROLLOVER_HISTORY_UNAVAILABLE = "BUDGET_ROLLOVER_HISTORY_UNAVAILABLE";
 /** A budget that cannot be reported: its limit is not in the household currency,
  * or its rollover needs an earlier month whose limit cannot be proved. It is
  * listed with its reason instead of failing every other budget's progress. */
-export type UnavailableBudget = { id: string; name: string; categoryId: string | null; categoryGroupId: string | null;
+export type UnavailableBudget = BudgetDirectionMetadata & { id: string; name: string; categoryId: string | null; categoryGroupId: string | null;
   currency: string; reason: { code: typeof BUDGET_CURRENCY_MISMATCH | typeof BUDGET_ROLLOVER_HISTORY_UNAVAILABLE; message: string };
   /** The budget's own flag, sent only when rollover is the reason, so that it can be turned off. */
   rolloverEnabled?: boolean };
@@ -93,16 +100,26 @@ export function assembleBudgetProgress(input: BudgetProgressInputs, year: number
   // A budget that cannot be reported is set aside on its own. It does not change
   // any other budget's spend (flex spend never depends on the budget list).
   const configured = candidates.filter(row => !row.foreign && !row.isUnproven);
-  const unavailable = candidates.flatMap(row => row.foreign ? [unavailableBudget(row.budget, row.foreign, currency)]
-    : row.isUnproven ? [rolloverHistoryUnavailable(row.budget, row.isInherited)] : []);
-  const categoryTypes = new Map<string, "income" | "expense">(), groupTypes = new Map<string, "income" | "expense">();
-  for (const { budget } of configured) {
+  const categoryTypes = new Map<string, BudgetDirection>(), groupTypes = new Map<string, BudgetDirection>();
+  for (const { budget } of candidates) {
     if (budget.categoryId) {
       const groupId = categorySettings.get(budget.categoryId)?.groupId;
       categoryTypes.set(budget.categoryId, groupId && groupSettings.get(groupId)?.type === "income" ? "income" : "expense");
     }
     if (budget.categoryGroupId) groupTypes.set(budget.categoryGroupId, groupSettings.get(budget.categoryGroupId)?.type === "income" ? "income" : "expense");
   }
+  const directionMetadata = (budget: DenominationEvidence["budget"]): BudgetDirectionMetadata => {
+    if (!options.includeBudgetDirection) return {};
+    if (budget.isFlexBucket) return { budgetDirection: "expense" };
+    const direction = budget.categoryId ? categoryTypes.get(budget.categoryId)
+      : budget.categoryGroupId ? groupTypes.get(budget.categoryGroupId) : undefined;
+    return { budgetDirection: direction ?? "expense" };
+  };
+  const unavailable = candidates.flatMap(({ budget, foreign, isUnproven, isInherited }) => {
+    const notice = foreign ? unavailableBudget(budget, foreign, currency)
+      : isUnproven ? rolloverHistoryUnavailable(budget, isInherited) : undefined;
+    return notice ? [{ ...notice, ...directionMetadata(budget) }] : [];
+  });
   const spentFor = (range: ReturnType<typeof monthBounds>, rows: typeof configured) => assembleBudgetSpentBatch(
     { ...input, flows: input.flows.filter(row => row.date >= range.from && row.date <= range.to) },
     rows.map(row => row.budget.categoryId).filter((id): id is string => Boolean(id)),
@@ -130,7 +147,7 @@ export function assembleBudgetProgress(input: BudgetProgressInputs, year: number
       }
     }
     const total = currentLimit.add(rolloverIn);
-    return { ...budget, createdAt: new Date(budget.createdAt), updatedAt: new Date(budget.updatedAt), currency,
+    return { ...budget, ...directionMetadata(budget), createdAt: new Date(budget.createdAt), updatedAt: new Date(budget.updatedAt), currency,
       amount: currentLimit.toString(), spent, remaining: total.subtract(spent), rolloverIn,
       percentUsed: total.amount.greaterThan(0) ? spent.amount.dividedBy(total.amount).times(100).toDecimalPlaces(2).toNumber() : 0 };
   });

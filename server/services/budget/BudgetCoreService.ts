@@ -133,7 +133,10 @@ export class BudgetCoreService {
     context: BudgetReadContext,
   ): Promise<{ progress: BudgetProgressRow[]; unavailable: UnavailableBudget[]; unbudgeted: UnbudgetedSpend }> {
     assertBudgetReadContext(householdId, context);
-    const projection = await budgetQueryRepository.getProgressProjection(householdId, year, month, { context });
+    const projection = await budgetQueryRepository.getProgressProjection(householdId, year, month, {
+      context,
+      includeBudgetDirection: true,
+    });
     return { progress: projection.progress, unavailable: projection.unavailable, unbudgeted: projection.unbudgeted };
   }
 

@@ -10,7 +10,9 @@ import { useBudgetRecognitionDay } from "@/features/budget/hooks/useBudgetRecogn
 import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import type { MoneyDto } from "@shared/money";
-import { isUnavailableFlexBudget, storeUnavailableBudgets, useUnavailableBudgets } from "@/hooks/useUnavailableBudgets";
+import {
+  isUnavailableFlexBudget, storeUnavailableBudgets, useUnavailableBudgets, type BudgetDirection,
+} from "@/hooks/useUnavailableBudgets";
 import { storeUnbudgetedSpend } from "@/hooks/useUnbudgetedSpend";
 
 // Types matching server schema
@@ -40,6 +42,8 @@ export interface BudgetWithProgress extends Budget {
   // Progress omits months without an effective limit.
   amount: MoneyDto;
   spent: MoneyDto;
+  /** Direction used to calculate spent. Older progress responses may omit it. */
+  budgetDirection?: BudgetDirection;
   /** The limit plus what was carried over, less spending. */
   remaining: MoneyDto;
   /** Unspent (or, below zero, overspent) money brought in from earlier months. */
