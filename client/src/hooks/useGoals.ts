@@ -168,7 +168,8 @@ export interface GoalsSummaryResponse {
     total: number;
     totalDebt: MoneyDto;
     totalPaid: MoneyDto;
-    projectedInterest: MoneyDto;
+    /** Null when a debt has no recorded rate or payment, or its payment never clears it. */
+    projectedInterest: MoneyDto | null;
     onTrack: number;
     behind: number;
     excludedCount?: number;

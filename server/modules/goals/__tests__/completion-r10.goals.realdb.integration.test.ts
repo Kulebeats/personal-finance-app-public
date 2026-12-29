@@ -263,4 +263,32 @@ describe("R10.3 assignment defaults and summary money", () => {
       if (activity.amount !== null) expect(activity.amount).toEqual(moneyDto);
     }
   });
+
+  it("states projected interest only when every debt's cost is known (NEW-35)", async () => {
+    const makeDebt = async (monthlyPayment: string) => {
+      const id = randomUUID();
+      await db.insert(goals).values({
+        id, householdId, name: `Synthetic debt ${id.slice(0, 8)}`, type: "pay_down", goalType: "credit_card", currency: "ZMW",
+        targetAmount: "1000.00", currentAmount: "1000.00", interestRate: "12.00", monthlyPayment,
+      });
+      return id;
+    };
+    const projectedInterest = async () =>
+      (await api.get("/api/goals/summary").expect(200)).body.data.payDown.projectedInterest;
+
+    await makeDebt("1010.00"); // Cleared in one month, with 1% interest.
+    expect(await projectedInterest()).toEqual(zmw("10.00"));
+
+    const stuck = await makeDebt("10.00"); // Covers the interest only.
+    expect(await projectedInterest()).toBeNull();
+    await db.update(goals).set({ monthlyPayment: null }).where(eq(goals.id, stuck));
+    expect(await projectedInterest()).toBeNull();
+    await db.update(goals).set({ monthlyPayment: "1010.00", interestRate: null }).where(eq(goals.id, stuck));
+    expect(await projectedInterest()).toBeNull();
+
+    await db.update(goals).set({ interestRate: "12.00" }).where(eq(goals.id, stuck));
+    expect(await projectedInterest()).toEqual(zmw("20.00"));
+    await db.update(goals).set({ currentAmount: "0.00", monthlyPayment: null }).where(eq(goals.id, stuck));
+    expect(await projectedInterest()).toEqual(zmw("10.00"));
+  });
 });
