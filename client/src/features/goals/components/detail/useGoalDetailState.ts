@@ -22,7 +22,7 @@ export function useGoalDetailState(
   const [customOneTime, setCustomOneTime] = useState("");
   const [scenarioKey, setScenarioKey] = useState<ScenarioKey>("current");
 
-  const debtStrategies = useDebtStrategies(data.goal, data.payDownGoals);
+  const debtStrategies = useDebtStrategies(data.goal, data.payDownGoals, data.payDownGoalsRead);
 
   const scenarioData = useMemo(
     () =>

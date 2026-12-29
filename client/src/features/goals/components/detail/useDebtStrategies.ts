@@ -1,18 +1,20 @@
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useDebtStrategy, type Goal } from "@/hooks/useGoals";
 import { parseMoney } from "@/lib/utils";
 import type { DebtStrategyResult, StrategyRow } from "../GoalDetailTypes";
+import type { GoalDependentReadState } from "./GoalDependentRead";
 import { isGoalProgressHidden } from "../GoalProgressHidden";
 
 /**
  * Compares payoff orders for the debts in the open goal's own currency. One debt's payment moves on to
  * the next, so debts in another currency are left out and counted, never converted at a guessed rate (NEW-35).
  */
-export function useDebtStrategies(goal: Goal | undefined, payDownGoals: Goal[]) {
+export function useDebtStrategies(goal: Goal | undefined, payDownGoals: Goal[], read: GoalDependentReadState) {
   const { mutateAsync, isPending } = useDebtStrategy();
-  const [result, setResult] = useState<{
-    cohort: string; snowball: DebtStrategyResult; avalanche: DebtStrategyResult;
+  const [outcome, setOutcome] = useState<{
+    cohort: string; result: { snowball: DebtStrategyResult; avalanche: DebtStrategyResult } | null;
   } | null>(null);
+  const latestRun = useRef(0);
 
   const { debts, otherCurrencyCount } = useMemo(() => {
     const usable = payDownGoals
@@ -33,18 +35,26 @@ export function useDebtStrategies(goal: Goal | undefined, payDownGoals: Goal[]) 
   }, [goal, payDownGoals]);
 
   // A result belongs to the exact debts it was worked out from.
-  const cohort = JSON.stringify(debts);
-  const current = result?.cohort === cohort ? result : null;
-  const canRun = debts.length >= 2;
+  const cohort = JSON.stringify({ currency: goal?.currency, debts });
+  const current = outcome?.cohort === cohort ? outcome : null;
+  const hasEnoughDebts = debts.length >= 2;
+  const canRun = read.status === "ready" && hasEnoughDebts;
+
+  // Once the debts change or are withdrawn, a run already on its way is over.
+  useLayoutEffect(() => () => { latestRun.current += 1; }, [cohort]);
 
   const run = async () => {
     if (!canRun) return;
+    const thisRun = latestRun.current + 1;
+    latestRun.current = thisRun;
+    setOutcome(null);
     try {
       const snowball = await mutateAsync({ method: "snowball", debts });
+      if (latestRun.current !== thisRun) return;
       const avalanche = await mutateAsync({ method: "avalanche", debts });
-      setResult({ cohort, snowball, avalanche });
+      if (latestRun.current === thisRun) setOutcome({ cohort, result: { snowball, avalanche } });
     } catch {
-      return;
+      if (latestRun.current === thisRun) setOutcome({ cohort, result: null });
     }
   };
 
@@ -60,12 +70,15 @@ export function useDebtStrategies(goal: Goal | undefined, payDownGoals: Goal[]) 
       }));
 
   return {
+    read,
+    hasEnoughDebts,
     canRun,
     isPending,
+    hasFailed: current !== null && current.result === null,
     otherCurrencyCount,
     run,
-    snowballRows: toRows(current?.snowball),
-    avalancheRows: toRows(current?.avalanche),
+    snowballRows: toRows(current?.result?.snowball),
+    avalancheRows: toRows(current?.result?.avalanche),
   };
 }
 

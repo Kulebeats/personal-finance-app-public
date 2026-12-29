@@ -20,6 +20,8 @@ import { parseMoney } from "@/lib/utils";
 import type { ScenarioKey } from "../GoalDetailTypes";
 import { useGoalDetailRead } from "./useGoalDetailRead";
 
+const debtListFilters = { type: "pay_down" as const, includeArchived: false, includeCompleted: true };
+
 const activityOptions = { limit: 20 };
 
 function parseAmount(value?: string | number | null) {
@@ -48,11 +50,12 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
   const linkedTransactionsQuery = useGoalTransactions(readGoalId);
 
   // Pay Down Data
-  const { data: payDownGoals = [] } = useGoals({
-    type: "pay_down",
-    includeArchived: false,
-    includeCompleted: true,
-  });
+  const payDownGoalsQuery = useGoals(debtListFilters);
+  const debtListRead = useGoalDetailRead(goalKeys.list(debtListFilters), payDownGoalsQuery, payDownGoalsQuery.data);
+  // The open goal can stay readable after its sibling debts stop being. Any failed
+  // list read withdraws them until a later one succeeds.
+  const showPayDownGoals = debtListRead.canShowRows && !payDownGoalsQuery.isError;
+  const payDownGoals = showPayDownGoals ? payDownGoalsQuery.data ?? [] : [];
 
   const { data: accounts = [] } = useAccounts({
     includeArchived: false,
@@ -221,6 +224,11 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
 
     // Pay down specific
     payDownGoals,
+    payDownGoalsRead: {
+      status: debtListRead.status,
+      retry: debtListRead.retry,
+      showRetainedRows: showPayDownGoals && debtListRead.showRetainedRows,
+    },
     debtAccountId,
     paymentTransactions,
     isPayDownGoal,

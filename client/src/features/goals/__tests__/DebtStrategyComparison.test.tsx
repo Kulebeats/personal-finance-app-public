@@ -19,7 +19,7 @@ const card = debt("card", "ZMW", "900.00"), loan = debt("loan", "ZMW", "2500.00"
 const travel = debt("travel", "USD", "300.00"), store = debt("store", "USD", "450.00");
 
 function Comparison({ goal, goals }: { goal: Goal; goals: Goal[] }) {
-  const strategies = useDebtStrategies(goal, goals);
+  const strategies = useDebtStrategies(goal, goals, { status: "ready", retry: () => {} });
   return <DebtStrategyComparison strategies={strategies} formatCurrency={(amount) => `${goal.currency} ${amount.toFixed(2)}`} />;
 }
 
@@ -67,7 +67,32 @@ it("drops a result when the goal or its debts change, even one still on its way"
   await act(async () => reply.resolve([{ debtId: "store", payoffOrder: 1, payoffDate: "2027-02-28" }]));
   expect(screen.queryByText("store debt")).not.toBeInTheDocument();
 
-  // The same reply does show for the debts it was worked out from.
+  // The run ended with the change, so its reply does not come back with the old terms.
   rerender(<Comparison goal={travel} goals={goals} />);
-  expect(screen.getByText("store debt")).toBeVisible();
+  expect(screen.queryByText("store debt")).not.toBeInTheDocument();
+});
+
+it("does not send the second comparison after the debts change", async () => {
+  const { rerender } = render(<Comparison goal={card} goals={[card, loan]} />);
+  const reply = Promise.withResolvers<unknown[]>();
+  compare.mockReturnValueOnce(reply.promise);
+  await userEvent.click(runButton());
+  rerender(<Comparison goal={card} goals={[card, { ...loan, interestRate: "19.00" }]} />);
+  await act(async () => reply.resolve([]));
+  expect(comparedIds()).toEqual([["snowball", ["card", "loan"]]]);
+});
+
+it("replaces an earlier result with a safe message when a later run fails", async () => {
+  render(<Comparison goal={card} goals={[card, loan]} />);
+  await userEvent.click(runButton());
+  expect(await screen.findAllByText("loan debt")).toHaveLength(2);
+
+  compare.mockRejectedValueOnce(new Error("Synthetic private error detail"));
+  await userEvent.click(runButton());
+  expect(await screen.findByRole("alert")).toHaveTextContent("Unable to compare these strategies. Please run them again.");
+  expect(screen.queryByText("loan debt")).not.toBeInTheDocument();
+
+  await userEvent.click(runButton());
+  expect(await screen.findAllByText("loan debt")).toHaveLength(2);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
