@@ -3,10 +3,14 @@ import { TrendingUp, TrendingDown, Loader2 } from "lucide-react";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { useReportsAnnual } from "@/hooks/use-reports";
 import { annualChangePct, comparedPeriodLabel } from "@/lib/annualComparison";
-import { toMoneyNumber } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { useCalendarYearMonth } from "@/lib/calendarZone";
 import { WidgetErrorState } from "./WidgetErrorState";
+
+function isReportAmount(value: unknown, currency: string): value is { amount: `${number}`; currency: string } {
+  return value != null && typeof value === "object" && "amount" in value && "currency" in value &&
+    typeof value.amount === "string" && /^-?\d+(\.\d+)?$/.test(value.amount) && value.currency === currency;
+}
 
 /**
  * Editorial-styled Annual Summary Widget
@@ -22,15 +26,15 @@ export default function AnnualSummaryWidget() {
   // The household calendar's year, never the browser's (NEW-15).
   const { year: currentYear } = useCalendarYearMonth();
 
-  const { data: annualData, isLoading, error, refetch } = useReportsAnnual({
+  const { data: annualData, isLoading, isPending, error, refetch } = useReportsAnnual({
     year: currentYear,
     compareYear: currentYear - 1,
   });
 
-  if (isLoading) {
+  if (isLoading || isPending) {
     return (
       <Card className="h-full widget-editorial border-border/30 flex items-center justify-center">
-        <div className="flex flex-col items-center gap-3">
+        <div role="status" className="flex flex-col items-center gap-3">
           <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
           <span className="text-xs font-body text-muted-foreground tracking-wide">
             Loading annual data...
@@ -40,25 +44,26 @@ export default function AnnualSummaryWidget() {
     );
   }
 
-  if (error) {
+  const currency = annualData?.baseCurrency;
+  const totals = annualData?.totals;
+  const income = totals?.income;
+  const expenses = totals?.expenses;
+  const savingsContributions = totals?.savingsContributions;
+  const netSavings = totals?.netSavings;
+  if (error || typeof currency !== "string" || !currency || currency.trim() !== currency ||
+    !isReportAmount(income, currency) || !isReportAmount(expenses, currency) ||
+    !isReportAmount(savingsContributions, currency) || !isReportAmount(netSavings, currency)) {
     return (
       <WidgetErrorState
         title="Unable to load annual summary"
         message="We couldn't fetch annual report data."
-        onRetry={() => refetch()}
+        onRetry={() => { void refetch(); }}
         className="h-full"
       />
     );
   }
 
-  const { income, expenses, savingsContributions } = annualData?.totals ?? {
-    income: 0,
-    expenses: 0,
-    savingsContributions: 0,
-  };
-  const incomeValue = toMoneyNumber(income);
-  const expensesValue = toMoneyNumber(expenses);
-  const savingsValue = toMoneyNumber(savingsContributions);
+  const netIsNegative = netSavings.amount.startsWith("-");
   const comparison = annualData?.comparison;
   const comparedPeriod = comparedPeriodLabel(comparison);
 
@@ -72,7 +77,7 @@ export default function AnnualSummaryWidget() {
   const metrics = [
     {
       label: "Income",
-      value: incomeValue,
+      value: income,
       change: annualChangePct(comparison, "income"),
       isPositiveGood: true,
       colorClass: "text-[hsl(var(--widget-income))]",
@@ -82,7 +87,7 @@ export default function AnnualSummaryWidget() {
     },
     {
       label: "Expenses",
-      value: expensesValue,
+      value: expenses,
       change: annualChangePct(comparison, "expenses"),
       isPositiveGood: false,
       colorClass: "text-[hsl(var(--widget-expense))]",
@@ -92,7 +97,7 @@ export default function AnnualSummaryWidget() {
     },
     {
       label: "Saved",
-      value: savingsValue,
+      value: savingsContributions,
       change: annualChangePct(comparison, "savingsContributions"),
       isPositiveGood: true,
       colorClass: "text-[hsl(var(--widget-savings))]",
@@ -162,7 +167,7 @@ export default function AnnualSummaryWidget() {
                       metric.colorClass
                     )}
                   >
-                    {formatCurrency(metric.value)}
+                    {formatCurrency(metric.value.amount, metric.value.currency)}
                   </span>
 
                   {/* Change indicator, only against a recorded last year */}
@@ -196,13 +201,13 @@ export default function AnnualSummaryWidget() {
             <span
               className={cn(
                 "font-display text-lg font-semibold",
-                incomeValue - expensesValue >= 0
-                  ? "text-[hsl(var(--widget-income))]"
-                  : "text-[hsl(var(--widget-expense))]"
+                netIsNegative
+                  ? "text-[hsl(var(--widget-expense))]"
+                  : "text-[hsl(var(--widget-income))]"
               )}
             >
-              {incomeValue - expensesValue >= 0 ? "+" : ""}
-              {formatCurrency(incomeValue - expensesValue)}
+              {netIsNegative ? "" : "+"}
+              {formatCurrency(netSavings.amount, netSavings.currency)}
             </span>
           </div>
         </div>

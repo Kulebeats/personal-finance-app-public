@@ -7,14 +7,16 @@ const annual = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/use-reports", () => ({ useReportsAnnual: annual }));
 vi.mock("@/lib/calendarZone", () => ({ useCalendarYearMonth: () => ({ year: 2026, month: 5 }) }));
 vi.mock("@/contexts/SettingsContext", () => ({
-  useFormatters: () => ({ formatCurrency: (amount: number) => "ZMW " + amount.toFixed(2) }),
+  useFormatters: () => ({ formatCurrency: (amount: number | `${number}`, currency = "ZMW") =>
+    `${currency} ${typeof amount === "number" ? amount.toFixed(2) : amount}` }),
 }));
 
 const money = (amount: string) => ({ amount, currency: "ZMW" });
-const totals = { income: money("1200.00"), expenses: money("300.00"), savingsContributions: money("50.00") };
+const totals = { income: money("1200.00"), expenses: money("300.00"), savingsContributions: money("50.00"),
+  netSavings: money("900.00") };
 const comparison = { incomeChangePct: 0, expensesChangePct: -20, savingsContributionsChangePct: 0 };
 const show = (data: object) => {
-  annual.mockReturnValue({ data, isLoading: false, error: null, refetch: vi.fn() });
+  annual.mockReturnValue({ data: { baseCurrency: "ZMW", ...data }, isLoading: false, error: null, refetch: vi.fn() });
   render(<AnnualSummaryWidget />);
   return screen.queryAllByText(/%$/).map((badge) => badge.textContent);
 };
