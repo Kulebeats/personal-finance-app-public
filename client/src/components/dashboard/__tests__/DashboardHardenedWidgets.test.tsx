@@ -5,7 +5,8 @@ import BudgetStatusWidget from "../BudgetStatusWidget";
 import RecurringExpensesWidget from "../RecurringExpensesWidget";
 import { useCurrentMonthBudgets } from "@/hooks/useBudgets";
 import { useUpcomingBills } from "@/hooks/useRecurring";
-import { useAccounts } from "@/hooks/use-finance-data";
+import { useAccounts } from "@/hooks/useAccounts";
+import type { Account } from "@/lib/api";
 
 const mockBudgetRefetch = vi.fn();
 const mockRecurringRefetch = vi.fn();
@@ -15,6 +16,7 @@ const mockSetLocation = vi.fn();
 vi.mock("@/contexts/SettingsContext", () => ({
   useFormatters: () => ({
     currency: "USD",
+    numberFormat: "US",
     formatCurrency: (value: number) => `$${value.toFixed(2)}`,
   }),
 }));
@@ -27,7 +29,7 @@ vi.mock("@/hooks/useRecurring", () => ({
   useUpcomingBills: vi.fn(),
 }));
 
-vi.mock("@/hooks/use-finance-data", () => ({
+vi.mock("@/hooks/useAccounts", () => ({
   useAccounts: vi.fn(),
 }));
 
@@ -137,10 +139,12 @@ describe("Dashboard hardened widgets", () => {
 
   it("renders AccountsWidget error state with retry", () => {
     mockedUseAccounts.mockReturnValue({
-      accounts: [],
-      loading: false,
+      data: undefined,
+      isPending: false,
+      isLoading: false,
+      fetchStatus: "idle",
       error: new Error("accounts failed"),
-      refresh: mockAccountRefresh,
+      refetch: mockAccountRefresh,
     } as unknown as ReturnType<typeof useAccounts>);
 
     render(<AccountsWidget />);
@@ -151,28 +155,23 @@ describe("Dashboard hardened widgets", () => {
   });
 
   it("renders AccountsWidget balances with per-account currency", () => {
+    const fields = {
+      householdId: "dashboard-household", isPrivate: false, isHidden: false, isArchived: false,
+      initialBalance: "0.00", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+    };
+    const accounts: Account[] = [
+      { ...fields, id: "checking", name: "Main Checking", type: "checking", isAsset: true,
+        balance: "1250.50", currency: "USD", institution: "Test Bank", displayOrder: 0 },
+      { ...fields, id: "card", name: "Credit Card", type: "credit", isAsset: false,
+        balance: "200.25", currency: "ZMW", institution: "Card Bank", displayOrder: 1 },
+    ];
     mockedUseAccounts.mockReturnValue({
-      accounts: [
-        {
-          id: "checking",
-          name: "Main Checking",
-          type: "checking",
-          balance: 1250.5,
-          currency: "USD",
-          institution: "Test Bank",
-        },
-        {
-          id: "card",
-          name: "Credit Card",
-          type: "credit",
-          balance: 200.25,
-          currency: "ZMW",
-          institution: "Card Bank",
-        },
-      ],
-      loading: false,
+      data: accounts,
+      isPending: false,
+      isLoading: false,
+      fetchStatus: "idle",
       error: null,
-      refresh: mockAccountRefresh,
+      refetch: mockAccountRefresh,
     } as unknown as ReturnType<typeof useAccounts>);
 
     render(<AccountsWidget />);
