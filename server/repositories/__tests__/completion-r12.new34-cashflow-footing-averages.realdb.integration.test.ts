@@ -2,13 +2,14 @@
  * NEW-34: cash-flow totals foot to their rows, and averages skip future months — REAL DB.
  *
  * Fixture (Lusaka household, base ZMW): ZMW 1000.00 income and SZL 1.25
- * spending in each of September and October 2026, with SZL→ZMW at 24.33. Each
- * month's spending converts to 30.4125. November and December, which have not
- * started, already hold ZMW 1000.00 income each (salaries recorded ahead).
+ * spending in each of September and October 2026. The dated SZL→ZMW rates
+ * are 24.33 and 32.33 respectively, giving unrounded expenses of 30.4125
+ * and 40.4125. November and December already hold ZMW 1000.00 income each
+ * (salaries recorded ahead).
  *
- * - Footing (RC-11): each month shows 30.41, but the total was the rounded
- *   unrounded sum, 60.825 → 60.83, a cent more than its rows; income minus
- *   expenses then disagreed with savings.
+ * - Footing (RC-11): the months show 30.41 and 40.41, totaling 70.82.
+ *   Rounding the unrounded sum (70.825) would give 70.83 and make
+ *   income minus expenses disagree with savings.
  * - Averages (F-CF-01): a year view to 31 December counted November and
  *   December, which have not happened yet, as months. Dividing by the started
  *   months alone is not enough: their numerator must also leave out the rows
@@ -26,6 +27,7 @@ import { eq, inArray } from "drizzle-orm";
 import { accounts, householdFxRateOverrides, providerFxQuotes, householdMembers, households, transactions, users } from "@shared/schema";
 import { db } from "../../db";
 import { providerFlowObservation } from "../../testing/fixtures/provider-flow-observation";
+import { CalculationError } from "../../core/calculations/errors";
 import { Money } from "../../core/money";
 import { calendarClock } from "../../services/householdCalendarToday";
 import { cashflowReportRepository } from "../reports/CashflowReportRepository";
@@ -41,7 +43,8 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
   const householdId = randomUUID();
   const zmwAccountId = randomUUID();
   const foreignAccountId = randomUUID();
-  const rateIds: string[] = [];
+  const septemberRateId = randomUUID();
+  const octoberRateId = randomUUID();
   const balanceRates = ["2026-10-20", "2026-11-01"].map(effectiveDate => ({ id: randomUUID(), effectiveDate }));
   let userId: string;
   const realNow = calendarClock.now;
@@ -61,10 +64,16 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
       { id: foreignAccountId, householdId, name: "Mbabane card", type: "checking", currency: FOREIGN,
         initialBalance: "0.00", balance: "0.00", isPrivate: false, ownerUserId: null },
     ]);
-    const quotes = await db.insert(providerFxQuotes).values(["2026-09-12", "2026-10-12"].map(effectiveDate =>
-      providerFlowObservation({ fromCurrency: FOREIGN, rate: "24.3300", effectiveDate, quotedTime: "01:00:00" })))
-      .returning({ id: providerFxQuotes.id });
-    rateIds.push(...quotes.map(({ id }) => id));
+    await db.insert(providerFxQuotes).values([
+      providerFlowObservation({
+        id: septemberRateId, fromCurrency: FOREIGN, rate: "24.3300",
+        effectiveDate: "2026-09-12", quotedTime: "01:00:00",
+      }),
+      providerFlowObservation({
+        id: octoberRateId, fromCurrency: FOREIGN, rate: "32.3300",
+        effectiveDate: "2026-10-12", quotedTime: "01:00:00",
+      }),
+    ]);
     // Ratios also value checking balances on the household's current day.
     // These overrides do not cover either dated foreign posting.
     await db.insert(householdFxRateOverrides).values(balanceRates.map(({ id, effectiveDate }) => ({
@@ -88,7 +97,7 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
   afterAll(async () => {
     calendarClock.now = realNow;
     await db.delete(transactions).where(eq(transactions.householdId, householdId));
-    if (rateIds.length) await db.delete(providerFxQuotes).where(inArray(providerFxQuotes.id, rateIds));
+    await db.delete(providerFxQuotes).where(inArray(providerFxQuotes.id, [septemberRateId, octoberRateId]));
     await db.delete(householdFxRateOverrides).where(inArray(householdFxRateOverrides.id, balanceRates.map(({ id }) => id)));
     await db.delete(accounts).where(eq(accounts.householdId, householdId));
     await db.delete(householdMembers).where(eq(householdMembers.householdId, householdId));
@@ -101,10 +110,10 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
   it("totals are the sum of the rounded months, and income minus expenses is savings", async () => {
     const report = await cashflowReportRepository.getCashflow(householdId, { ...RANGE, userId });
     const months = report.series.filter((point) => point.periodStart <= "2026-10-01");
-    expect(months.map((point) => point.expenses.amount)).toEqual(["30.41", "30.41"]);
-    expect(report.totals.expenses.amount).toBe("60.82");
+    expect(months.map((point) => point.expenses.amount)).toEqual(["30.41", "40.41"]);
+    expect(report.totals.expenses.amount).toBe("70.82");
     expect(report.totals.income.amount).toBe("2000.00");
-    expect(report.totals.savings.amount).toBe("1939.18");
+    expect(report.totals.savings.amount).toBe("1929.18");
 
     const sumOf = (field: "income" | "expenses" | "savings") => report.series
       .reduce((sum, point) => sum.add(zmw(point[field].amount)), Money.zero("ZMW")).toString();
@@ -121,8 +130,8 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
     // The averages' numerator: only the started months, whatever is recorded later in the range.
     expect(report.elapsedTotals).toEqual({
       income: { amount: "2000.00", currency: "ZMW" },
-      expenses: { amount: "60.82", currency: "ZMW" },
-      savings: { amount: "1939.18", currency: "ZMW" },
+      expenses: { amount: "70.82", currency: "ZMW" },
+      savings: { amount: "1929.18", currency: "ZMW" },
     });
   });
 
@@ -135,8 +144,9 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
       });
       expect(report.series.map((point) => point.periodStart)).toEqual(["2026-09-01", "2026-10-01"]);
       expect(report.series.map((point) => point.income.amount)).toEqual(["0.00", "1000.00"]);
+      expect(report.series.map((point) => point.expenses.amount)).toEqual(["0.00", "40.41"]);
       expect(report.totals.income.amount).toBe("1000.00");
-      expect(report.totals.expenses.amount).toBe("30.41");
+      expect(report.totals.expenses.amount).toBe("40.41");
       expect(report.range.elapsedPeriods).toBe(2);
     } finally {
       calendarClock.now = () => HOUSEHOLD_NOW;
@@ -179,6 +189,30 @@ describe("NEW-34 cash-flow footing and elapsed-month averages — real DB", () =
   it("monthly ratio averages divide by the months that have started", async () => {
     const ratios = await analyticsReportRepository.getFinancialRatios(householdId, { from: RANGE.from, to: RANGE.to, userId });
     expect(ratios.ratios.dti.monthlyIncome.amount).toBe("1000.00");
-    expect(ratios.ratios.emergencyFund.monthlyExpenses.amount).toBe("30.41");
+    expect(ratios.ratios.emergencyFund.monthlyExpenses.amount).toBe("35.41");
+  });
+
+  it("fails closed for October when only its provider observation is missing", async () => {
+    const [removed] = await db.delete(providerFxQuotes).where(eq(providerFxQuotes.id, octoberRateId)).returning();
+    try {
+      expect(removed).toMatchObject({
+        id: octoberRateId, fromCurrency: FOREIGN, toCurrency: "ZMW", effectiveDate: "2026-10-12",
+      });
+      const fullRange = cashflowReportRepository.getCashflow(householdId, { ...RANGE, userId });
+      await expect(fullRange).rejects.toBeInstanceOf(CalculationError);
+      await expect(fullRange).rejects.toMatchObject({
+        code: "MISSING_FX_RATE", context: { from: FOREIGN, to: "ZMW", date: "2026-10-12" },
+      });
+
+      const september = await cashflowReportRepository.getCashflow(householdId, {
+        ...RANGE, to: "2026-09-30", userId,
+      });
+      expect(september.totals.expenses).toEqual({ amount: "30.41", currency: "ZMW" });
+    } finally {
+      if (removed) await db.insert(providerFxQuotes).values(removed);
+    }
+
+    const restored = await cashflowReportRepository.getCashflow(householdId, { ...RANGE, userId });
+    expect(restored.totals.expenses).toEqual({ amount: "70.82", currency: "ZMW" });
   });
 });
