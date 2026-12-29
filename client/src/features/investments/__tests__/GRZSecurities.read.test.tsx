@@ -4,6 +4,8 @@ import { focusManager, onlineManager, QueryClient, QueryClientProvider } from "@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionStatus } from "@shared/session-status";
 import { grzKeys, type GrzBond, type GrzTBill } from "@/hooks/useGrzSecurities";
+import { setHouseholdCalendarTimeZone } from "@/lib/calendarZone";
+import { clearCsrfToken } from "@/lib/csrf";
 import {
   activateOperationLifetime, createOperationLifetime, retireOperationLifetime, type OperationLifetime,
 } from "@/lib/operation-lifetime";
@@ -20,7 +22,9 @@ const household = "22222222-2222-4222-8222-222222222222";
 const accountId = "33333333-3333-4333-8333-333333333333";
 const receiptAccountId = "44444444-4444-4444-8444-444444444444";
 const custodyAccount = { id: accountId, householdId: household, name: "Synthetic custody", currency: "ZMW",
-  isAsset: true, isPrivate: false, isArchived: false, isHidden: false };
+  type: "savings", balance: "0.00", initialBalance: "0.00", ownerUserId: null,
+  isAsset: true, isPrivate: false, isArchived: false, isHidden: false, displayOrder: 0,
+  createdAt: "2026-03-12", updatedAt: "2026-03-12" };
 const receiptAccount = { ...custodyAccount, id: receiptAccountId, name: "Synthetic receipt account" };
 const money = (amount: string) => ({ amount, currency: "ZMW" });
 const bond: GrzBond = {
@@ -36,7 +40,7 @@ const bill: GrzTBill = {
   purchaseDate: "2026-03-12", purchaseYield: "0.1", maturityDate: "2026-09-10", status: "active", createdAt: "2026-03-12",
 };
 const dueBill: GrzTBill = {
-  ...bill, id: "synthetic-due-bill", tbillName: "Bill awaiting receipt", status: "awaiting_receipt",
+  ...bill, id: "55555555-5555-4555-8555-555555555555", tbillName: "Bill awaiting receipt", status: "awaiting_receipt",
   faceValue: money("100.00"), purchasePrice: money("90.00"), discountAmount: money("10.00"),
   maturityNetProceeds: money("98.50"), maturityWithholdingTax: money("1.50"),
 };
@@ -77,6 +81,7 @@ function setup(focusRefetch?: keyof typeof tabs) {
     if (path === "/api/grz/bonds") return lists.bonds();
     if (path === "/api/grz/tbills") return lists.tbills();
     if (path === "/api/accounts") return envelope(focusRefetch ? [custodyAccount, receiptAccount] : []);
+    if (path === "/api/csrf-token") return Response.json({ csrfToken: "grz-read-fixture-token" });
     if (path === "/api/settings/display") return envelope({ settings: { userId: subject, currency: "USD", numberFormat: "US" } });
     throw new Error(`Unexpected GET ${path}`);
   });
@@ -90,6 +95,10 @@ beforeEach(() => {
   previousOnline = onlineManager.isOnline();
   onlineManager.setOnline(true);
   focusManager.setFocused(undefined);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-09-10T22:30:00Z"));
+  setHouseholdCalendarTimeZone("Africa/Lusaka");
+  clearCsrfToken();
 });
 
 afterEach(() => {
@@ -102,6 +111,9 @@ afterEach(() => {
   identity.current = null;
   onlineManager.setOnline(previousOnline);
   focusManager.setFocused(undefined);
+  setHouseholdCalendarTimeZone(null);
+  clearCsrfToken();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -369,6 +381,8 @@ it.each(listCases)("keeps a typed $key form open through a transient refocus fai
   const expectDraft = await openBankDraft(key, user);
   expectDraft();
   expect(lists[key]).toHaveBeenCalledTimes(1);
+  const receiptSubmit = () => within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm receipt" });
+  if (key === "tbills") expect(receiptSubmit()).toBeEnabled();
 
   lists[key].mockResolvedValueOnce(refused());
   await refocus();
@@ -381,8 +395,22 @@ it.each(listCases)("keeps a typed $key form open through a transient refocus fai
     expect(table).toBeInTheDocument();
     if (key === "bonds") expect(within(table).queryByText("Schedule", { exact: true })).not.toBeInTheDocument();
     expectDraft();
+    if (key === "tbills") expect(receiptSubmit()).toBeDisabled();
+  };
+  const expectStaleReceiptBlocked = async () => {
+    if (key !== "tbills") return;
+    const form = receiptSubmit().closest("form");
+    if (!form) throw new Error("The preserved T-bill form is missing");
+    await act(async () => { fireEvent.submit(form); });
+    const receiptRequests = fetcher.mock.calls.filter(([input]) =>
+      /\/api\/csrf-token|\/confirm-receipt$/.test(String(input)),
+    );
+    expect(receiptRequests).toHaveLength(0);
+    expect(client.getMutationCache().getAll()).toHaveLength(0);
+    expectDraft();
   };
   expectStaleRead();
+  await expectStaleReceiptBlocked();
   expect(within(listAlert(view.container, noun)).getByRole("button", { hidden: true })).toBeEnabled();
 
   // A modal blocks interaction with controls behind it. Retry via the real
@@ -397,12 +425,14 @@ it.each(listCases)("keeps a typed $key form open through a transient refocus fai
     expect(within(alert).getByRole("button", { hidden: true })).toBeDisabled();
     expectStaleRead();
   });
+  await expectStaleReceiptBlocked();
 
   await act(async () => recovery.resolve(envelope(loadedRows[key])));
   await waitFor(() => expect(card("total").getByText("K1,298.53")).toBeVisible());
   expectHealthy(key);
   expect(table).toBeInTheDocument();
   expectDraft();
+  if (key === "tbills") expect(receiptSubmit()).toBeEnabled();
   expect(within(view.container).queryByText(/last loaded/i)).not.toBeInTheDocument();
   expect(lists[other]).toHaveBeenCalledTimes(1);
   expect(lists[key]).toHaveBeenCalledTimes(3);
