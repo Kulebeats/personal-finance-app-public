@@ -1,26 +1,55 @@
-import { beforeEach, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { GrzBond, GrzTBill } from "@/hooks/useGrzSecurities";
+import { setHouseholdCalendarTimeZone } from "@/lib/calendarZone";
+import { activateOperationLifetime, createOperationLifetime, retireOperationLifetime } from "@/lib/operation-lifetime";
 import { BondScheduleDialog } from "../BondScheduleDialog";
 import { GRZBondsTable } from "../GRZBondsTable";
 import { GRZTBillsTable } from "../GRZTBillsTable";
 
-const mocks = vi.hoisted(() => ({ pay: vi.fn(), format: (value: number, currency = "USD") => `${currency} ${value.toFixed(2)}` }));
-vi.mock("@/contexts/SessionContext", () => ({ useSession: () => ({ status: null, lifetime: null }) }));
+const mocks = vi.hoisted(() => ({ pay: vi.fn(), format: (value: number | `${number}`, currency = "USD") =>
+  `${currency} ${typeof value === "number" ? value.toFixed(2) : value}` }));
+const identity = { subject: "schedule-owner", household: "schedule-household" };
+let client: QueryClient;
+let operation: ReturnType<typeof createOperationLifetime>;
+vi.mock("@/contexts/SessionContext", () => ({ useSession: () => ({
+  status: { state: "ready", subject: { id: identity.subject }, household: { id: identity.household, role: "owner" } },
+  lifetime: { operation, client },
+}) }));
 vi.mock("@/hooks/use-format",() => ({ useFormat: () => ({ formatCurrency: mocks.format }) }));
-vi.mock("@/hooks/useGrzSecurities", () => ({ useMarkGrzPaymentPaid: () => ({ mutateAsync: mocks.pay, isPending: false }) }));
-vi.mock("@/hooks/useAccounts", () => ({ useAccounts: () => ({ data: [
-  { id: "zmw", name: "Kwacha cash", balance: "125.00", currency: "ZMW" },
-  { id: "usd", name: "Dollar cash", balance: "8.00", currency: "USD" },
-] }) }));
+vi.mock("@/hooks/useGrzSecurities", () => ({ grzKeys: { bonds: () => ["grz", "bonds"] },
+  useMarkGrzPaymentPaid: () => ({ mutateAsync: mocks.pay, isPending: false }) }));
+vi.mock("@/hooks/useAccounts", () => ({ accountKeys: { list: () => ["accounts", "list", undefined] },
+  useAccounts: () => ({ data: [
+    { id: "zmw", name: "Kwacha cash", balance: "125.00", currency: "ZMW", householdId: identity.household, isPrivate: false },
+    { id: "usd", name: "Dollar cash", balance: "8.00", currency: "USD", householdId: identity.household, isPrivate: false },
+  ], isSuccess: true, fetchStatus: "idle" }),
+}));
 const bond: GrzBond = { id: "issue", bondName: "Display issue", isin: "ZM0000000001", tenorYears: 5, faceValue: { amount: "1000.00", currency: "ZMW" }, purchasePrice: { amount: "950.00", currency: "ZMW" },
   purchaseDate: "2026-03-12", purchaseYield: null, couponRate: "0.1899", couponFrequency: 2, maturityDate: "2029-05-10", status: "active", createdAt: "2026-03-12",
   payments: [
     { id: "paid", paymentDate: "2026-05-10", paymentType: "coupon", grossAmount: { amount: "94.95", currency: "ZMW" }, withholdingTax: { amount: "14.24", currency: "ZMW" }, netAmount: { amount: "80.71", currency: "ZMW" }, status: "paid", actualPaymentDate: "2026-05-11" },
     { id: "scheduled", paymentDate: "2026-11-10", paymentType: "coupon", grossAmount: { amount: "94.95", currency: "ZMW" }, withholdingTax: { amount: "14.24", currency: "ZMW" }, netAmount: { amount: "80.71", currency: "ZMW" }, status: "scheduled", actualPaymentDate: null },
   ] };
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-11-11T12:00:00Z"));
+  setHouseholdCalendarTimeZone("Africa/Lusaka");
+  client = new QueryClient();
+  operation = createOperationLifetime(identity);
+  activateOperationLifetime(operation);
+});
+
+afterEach(() => {
+  cleanup();
+  client.clear();
+  retireOperationLifetime(operation);
+  setHouseholdCalendarTimeZone(null);
+  vi.useRealTimers();
+});
 
 it("renders statement payment money in ZMW and civil dates without applying the USD display denomination", () => {
   render(<BondScheduleDialog bond={bond} open onOpenChange={vi.fn()} />);
