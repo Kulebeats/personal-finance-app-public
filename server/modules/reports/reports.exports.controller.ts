@@ -16,6 +16,7 @@ import { createAuthorizedReportExport } from "./reportExportCreation";
 import { listAuthorizedExportMetadata, readAuthorizedExportMetadata } from "./reportExportMetadata";
 import { ReportExportVisibilityConflict } from "./reportExportVisibility";
 import { TransactionReportDenominationUnavailable } from "../../repositories/reports/TransactionReportRepository";
+import { AccountFinancialDataUnavailable } from "../../repositories/AccountReadAudience";
 
 const exportSession = (req: Request) => {
   if (!req.user || req.session?.userId !== req.user.id) throw new UnauthorizedError("Authentication required");
@@ -23,7 +24,7 @@ const exportSession = (req: Request) => {
 };
 const exportError = (res: Response, error: unknown, context: string) => {
   if (error instanceof UnauthorizedError || error instanceof ReportExportVisibilityConflict
-    || error instanceof TransactionReportDenominationUnavailable) {
+    || error instanceof TransactionReportDenominationUnavailable || error instanceof AccountFinancialDataUnavailable) {
     return res.status(error.statusCode).json(error.toJSON());
   }
   if (error instanceof HttpError && (error instanceof NotFoundError || error.code === "INVALID_EXPORT" || error.code === "UNSUPPORTED_FORMAT")) {
