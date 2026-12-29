@@ -37,6 +37,7 @@ import {
 // Import cashflow for trend comparison
 import { CashflowReportRepository } from "./CashflowReportRepository";
 import { footToTotal } from "./footing";
+import { comparedByBucket, comparedRange } from "./trendComparison";
 import {
   assertSpendingInputs, bookedSpendingCurrency, spendingBreakdownSelection, withSpendingBreakdownSnapshot,
 } from "./spendingBreakdownInputs";
@@ -241,7 +242,7 @@ export class SpendingReportRepository extends BaseReportRepository {
    *
    * Behavior:
    * - Uses CashflowReportRepository to compute expenses series.
-   * - Derives previous period dates for comparison and returns changePct.
+   * - Places each compared day under the current range's buckets and returns changePct.
    *
    * Original: ReportRepository lines 901-1015.
    */
@@ -278,42 +279,15 @@ export class SpendingReportRepository extends BaseReportRepository {
     });
     const currentTotal = currentCashflow.totals.expenses;
 
-    // Calculate previous period dates if comparison requested
+    // The compared days are read one by one, then placed under the current range's buckets.
     let previousTotal: MoneyDto | undefined;
-    let previousCashflow: typeof currentCashflow | undefined;
+    let previousByDate = new Map<string, Money>();
 
     if (compare !== "none") {
-      const fromDate = new Date(from);
-      const toDate = new Date(to);
-      const daysDiff = Math.floor(
-        (toDate.getTime() - fromDate.getTime()) / (1000 * 60 * 60 * 24)
-      );
-
-      let prevFrom: string;
-      let prevTo: string;
-
-      if (compare === "previous_year") {
-        const prevFromDate = new Date(fromDate);
-        prevFromDate.setFullYear(prevFromDate.getFullYear() - 1);
-        const prevToDate = new Date(toDate);
-        prevToDate.setFullYear(prevToDate.getFullYear() - 1);
-
-        prevFrom = prevFromDate.toISOString().split("T")[0];
-        prevTo = prevToDate.toISOString().split("T")[0];
-      } else {
-        const prevToDate = new Date(fromDate);
-        prevToDate.setDate(prevToDate.getDate() - 1);
-        const prevFromDate = new Date(prevToDate);
-        prevFromDate.setDate(prevFromDate.getDate() - daysDiff);
-
-        prevFrom = prevFromDate.toISOString().split("T")[0];
-        prevTo = prevToDate.toISOString().split("T")[0];
-      }
-
-      previousCashflow = await this.cashflowRepo.getCashflow(householdId, {
-        from: prevFrom,
-        to: prevTo,
-        interval,
+      const previousRange = comparedRange({ from, to }, compare);
+      const previousCashflow = await this.cashflowRepo.getCashflow(householdId, {
+        ...previousRange,
+        interval: "day",
         includePending,
         includeTransfers,
         merchantId,
@@ -322,11 +296,8 @@ export class SpendingReportRepository extends BaseReportRepository {
         scope,
       });
       previousTotal = previousCashflow.totals.expenses;
+      previousByDate = comparedByBucket(previousCashflow.series, { from, to }, previousRange, compare, interval, currency);
     }
-
-    const previousByDate = new Map(
-      previousCashflow?.series?.map((s) => [s.periodStart, s]) ?? []
-    );
 
     const currentTotalMoney = moneyFromDto(currentTotal, currency);
     const previousTotalMoney = previousTotal
@@ -352,11 +323,14 @@ export class SpendingReportRepository extends BaseReportRepository {
             ? changePct
             : undefined,
       },
-      series: currentCashflow.series.map((s) => ({
-        date: s.periodStart,
-        current: s.expenses,
-        previous: previousByDate.get(s.periodStart)?.expenses,
-      })),
+      series: currentCashflow.series.map((s) => {
+        const previous = previousByDate.get(s.periodStart);
+        return {
+          date: s.periodStart,
+          current: s.expenses,
+          previous: previous && toMoneyDtoSafe(previous, currency),
+        };
+      }),
     };
   }
 
