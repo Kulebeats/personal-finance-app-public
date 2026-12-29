@@ -56,6 +56,9 @@ function InvestmentsContent() {
     holdings,
     portfolioSummary,
     performanceHistory,
+    performanceState,
+    performanceFetching,
+    retryPerformance,
     allocationData,
     totalValue,
     totalGainLoss,
@@ -181,9 +184,9 @@ function InvestmentsContent() {
               data={performanceHistory}
               timeframe={timeframe}
               onTimeframeChange={setTimeframe}
-              displayCurrency={displayCurrency}
-              formatCurrency={formatCurrency}
-              totalGainLossPercent={totalGainLossPercent}
+              state={performanceState}
+              isFetching={performanceFetching}
+              onRetry={retryPerformance}
             />
           </TabsContent>
 

@@ -1,4 +1,5 @@
 import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
 import {
   Area,
   AreaChart,
@@ -12,57 +13,39 @@ import { useDisplaySettings } from "@/hooks/use-settings";
 import { formatCurrency as formatCurrencyValue } from "@/lib/format";
 import { toMoneyNumber } from "@/lib/money";
 import type { PerformanceDataPoint } from "@shared/investment-performance";
-
-// P1-5 FIX: Extract type alias for timeframe
-type PerformanceTimeframe = "1M" | "3M" | "YTD" | "1Y" | "ALL";
+import type { PerformanceState, Timeframe } from "../hooks/useInvestmentsData";
 
 interface InvestmentPerformanceProps {
   data: PerformanceDataPoint[];
-  timeframe: PerformanceTimeframe;
-  onTimeframeChange: (timeframe: PerformanceTimeframe) => void;
-  displayCurrency: string;
-  formatCurrency: (amount: number, currency: string) => string;
-  totalGainLossPercent: number | null;
+  timeframe: Timeframe;
+  onTimeframeChange: (timeframe: Timeframe) => void;
+  state?: PerformanceState;
+  isFetching?: boolean;
+  onRetry?: () => void;
+  // Legacy callers can supply overview props. History uses its own DTOs.
+  displayCurrency?: string;
+  formatCurrency?: (amount: number, currency: string) => string;
+  totalGainLossPercent?: number | null;
 }
 
 export function InvestmentPerformance({
   data,
   timeframe,
   onTimeframeChange,
-  displayCurrency,
-  formatCurrency,
-  totalGainLossPercent,
+  state = "ready",
+  isFetching,
+  onRetry,
 }: InvestmentPerformanceProps) {
-  const { data: displaySettings } = useDisplaySettings();
-  // Only the chart coordinate is approximate. The tooltip reads the exact DTO.
-  const chartData = data.map(point => ({ ...point, plotValue: toMoneyNumber(point.value) }));
-  const reportingCurrency = data[0]?.value.currency;
-
   return (
     <Card className="p-6 shadow-sm border-border">
-      <div className="flex justify-between items-center mb-6">
-        <div>
-          <h3 className="text-lg font-semibold">Portfolio Performance</h3>
-          <div className="flex items-center gap-4 mt-1">
-            <div className="flex items-center gap-2 text-sm">
-              <div className="w-3 h-3 rounded-full bg-primary"></div>
-              <span className="text-muted-foreground">
-                Your Portfolio ({totalGainLossPercent === null ? "gain/loss unavailable"
-                  : `${totalGainLossPercent >= 0 ? "+" : ""}${totalGainLossPercent.toFixed(1)}%`})
-              </span>
-            </div>
-            <div className="flex items-center gap-2 text-sm">
-              <div className="w-3 h-3 rounded-full bg-muted-foreground/50"></div>
-              <span className="text-muted-foreground">
-                LuSE ASI Benchmark (+12.0%)
-              </span>
-            </div>
-          </div>
-        </div>
-        <div className="flex gap-2">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-lg font-semibold">Portfolio Performance</h3>
+        <div role="group" aria-label="History period" className="flex flex-wrap gap-2">
           {(["1M", "3M", "YTD", "1Y", "ALL"] as const).map((tf) => (
             <button
               key={tf}
+              type="button"
+              aria-pressed={timeframe === tf}
               onClick={() => onTimeframeChange(tf)}
               className={cn(
                 "px-3 py-1 text-xs font-medium rounded-full transition-colors",
@@ -76,9 +59,36 @@ export function InvestmentPerformance({
           ))}
         </div>
       </div>
+
+      <h4 className="mb-2 text-sm font-medium">Portfolio balance history</h4>
+      {state === "loading" && <p role="status" className="text-muted-foreground">Loading portfolio history…</p>}
+      {state === "unavailable" && (
+        <div role="alert" className="flex flex-wrap items-center gap-3">
+          <p>Couldn’t load portfolio history.</p>
+          {onRetry && <Button type="button" size="sm" variant="outline" onClick={onRetry} disabled={isFetching}>
+            Retry
+          </Button>}
+        </div>
+      )}
+      {state === "ready" && (data.length > 0 ? <BalanceHistoryChart data={data} />
+        : <p className="text-muted-foreground">No portfolio history for this period.</p>)}
+    </Card>
+  );
+}
+
+function BalanceHistoryChart({ data }: { data: PerformanceDataPoint[] }) {
+  const { data: displaySettings } = useDisplaySettings();
+  const chartData = data.map(({ date, value }) => ({ date, value, plotValue: toMoneyNumber(value) }));
+  const reportingCurrency = data[0]?.value.currency;
+  const formatValue = ({ amount, currency }: PerformanceDataPoint["value"]) =>
+    formatCurrencyValue(amount as `${number}`, currency, displaySettings?.numberFormat);
+
+  return (
+    <>
+      {data.length === 1 && <p className="text-sm">{`${formatValue(data[0].value)} on ${data[0].date}`}</p>}
       <div className="h-[400px] w-full">
         <ResponsiveContainer width="100%" height="100%">
-          <AreaChart data={chartData}>
+          <AreaChart data={chartData} accessibilityLayer>
             <defs>
               <linearGradient id="colorPerf" x1="0" y1="0" x2="0" y2="1">
                 <stop
@@ -120,14 +130,9 @@ export function InvestmentPerformance({
                 border: "1px solid hsl(var(--border))",
               }}
               itemStyle={{ color: "hsl(var(--foreground))" }}
-              formatter={(val: number, name: string, item) => {
+              formatter={(_value, _name, item) => {
                 const point = item.payload as PerformanceDataPoint | undefined;
-                if (name === "plotValue" && point) {
-                  const { amount, currency } = point.value;
-                  const label = formatCurrencyValue(amount as `${number}`, currency, displaySettings?.numberFormat);
-                  return [label, "Portfolio"];
-                }
-                return [formatCurrency(val, displayCurrency), "LuSE ASI"];
+                return [point ? formatValue(point.value) : "Unavailable", "Portfolio balance"];
               }}
             />
             <Area
@@ -135,20 +140,13 @@ export function InvestmentPerformance({
               dataKey="plotValue"
               stroke="hsl(var(--primary))"
               strokeWidth={2}
+              dot={data.length === 1}
               fillOpacity={1}
               fill="url(#colorPerf)"
-            />
-            <Area
-              type="monotone"
-              dataKey="benchmark"
-              stroke="hsl(var(--muted-foreground))"
-              strokeWidth={2}
-              strokeDasharray="5 5"
-              fillOpacity={0}
             />
           </AreaChart>
         </ResponsiveContainer>
       </div>
-    </Card>
+    </>
   );
 }

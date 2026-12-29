@@ -21,11 +21,15 @@ vi.mock("recharts", () => ({
   YAxis: ({ tickFormatter }: { tickFormatter: (value: number) => string }) =>
     <text>{tickFormatter(1000)}</text>,
   Tooltip: ({ formatter }: {
-    formatter: (value: number, name: string, item: { payload: ChartPoint }) => [string, string];
+    formatter: (value: number, name: string, item: { payload?: ChartPoint }) => [string, string];
   }) => {
     const payload = chart.data[0];
     const [label] = formatter(payload.plotValue, "plotValue", { payload });
-    return <text>{label}</text>;
+    const [missingLabel, missingSeries] = formatter(120, "plotValue", {});
+    return <>
+      <text>{label}</text>
+      <text>{`${missingSeries}: ${missingLabel}`}</text>
+    </>;
   },
 }));
 
@@ -34,16 +38,19 @@ it.each([
   ["T?S", "T?S90.071.992.547.409,93"],
 ])("shows exact %s amounts with the viewer's number format", (currency, label) => {
   const value = { amount: "90071992547409.93", currency };
+  const formatOverviewCurrency = vi.fn();
   render(<InvestmentPerformance
     data={[{ date: "2026-10-01", value }]}
     timeframe="ALL"
     onTimeframeChange={vi.fn()}
     displayCurrency="ZMW"
-    formatCurrency={vi.fn()}
+    formatCurrency={formatOverviewCurrency}
     totalGainLossPercent={null}
   />);
 
   expect(chart.data[0]).toMatchObject({ value, plotValue: 90071992547409.94 });
   expect(screen.getByText(label)).toBeInTheDocument();
   expect(screen.getByText(`${currency} 1k`)).toBeInTheDocument();
+  expect(screen.getByText("Portfolio balance: Unavailable")).toBeInTheDocument();
+  expect(formatOverviewCurrency).not.toHaveBeenCalled();
 });

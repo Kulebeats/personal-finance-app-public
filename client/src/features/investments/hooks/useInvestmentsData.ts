@@ -5,11 +5,30 @@ import {
   useInvestmentPerformance,
 } from "@/hooks/useInvestments";
 import { useFormat } from "@/hooks/use-format";
+import { isCanonicalImportDate } from "@shared/import-date";
+import type { PerformanceDataPoint } from "@shared/investment-performance";
 import Decimal from "decimal.js";
 import { parseMoneyString, toMoneyNumber } from "@/lib/money";
 
 export type Currency = "ZMW" | "USD";
 export type Timeframe = "1M" | "3M" | "YTD" | "1Y" | "ALL";
+export type PerformanceState = "loading" | "unavailable" | "ready";
+
+function isBalancePoint(point: unknown): point is Pick<PerformanceDataPoint, "date" | "value"> {
+  if (!point || typeof point !== "object" || !("date" in point) || !("value" in point)) return false;
+  const { date, value } = point;
+  if (typeof date !== "string" || !isCanonicalImportDate(date)) return false;
+  if (!value || typeof value !== "object" || !("amount" in value) || !("currency" in value)) return false;
+  const { amount, currency } = value;
+  return typeof amount === "string" && /^-?\d+(\.\d+)?$/.test(amount) && Number.isFinite(Number(amount)) &&
+    typeof currency === "string" && currency.trim().length > 0;
+}
+
+function readPerformanceHistory(body: unknown): PerformanceDataPoint[] | null {
+  if (!Array.isArray(body) || !body.every(isBalancePoint)) return null;
+  const currency = body[0]?.value.currency;
+  return body.every(point => point.value.currency === currency) ? body : null;
+}
 
 // Allocation colors by security type - Using CSS variables for dark mode support
 const ALLOCATION_COLORS: Record<string, string> = {
@@ -37,7 +56,10 @@ export function useInvestmentsData() {
   const { data: portfolioSummary, isLoading: summaryLoading, isError: summaryError } =
     usePortfolioSummary(displayCurrency);
 
-  const { data: performanceHistory = [] } = useInvestmentPerformance(timeframe);
+  const performanceQuery = useInvestmentPerformance(timeframe);
+  const history = useMemo(() => readPerformanceHistory(performanceQuery.data), [performanceQuery.data]);
+  const performanceState: PerformanceState = performanceQuery.isError ? "unavailable"
+    : performanceQuery.isLoading ? "loading" : history === null ? "unavailable" : "ready";
 
   const isLoading = holdingsLoading || summaryLoading;
   const holdingsCurrency = holdings.find(holding => holding.baseCurrency)?.baseCurrency ?? displayCurrency;
@@ -98,7 +120,9 @@ export function useInvestmentsData() {
     // Data
     holdings,
     portfolioSummary,
-    performanceHistory,
+    performanceHistory: performanceState === "ready" ? history ?? [] : [],
+    performanceState,
+    performanceFetching: performanceQuery.isFetching,
     allocationData,
     totalValue,
     totalGainLoss,
@@ -106,5 +130,6 @@ export function useInvestmentsData() {
 
     // Actions
     formatCurrency,
+    retryPerformance: () => { void performanceQuery.refetch(); },
   };
 }
