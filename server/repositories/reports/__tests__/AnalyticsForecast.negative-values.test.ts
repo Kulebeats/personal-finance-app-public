@@ -51,3 +51,18 @@ it.each(["income", "expenses"])("clips only the negative part of a %s interval",
   expect(first.lowerBound).toBe(0);
   expect(first.upperBound).toBeGreaterThan(first.predicted);
 });
+
+it.each([
+  ["income", "2025-03-01", "2026-02-28"],
+  ["expenses", "2025-03-01", "2026-02-28"],
+  ["net-savings", "2025-03-01", "2026-02-28"],
+  ["savings", "2025-03-01", "2026-02-28"],
+  ["net-worth", "2025-03-31", "2026-03-31"],
+])("reads %s history from %s to %s", async (metric, from, to) => {
+  const ctx = context(["1.00", "2.00", "3.00"]);
+  const reader = metric === "net-worth" ? vi.spyOn(ctx.netWorth, "getNetWorth") : vi.spyOn(ctx.cashflow, "getCashflow");
+
+  await getForecast(ctx, HOUSEHOLD, { metric, projectionMonths: 1 });
+
+  expect(reader).toHaveBeenCalledExactlyOnceWith(HOUSEHOLD, expect.objectContaining({ from, to, interval: "month" }));
+});

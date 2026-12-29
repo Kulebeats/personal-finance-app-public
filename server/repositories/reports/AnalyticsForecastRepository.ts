@@ -6,6 +6,7 @@ import {
 import { ValidationError } from "../../core/errors";
 import { Money } from "../../core/money";
 import { db } from "../../db";
+import { shiftCalendarDate } from "@shared/household-calendar";
 import { addCalendarMonths } from "../../services/goal/goalCalendarDays";
 import { householdToday, HouseholdCalendarUnavailable } from "../../services/householdCalendarToday";
 import { moneyFromDto, percentOf } from "./moneyUtils";
@@ -52,7 +53,13 @@ export async function getForecast(
   });
   let from: string;
   let to: string;
-  if (householdDay !== undefined) {
+  if (householdDay !== undefined && metric !== "net-worth") {
+    // Income and spending add up over a month, so only full months are history. The current month is the
+    // first forecast month; its few days so far would otherwise read as a fall.
+    const currentMonth = `${householdDay.slice(0, 7)}-01`;
+    from = addCalendarMonths(currentMonth, -baselineMonths);
+    to = shiftCalendarDate(currentMonth, -1);
+  } else if (householdDay !== undefined) {
     from = addCalendarMonths(householdDay, -baselineMonths);
     to = householdDay;
   } else {

@@ -24,6 +24,7 @@ import {
   type ChartConfig,
 } from "@/components/ui/chart";
 import { useFormatters } from "@/contexts/SettingsContext";
+import { calendarMonthRange } from "@/lib/calendarZone";
 import { WidgetErrorState } from "@/components/dashboard/WidgetErrorState";
 import { isParsableMoneyString, type MoneyDto } from "@/lib/money";
 
@@ -38,6 +39,7 @@ const chartConfig = {
   "Upper Bound": { label: "Upper Bound", color: "hsl(var(--muted-foreground))" },
 } satisfies ChartConfig;
 
+const BASELINE_MONTHS = 12;
 const monthPattern = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 function finiteAmount(value: unknown): number | null {
@@ -60,14 +62,17 @@ export function ForecastWidget({ onHide, className }: ForecastWidgetProps) {
   const [projectionMonths, setProjectionMonths] = useState(6);
   const { formatCurrency } = useFormatters();
 
-  const historyRange = useLastNMonthsRange(12);
-  const forecast = useReportsForecast({ metric, projectionMonths, baselineMonths: 12 });
+  // Also redraws both ranges when the household zone arrives.
+  const historyRange = useLastNMonthsRange(BASELINE_MONTHS);
+  // Income and spending show the full months the forecast is built on; the current month is forecast.
+  const fullMonths = { from: calendarMonthRange(-BASELINE_MONTHS).from, to: calendarMonthRange(-1).to };
+  const forecast = useReportsForecast({ metric, projectionMonths, baselineMonths: BASELINE_MONTHS });
   const netWorth = useReportsNetWorth(
     { ...historyRange, interval: "month" },
     { enabled: metric === "net-worth" },
   );
   const cashflow = useReportsCashflow(
-    { ...historyRange, interval: "month" },
+    { ...fullMonths, interval: "month" },
     { enabled: metric !== "net-worth" },
   );
 

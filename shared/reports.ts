@@ -527,8 +527,9 @@ export type ReportsForecastResponse = {
   projection: Array<{
     month: string;
     predicted: number;
-    lowerBound: number;
-    upperBound: number;
+    /** Null when the history is too short to measure a spread. */
+    lowerBound: number | null;
+    upperBound: number | null;
   }>;
   confidenceLevel: number;
   generatedAt?: string;

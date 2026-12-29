@@ -311,8 +311,9 @@ export const reportKeys = {
   subcategoryBreakdown: (params: ReportsSubcategoryBreakdownParams) =>
     ["reports", "subcategory-breakdown", params] as const,
 
-  forecast: (params: ReportsForecastParams) =>
-    ["reports", "forecast", params] as const,
+  /** `firstMonth` is the household month the forecast starts in; the server reads it from its own calendar. */
+  forecast: (params: ReportsForecastParams, firstMonth: string) =>
+    ["reports", "forecast", params, firstMonth] as const,
 };
 
 // ============================================================================
@@ -1212,8 +1213,9 @@ export function useReportsForecast(
   >
 ) {
   const queryParams = useReportParams(params);
+  useCalendarYearMonth(); // An open forecast starts again when the household month turns.
   return useQuery({
-    queryKey: reportKeys.forecast(queryParams),
+    queryKey: reportKeys.forecast(queryParams, calendarMonthRange().from.slice(0, 7)),
     queryFn: async () => {
       const { USE_MOCK_DATA, getMockForecastData } = await import(
         "@/lib/mockReportsData"

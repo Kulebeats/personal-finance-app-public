@@ -20,9 +20,13 @@ export interface LinearRegressionResult {
 export interface ForecastPoint {
   month: string;
   predicted: number;
-  lowerBound: number;
-  upperBound: number;
+  /** Null when the history is too short to measure a spread. */
+  lowerBound: number | null;
+  upperBound: number | null;
 }
+
+/** Two points always fit a line exactly, so a spread needs a third. */
+const MIN_POINTS_FOR_BOUNDS = 3;
 
 /**
  * Performs simple linear regression on a set of data points
@@ -141,6 +145,13 @@ export function generateForecast(
   for (let i = 0; i < projectionMonths; i++) {
     const x = n + i;
     const predicted = regression.intercept + regression.slope * x;
+
+    if (n < MIN_POINTS_FOR_BOUNDS) {
+      projection.push({
+        month: projectionMonth(i, householdDay), predicted: atLeastFloor(predicted), lowerBound: null, upperBound: null,
+      });
+      continue;
+    }
 
     // Calculate prediction interval width
     const distanceFromMean = (x - meanX) ** 2;

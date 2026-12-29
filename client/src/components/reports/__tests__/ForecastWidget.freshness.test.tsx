@@ -46,6 +46,8 @@ const netWorthPath = "/api/reports/net-worth";
 const cashflowPath = "/api/reports/cashflow";
 const range = { from: "2025-04-01", to: "2026-03-15", interval: "month", baseCurrency: "ZMW" } as const;
 const historyParams = { from: range.from, to: range.to, interval: range.interval, timezone: "Africa/Lusaka" } as const;
+// Income and spending: the twelve full months before the current one.
+const flowParams = { ...historyParams, from: "2025-03-01", to: "2026-02-28" } as const;
 const amount = (value: number) => ({ currency: "ZMW", amount: value.toFixed(2) });
 const ok = (data: unknown) => Response.json({ success: true, data });
 const refuse = (status: number, code: string) =>
@@ -169,9 +171,9 @@ describe("Annual forecast report freshness", () => {
 
     const projectionMonths = metric === "income" ? 3 : 6;
     const activePath = metric === "income" ? cashflowPath : netWorthPath;
-    const activeHistoryKey = metric === "income" ? reportKeys.cashflow(historyParams) : reportKeys.netWorth(historyParams);
+    const activeHistoryKey = metric === "income" ? reportKeys.cashflow(flowParams) : reportKeys.netWorth(historyParams);
     const forecastParams = { metric, projectionMonths, baselineMonths: 12, timezone: "Africa/Lusaka" };
-    const forecastKey = reportKeys.forecast(forecastParams);
+    const forecastKey = reportKeys.forecast(forecastParams, "2026-03");
     const refusedKey = refusedPath === forecastPath ? forecastKey : activeHistoryKey;
     const warmData = client.getQueryData(refusedKey);
     expect(warmData).toBeDefined();
@@ -179,7 +181,7 @@ describe("Annual forecast report freshness", () => {
     const originalForecast = lastRequest(forecastPath);
     const originalHistory = lastRequest(activePath);
     expect(Object.fromEntries(originalForecast.searchParams)).toEqual({ ...forecastParams, projectionMonths: String(projectionMonths), baselineMonths: "12" });
-    expect(Object.fromEntries(originalHistory.searchParams)).toEqual(historyParams);
+    expect(Object.fromEntries(originalHistory.searchParams)).toEqual(metric === "income" ? flowParams : historyParams);
     const requestCount = requests.length;
 
     const releaseRefusal = hold(refusedPath);
@@ -231,6 +233,42 @@ describe("Annual forecast report freshness", () => {
     }
     expect(client.getQueryState(reportKeys.netWorth(historyParams))?.status).toBe("error");
     expect(requests.filter(({ pathname }) => pathname === netWorthPath)).toHaveLength(1);
+  });
+
+  it.each(["reopened", "left open", "still loading"] as const)("starts from the new household month when %s across midnight", async (state) => {
+    vi.setSystemTime(new Date("2026-03-31T21:59:00Z")); // 23:59 in Lusaka
+    mountWidget();
+    await screen.findByTestId("forecast-points");
+    const releaseMarch = state === "still loading" ? hold(forecastPath) : undefined;
+    await choose(0, "Income");
+    const incomeForecasts = () => requests.filter((url) => url.searchParams.get("metric") === "income");
+    await waitFor(() => expect(incomeForecasts()).toHaveLength(1));
+    if (!releaseMarch) await screen.findByTestId("forecast-points");
+
+    overrides.delete(forecastPath);
+    values = { history: 231, forecast: 467 };
+    vi.setSystemTime(new Date("2026-03-31T22:01:00Z")); // 1 April in Lusaka
+    if (state === "reopened") {
+      cleanup();
+      mountWidget();
+      await choose(0, "Income");
+    } else {
+      act(() => { window.dispatchEvent(new Event("focus")); });
+    }
+
+    await waitFor(() => expect(incomeForecasts()).toHaveLength(2));
+    const april = expect.arrayContaining([
+      expect.objectContaining({ x: "2026-01", History: 231 }),
+      expect.objectContaining({ x: "2026-04", Forecast: 467 }),
+    ]);
+    await waitFor(() => expect(points()).toEqual(april));
+    const cashflowRange = requests.filter(({ pathname }) => pathname === cashflowPath).at(-1)!.searchParams;
+    expect([cashflowRange.get("from"), cashflowRange.get("to")]).toEqual(["2025-04-01", "2026-03-31"]);
+
+    if (releaseMarch) {
+      await act(async () => releaseMarch(ok(forecast("income", 1111))));
+      expect(points()).toEqual(april);
+    }
   });
 
   it("shows an empty state when both successful reports have no points", async () => {
