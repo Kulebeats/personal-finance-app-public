@@ -17,7 +17,7 @@ import { GrzEvidenceActions } from "./GrzEvidenceActions";
 interface GRZBondsTableProps {
   bonds: GrzBond[] | undefined;
   formatCurrency: (value: number, currency?: string) => string;
-  onViewSchedule: (bond: GrzBond) => void;
+  onViewSchedule?: (bond: GrzBond) => void;
 }
 
 export function GRZBondsTable({
@@ -82,14 +82,14 @@ export function GRZBondsTable({
                     </span>
                   </TableCell>
                   <TableCell className="text-right">
-                    <Button
+                    {onViewSchedule && <Button
                       variant="ghost"
                       size="sm"
                       onClick={() => onViewSchedule(bond)}
                     >
                       <Calendar className="h-4 w-4 mr-2" />
                       Schedule
-                    </Button>
+                    </Button>}
                     <GrzEvidenceActions bond={bond} />
                   </TableCell>
                 </TableRow>
