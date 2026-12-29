@@ -105,7 +105,7 @@ function ListReadAlert({ list, lastLoaded, isFetching, onRetry }: {
   );
 }
 
-export function GRZSecurities() {
+export function GRZSecurities({ initialSection = "bonds" }: { initialSection?: "bonds" | "goals" }) {
   const bondsQuery = useGrzBonds();
   const tbillsQuery = useGrzTBills();
   const { formatCurrency } = useFormat();
@@ -221,7 +221,7 @@ export function GRZSecurities() {
       </div>
 
       {/* Main Content */}
-      <Tabs defaultValue="bonds" className="w-full">
+      <Tabs defaultValue={initialSection} className="w-full">
         <div className="flex items-center justify-between mb-4">
           <TabsList>
             <TabsTrigger value="bonds">Government Bonds</TabsTrigger>
