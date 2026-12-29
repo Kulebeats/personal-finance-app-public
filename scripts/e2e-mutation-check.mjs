@@ -117,6 +117,9 @@ const SPECS = [
     m('a transaction keeps an edited note and a file that opens, downloads and is deleted', 'transaction-note', 'PUT', /^\/api\/transactions\/[0-9a-f-]+$/, 'notes')] },
   { spec: 'e2e/completion-new37-dashboard-transaction.spec.ts', config: COMPLETION, mutants: [
     m('a dashboard transaction opens as saved, then is changed and deleted', 'dashboard-transaction-edit', 'PUT', /^\/api\/transactions\/[0-9a-f-]+$/, 'amount')] },
+  { spec: 'e2e/completion-new37-dashboard-layout.spec.ts', config: COMPLETION, mutants: [
+    m('a signed-in user hides a dashboard widget and keeps the layout after reload @phone', 'dashboard-budget-summary',
+      'PUT', '/api/settings/display', 'dashboardWidgets.widgets.1.enabled', 'dashboardWidgets.widgets.1.id')] },
   { spec: 'e2e/completion-r02.spec.ts', config: COMPLETION, mutants: [
     m('verified household-free entry creates a household before financial mounting', 'household', 'POST', '/api/household', 'name')] },
   { spec: 'e2e/completion-r02-defaults.spec.ts', config: COMPLETION, mutants: [
