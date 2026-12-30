@@ -229,12 +229,14 @@ export function useTransactionForm({
     if (draft.current?.identity === identity && draft.current.fingerprint === fingerprint) return;
     // Ask the form itself: isDirty is as old as this render, and a reset that keeps typed values clears it.
     const hasTyped = isDirty || transactionFormFields(form.getValues()).some(name => form.getFieldState(name).isDirty);
-    const preserveDraft = draft.current?.identity === identity && hasTyped;
+    const isSameDraft = draft.current?.identity === identity;
+    const preserveDraft = isSameDraft && hasTyped;
     const keyedForm = currentKeyedCreate(createLifetime.current)?.form;
     const defaults = transaction
       ? buildEditModeDefaults(transaction, existingTransactionTags?.map(t => t.id) ?? [])
       : (keyedForm ? structuredClone(keyedForm) : ordinaryDraftForm<TransactionFormValues>(createLifetime.current)) ?? { ...buildCreateModeDefaults({ userPrefs, lastAccountId: localStorage.getItem("lastAccountId"), now: householdToday() }), ...initialValues };
-    form.reset(defaults, preserveDraft ? { keepDirtyValues: true } : undefined);
+    // A plain reset forgets its inputs until the next render, and drops what is typed before then.
+    form.reset(defaults, isSameDraft ? { keepDirtyValues: true } : undefined);
     draft.current = { identity, fingerprint, version: preserveDraft ? draft.current?.version : transaction?.updatedAt };
   }, [
     transaction,
