@@ -113,6 +113,9 @@ const SPECS = [
     m('transactions picked by hand are categorized, tagged, reviewed and deleted together', 'bulk-tags', 'PUT', '/api/transactions/bulk-tags', 'tagIds.0'),
     m('transactions picked by hand are categorized, tagged, reviewed and deleted together', 'bulk-review', 'PUT', '/api/transactions/bulk-review', 'reviewed'),
     m('transactions picked by hand are categorized, tagged, reviewed and deleted together', 'bulk-delete', 'DELETE', '/api/transactions/bulk', 'transactionIds.0')] },
+  { spec: 'e2e/completion-fin06-refunds.spec.ts', config: COMPLETION, mutants: [
+    m('a refund is linked to the expense it pays back, which lowers that month\'s budget spend, then unlinked', 'refund-link',
+      'PUT', /^\/api\/transactions\/[0-9a-f-]+\/refund-of$/, 'originalTransactionId')] },
   { spec: 'e2e/completion-j08-budget-rollover.spec.ts', config: COMPLETION, mutants: [
     m('last month\'s unspent budget is carried once, after both rollover switches are on', 'budget-rollover-switch', 'PUT', /^\/api\/budgets\/[0-9a-f-]+$/, 'rolloverEnabled'),
     m('last month\'s unspent budget is carried once, after both rollover switches are on', 'household-rollover-switch', 'PUT', '/api/settings/preferences', 'autoRolloverBudget')] },
