@@ -16,8 +16,8 @@ export const SUPPORTED_CURRENCIES = [
   { code: "ZMW", name: "Zambian Kwacha", symbol: "K" },
   { code: "USD", name: "US Dollar", symbol: "$" },
   { code: "ZAR", name: "South African Rand", symbol: "R" },
-  { code: "GBP", name: "British Pound", symbol: "Aœ" },
-  { code: "EUR", name: "Euro", symbol: "ƒ,ª" },
+  { code: "GBP", name: "British Pound", symbol: "Â£" },
+  { code: "EUR", name: "Euro", symbol: "â‚¬" },
   { code: "BWP", name: "Botswana Pula", symbol: "P" },
 ];
 
