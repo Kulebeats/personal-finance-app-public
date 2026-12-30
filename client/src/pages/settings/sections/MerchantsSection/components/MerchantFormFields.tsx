@@ -61,8 +61,9 @@ export function MerchantFormFields({ state, updateForm }: MerchantFormFieldsProp
       </div>
 
       <div className="space-y-2">
-        <Label>Upload Logo</Label>
+        <Label htmlFor="merchant-logo-file">Upload Logo</Label>
         <Input
+          id="merchant-logo-file"
           type="file"
           accept=".jpg,.jpeg,.png,.svg,.webp"
           onChange={(event) =>
@@ -191,6 +192,7 @@ export function MerchantFormFields({ state, updateForm }: MerchantFormFieldsProp
                   type="button"
                   variant="ghost"
                   size="sm"
+                  aria-label={`Remove alias ${alias.aliasName}`}
                   onClick={() =>
                     mutations.deleteMerchantAlias.mutate({
                       merchantId: viewState.editingMerchant?.id || "",

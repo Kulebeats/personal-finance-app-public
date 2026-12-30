@@ -188,9 +188,9 @@ export function MerchantDetailView({
         {/* Aliases Section */}
         <MerchantAliasSection
           aliases={data.aliases}
-          onAddAlias={(aliasName) => {
+          onAddAlias={(aliasName, onAdded) => {
             if (merchantId) {
-              mutations.addAlias.mutate({ merchantId, aliasName });
+              mutations.addAlias.mutate({ merchantId, aliasName }, { onSuccess: onAdded });
             }
           }}
           onDeleteAlias={(aliasId) => {

@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
 import type { ReactNode } from "react";
 import { MerchantDetailChart } from "../detail/MerchantDetailChart";
@@ -126,7 +126,14 @@ describe("MerchantAliasSection", () => {
       />
     );
 
-    // This test would need to interact with the add alias form
+    const field = screen.getByRole("textbox", { name: "New alias" });
+    fireEvent.change(field, { target: { value: " Corner shop " } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(onAddAlias).toHaveBeenCalledWith("Corner shop", expect.any(Function));
+    // Kept until it is saved, so a refused alias can be corrected.
+    expect(field).toHaveValue(" Corner shop ");
+    act(() => onAddAlias.mock.calls[0][1]());
+    expect(field).toHaveValue("");
   });
 
   it("calls onDeleteAlias when deleting alias", () => {

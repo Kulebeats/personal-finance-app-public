@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Merchant } from "@/hooks/use-settings";
 import { findMerchantLogoPreset } from "@/components/merchants/logoPresets";
 
@@ -38,8 +38,10 @@ export interface MerchantFormDialogActions {
   setEditingMerchant: React.Dispatch<React.SetStateAction<Merchant | null>>;
   setDialogOpen: (open: boolean) => void;
   setMerchantForm: React.Dispatch<React.SetStateAction<MerchantFormState>>;
-  setAliasInput: (input: string) => void;
-  setLogoFile: (file: File | null) => void;
+  setAliasInput: React.Dispatch<React.SetStateAction<string>>;
+  setLogoFile: React.Dispatch<React.SetStateAction<File | null>>;
+  /** Shows a logo that was uploaded or removed on the server, if that merchant is still the one open. */
+  showSavedLogo: (merchantId: string, logoUrl: string | null) => void;
   setDeleteAction: (action: DeleteAction) => void;
   setMergeTarget: (target: string) => void;
   setDeleteAcknowledged: (acknowledged: boolean) => void;
@@ -70,6 +72,8 @@ export function useMerchantFormDialog(
   const [mergeTarget, setMergeTarget] = useState<string>("");
   const [deleteAcknowledged, setDeleteAcknowledged] = useState(false);
 
+  const openMerchantId = useRef<string | null>(null);
+
   // Merge default target effect
   useEffect(() => {
     if (!editingMerchant) return;
@@ -89,6 +93,7 @@ export function useMerchantFormDialog(
   }, [deleteAction, isDialogOpen]);
 
   const openCreate = () => {
+    openMerchantId.current = null;
     setEditingMerchant(null);
     setMerchantForm(DEFAULT_FORM_STATE);
     setAliasInput("");
@@ -98,6 +103,7 @@ export function useMerchantFormDialog(
   };
 
   const openEdit = (merchant: Merchant) => {
+    openMerchantId.current = merchant.id;
     setEditingMerchant(merchant);
     setMerchantForm({
       name: merchant.name,
@@ -111,6 +117,12 @@ export function useMerchantFormDialog(
     setLogoFile(null);
     setDeleteAction("soft");
     setDialogOpen(true);
+  };
+
+  const showSavedLogo = (merchantId: string, logoUrl: string | null) => {
+    if (openMerchantId.current !== merchantId) return;
+    setEditingMerchant((prev) => prev && { ...prev, logoUrl });
+    setMerchantForm((prev) => ({ ...prev, logoUrl: logoUrl ?? "" }));
   };
 
   const logoPreset = useMemo(
@@ -135,6 +147,7 @@ export function useMerchantFormDialog(
       setMerchantForm,
       setAliasInput,
       setLogoFile,
+      showSavedLogo,
       setDeleteAction,
       setMergeTarget,
       setDeleteAcknowledged,

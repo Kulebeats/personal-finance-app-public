@@ -108,9 +108,9 @@ export function useMerchantHandlers({
   const handleSaveMerchant = async () => {
     const { merchantForm, editingMerchant, logoFile } = formDialog.state;
     if (!merchantForm.name.trim()) return;
+    const logoUrl = merchantForm.logoUrl.trim() || null;
     const payload = {
       name: merchantForm.name.trim(),
-      logoUrl: merchantForm.logoUrl.trim() || null,
       category: merchantForm.category.trim() || null,
       defaultCategoryId:
         merchantForm.defaultCategoryId === "none"
@@ -124,9 +124,10 @@ export function useMerchantHandlers({
       const savedMerchant = editingMerchant
         ? await mutations.updateMerchant.mutateAsync({
             id: editingMerchant.id,
-            data: payload,
+            // Upload and Remove save the logo themselves; send it only when its URL was edited here.
+            data: logoUrl === (editingMerchant.logoUrl || null) ? payload : { ...payload, logoUrl },
           })
-        : await mutations.createMerchant.mutateAsync(payload);
+        : await mutations.createMerchant.mutateAsync({ ...payload, logoUrl });
 
       if (logoFile) {
         await mutations.uploadMerchantLogo.mutateAsync({
@@ -169,23 +170,33 @@ export function useMerchantHandlers({
   const handleAddAlias = () => {
     const { editingMerchant, aliasInput } = formDialog.state;
     if (!editingMerchant || !aliasInput.trim()) return;
-    mutations.addMerchantAlias.mutate({
-      merchantId: editingMerchant.id,
-      aliasName: aliasInput.trim(),
-    });
-    formDialog.actions.setAliasInput("");
+    // A refused alias stays in the field to correct.
+    mutations.addMerchantAlias.mutate(
+      { merchantId: editingMerchant.id, aliasName: aliasInput.trim() },
+      { onSuccess: () => formDialog.actions.setAliasInput((current) => (current === aliasInput ? "" : current)) },
+    );
   };
 
   const handleUploadLogo = () => {
     const { editingMerchant, logoFile } = formDialog.state;
     if (!editingMerchant || !logoFile) return;
-    mutations.uploadMerchantLogo.mutate({ id: editingMerchant.id, file: logoFile });
-    formDialog.actions.setLogoFile(null);
+    mutations.uploadMerchantLogo.mutate(
+      { id: editingMerchant.id, file: logoFile },
+      {
+        onSuccess: ({ logoUrl }) => {
+          formDialog.actions.showSavedLogo(editingMerchant.id, logoUrl);
+          formDialog.actions.setLogoFile((current) => (current === logoFile ? null : current));
+        },
+      },
+    );
   };
 
   const handleRemoveLogo = () => {
-    if (!formDialog.state.editingMerchant) return;
-    mutations.deleteMerchantLogo.mutate(formDialog.state.editingMerchant.id);
+    const { editingMerchant } = formDialog.state;
+    if (!editingMerchant) return;
+    mutations.deleteMerchantLogo.mutate(editingMerchant.id, {
+      onSuccess: () => formDialog.actions.showSavedLogo(editingMerchant.id, null),
+    });
   };
 
   const applyLogoPresets = async () => {
