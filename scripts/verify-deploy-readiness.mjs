@@ -77,6 +77,10 @@ check(
   "render.yaml must put AUTHORITY_LOG_DIR on the persistent disk (R19: without it a restore loses security changes)",
 );
 check(
+  /- key: STORAGE_LOCAL_DIR\r?\n\s+value: \/var\/data\//.test(render) || /- key: STORAGE_DRIVER\r?\n\s+value: "?s3"?/.test(render),
+  "render.yaml must keep uploaded files on the persistent disk or in S3 (OPS-001: otherwise every deploy loses them)",
+);
+check(
   /- key: SCHEDULER_ENABLED\r?\n\s+value: "true"/.test(render),
   "render.yaml must run the in-process scheduler (SCHEDULER_ENABLED=true)",
 );

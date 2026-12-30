@@ -44,6 +44,11 @@ services:
       # never inside the database or its backups. See docs/runbooks/deploy.md.
       - key: AUTHORITY_LOG_DIR
         value: /var/data/authority-log
+      # Uploaded files (OPS-001). Unset, they would sit on the container's own disk and be
+      # lost at every deploy. After the first deploy the operator creates an empty
+      # .persistent-volume file here; until then boot logs a warning. See docs/runbooks/deploy.md.
+      - key: STORAGE_LOCAL_DIR
+        value: /var/data/objects
       - key: NODE_VERSION
         value: 24.22.0
       - key: NODE_ENV
