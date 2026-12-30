@@ -116,6 +116,8 @@ const SPECS = [
   { spec: 'e2e/completion-fin06-refunds.spec.ts', config: COMPLETION, mutants: [
     m('a refund is linked to the expense it pays back, which lowers that month\'s budget spend, then unlinked', 'refund-link',
       'PUT', /^\/api\/transactions\/[0-9a-f-]+\/refund-of$/, 'originalTransactionId')] },
+  { spec: 'e2e/completion-recurring-detect.spec.ts', config: COMPLETION, mutants: [
+    m('a payment found in the history becomes one rule on the chosen account, and is not offered again', 'recurring-confirm', 'POST', '/api/recurring/confirm', 'accountId')] },
   { spec: 'e2e/completion-j08-budget-rollover.spec.ts', config: COMPLETION, mutants: [
     m('last month\'s unspent budget is carried once, after both rollover switches are on', 'budget-rollover-switch', 'PUT', /^\/api\/budgets\/[0-9a-f-]+$/, 'rolloverEnabled'),
     m('last month\'s unspent budget is carried once, after both rollover switches are on', 'household-rollover-switch', 'PUT', '/api/settings/preferences', 'autoRolloverBudget')] },
