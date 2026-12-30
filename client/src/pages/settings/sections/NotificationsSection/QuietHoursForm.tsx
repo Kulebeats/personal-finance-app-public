@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import { TIMEZONES } from "@/data/timezones";
 import { SettingsCard } from "@/features/settings/components/SettingsCard";
 import { isHouseholdActionOnline, subscribeHouseholdConnectivity } from "@/hooks/household-action-online";
+import { mobileSwitchTarget } from "./mobileSwitchTarget";
 import { isTimeOfDay, sameQuietHours, useQuietHours, useSaveQuietHours, type QuietHours } from "./useQuietHours";
 
 const listedZones = new Set(TIMEZONES.map(zone => zone.value));
@@ -83,9 +84,9 @@ export function QuietHoursForm() {
       description="Email and push notifications are not sent during these hours. In-app notifications still appear."
     >
       <form onSubmit={event => { void handleSubmit(event); }} className="space-y-4">
-        <div className="flex min-h-11 items-center gap-3">
+        <div role="group" aria-label="Quiet hours" className="flex min-h-11 items-center gap-3">
           <Switch
-            id={`${id}-enabled`} checked={values.enabled} disabled={isSaving}
+            id={`${id}-enabled`} className={mobileSwitchTarget} checked={values.enabled} disabled={isSaving}
             onCheckedChange={enabled => change({ enabled })}
           />
           <Label htmlFor={`${id}-enabled`}>Use quiet hours</Label>

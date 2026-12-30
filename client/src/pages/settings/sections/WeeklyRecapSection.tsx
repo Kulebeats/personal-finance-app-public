@@ -122,14 +122,7 @@ export default function WeeklyRecapSection() {
         description: "Your submitted weekly recap preferences have been saved.",
       });
     },
-    onError: (error) => {
-      if (!mounted.current || !currentSession() || error instanceof StaleOperationError) return;
-      toast({
-        title: "Error",
-        description: recapSaveErrorMessage(error),
-        variant: "destructive",
-      });
-    },
+    // A failure shows beside Save Changes, not in a toast: the toast covers that button, and pointing at it keeps it open.
   });
 
   const handleSave = () => {
@@ -217,7 +210,7 @@ export default function WeeklyRecapSection() {
           <WeeklyRecapFields values={formData} disabled={fieldsDisabled} onChange={edit} />
 
           {updateMutation.error && !(updateMutation.error instanceof StaleOperationError) && (
-            <p role="alert">{recapSaveErrorMessage(updateMutation.error)}</p>
+            <p role="alert" className="text-sm text-destructive">{recapSaveErrorMessage(updateMutation.error)}</p>
           )}
           <div className="flex justify-end pt-4">
             <Button

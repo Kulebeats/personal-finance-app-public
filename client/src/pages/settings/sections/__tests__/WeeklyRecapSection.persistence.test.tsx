@@ -356,11 +356,11 @@ describe("weekly recap preferences persist truthful form state", () => {
       else toggle(field);
       const patch = { [field]: field === "dayOfWeek" ? 0 : false };
       save();
-      await waitFor(() => expect(successToast.mock.calls.length + errorToast.mock.calls.length).toBeGreaterThan(0));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/invalid.*settings response/i);
       await waitFor(() => expect(saveButton()).toBeEnabled());
 
       expect(successToast).not.toHaveBeenCalled();
-      expect(errorToast).toHaveBeenCalled();
+      expect(errorToast).not.toHaveBeenCalled();
       expect(screen.getByRole("alert")).toHaveTextContent(/invalid.*settings response/i);
       expect(client.getQueryData(queryKey)).toEqual(baseline);
       expectSettings({ ...baseline, ...patch });
@@ -387,11 +387,11 @@ describe("weekly recap preferences persist truthful form state", () => {
     await chooseDay("Sunday");
     const patch = { emailEnabled: false, dayOfWeek: 0, includeGoals: false };
     save();
-    await waitFor(() => expect(successToast.mock.calls.length + errorToast.mock.calls.length).toBeGreaterThan(0));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/invalid.*settings response/i);
     await waitFor(() => expect(saveButton()).toBeEnabled());
 
     expect(successToast).not.toHaveBeenCalled();
-    expect(errorToast).toHaveBeenCalled();
+    expect(errorToast).not.toHaveBeenCalled();
     expect(screen.getByRole("alert")).toHaveTextContent(/invalid.*settings response/i);
     expect(client.getQueryData(queryKey)).toEqual(baseline);
     expectSettings({ ...baseline, ...patch });

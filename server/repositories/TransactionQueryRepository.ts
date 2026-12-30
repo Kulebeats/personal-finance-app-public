@@ -36,6 +36,7 @@ import type { TransactionWithNames } from "./TransactionRepository";
 import type { HouseholdContext } from "../middleware/householdGuard";
 import { can } from "../core/authz/capabilities";
 import { visibleTransactionPredicate } from "../core/authz/transaction-visibility";
+import { transferCounterpartFields } from "../core/authz/transfer-counterpart";
 import type { TransactionType } from "../utils/withTransaction";
 import { couponCashDescriptionFields } from "../services/grz/couponCashDescription";
 
@@ -213,6 +214,8 @@ export class TransactionQueryRepository {
     const executor = tx ?? db;
     const baseQuery = executor
       .select({ ...getTableColumns(transactions), ...cashDescription,
+        ...(options?.visibleToUserId
+          ? transferCounterpartFields({ householdId, userId: options.visibleToUserId, role: "member" }) : {}),
         ...(options?.summaryCurrency ? {
           summaryRate: sql<string | null>`CASE WHEN ${transactions.type} IN ('income', 'expense')
             AND ${transactions.isExcludedFromReports} IS NOT TRUE AND ${transactions.amount} <> 0
@@ -419,8 +422,9 @@ export class TransactionQueryRepository {
       conditions.push(eq(transactions.categoryId, options.categoryId));
     }
 
+    // A member's scan names, groups and stores only the text they may read on the cash row (FIN-01).
     return await (tx ?? db)
-      .select()
+      .select({ ...getTableColumns(transactions), ...(actor ? couponCashDescriptionFields() : {}) })
       .from(transactions)
       .where(and(...conditions))
       .orderBy(desc(transactions.date), transactions.id);

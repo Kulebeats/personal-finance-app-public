@@ -9,7 +9,7 @@ import {
   type Goal,
 } from "@shared/schema";
 import { isCurrencyCode } from "@shared/denomination";
-import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, isNull, or, sql } from "drizzle-orm";
 import { HttpError } from "../core/errors";
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from "../utils/errorHandler";
 import { withTransaction, type TransactionType } from "../utils/withTransaction";
@@ -21,6 +21,7 @@ import { validateTransactionLink } from "./TransactionGoalLinkValidation";
 import type { HouseholdContext } from "../middleware/householdGuard";
 import { visibleAccountPredicate, visibleTransactionPredicate } from "../core/authz/transaction-visibility";
 import { can } from "../core/authz/capabilities";
+import { couponCashDescriptionFields } from "./grz/couponCashDescription";
 import {
   assertWithinTarget, notifyGoalMilestone, toGoalCurrency,
 } from "./goal/GoalProgressSources";
@@ -347,7 +348,7 @@ export class TransactionGoalLinkService {
     await this.getGoal(goalId, actor.householdId);
 
     const rows = await db
-      .select({ link: transactionGoalLinks, transaction: transactions })
+      .select({ link: transactionGoalLinks, transaction: { ...getTableColumns(transactions), ...couponCashDescriptionFields() } })
       .from(transactionGoalLinks)
       .innerJoin(
         transactions,

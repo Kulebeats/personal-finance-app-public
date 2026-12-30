@@ -5,6 +5,7 @@ import {
 import { db } from "../../db";
 import { ForbiddenError, HttpError } from "../../core/errors";
 import { protectedCouponCashDescription } from "../../services/grz/couponCashDescription";
+import { withheldScheduledCopy } from "../../services/recurring/RecurringCustodyText";
 import type { TransactionType } from "../../utils/withTransaction";
 import { readAccountActor } from "../AccountReadAudience";
 import { flowExpense, flowIncome } from "./flowClassification";
@@ -49,7 +50,7 @@ function effectiveSpendingEntries(merchantScoped: boolean): SQL {
   // Keep withheld coupon cash in the anonymous bucket even when a split assigns a merchant.
   const merchant = sql`COALESCE(s.merchant_id, ${transactions.merchantId})`;
   const visibleMerchant = merchantScoped
-    ? sql`CASE WHEN ${protectedCouponCashDescription()} THEN NULL ELSE ${merchant} END`
+    ? sql`CASE WHEN ${protectedCouponCashDescription()} OR ${withheldScheduledCopy("merchantId")} THEN NULL ELSE ${merchant} END`
     : merchant;
   return sql`
     WITH effective_transactions AS (

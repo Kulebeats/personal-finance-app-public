@@ -31,6 +31,8 @@ import type {
   CreateRecurringFromTransactionInput,
 } from "../../modules/recurring/recurring.validation";
 import { RecurringBaseService } from "./RecurringBaseService";
+import { getVisibleRecurringRuleById } from "./RecurringAudienceQuery";
+import { couponCashDescriptionFields } from "../grz/couponCashDescription";
 import { attachRecurringDefinition, recordRecurringDenomination, type VisibleRecurringRule } from "./RecurringDenomination";
 import { auditRecurringRule, type RecurringAuditRequest } from "./RecurringRuleAudit";
 import { lockAccountHousehold } from "../../repositories/AccountCreationGrant";
@@ -137,7 +139,8 @@ export class RecurringCreationService extends RecurringBaseService {
       {
         recurringTransactionId: rule.id,
         action: "linked",
-        newState: { matchMethod: "manual" },
+        // FIN-01: notes the author typed are not the cash row's text.
+        newState: { matchMethod: "manual", ...(recurring.notes ? { notesWritten: true } : {}) },
         linkedTransactionId: transaction.id,
         performedBy: userId,
       },
@@ -325,10 +328,12 @@ export class RecurringCreationService extends RecurringBaseService {
     recurringRule: VisibleRecurringRule;
     isDuplicate: boolean;
   }> {
+    // FIN-01: a rule and its reply carry only the text this member may read on the cash row.
     const transaction = await transactionRepository.findByIdWithVisibility(
       transactionId,
       householdId,
-      userId
+      userId,
+      true
     );
     if (!transaction) {
       throw new NotFoundError("Transaction not found");
@@ -349,9 +354,10 @@ export class RecurringCreationService extends RecurringBaseService {
         householdId
       );
       if (rule) {
+        // Refused as a missing rule when this member may not read it; never replaced with a second one.
         return {
           transaction,
-          recurringRule: await attachRecurringDefinition(rule, householdId),
+          recurringRule: await getVisibleRecurringRuleById(rule.id, { householdId, userId, role: "member" }),
           isDuplicate: true,
         };
       }
@@ -360,7 +366,9 @@ export class RecurringCreationService extends RecurringBaseService {
     const result = await withTransaction(async (tx) => {
       // Household first: the audit FK lock order (FIN-13).
       await lockAccountHousehold(tx, householdId);
-      const created = await this.createRuleAndLinkForTransaction(tx, transaction, recurring, householdId, userId);
+      // Custody may have turned private since the read above; copy the text as it stands under this lock.
+      const [text] = await tx.select(couponCashDescriptionFields()).from(transactions).where(eq(transactions.id, transaction.id));
+      const created = await this.createRuleAndLinkForTransaction(tx, { ...transaction, ...text }, recurring, householdId, userId);
       if (audit) {
         const { id, name, amount } = created.rule;
         // A private source keeps the household off the row, as createRecurringFromTransaction does.

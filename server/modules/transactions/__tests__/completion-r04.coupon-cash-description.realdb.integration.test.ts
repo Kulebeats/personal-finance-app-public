@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { grzBondPayments, grzBonds, outboxEvents } from "@shared/schema";
+import { grzBondPayments, grzBonds, outboxEvents, rules } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { grzCouponPaymentKey } from "../../../services/grz/couponPaymentKey";
 import { a, b, actors, app, ids, reset, start, stop, type Role } from "../../tags/__tests__/completion-r04.tags.fixture";
@@ -10,6 +10,7 @@ import { a, b, actors, app, ids, reset, start, stop, type Role } from "../../tag
 const bond = randomUUID(), coupon = randomUUID(), secret = "Synthetic Confidential Custody Holding";
 const signed = (test: request.Test, role: Role = "owner") => test.set("Cookie", actors.get(role)!.cookie);
 async function clean() {
+  await db.delete(rules).where(eq(rules.householdId, a));
   await db.delete(grzBondPayments).where(eq(grzBondPayments.bondId, bond));
   await db.delete(grzBonds).where(eq(grzBonds.id, bond));
   await db.delete(outboxEvents).where(inArray(outboxEvents.householdId, [a, b]));
@@ -69,6 +70,52 @@ describe("R04 public coupon cash preserves ordinary money without private custod
   it("retains attributable descriptions when the custody is actually shared and visible", async () => {
     const id = await post("public");
     for (const row of await peerCash(id)) expect(row.notes).toContain(`Coupon Payment for ${secret}. Gross: 100.00, WHT: 15.00`);
+  });
+  it("dry-runs rules on shared coupon cash without matching or returning a newly private bond name", async () => {
+    // Temporarily share the private-account fixture, leaving the cash destination separate.
+    const setCustodyPrivate = (isPrivate: boolean) => signed(request(app).put(`/api/accounts/${ids.privateAccount}`))
+      .set("X-Capital-Subject", actors.get("owner")!.id).set("X-Capital-Household", a).send({ isPrivate }).expect(200);
+    await setCustodyPrivate(false);
+    const transactionId = await post("private");
+    const asPeer = (call: request.Test) => signed(call, "member")
+      .set("X-Capital-Subject", actors.get("member")!.id).set("X-Capital-Household", a);
+    async function authorRule(name: string, condition: { type: string; operator: string; value: string }) {
+      const created = await asPeer(request(app).post("/api/rules")).send({
+        name, conditions: [condition], applyToPast: false,
+        actions: [{ type: "rename_merchant", value: "Coupon rule proposal" }],
+      }).expect(201);
+      return created.body.data.rule.id as string;
+    }
+    const nameRule = await authorRule("Match bond text", { type: "merchant_name", operator: "contains", value: "Confidential Custody" });
+    const amountRule = await authorRule("Match booked coupon", { type: "amount", operator: "equals", value: "85.00" });
+    const dryRun = (ruleId: string) => asPeer(request(app).post(`/api/rules/${ruleId}/dry-run`)).send({ transactionId }).expect(200);
+    const rows = async (sql: string, id: string) => (await pool.query(sql, [id])).rows;
+    const snapshot = async () => ({
+      cash: await rows("select * from transactions where id=$1", transactionId),
+      destination: await rows("select * from accounts where id=$1", ids.sharedAccount),
+      audit: await rows("select * from audit_logs where entity_id=$1 order by id", transactionId),
+      ruleRuns: await rows("select * from rule_execution_log where transaction_id=$1 order by id", transactionId),
+    });
+    const before = await snapshot();
+    expect(before.cash).toEqual([expect.objectContaining({ account_id: ids.sharedAccount, name: expect.stringContaining(secret),
+      notes: `Coupon Payment for ${secret}. Gross: 100.00, WHT: 15.00` })]);
+    const shared = await dryRun(nameRule);
+    expect.soft(shared.body.data).toMatchObject({ matches: true, proposedUpdates: { name: "Coupon rule proposal" } });
+    expect.soft(await snapshot()).toEqual(before);
+
+    await setCustodyPrivate(true);
+    const visible = await peerCash(transactionId);
+    const hidden = await dryRun(nameRule);
+    const planned = await dryRun(amountRule);
+    expectGeneric(visible);
+    expect.soft(hidden.body.data.matches).toBe(false);
+    expect.soft(planned.body.data).toMatchObject({ matches: true, proposedUpdates: { name: "Coupon rule proposal" } });
+    // Check details the member did not supply as rule text.
+    for (const detail of [secret, "Gross: 100.00", "WHT: 15.00"]) {
+      expect.soft(hidden.text).not.toContain(detail);
+      expect.soft(planned.text).not.toContain(detail);
+    }
+    expect(await snapshot()).toEqual(before);
   });
   it("does not reveal a private linked holding through ordinary search or pagination counts", async () => {
     const id = await post("private");

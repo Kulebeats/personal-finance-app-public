@@ -428,7 +428,8 @@ export const rulesController = {
       if (!parsed.success) throw new ValidationError("Invalid dry-run request", parsed.error.errors);
       const { transactionId } = parsed.data;
 
-      const result = await ruleService.dryRunRule(
+      // The preview is the proposal; the ledger row is read through its own endpoint.
+      const { transaction: _source, ...result } = await ruleService.dryRunRule(
         ruleId,
         transactionId,
         householdId,

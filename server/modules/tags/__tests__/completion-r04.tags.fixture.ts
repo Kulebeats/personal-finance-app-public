@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db, pool } from "../../../db";
-import { accounts, auditLogs, householdMembers, households, tags, transactionTags, transactions, users } from "@shared/schema";
+import { accounts, auditLogs, householdMembers, households, securityAuditLogs, tags, transactionTags, transactions, users } from "@shared/schema";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
+import { AuditEventType } from "../../../services/AuditService";
 
 export const roles = ["owner", "admin", "member", "view_only", "professional"] as const;
 export type Role = (typeof roles)[number];
@@ -65,11 +66,17 @@ export async function snapshot() {
   };
 }
 export async function stop() {
+  const actorIds = [...actors.values()].map(({ id }) => id);
   await db.delete(transactions).where(inArray(transactions.householdId, [a, b]));
-  await db.delete(auditLogs).where(inArray(auditLogs.userId, [...actors.values()].map(({ id }) => id)));
+  await db.delete(auditLogs).where(inArray(auditLogs.userId, actorIds));
   await db.delete(households).where(inArray(households.id, [a, b]));
-  for (const { id } of actors.values()) {
+  // Successful login audit rows have no user foreign key to cascade on delete.
+  const fixtureLoginAudits = and(inArray(securityAuditLogs.userId, actorIds), eq(securityAuditLogs.eventType, AuditEventType.LOGIN_SUCCESS));
+  await db.delete(securityAuditLogs).where(fixtureLoginAudits);
+  for (const id of actorIds) {
     await pool.query('DELETE FROM "session" WHERE sess->>\'userId\' = $1', [id]);
     await db.delete(users).where(eq(users.id, id));
   }
+  const [remaining] = await db.select({ id: securityAuditLogs.id }).from(securityAuditLogs).where(fixtureLoginAudits).limit(1);
+  if (remaining) throw new Error("Synthetic R04 fixture login audit rows remain after teardown");
 }

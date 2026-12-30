@@ -66,6 +66,8 @@ interface UseTransactionFormProps {
   initialValues?: Partial<TransactionFormValues>;
 }
 
+const transactionFormFields = (values: TransactionFormValues) => Object.keys(values) as (keyof TransactionFormValues)[];
+
 export function useTransactionForm({
   transaction,
   open,
@@ -225,7 +227,9 @@ export function useTransactionForm({
     if (draft.current?.identity !== identity) { ++generation.current; createLifetime.current = captureOperationLifetime(); refreshRecovery(); }
     const fingerprint = JSON.stringify({ transaction, tags: existingTransactionTags?.map(t => t.id), userPrefs, initialValues, householdZone });
     if (draft.current?.identity === identity && draft.current.fingerprint === fingerprint) return;
-    const preserveDraft = draft.current?.identity === identity && isDirty;
+    // Ask the form itself: isDirty is as old as this render, and a reset that keeps typed values clears it.
+    const hasTyped = isDirty || transactionFormFields(form.getValues()).some(name => form.getFieldState(name).isDirty);
+    const preserveDraft = draft.current?.identity === identity && hasTyped;
     const keyedForm = currentKeyedCreate(createLifetime.current)?.form;
     const defaults = transaction
       ? buildEditModeDefaults(transaction, existingTransactionTags?.map(t => t.id) ?? [])

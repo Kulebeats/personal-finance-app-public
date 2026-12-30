@@ -31,6 +31,8 @@ export const mapTransactionMoney = <
   const currency = transaction.currency ?? transaction.accountCurrency ?? null;
   return {
     ...transaction,
+    // A bare household-currency figure with no unit, unused by any client: never sent (NEW-35).
+    convertedAmount: undefined,
     amount:
       transaction.amount !== undefined
         ? amountInUnit(transaction.amount, currency)

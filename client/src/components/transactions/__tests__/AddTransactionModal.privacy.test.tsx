@@ -9,9 +9,11 @@ import type { TransactionFormValues } from "../form/schema";
 import { activateOperationLifetime, createOperationLifetime, retireOperationLifetime } from "@/lib/operation-lifetime";
 import { toast } from "sonner";
 import { AddTransactionModal } from "../AddTransactionModal";
+import { TransactionAmountDateFields } from "../form/TransactionAmountDateFields";
 
 const mocks = vi.hoisted(() => ({ actor: "11111111-1111-4111-8111-111111111111", peer: "22222222-2222-4222-8222-222222222222",
-  create: vi.fn(), update: vi.fn(), recurring: vi.fn(), transfer: vi.fn(), tagsWrite: vi.fn(), tagsAdd: vi.fn(), tags: [] as Array<{ id: string }> | undefined, tagsStatus: "success", prefs: {}, empty: [],
+  create: vi.fn(), update: vi.fn(), recurring: vi.fn(), transfer: vi.fn(), tagsWrite: vi.fn(), tagsAdd: vi.fn(), tags: [] as Array<{ id: string }> | undefined, tagsStatus: "success", prefs: {} as { rememberLastAccount?: boolean } | undefined, empty: [],
+  useRealAmount: false,
   files: [] as File[], uploadAll: vi.fn(), receiptId: null as string | null, receiptLink: vi.fn(),
   accounts: [{ id: "33333333-3333-4333-8333-333333333333", name: "Shared cash", currency: "ZMW", isPrivate: false }] }));
 const mutation = (mutateAsync = vi.fn()) => ({ mutateAsync, mutate: vi.fn(), isPending: false });
@@ -38,11 +40,15 @@ vi.mock("@/components/tags", () => ({ TagsMultiSelect: ({ value, onChange }: { v
   <output data-testid="form-tags">{value.join(",")}</output><button type="button" onClick={() => onChange([])}>Clear selected tags</button>
 </> }));
 // Keep the real modal, hook, validation and privacy field. Unrelated widgets
-// become stable controls over the same form and preserve its owner selection.
+// become stable controls over the same form. The amount edit cases use the real amount/date fields.
 vi.mock("@/components/transactions/form/TransactionFormFields", () => ({ TransactionFormFields: ({ form }: { form: UseFormReturn<TransactionFormValues> }) => <>
   <label>Owner<select value={form.watch("ownerUserId") ?? "shared"} onChange={event => form.setValue("ownerUserId", event.target.value === "shared" ? null : event.target.value, { shouldDirty: true })}>
     <option value="shared">Shared</option><option value={mocks.actor}>Me</option><option value={mocks.peer}>Peer</option>
-  </select></label><label>Merchant<input {...form.register("merchantName")} /></label><label>Amount<input {...form.register("amount")} /></label><label>Notes<textarea {...form.register("notes")} /></label>
+  </select></label><label>Merchant<input {...form.register("merchantName")} /></label>
+  {mocks.useRealAmount
+    ? <TransactionAmountDateFields form={form} currency={mocks.accounts[0].currency} type={form.watch("type")} />
+    : <label>Amount<input {...form.register("amount")} /></label>}
+  <label>Notes<textarea {...form.register("notes")} /></label>
 </> }));
 vi.mock("@/components/transactions/form/RecurringSettingsSection", () => ({ RecurringSettingsSection: ({ form }: { form: UseFormReturn<TransactionFormValues> }) =>
   <label>Recurring<input type="checkbox" checked={form.watch("isRecurring")} onChange={event => {
@@ -56,7 +62,7 @@ const existing: Transaction = { id: "44444444-4444-4444-8444-444444444444", hous
   isPending: false, isRecurring: false, isExcludedFromBudget: false, isExcludedFromReports: false, createdAt: "2026-02-12T12:00:00Z", updatedAt: "2026-02-12T12:00:00Z" };
 let expectations = { subject: mocks.actor, household: existing.householdId };
 beforeEach(() => { vi.clearAllMocks(); mocks.tagsWrite.mockReset(); mocks.tagsAdd.mockReset(); vi.stubGlobal("crypto", webcrypto); localStorage.clear(); expectations = { subject: mocks.actor, household: crypto.randomUUID() }; activateOperationLifetime(createOperationLifetime(expectations)); mocks.prefs = {}; mocks.tags = []; mocks.tagsStatus = "success"; mocks.files = []; mocks.receiptId = null; mocks.uploadAll.mockResolvedValue(undefined); mocks.receiptLink.mockResolvedValue(undefined); mocks.accounts.splice(0, mocks.accounts.length, { id: initial.accountId!, name: "Shared cash", currency: "ZMW", isPrivate: false }); mocks.tagsWrite.mockResolvedValue({}); mocks.tagsAdd.mockResolvedValue({}); mocks.create.mockResolvedValue({ transaction: { id: existing.id }, isDuplicate: false }); mocks.update.mockResolvedValue(existing); });
-afterEach(() => { cleanup(); retireOperationLifetime(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); mocks.useRealAmount = false; retireOperationLifetime(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it("submits a separate explicit private flag without changing the selected owner", async () => {
   render(<AddTransactionModal open onOpenChange={vi.fn()} initialValues={initial} />);
@@ -110,6 +116,83 @@ it("keeps dirty privacy, owner and captured version across tags, preferences and
   expect(mocks.update.mock.calls[0][0].data).toMatchObject({ isPrivate: false, ownerUserId: null, updatedAt: existing.updatedAt });
   expect(mocks.tagsWrite).not.toHaveBeenCalled();
 });
+
+it("saves the typed expense amount and original version after tags, preferences and the same record hydrate", async () => {
+  mocks.useRealAmount = true;
+  mocks.tagsStatus = "pending";
+  mocks.tags = undefined;
+  mocks.prefs = undefined;
+  const original = { ...existing, isPrivate: false, amount: { amount: "25.00", currency: "ZMW" } };
+  const onOpenChange = vi.fn();
+  const editor = (transaction: Transaction) => <AddTransactionModal open onOpenChange={onOpenChange} transaction={transaction} />;
+  const user = userEvent.setup();
+  const view = render(editor(original));
+  const amount = () => screen.getByPlaceholderText("0.00");
+  await waitFor(() => expect(amount()).toHaveDisplayValue(/^25(?:\.00)?$/));
+  expect(screen.getByText("Loading tags. Existing tags will be kept.")).toBeVisible();
+  await user.clear(amount());
+  await user.type(amount(), "40.00");
+  expect(amount()).toHaveValue("40.00");
+
+  const lateTag = "66666666-6666-4666-8666-666666666666";
+  mocks.tagsStatus = "success";
+  mocks.tags = [{ id: lateTag }];
+  view.rerender(editor(original));
+  expect(screen.getByTestId("form-tags")).toHaveTextContent(lateTag);
+  expect(amount()).toHaveValue("40.00");
+
+  mocks.prefs = { rememberLastAccount: true };
+  view.rerender(editor(original));
+  expect(amount()).toHaveValue("40.00");
+
+  const refreshed = { ...original, name: "Refreshed groceries", amount: { ...original.amount, amount: "27.00" },
+    updatedAt: "2026-02-13T12:00:00Z" };
+  view.rerender(editor(refreshed));
+  expect(screen.getByLabelText("Merchant")).toHaveValue(refreshed.name);
+  expect(amount()).toHaveValue("40.00");
+  expect(mocks.update).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole("button", { name: "Save Changes" }));
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledExactlyOnceWith({
+    id: original.id,
+    data: expect.objectContaining({ amount: { amount: "40.00", currency: "ZMW" }, updatedAt: original.updatedAt }),
+  }));
+  expect(mocks.tagsWrite).not.toHaveBeenCalled();
+});
+
+it.each(["switching records", "reopening the same record"] as const)("starts a fresh amount and version when %s", async transition => {
+  mocks.useRealAmount = true;
+  const original = { ...existing, isPrivate: false, amount: { amount: "25.00", currency: "ZMW" } };
+  const onOpenChange = vi.fn();
+  const editor = (transaction: Transaction, open = true) => (
+    <AddTransactionModal open={open} onOpenChange={onOpenChange} transaction={transaction} />
+  );
+  const user = userEvent.setup();
+  const view = render(editor(original));
+  const amount = () => screen.getByPlaceholderText("0.00");
+  await waitFor(() => expect(amount()).toHaveDisplayValue(/^25(?:\.00)?$/));
+  await user.clear(amount());
+  await user.type(amount(), "40.00");
+  expect(amount()).toHaveValue("40.00");
+
+  const reopening = transition === "reopening the same record";
+  const next = { ...original, id: reopening ? original.id : crypto.randomUUID(),
+    amount: { ...original.amount, amount: "64.00" }, updatedAt: "2026-02-14T12:00:00Z" };
+  if (reopening) {
+    view.rerender(editor(original, false));
+    expect(screen.queryByPlaceholderText("0.00")).not.toBeInTheDocument();
+  }
+  view.rerender(editor(next));
+  await waitFor(() => expect(amount()).toHaveDisplayValue(/^64(?:\.00)?$/));
+  await user.clear(amount());
+  await user.type(amount(), "70.00");
+  await user.click(screen.getByRole("button", { name: "Save Changes" }));
+  await waitFor(() => expect(mocks.update).toHaveBeenCalledExactlyOnceWith({
+    id: next.id,
+    data: expect.objectContaining({ amount: { amount: "70.00", currency: "ZMW" }, updatedAt: next.updatedAt }),
+  }));
+});
+
 it.each(["pending", "error", "success"])("keeps existing tags on a privacy-only save with a %s tag read", async status => {
   mocks.tagsStatus = status; mocks.tags = status === "success" ? [{ id: "existing-tag" }] : undefined;
   render(<AddTransactionModal open onOpenChange={vi.fn()} transaction={existing} />);

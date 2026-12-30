@@ -1,11 +1,12 @@
 import { toastActionError } from "@/lib/actionErrorToast";
 import { protectedFetch } from "@/lib/protected-fetch";
+import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 // apiCall attaches the x-csrf-token header (raw fetch 403s under CSRF
 // enforcement) and self-heals on a stale token.
 import { apiCall, securityApi } from "@/lib/api";
-import type { OperationLifetime } from "@/lib/operation-lifetime";
+import { captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import { throwIfResNotOk } from "@/lib/queryClient";
 import { invalidateSession } from "@/lib/session";
 
@@ -260,10 +261,10 @@ export function useCancelEmailChange(guarded = false) {
 }
 
 // Fetch sessions
-async function fetchSessions(): Promise<Session[]> {
+async function fetchSessions(operation: OperationLifetime | null): Promise<Session[]> {
   const response = await protectedFetch("/api/settings/security/sessions", {
     credentials: "include",
-  });
+  }, operation);
 
   await throwIfResNotOk(response);
 
@@ -272,9 +273,11 @@ async function fetchSessions(): Promise<Session[]> {
 }
 
 export function useSessions() {
+  // Signing out a device renews this session. A refetch from the old page must not run without its identity.
+  const [operation] = useState(captureOperationLifetime);
   return useQuery({
     queryKey: ["security-sessions"],
-    queryFn: fetchSessions,
+    queryFn: () => fetchSessions(operation),
   });
 }
 
