@@ -313,6 +313,7 @@ const PRIMARY_PAGES: PrimaryPage[] = [
       await expect(page.getByRole("tablist", { name: "Filter categories", exact: true })).toHaveCount(0);
     }),
     control("button", "Filter presets", expands),
+    control("button", "Select transactions", renames("Select transactions", "Done selecting transactions")),
     control("button", "Import", opensDialog("Import transactions")),
     control("button", "Add Transaction", opensDialog("Add Transaction")),
     control("button", "Group transactions by date", renames("Group transactions by date", "Switch to flat list view")),
