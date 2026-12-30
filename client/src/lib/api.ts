@@ -5,6 +5,7 @@
  * Replaces localStorage operations with server-backed data.
  */
 
+import { sendInBatches, type BulkResult } from "./bulkBatches";
 import type { MoneyDto } from "@shared/money";
 import type {
   ConditionType,
@@ -1009,13 +1010,10 @@ export const transactionsApi = {
     transactionIds: string[],
     categoryId: string | null,
   ): Promise<{ successCount: number; totalCount: number }> {
-    const response = await apiCall<
-      ApiResponse<{ successCount: number; totalCount: number }>
-    >("/transactions/bulk-category", {
+    return sendInBatches(transactionIds, async (batch) => (await apiCall<ApiResponse<BulkResult>>("/transactions/bulk-category", {
       method: "PUT",
-      body: JSON.stringify({ transactionIds, categoryId }),
-    });
-    return response.data;
+      body: JSON.stringify({ transactionIds: batch, categoryId }),
+    })).data);
   },
 
   /**
@@ -1025,13 +1023,10 @@ export const transactionsApi = {
     transactionIds: string[],
     reviewed: boolean = true,
   ): Promise<{ successCount: number; totalCount: number }> {
-    const response = await apiCall<
-      ApiResponse<{ successCount: number; totalCount: number }>
-    >("/transactions/bulk-review", {
+    return sendInBatches(transactionIds, async (batch) => (await apiCall<ApiResponse<BulkResult>>("/transactions/bulk-review", {
       method: "PUT",
-      body: JSON.stringify({ transactionIds, reviewed }),
-    });
-    return response.data;
+      body: JSON.stringify({ transactionIds: batch, reviewed }),
+    })).data);
   },
 
   /**
@@ -1041,13 +1036,10 @@ export const transactionsApi = {
     transactionIds: string[],
     tagIds: string[],
   ): Promise<{ successCount: number; totalCount: number }> {
-    const response = await apiCall<
-      ApiResponse<{ successCount: number; totalCount: number }>
-    >("/transactions/bulk-tags", {
+    return sendInBatches(transactionIds, async (batch) => (await apiCall<ApiResponse<BulkResult>>("/transactions/bulk-tags", {
       method: "PUT",
-      body: JSON.stringify({ transactionIds, tagIds }),
-    });
-    return response.data;
+      body: JSON.stringify({ transactionIds: batch, tagIds }),
+    })).data);
   },
 
   /**
@@ -1056,13 +1048,10 @@ export const transactionsApi = {
   async bulkDelete(
     transactionIds: string[],
   ): Promise<{ successCount: number; totalCount: number }> {
-    const response = await apiCall<
-      ApiResponse<{ successCount: number; totalCount: number }>
-    >("/transactions/bulk", {
+    return sendInBatches(transactionIds, async (batch) => (await apiCall<ApiResponse<BulkResult>>("/transactions/bulk", {
       method: "DELETE",
-      body: JSON.stringify({ transactionIds }),
-    });
-    return response.data;
+      body: JSON.stringify({ transactionIds: batch }),
+    })).data);
   },
 };
 

@@ -165,7 +165,7 @@ export default function Transactions() {
     onDelete: handleBulkDelete,
     onEscape: () => {
       if (selectedTransaction) setSelectedTransaction(null);
-      else if (selection.selectedCount > 0) selection.clearSelection();
+      else if (selection.isSelecting) selection.clearSelection();
     },
   });
 
@@ -206,6 +206,7 @@ export default function Transactions() {
       <div className="flex flex-col h-full">
         <TransactionsHeader filters={filters} setFilters={setFilters} resetFilters={resetFilters} applyFilters={applyFilters} activeFilterCount={activeFilterCount}
           dateRangeValue={dateRangeValue} setDateRangeValue={setDateRangeValue} groupByDate={groupByDate} setGroupByDate={setGroupByDate}
+          isSelecting={selection.isSelecting} onToggleSelecting={selection.toggleSelecting}
           summaryCollapsed={summaryCollapsed} setSummaryCollapsed={setSummaryCollapsed} onImport={() => openWizard()} onExport={handleExportCSV} onAddTransaction={() => setShowAddModal(true)} />
 
         <div className="flex flex-1 flex-col gap-6 md:flex-row md:overflow-hidden">
@@ -215,11 +216,11 @@ export default function Transactions() {
               {groupByDate ? (
                 <TransactionGroupedList transactions={transactions} loading={listLoading} error={listError}
                   selectedIds={selection.selectedIds} onSelect={selection.toggleSelection} onClick={setSelectedTransaction}
-                  showCheckboxes={selection.hasSelection} onLoadMore={fetchNextPage} hasMore={hasNextPage} />
+                  showCheckboxes={selection.isSelecting} onLoadMore={fetchNextPage} hasMore={hasNextPage} />
               ) : (
                 <TransactionList transactions={transactions} loading={listLoading} error={listError}
                   selectedIds={selection.selectedIds} onSelect={selection.toggleSelection} onClick={setSelectedTransaction}
-                  showCheckboxes={selection.hasSelection} onLoadMore={fetchNextPage} hasMore={hasNextPage} />
+                  showCheckboxes={selection.isSelecting} onLoadMore={fetchNextPage} hasMore={hasNextPage} />
               )}
             </Card>
           </div>
@@ -230,7 +231,8 @@ export default function Transactions() {
         </div>
 
         <BulkActions selectedCount={selection.selectedCount} onClear={selection.clearSelection} onCategorize={() => setShowBulkCategoryModal(true)}
-          onTag={() => setShowBulkTagModal(true)} onReview={handleBulkReview} onDelete={handleBulkDelete} />
+          onTag={() => setShowBulkTagModal(true)} onReview={handleBulkReview} onDelete={handleBulkDelete}
+          isLoading={Object.values(bulkMutations).some((mutation) => mutation.isPending)} />
         {bulkDelete.dialog}
 
         <TransactionsModals showAddModal={showAddModal} setShowAddModal={setShowAddModal} selectedTransaction={selectedTransaction}
@@ -240,8 +242,10 @@ export default function Transactions() {
           setShowSplitModal={setShowSplitModal} splitTransaction={splitTransaction} setSplitTransaction={setSplitTransaction}
           showBulkCategoryModal={showBulkCategoryModal} setShowBulkCategoryModal={setShowBulkCategoryModal} showBulkTagModal={showBulkTagModal}
           setShowBulkTagModal={setShowBulkTagModal} selectedCount={selection.selectedCount} selectedIds={selection.selectedIds}
-          clearSelection={selection.clearSelection} onBulkCategorize={(categoryId) => bulkMutations.bulkCategorizeMutation.mutate({ ids: Array.from(selection.selectedIds), categoryId })}
-          onBulkTag={(tagIds) => bulkMutations.bulkTagMutation.mutate({ ids: Array.from(selection.selectedIds), tagIds })}
+          clearSelection={selection.clearSelection} onBulkCategorize={(categoryId) => bulkMutations.bulkCategorizeMutation.mutate({ ids: Array.from(selection.selectedIds), categoryId },
+            { onSuccess: ({ successCount }) => { if (successCount > 0) setShowBulkCategoryModal(false); } })}
+          onBulkTag={(tagIds) => bulkMutations.bulkTagMutation.mutate({ ids: Array.from(selection.selectedIds), tagIds },
+            { onSuccess: ({ successCount }) => { if (successCount > 0) setShowBulkTagModal(false); } })}
           isBulkCategorizePending={bulkMutations.bulkCategorizeMutation.isPending} isBulkTagPending={bulkMutations.bulkTagMutation.isPending}
           onOpenRule={handleOpenRule} onOpenRecurring={handleOpenRecurring} onOpenSplit={(tx) => { setSplitTransaction(tx); setShowSplitModal(true); }} />
       </div>

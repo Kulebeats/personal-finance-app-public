@@ -12,6 +12,10 @@ export function useTransactionSelection(
 ) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
+  // Row checkboxes show while the user is selecting, even before the first one is ticked.
+  const [isPicking, setIsPicking] = useState(false);
+  const isSelecting = isPicking || selectedIds.size > 0;
+
   const toggleSelection = useCallback((id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -29,10 +33,17 @@ export function useTransactionSelection(
   }, [transactions]);
 
   const clearSelection = useCallback(() => {
+    setIsPicking(false);
     setSelectedIds(new Set());
   }, []);
 
+  const toggleSelecting = useCallback(() => {
+    if (isSelecting) clearSelection();
+    else setIsPicking(true);
+  }, [isSelecting, clearSelection]);
+
   const clearSelectionIfCurrent = useCallback((submitted: ReadonlySet<string>) => {
+    setIsPicking(false);
     setSelectedIds((current) => current === submitted ? new Set<string>() : current);
   }, []);
 
@@ -71,5 +82,7 @@ export function useTransactionSelection(
     clearSelectionIfCurrent,
     selectRange,
     hasSelection: selectedIds.size > 0,
+    isSelecting,
+    toggleSelecting,
   };
 }

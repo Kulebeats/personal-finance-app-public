@@ -4,7 +4,7 @@
  * Contains search, filters, import/export, and view toggle controls.
  */
 
-import { Plus, Download, PanelRightOpen, List, CalendarDays } from "lucide-react";
+import { Plus, Download, PanelRightOpen, List, CalendarDays, ListChecks } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,6 +26,8 @@ interface TransactionsHeaderProps {
   setDateRangeValue: (range: { startDate: Date | undefined; endDate: Date | undefined }) => void;
   groupByDate: boolean;
   setGroupByDate: (value: boolean) => void;
+  isSelecting: boolean;
+  onToggleSelecting: () => void;
   summaryCollapsed: boolean;
   setSummaryCollapsed: (value: boolean) => void;
   onImport: () => void;
@@ -43,6 +45,8 @@ export function TransactionsHeader({
   setDateRangeValue,
   groupByDate,
   setGroupByDate,
+  isSelecting,
+  onToggleSelecting,
   summaryCollapsed,
   setSummaryCollapsed,
   onImport,
@@ -70,6 +74,11 @@ export function TransactionsHeader({
 
         <div className="hidden h-6 w-px bg-border mx-2 md:block" aria-hidden="true" />
 
+        <Button variant="outline" size="sm" onClick={onToggleSelecting}
+          aria-label={isSelecting ? "Done selecting transactions" : "Select transactions"}>
+          <ListChecks className="h-4 w-4 mr-1" />
+          {isSelecting ? "Done" : "Select"}
+        </Button>
         <Button variant="outline" size="sm" onClick={onImport}>
           <Download className="h-4 w-4 mr-1" />
           Import
