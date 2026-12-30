@@ -1,5 +1,6 @@
-import { useLayoutEffect } from "react";
-import { act, render } from "@testing-library/react";
+import { useEffect, useLayoutEffect } from "react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { Controller } from "react-hook-form";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Transaction } from "@/lib/api";
 import { useTransactionForm } from "./useTransactionForm";
@@ -77,6 +78,25 @@ it("keeps the typed amount, and the version it was typed against, while more det
   }));
   expect(JSON.stringify(update.mock.lastCall)).toContain(saved.updatedAt);
   expect(JSON.stringify(update.mock.lastCall)).not.toContain(newer.updatedAt);
+});
+
+/** The amount box itself. `typing` runs right after the form has taken in new details and before it is drawn again. */
+function AmountBox({ typing }: { typing?: () => void }) {
+  current = useTransactionForm({ transaction: saved, open: true });
+  useEffect(() => { typing?.(); }, [typing]);
+  return <Controller control={current.form.control} name="amount" render={({ field }) => <input aria-label="Amount" {...field} />} />;
+}
+
+it("keeps an amount typed in the box just after the tags arrive", () => {
+  const { rerender } = render(<AmountBox />);
+  const box = screen.getByLabelText("Amount");
+  expect(box).toHaveValue("25");
+
+  loaded.tags = [{ id: "food" }];
+  rerender(<AmountBox typing={() => fireEvent.change(box, { target: { value: "40.00" } })} />);
+
+  expect(box).toHaveValue("40.00");
+  expect(current.form.getValues()).toMatchObject({ amount: "40.00", tags: ["food"] });
 });
 
 it("still shows newly loaded values while nothing has been typed", () => {
