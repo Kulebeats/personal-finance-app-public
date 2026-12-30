@@ -17,6 +17,10 @@ const extraIds = [randomUUID(), randomUUID(), randomUUID()];
 const oldDate = "2020-06-15";
 function day(offset: number) { const date = new Date(); date.setUTCDate(date.getUTCDate() + offset); return date.toISOString().slice(0, 10); }
 const recentDate = day(-1), futureDate = day(7);
+const sharedHistory = [
+  { date: "1990-01-01", balance: 119.99 }, { date: oldDate, balance: 123.45 }, { date: recentDate, balance: 456.78 },
+];
+const sharedHistoryCsv = `Date,Amount\n1990-01-01,119.99\n${oldDate},123.45\n${recentDate},456.78`;
 const summaryExpected = { owner: 5464.45, admin: 1020, member: 1064.44, view_only: 1020, professional: 1020 };
 function get(path: string, viewer: Role | "outsider" = "member") {
   return request(app).get(`/api/accounts${path}`).set("Cookie", actors.get(viewer)!.cookie);
@@ -82,7 +86,7 @@ describe("R04 account summaries and balance exports retain their signed reader",
     await db.insert(accountBalanceSnapshots).values([
       { accountId: ids.sharedAccount, date: oldDate, balance: "123.45" },
       { accountId: ids.sharedAccount, date: recentDate, balance: "456.78" },
-      { accountId: ids.sharedAccount, date: "1990-01-01", balance: "19.99" },
+      { accountId: ids.sharedAccount, date: "1990-01-01", balance: "119.99" },
       { accountId: ids.sharedAccount, date: futureDate, balance: "6543.21" },
       { accountId: ids.privateAccount, date: oldDate, balance: "8777.77" },
       { accountId: memberAccount, date: oldDate, balance: "2888.88" },
@@ -118,16 +122,17 @@ describe("R04 account summaries and balance exports retain their signed reader",
 
   it.each(["view_only", "professional"] as const)("%s may read visible historical values but cannot download household exports", async viewer => {
     const visible = await get(`/${ids.sharedAccount}/balance-history?dateRange=all`, viewer).expect(200);
-    expect(visible.body.data).toEqual([{ date: oldDate, balance: 123.45 }, { date: recentDate, balance: 456.78 }]);
+    expect(visible.body.data).toEqual(sharedHistory);
     await get("/summary/export", viewer).expect(403);
-    await get(`/${ids.sharedAccount}/balance-history/export`, viewer).expect(403);
+    const denied = await get(`/${ids.sharedAccount}/balance-history/export`, viewer).expect(403);
+    expect(JSON.stringify(denied.body)).not.toMatch(/119\.99|123\.45|456\.78/);
   });
 
-  it.each(["owner", "admin", "member"] as const)("%s balance CSV preserves actual old rows and the existing all-history date bounds", async viewer => {
+  it.each(["owner", "admin", "member"] as const)("%s can read and export ordered all-history rows including pre-2000 balances", async viewer => {
+    const visible = await get(`/${ids.sharedAccount}/balance-history?dateRange=all`, viewer).expect(200);
+    expect(visible.body.data).toEqual(sharedHistory);
     const response = await get(`/${ids.sharedAccount}/balance-history/export`, viewer).expect(200);
-    expect(response.text).toContain(`${oldDate},123.45`);
-    expect(response.text).toContain(`${recentDate},456.78`);
-    expect(response.text).not.toMatch(/19\.99|6543\.21|988\.89/);
+    expect(response.text).toBe(sharedHistoryCsv);
     const ownPrivate = viewer === "owner" ? ids.privateAccount : viewer === "member" ? memberAccount : undefined;
     if (ownPrivate) expect((await get(`/${ownPrivate}/balance-history/export`, viewer).expect(200)).text)
       .toContain(viewer === "owner" ? `${oldDate},8777.77` : `${oldDate},2888.88`);
@@ -135,11 +140,10 @@ describe("R04 account summaries and balance exports retain their signed reader",
 
   it("retains ordinary direct history/export callers with the same dated visible facts", async () => {
     const userId = actors.get("member")!.id;
-    expect(await accountService.getBalanceHistory(ids.sharedAccount, a, userId, "all"))
-      .toEqual([{ date: oldDate, balance: 123.45 }, { date: recentDate, balance: 456.78 }]);
+    expect(await accountService.getBalanceHistory(ids.sharedAccount, a, userId, "all")).toEqual(sharedHistory);
     expect(await accountService.getBalanceHistory(ids.sharedAccount, a, userId, "1m"))
       .toEqual([{ date: recentDate, balance: 456.78 }]);
-    expect(await accountService.exportBalanceHistory(ids.sharedAccount, a, userId)).toContain(`${oldDate},123.45`);
+    expect(await accountService.exportBalanceHistory(ids.sharedAccount, a, userId)).toBe(sharedHistoryCsv);
   });
 
   it("returns the same 404 for initially hidden and missing account history exports", async () => {
@@ -159,7 +163,7 @@ describe("R04 account summaries and balance exports retain their signed reader",
     });
     const response = await get(`/${ids.sharedAccount}/balance-history/export`).expect(404);
     expect(gate).toHaveBeenCalledOnce();
-    expect(JSON.stringify(response.body)).not.toMatch(/123\.45|456\.78|988\.89/);
+    expect(JSON.stringify(response.body)).not.toMatch(/119\.99|123\.45|456\.78|988\.89/);
     expect(response.headers["content-type"]).not.toContain("text/csv");
   });
 
@@ -169,7 +173,7 @@ describe("R04 account summaries and balance exports retain their signed reader",
       : db.update(householdMembers).set({ role: state }).where(and(eq(householdMembers.householdId, a), eq(householdMembers.userId, actors.get("member")!.id))));
     const response = await get(`/${ids.sharedAccount}/balance-history/export`).expect(403);
     expect(gate).toHaveBeenCalledOnce();
-    expect(JSON.stringify(response.body)).not.toMatch(/123\.45|456\.78/);
+    expect(JSON.stringify(response.body)).not.toMatch(/119\.99|123\.45|456\.78/);
   });
 
   it.each(["removed", "view_only"] as const)("ordinary export caller rejects a %s live grant at snapshot readback", async state => {
@@ -263,7 +267,7 @@ describe("R04 account summaries and balance exports retain their signed reader",
     };
     vi.spyOn(Client.prototype, "query").mockImplementation(observed as typeof Client.prototype.query);
     const response = await get(`/${ids.sharedAccount}/balance-history/export`).expect(200);
-    expect(response.text).toContain(`${oldDate},123.45`);
+    expect(response.text).toBe(sharedHistoryCsv);
     expect(reads).toBe(1);
   });
 });

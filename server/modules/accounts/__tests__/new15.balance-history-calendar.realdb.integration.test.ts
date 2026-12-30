@@ -90,6 +90,75 @@ describe("NEW-15 signed account balance-history import, chart and CSV use the sa
     expect(await db.select({ id: transactions.id }).from(transactions).where(eq(transactions.accountId, accountId))).toEqual([]);
   });
 
+  it("uses imported pre-2000 history for the all chart and CSV", async () => {
+    vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2027-01-01T00:30:00Z"));
+    await setZone("America/Los_Angeles");
+    const currentOnly = [{ date: "2026-12-31", balance: 100 }];
+    expect((await chart("all").expect(200)).body.data).toEqual(currentOnly);
+
+    const imported = await importRows([
+      { date: "1999-12-31", amount: "75.25" },
+      { date: "0001-01-01", amount: "25.75" },
+    ]).expect(200);
+    expect(imported.body.data).toEqual({ imported: 2 });
+    expect(await savedRows()).toEqual([
+      { date: "0001-01-01", balance: "25.75" }, { date: "1999-12-31", balance: "75.25" },
+    ]);
+    expect.soft((await chart("all").expect(200)).body.data).toEqual([
+      { date: "0001-01-01", balance: 25.75 }, { date: "1999-12-31", balance: 75.25 },
+    ]);
+    expect((await chart("1m").expect(200)).body.data).toEqual(currentOnly);
+    expect.soft((await download().expect(200)).text).toBe("Date,Amount\n0001-01-01,25.75\n1999-12-31,75.25");
+    const audits = await savedAudits();
+    expect(audits).toHaveLength(2);
+    expect(audits).toEqual(expect.arrayContaining([
+      expect.objectContaining({ householdId: fixture.householdId, entityType: "balance_history_import", action: "CREATE" }),
+      expect.objectContaining({ householdId: null, entityType: "data_export", action: "PROCESS",
+        details: { exportType: "account_balance_history", fileFormat: "csv", recordCount: 2 } }),
+    ]));
+  });
+
+  it("exports mixed older and newer history in order through the household day", async () => {
+    vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2027-01-01T00:30:00Z"));
+    await setZone("America/Los_Angeles");
+    const imported = await importRows([
+      { date: "2026-12-31", amount: "140.25" },
+      { date: "1999-12-31", amount: "75.25" },
+      { date: "2026-12-24", amount: "125.25" },
+      { date: "2000-01-01", amount: "85.25" },
+    ]).expect(200);
+    expect(imported.body.data).toEqual({ imported: 4 });
+    await db.insert(accountBalanceSnapshots).values({ accountId, date: "2027-01-01", balance: "999.00" });
+    const rows = [
+      { date: "1999-12-31", balance: "75.25" }, { date: "2000-01-01", balance: "85.25" },
+      { date: "2026-12-24", balance: "125.25" }, { date: "2026-12-31", balance: "140.25" },
+      { date: "2027-01-01", balance: "999.00" },
+    ];
+    expect(await savedRows()).toEqual(rows);
+
+    expect.soft((await chart("all").expect(200)).body.data).toEqual([
+      { date: "1999-12-31", balance: 75.25 }, { date: "2000-01-01", balance: 85.25 },
+      { date: "2026-12-24", balance: 125.25 }, { date: "2026-12-31", balance: 140.25 },
+    ]);
+    expect((await chart("1w").expect(200)).body.data).toEqual([
+      { date: "2026-12-24", balance: 125.25 }, { date: "2026-12-31", balance: 140.25 },
+    ]);
+    expect.soft((await download().expect(200)).text)
+      .toBe("Date,Amount\n1999-12-31,75.25\n2000-01-01,85.25\n2026-12-24,125.25\n2026-12-31,140.25");
+
+    const audits = await savedAudits();
+    expect(audits).toHaveLength(2);
+    expect(audits).toEqual(expect.arrayContaining([
+      expect.objectContaining({ householdId: fixture.householdId, entityType: "balance_history_import", action: "CREATE" }),
+      expect.objectContaining({ householdId: null, entityType: "data_export", action: "PROCESS",
+        details: { exportType: "account_balance_history", fileFormat: "csv", recordCount: 4 } }),
+    ]));
+    expect(await savedRows()).toEqual(rows);
+    expect(await db.select({ balance: accounts.balance }).from(accounts).where(eq(accounts.id, accountId)))
+      .toEqual([{ balance: "100.00" }]);
+    expect(await db.select({ id: transactions.id }).from(transactions).where(eq(transactions.accountId, accountId))).toEqual([]);
+  });
+
   it("refuses the next Los Angeles day even after UTC advances and leaves a seeded UTC-date snapshot intact", async () => {
     const clock = vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2027-01-01T00:30:00Z"));
     await setZone("America/Los_Angeles");

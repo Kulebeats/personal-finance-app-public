@@ -1,5 +1,5 @@
 // Relative, so the server real-DB round-trip test (R2-03) can load this production parser.
-import { isParsableMoneyString } from "../../lib/money";
+import { isParsableMoneyString, parseMoneyInputDecimal } from "../../lib/money";
 import { normalizeImportDate, type ImportDateFormat } from "@shared/import-date";
 import { restoreCsvFormulaText } from "@shared/csv-formula";
 import type { TransactionImportRow } from "@/lib/api";
@@ -41,18 +41,25 @@ export function parseCsvRecords(text: string): string[][] {
 }
 
 const isBlankRecord = (fields: string[]) => fields.every(field => field.trim() === "");
+const TRANSACTION_HEADERS = ["Date", "Merchant", "Category", "Account", "Original Statement", "Notes", "Amount", "Tags"];
 
 /** Account-export CSV layout; calendar parsing is shared with the global wizard. */
 export function parseTransactionCsv(text: string, dateFormat: ImportDateFormat): TransactionImportRow[] {
-  const records = parseCsvRecords(text);
-  const dataRows = records.slice(1).map((fields, index) => ({ fields, rowNumber: index + 2 }))
+  const [header, ...records] = parseCsvRecords(text);
+  if (!header || (header.length !== MIN_COLUMNS && header.length !== TRANSACTION_HEADERS.length) ||
+      header.some((field, index) => field.trim().replace(/[ \t]+/g, " ").toLowerCase() !== TRANSACTION_HEADERS[index].toLowerCase())) {
+    throw new Error(`CSV header row must list ${TRANSACTION_HEADERS.slice(0, MIN_COLUMNS).join(", ")} in order, followed by optional Tags`);
+  }
+
+  const dataRows = records.map((fields, index) => ({ fields, rowNumber: index + 2 }))
     .filter(({ fields }) => !isBlankRecord(fields));
-  if (records.length < 2 || dataRows.length === 0) {
+  if (dataRows.length === 0) {
     throw new Error("CSV file must contain a header row and at least one data row");
   }
   return dataRows.map(({ fields: rawFields, rowNumber }) => {
-    if (rawFields.length < MIN_COLUMNS) {
-      throw new Error(`Row ${rowNumber}: Expected at least ${MIN_COLUMNS} columns, got ${rawFields.length}`);
+    if (rawFields.length < MIN_COLUMNS || rawFields.length > header.length) {
+      const expectedWidth = header.length === MIN_COLUMNS ? String(MIN_COLUMNS) : `${MIN_COLUMNS} or ${header.length}`;
+      throw new Error(`Row ${rowNumber}: Expected ${expectedWidth} columns, got ${rawFields.length}`);
     }
     // R2-03: text cells keep their edge spaces and lose only the exporter's formula apostrophe.
     const [rawDate, merchant, category, , originalStatement, notes, rawAmount, tags] = rawFields.map(restoreCsvFormulaText);
@@ -61,8 +68,9 @@ export function parseTransactionCsv(text: string, dateFormat: ImportDateFormat):
     if (!date || !merchant.trim() || !amount) throw new Error(`Row ${rowNumber}: Date, Merchant, and Amount are required`);
     const normalized = normalizeImportDate(date, dateFormat);
     if (normalized.dateString === undefined) throw new Error(`Row ${rowNumber}, date "${date}": ${normalized.error}`);
-    const normalizedAmount = amount.replace(/,/g, "").trim();
-    if (!isParsableMoneyString(normalizedAmount)) throw new Error(`Row ${rowNumber}: Invalid amount "${amount}"`);
+    const validAmount = amount.includes(",") ? parseMoneyInputDecimal(amount) !== null : isParsableMoneyString(amount);
+    if (!validAmount) throw new Error(`Row ${rowNumber}: Invalid amount "${amount}"`);
+    const normalizedAmount = amount.replace(/,/g, "");
     return { date: normalized.dateString, merchant, category: category || undefined,
       originalStatement: originalStatement || undefined, notes: notes || undefined,
       amount: normalizedAmount, tags: tags || undefined };

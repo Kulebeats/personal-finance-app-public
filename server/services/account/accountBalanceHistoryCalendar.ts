@@ -20,6 +20,7 @@ export async function accountBalanceHistoryToday(
 }
 
 export function accountBalanceHistoryStartDate(range: string, today: string): string {
+  if (range === "all") return "0001-01-01";
   if (range === "1w") return shiftCalendarDate(today, -7);
   if (range === "ytd") return today.slice(0, 4) + "-01-01";
   const months = trailingMonths.get(range);
