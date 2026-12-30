@@ -1,11 +1,12 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { budgetKeys, type BudgetForecastData, type BudgetWithProgress } from "@/hooks/useBudgets";
+import { budgetKeys, useUpdateBudgetSettings, type BudgetForecastData, type BudgetSettings, type BudgetWithProgress } from "@/hooks/useBudgets";
 import { unavailableBudgetsKey } from "@/hooks/useUnavailableBudgets";
 import { protectedFetch } from "@/lib/protected-fetch";
+import * as csrf from "@/lib/csrf";
 import { activateOperationLifetime, createOperationLifetime, retireOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import { setCalendarTimeZone, setHouseholdCalendarTimeZone } from "@/lib/calendarZone";
 import Budget from "@/pages/Budget";
@@ -18,7 +19,6 @@ const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
   forecastData: undefined as BudgetForecastData | undefined,
   householdCurrency: "ZMW" as string | undefined,
-  settings: { budgetSystem: "category", defaultApplyScope: "this_month" },
   categories: {
     groups: [{ id: "food", name: "Food", type: "expense", budgetMode: "by_category", isArchived: false }],
     categories: [
@@ -49,7 +49,6 @@ vi.mock("../hooks/useBudgetCategoryHistory", () => ({
 }));
 vi.mock("@/hooks/useBudgets", async (original) => ({
   ...await original<typeof import("@/hooks/useBudgets")>(),
-  useBudgetSettings: () => ({ data: mocks.settings }),
   useBudgetForecast: () => ({ data: mocks.forecastData, isLoading: false }),
   useCreateBudget: () => ({ mutate: mocks.create, isPending: false }),
   useUpdateBudget: () => ({ mutate: mocks.update, isPending: false }),
@@ -63,6 +62,10 @@ const periodUnavailableKey = (year: number, month: number) => [...unavailableBud
 
 let client: QueryClient;
 let operation: OperationLifetime;
+
+function setCategoryBudgetSettings(defaultApplyScope: BudgetSettings["defaultApplyScope"] = "this_month") {
+  client.setQueryData<BudgetSettings>(budgetKeys.settings(), { budgetSystem: "category", defaultApplyScope });
+}
 
 function progress(id: string, name: string, amount: string): BudgetWithProgress {
   return {
@@ -85,7 +88,6 @@ function progress(id: string, name: string, amount: string): BudgetWithProgress 
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.settings.defaultApplyScope = "this_month";
   mocks.householdCurrency = "ZMW";
   mocks.forecastData = undefined;
   vi.mocked(protectedFetch).mockReset().mockImplementation(async (input) => {
@@ -98,6 +100,7 @@ beforeEach(() => {
   setCalendarTimeZone("UTC");
   setHouseholdCalendarTimeZone(null);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
+  setCategoryBudgetSettings();
 
   const groceries = progress("groceries", "Groceries", "900.00");
   client.setQueryData(periodProgressKey(2026, 3), [progress("dining", "Dining", "500.00"), groceries]);
@@ -106,6 +109,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  mocks.categories.groups[0].name = "Food";
   client.clear();
   retireOperationLifetime(operation);
   setHouseholdCalendarTimeZone(null);
@@ -166,8 +170,174 @@ it("retires a March Move Money draft before it can send to cached April", async 
   }, expect.anything());
 });
 
+const settingsKey = budgetKeys.settings();
+const categorySettings: BudgetSettings = { budgetSystem: "category", defaultApplyScope: "this_month" };
+const diningMove = { name: /^Move money for Dining.*over budget/ };
+const moveDialog = { name: "Move money" };
+
+function seedOverspentDining() {
+  // This by-category group keeps Dining's regular budget row even when the page falls back to Flex.
+  mocks.categories.groups[0].name = "Non-Monthly Food";
+  client.setQueryData(periodProgressKey(2026, 3), [
+    { ...progress("dining", "Dining", "500.00"), spent: { amount: "575.50", currency: "ZMW" },
+      remaining: { amount: "-75.50", currency: "ZMW" }, percentUsed: 115.1 },
+    progress("groceries", "Groceries", "900.00"),
+    { ...progress("flexible", "Flexible", "650.00"), categoryId: null, isFlexBucket: true },
+  ]);
+}
+
+function holdBudgetSettingsRead(allowWrite = false) {
+  let releaseSettings!: (response: Response) => void;
+  let settingsReply = new Promise<Response>(resolve => { releaseSettings = resolve; });
+  const success = () => Response.json({ success: true, data: categorySettings });
+  vi.mocked(protectedFetch).mockImplementation(async (input, init) => {
+    if (input === "/api/budgets/settings") {
+      if ((init?.method ?? "GET") === "GET") return settingsReply;
+      if (allowWrite && init?.method === "PUT") {
+        expect(JSON.parse(String(init.body))).toEqual(categorySettings);
+        return success();
+      }
+    }
+    throw new Error("Unexpected request " + String(input));
+  });
+  return {
+    fail: () => act(async () => { releaseSettings(Response.json({ success: false }, { status: 503 })); }),
+    recover: (state: "pending" | "error") => act(async () => {
+      if (state === "pending") {
+        releaseSettings(success());
+      } else {
+        settingsReply = Promise.resolve(success());
+        await client.refetchQueries({ queryKey: settingsKey, exact: true });
+      }
+    }),
+  };
+}
+
+async function tryUnconfirmedMove(user: ReturnType<typeof userEvent.setup>, reopen = true) {
+  if (reopen) {
+    const opener = screen.queryByRole("button", diningMove);
+    if (opener) await user.click(opener);
+  }
+  const dialog = screen.queryByRole("dialog", moveDialog);
+  if (dialog) await user.click(within(dialog).getByRole("button", { name: "Move" }));
+  expect(mocks.move).not.toHaveBeenCalled();
+  if (dialog) await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+}
+
+async function expectDeliberateCategoryMove(user: ReturnType<typeof userEvent.setup>) {
+  await waitFor(() => expect(client.getQueryState(settingsKey)).toMatchObject({ status: "success", data: categorySettings }));
+  expect(await screen.findByRole("button", { name: "Non-Monthly Food budget group, expanded" })).toBeVisible();
+  await user.click(await screen.findByRole("button", diningMove));
+  const confirmed = within(screen.getByRole("dialog", moveDialog));
+  const submit = confirmed.getByRole("button", { name: "Move" });
+  await user.click(submit);
+  expect(mocks.move).not.toHaveBeenCalled();
+  await user.click(confirmed.getByLabelText("From", { selector: "button" }));
+  expect(screen.queryByRole("option", { name: "Flexible" })).not.toBeInTheDocument();
+  await user.click(await screen.findByRole("option", { name: "Groceries" }));
+  await user.click(submit);
+  expect(mocks.move).toHaveBeenCalledExactlyOnceWith({
+    fromBudgetId: "groceries-budget", toBudgetId: "dining-budget", amount: { amount: "75.5", currency: "ZMW" },
+    applyScope: "this_month", year: 2026, month: 3, months: undefined,
+  }, expect.anything());
+}
+
+it.each(["pending", "error"] as const)(
+  "requires confirmed settings and an explicit source for overspent Dining after an initial %s settings read",
+  async (initialStatus) => {
+    client.removeQueries({ queryKey: settingsKey, exact: true });
+    seedOverspentDining();
+    const settingsRead = holdBudgetSettingsRead();
+    render(budgetTree());
+    await waitFor(() => expect(client.getQueryState(settingsKey)).toMatchObject({ status: "pending", fetchStatus: "fetching" }));
+    if (initialStatus === "error") await settingsRead.fail();
+    await waitFor(() => expect(client.getQueryState(settingsKey)).toMatchObject({ status: initialStatus, data: undefined }));
+    expect(await screen.findByRole("button", { name: /^Dining budget category, .*575\.50 spent/ })).toBeVisible();
+    const user = userEvent.setup();
+    await tryUnconfirmedMove(user);
+    await settingsRead.recover(initialStatus);
+    await expectDeliberateCategoryMove(user);
+  },
+);
+
+it.each(["pending", "error"] as const)(
+  "blocks a prefilled Flex move while the settings refetch after a save is %s",
+  async (refetchStatus) => {
+    const previousSettings: BudgetSettings = { budgetSystem: "flex", defaultApplyScope: "all_future" };
+    client.setQueryData(settingsKey, previousSettings);
+    seedOverspentDining();
+    const settingsRead = holdBudgetSettingsRead(true);
+    render(budgetTree());
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", diningMove));
+    const draft = within(screen.getByRole("dialog", moveDialog));
+    expect(draft.getByLabelText("From", { selector: "button" })).toHaveTextContent("Flexible");
+    expect(draft.getByRole("radio", { name: /All future months/ })).toBeChecked();
+    expect(draft.getByRole("button", { name: "Move" })).toBeEnabled();
+    expect(client.getQueryState(settingsKey)).toMatchObject({ isInvalidated: false, fetchStatus: "idle", data: previousSettings });
+
+    // A settings save through the real hook invalidates the shared cache while the other editor is open.
+    const { result } = renderHook(useUpdateBudgetSettings, {
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+    });
+    const token = vi.spyOn(csrf, "getCsrfToken").mockResolvedValue("budget-settings-test-token");
+    try {
+      await act(async () => { expect(await result.current.mutateAsync(categorySettings)).toEqual(categorySettings); });
+    } finally {
+      token.mockRestore();
+    }
+    await waitFor(() => expect(client.getQueryState(settingsKey)).toMatchObject({
+      status: "success", fetchStatus: "fetching", isInvalidated: true, data: previousSettings,
+    }));
+    if (refetchStatus === "error") {
+      await settingsRead.fail();
+      await waitFor(() => expect(client.getQueryState(settingsKey)).toMatchObject({
+        status: "error", fetchStatus: "idle", isInvalidated: true, data: previousSettings,
+      }));
+    }
+    await tryUnconfirmedMove(user, false);
+    await tryUnconfirmedMove(user);
+    await settingsRead.recover(refetchStatus);
+    await expectDeliberateCategoryMove(user);
+  },
+);
+
+it.each([
+  { state: "confirmed", invalidate: false },
+  { state: "invalidated", invalidate: true },
+])("checks $state settings when submitting a prefilled Flex move in the same turn", async ({ invalidate }) => {
+  const previousSettings: BudgetSettings = { budgetSystem: "flex", defaultApplyScope: "all_future" };
+  client.setQueryData(settingsKey, previousSettings);
+  seedOverspentDining();
+  render(budgetTree());
+  await userEvent.click(await screen.findByRole("button", diningMove));
+  const draft = within(screen.getByRole("dialog", moveDialog));
+  expect(draft.getByLabelText("From", { selector: "button" })).toHaveTextContent("Flexible");
+  expect(draft.getByRole("radio", { name: /All future months/ })).toBeChecked();
+  const submit = draft.getByRole("button", { name: "Move" });
+
+  act(() => {
+    if (invalidate) void client.invalidateQueries({ queryKey: settingsKey, exact: true, refetchType: "none" });
+    expect(client.getQueryState(settingsKey)).toMatchObject({
+      status: "success", fetchStatus: "idle", isInvalidated: invalidate, data: previousSettings,
+    });
+    // Click the already-rendered control before the observer can apply the invalidation.
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+  });
+
+  if (invalidate) {
+    expect(mocks.move).not.toHaveBeenCalled();
+  } else {
+    expect(mocks.move).toHaveBeenCalledExactlyOnceWith({
+      fromBudgetId: "flexible-budget", toBudgetId: "dining-budget", amount: { amount: "75.5", currency: "ZMW" },
+      applyScope: "all_future", year: 2026, month: 3, months: 12,
+    }, expect.anything());
+  }
+});
+
 it("updates the selected sibling budget and follows through on its forecast only", () => {
-  mocks.settings.defaultApplyScope = "all_future";
+  setCategoryBudgetSettings("all_future");
   const selected = progress("dining", "Dining", "500.00");
   const sibling = { ...progress("dining", "Dining", "275.00"), id: "month-only-parent" };
   client.setQueryData(periodProgressKey(2026, 3), [sibling, selected]);
@@ -191,7 +361,7 @@ it.each([
   { changed: "identity", newer: { id: "replacement" } },
   { changed: "denomination", newer: { amount: { amount: "500.00", currency: "USD" } } },
 ])("refuses the first write if the selected $changed changed while the chooser was open", async ({ newer }) => {
-  mocks.settings.defaultApplyScope = "all_future";
+  setCategoryBudgetSettings("all_future");
   mountMarch();
   const chooser = openBudgetChooser();
   act(() => {
@@ -448,7 +618,7 @@ function expectForecastWrite(amount: string, currency: string) {
 }
 
 it("keeps an edited March Budget confirmation mounted through uncached April progress", async () => {
-  mocks.settings.defaultApplyScope = "all_future";
+  setCategoryBudgetSettings("all_future");
   const finishApril = deferUncachedApril();
   mountMarch();
   const chooser = openBudgetChooser();
@@ -477,7 +647,7 @@ it("keeps an edited March Budget confirmation mounted through uncached April pro
 });
 
 it("keeps the March Forecast amount, denomination, and chosen scope through uncached April", async () => {
-  mocks.settings.defaultApplyScope = "all_future";
+  setCategoryBudgetSettings("all_future");
   mocks.forecastData = {
     range: [{ year: 2026, month: 3 }],
     budgets: [{
@@ -584,7 +754,7 @@ it.each(["available", "withheld", "pending"] as const)(
 );
 
 it("retires a pending follow-up when the authority that opened March's confirmation changes", () => {
-  mocks.settings.defaultApplyScope = "all_future";
+  setCategoryBudgetSettings("all_future");
   const view = mountMarch();
   const chooser = openBudgetChooser();
   fireEvent.click(chooser.getByRole("button", { name: "Save" }));
@@ -626,7 +796,7 @@ it("blocks a March create if the March cache becomes withheld after opening the 
 it.each(["this_month", "all_future"] as const)(
   "refuses a March %s update after the original budget ID becomes withheld",
   async (scope) => {
-    mocks.settings.defaultApplyScope = scope;
+    setCategoryBudgetSettings(scope);
     mountMarch();
     openBudgetChooser();
 
@@ -692,7 +862,7 @@ it.each(["USD", undefined])(
 );
 
 it("stops the delayed all-future follow-up when March withholds the newly created budget ID", async () => {
-  mocks.settings.defaultApplyScope = "all_future";
+  setCategoryBudgetSettings("all_future");
   client.setQueryData(periodProgressKey(2026, 3), [progress("groceries", "Groceries", "900.00")]);
   render(budgetTree());
   fireEvent.click(await screen.findByRole("button", { name: "Show 1 unbudgeted" }));

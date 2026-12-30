@@ -55,6 +55,8 @@ export default function Budget() {
     budgets: budgetData.apiBudgets,
     householdId: budgetData.householdId,
     defaultApplyScope: budgetData.defaultApplyScope,
+    confirmedBudgetSystem: budgetData.confirmedBudgetSystem,
+    canMoveOnSettings: budgetData.canMoveOnSettings,
     householdCurrency: budgetData.householdCurrency,
     unavailableBudgets: budgetData.unavailableBudgets,
     canCommitProgress: budgetData.canCommitProgress,

@@ -16,23 +16,38 @@ describe("useBudgetModals move targets", () => {
   });
   afterEach(() => retireOperationLifetime(operation));
 
-  const openFrom = (remaining: number, moveMoneyOptions: Options["moveMoneyOptions"]) => {
+  const openFrom = (remaining: number, moveMoneyOptions: Options["moveMoneyOptions"], confirmedBudgetSystem: Options["confirmedBudgetSystem"]) => {
     const mutation = { mutate: vi.fn(), isPending: false };
-    const options = { selectedYear: 2026, selectedMonth: 2, householdId: "household", moveMoneyOptions,
+    const options = { selectedYear: 2026, selectedMonth: 2, householdId: "household", moveMoneyOptions, confirmedBudgetSystem,
       createBudget: mutation, updateBudget: mutation, updateBudgetForecast: mutation, moveBudgetAmount: mutation } as unknown as Options;
-    const { result } = renderHook(() => useBudgetModals(options));
+    const { result, rerender } = renderHook((changed: Partial<Options>) => useBudgetModals({ ...options, ...changed }), { initialProps: {} });
     const item: BudgetCategory = { id: "cat", budgetId: "rent", name: "Rent", icon: () => null, budget: 100, actual: 100 - remaining, remaining };
     act(() => result.current.handleMoveMoney(item));
-    return result.current.moveMoneyState;
+    return { state: () => result.current.moveMoneyState, rerender };
   };
   const plain = [{ id: "dining" }, { id: "rent" }], flex = [{ id: "dining" }, { id: "flex", isFlexBucket: true }, { id: "rent" }];
 
   it.each([
-    ["takes money from the budget that was clicked", 40, plain, { fromBudgetId: "rent", toBudgetId: "", amount: "" }],
-    ["brings money to an overspent budget, from a source the user picks", -12.5, plain, { fromBudgetId: "", toBudgetId: "rent", amount: "12.50" }],
-    ["takes money from the flex budget on the flex system", -12.5, flex, { fromBudgetId: "flex", toBudgetId: "rent", amount: "12.50" }],
-  ])("%s", (_case, remaining, options, expected) => {
-    expect(openFrom(remaining, options)).toMatchObject(expected);
+    ["takes money from the budget that was clicked", 40, plain, "category", { fromBudgetId: "rent", toBudgetId: "", amount: "" }],
+    ["brings money to an overspent budget, from a source the user picks", -12.5, plain, "category", { fromBudgetId: "", toBudgetId: "rent", amount: "12.50" }],
+    ["takes money from the flex budget on the flex system", -12.5, flex, "flex", { fromBudgetId: "flex", toBudgetId: "rent", amount: "12.50" }],
+  ] as const)("%s", (_case, remaining, options, system, expected) => {
+    expect(openFrom(remaining, [...options], system).state()).toMatchObject(expected);
+  });
+
+  it("opens nothing until the budget settings are known", () => {
+    expect(openFrom(-12.5, flex, undefined).state()).toBeNull();
+  });
+
+  it.each([
+    ["the budget system", { confirmedBudgetSystem: "category" }],
+    ["the flex budget", { moveMoneyOptions: [{ id: "dining" }, { id: "new-flex", isFlexBucket: true }, { id: "rent" }] }],
+    ["whether the settings are known", { confirmedBudgetSystem: undefined }],
+  ] as const)("drops an open move when %s changes", (_case, changed) => {
+    const { state, rerender } = openFrom(-12.5, flex, "flex");
+    expect(state()).not.toBeNull();
+    rerender(changed as Partial<Options>);
+    expect(state()).toBeNull();
   });
 });
 

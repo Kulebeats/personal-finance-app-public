@@ -7,7 +7,7 @@ import { signInAs } from "./utils/fixture-session";
 import { selectRadixOption } from "./utils/locators";
 import { moneyValue } from "./utils/money-value";
 import { testWithMutants } from "./utils/mutants";
-import { kwacha, storedValue } from "./utils/observe";
+import { kwacha, storedMoney, storedValue } from "./utils/observe";
 import { readBack, submitStep, type SubmitStep } from "./utils/submit";
 
 /** Its corrupt mutant moves one kwacha more than the amount shown. */
@@ -68,13 +68,13 @@ testWithMutants("an overspent budget is topped up from another for one month, an
       headers: { "x-capital-subject": fixture.userId, "x-capital-household": fixture.householdId },
     });
     expect(response.status()).toBe(200);
-    const { data } = await response.json() as { data: { budgets: { id: string; periods: { amount: { amount: string } }[] }[] } };
-    const limit = data.budgets.find((budget) => budget.id === ids.dining)?.periods[0].amount.amount;
-    if (limit === undefined) throw new Error("the forecast does not list the Dining budget");
-    return limit;
+    interface Period { year: number; month: number; amount: { amount: string; currency: string } | null }
+    const { data } = await response.json() as { data: { budgets: { id: string; periods: Period[] }[] } };
+    const period = data.budgets.find((budget) => budget.id === ids.dining)?.periods
+      .find((candidate) => candidate.year === year && candidate.month === monthNumber);
+    if (!period?.amount) throw new Error(`the forecast has no Dining limit for ${month}`);
+    return period.amount;
   };
-  /** What a limit gained over Dining's usual 500.00. */
-  const gained = async (limit: string) => moneyValue(await storedValue("SELECT ($1::numeric - 500)::text AS value", [limit]), "ZMW");
 
   await signInAs(page, fixture);
   await page.goto("/budget");
@@ -99,8 +99,13 @@ testWithMutants("an overspent budget is topped up from another for one month, an
 
   expect((await submitStep(page, MOVE, () => move.click())).status()).toBe(200);
   await readBack(MOVE, moneyValue("120.00", "ZMW"), {
-    api: async () => gained(await servedLimit()),
-    database: async () => gained(await storedValue("SELECT budget_amount::text AS value FROM budget_periods WHERE budget_id=$1", [ids.dining])),
+    // What the limit gained over Dining's usual 500.00, in the currency each source gives it.
+    api: async () => {
+      const { amount: limit, currency } = await servedLimit();
+      return storedMoney("SELECT ($1::numeric - 500)::text AS amount, $2::text AS currency", [limit, currency]);
+    },
+    database: () => storedMoney(`SELECT (budget_amount - 500)::text AS amount, currency
+      FROM budget_periods WHERE budget_id=$1 AND start_date=$2`, [ids.dining, month]),
   });
   expect(await monthLimit(ids.dining)).toBe(`${month} 620.00 ZMW`);
   expect(await monthLimit(ids.transport)).toBe(`${month} 680.00 ZMW`);

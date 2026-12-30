@@ -12,7 +12,10 @@ import { householdCalendarToday, useCalendarYearMonth } from "@/lib/calendarZone
 import { useBudgetRecognitionDay } from "./useBudgetRecognitionDay";
 import { useCategories, useHousehold, type Category, type CategoryGroup } from "@/hooks/use-settings";
 import { useGoals } from "@/hooks/useGoals";
+import { useQueryClient } from "@tanstack/react-query";
 import {
+  budgetKeys,
+  type BudgetSettings,
   useBudgetProgress,
   useBudgetSettings,
   useUpdateBudgetSettings,
@@ -95,7 +98,8 @@ export function useBudgetPageData() {
     includeArchived: false,
     includeCompleted: false,
   });
-  const { data: budgetSettings } = useBudgetSettings();
+  const { data: budgetSettings, isError: isSettingsError, fetchStatus: settingsFetch, isStale: isSettingsStale } = useBudgetSettings();
+  const queryClient = useQueryClient();
   const updateBudgetSettings = useUpdateBudgetSettings();
   const recalculateBudgets = useRecalculateBudgets();
   const clearBudgets = useClearBudgets();
@@ -112,9 +116,19 @@ export function useBudgetPageData() {
   useLayoutEffect(() => {
     setDetail(current => current?.periodKey === periodKey ? current : null);
   }, [periodKey]);
-  const [budgetSystem, setBudgetSystem] = useState<"flex" | "category">("flex");
-  const [defaultApplyScope, setDefaultApplyScope] =
-    useState<ApplyScope>("all_future");
+  // Known only while the last read stands: after a save the old settings stay cached until the read
+  // that replaces them succeeds. The result does not carry isInvalidated; the other fields change with it.
+  const confirmedBudgetSystem = useMemo(() =>
+    isSettingsError || queryClient.getQueryState(budgetKeys.settings())?.isInvalidated ? undefined : budgetSettings?.budgetSystem,
+  [queryClient, budgetSettings, isSettingsError, settingsFetch, isSettingsStale]);
+  // A click can come before that change renders, so a move reads the cache once more.
+  const canMoveOnSettings = () => {
+    const state = queryClient.getQueryState<BudgetSettings>(budgetKeys.settings());
+    return state?.status === "success" && !state.isInvalidated && state.data?.budgetSystem === confirmedBudgetSystem;
+  };
+  // Shown while the settings are unknown; moving money waits for the real ones.
+  const budgetSystem = budgetSettings?.budgetSystem ?? "flex";
+  const defaultApplyScope: ApplyScope = budgetSettings?.defaultApplyScope ?? "all_future";
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isWalkthroughActive, setIsWalkthroughActive] = useState(false);
   const [summaryTab, setSummaryTab] = useState<
@@ -142,13 +156,6 @@ export function useBudgetPageData() {
       setViewMode("budget");
     }
   }, [isMobile, viewMode]);
-
-  // Sync budget settings
-  useEffect(() => {
-    if (!budgetSettings) return;
-    setBudgetSystem(budgetSettings.budgetSystem);
-    setDefaultApplyScope(budgetSettings.defaultApplyScope);
-  }, [budgetSettings]);
 
   // Use the new hook for group management and calculations
   const {
@@ -223,6 +230,8 @@ export function useBudgetPageData() {
   const moveMoneyDisabledReason =
     !progress
       ? "Budget progress could not be confirmed. Try again after it loads."
+      : !confirmedBudgetSystem
+        ? "Your budget settings could not be confirmed. Try again after they load."
       : moveMoneyOptions.length === 0
         ? "No budgets available to move."
         : budgetSystem === "flex" && !flexBudgetOption
@@ -274,6 +283,8 @@ export function useBudgetPageData() {
     selectedItem,
     setSelectedItem,
     budgetSystem,
+    confirmedBudgetSystem,
+    canMoveOnSettings,
     defaultApplyScope,
     isSettingsOpen,
     setIsSettingsOpen,

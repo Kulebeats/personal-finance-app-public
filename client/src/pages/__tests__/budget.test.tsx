@@ -50,6 +50,7 @@ vi.mock("@/hooks/useBudgets", () => ({
   // (even though these tests never open the modal, the hook still runs).
   budgetKeys: {
     all: ["budgets"],
+    settings: () => ["budgets", "settings"],
     progress: (year: number, month: number) => [
       "budgets",
       "progress",
@@ -217,6 +218,8 @@ describe("Budget page", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
+    // Moving money reads the settings again from the cache at the moment of the click.
+    queryClient.setQueryData(["budgets", "settings"], mockUseBudgetSettings().data);
     seed?.(queryClient);
     const tree = () => (
       <QueryClientProvider client={queryClient}>
