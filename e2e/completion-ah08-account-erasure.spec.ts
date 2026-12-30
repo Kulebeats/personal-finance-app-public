@@ -61,10 +61,17 @@ function responseFor(page: Page, path: string, method: "GET" | "POST" = "POST") 
   return page.waitForResponse(response => response.url() === url && response.request().method() === method);
 }
 
-/** Reads the body as it arrives: the app then leaves for /login, and the browser drops unread bodies. */
 async function answerFor(page: Page, path: string) {
   const response = await responseFor(page, path);
   return { response, body: await response.json() };
+}
+
+/** The app leaves for /login once erased, and the browser drops unread bodies: hold that page until they are read. */
+async function holdSignInUntil(page: Page, read: Promise<unknown>) {
+  await page.route(url => url.pathname === "/login", async route => {
+    await read.catch(() => undefined); // The caller awaits the same promise and reports its failure.
+    await route.fallback();
+  }); // Not { times: 1 }: expiring drops interception under the harness's own route.
 }
 
 async function expectScope(response: Response, userId: string, householdId: string | null) {
@@ -101,10 +108,10 @@ async function eraseFromSecurity(page: Page, subject: Subject, householdId: stri
 
   const stepUp = page.getByRole("dialog", { name: "Confirm it's you", exact: true });
   await stepUp.getByLabel("Password", { exact: true }).fill(subject.password);
-  const [verified, erased] = await Promise.all([
-    answerFor(page, STEP_UP), answerFor(page, DELETE_ACCOUNT),
-    stepUp.getByRole("button", { name: "Confirm", exact: true }).click(),
-  ]);
+  const answers = Promise.all([answerFor(page, STEP_UP), answerFor(page, DELETE_ACCOUNT)]);
+  await holdSignInUntil(page, answers);
+  await stepUp.getByRole("button", { name: "Confirm", exact: true }).click();
+  const [verified, erased] = await answers;
   await expectScope(verified.response, subject.userId, householdId);
   expect(verified.response.status()).toBe(200);
   expect(verified.body.success).toBe(true);
