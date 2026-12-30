@@ -117,6 +117,19 @@ describe("NetWorthChangesWidget history captions", () => {
     }));
   });
 
+  it("shows a fall with a minus sign, not by colour alone", () => {
+    changes.data = response({
+      insufficientHistory: false,
+      totalChange: zmw("-400.00"),
+      periods: [{
+        period: "2026-02-28", startPeriod: "2026-01-31", spansGap: false,
+        startNetWorth: zmw("1000.00"), endNetWorth: zmw("600.00"), change: zmw("-400.00"), changePct: -40,
+      }],
+    });
+    render(<NetWorthChangesWidget />);
+    expect(screen.getByText("Total Change").nextElementSibling).toHaveTextContent(/^-ZMW\s*400$/);
+  });
+
   it("keeps an unavailable average and an unknown display unit explicit", () => {
     changes.data = response({
       range: { from: "2026-01-01", to: "2026-03-31", currency: "" },
