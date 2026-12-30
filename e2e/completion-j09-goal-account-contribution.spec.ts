@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Locator } from "@playwright/test";
+import type { Locator, Response } from "@playwright/test";
 import { createCompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { expect } from "./protected-test";
@@ -43,6 +43,27 @@ testWithMutants("a goal is paid from an account, and going past its target needs
   const storedBalance = () => storedMoney("SELECT balance::text AS amount, currency FROM accounts WHERE id = $1", [accountId]);
   const expenses = () => storedValue(`SELECT coalesce(string_agg(amount::text, ',' ORDER BY created_at), 'none') AS value
     FROM transactions WHERE account_id = $1 AND type = 'expense' AND is_excluded_from_budget`, [accountId]);
+  const sent: { path: string; accountId?: string; confirmOverfund?: boolean }[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (request.method() === "POST" && CONTRIBUTE.path.test(pathname)) sent.push({ path: pathname, ...request.postDataJSON() });
+  });
+  const newPayment = async (response: Response) => {
+    expect(response.status()).toBe(201);
+    const { data } = await response.json() as { data: { transactionId: string; replayed: boolean } };
+    expect(data.replayed).toBe(false);
+    return data.transactionId;
+  };
+  /** The payment's expense, link, contribution and audits, each found by its own transaction's ID. */
+  const records = (transactionId: string) => storedValue(`SELECT concat_ws('; ',
+      (SELECT 'expense ' || amount FROM transactions WHERE id = $1 AND account_id = $3 AND type = 'expense'),
+      (SELECT string_agg('link ' || amount, ',') FROM transaction_goal_links WHERE transaction_id = $1 AND goal_id = $2 AND link_type = 'contribution'),
+      (SELECT string_agg('contribution ' || amount, ',') FROM goal_contributions WHERE transaction_id = $1 AND goal_id = $2),
+      (SELECT string_agg(action || ' ' || entity_type, ',') FROM audit_logs WHERE user_id = $4 AND household_id = $5
+        AND entity_type = 'transaction' AND entity_id = $1),
+      (SELECT string_agg(action || ' ' || entity_type, ',') FROM audit_logs WHERE user_id = $4 AND household_id = $5
+        AND entity_type = 'goal' AND entity_id = $2 AND details->>'transactionId' = $1::text)) AS value`,
+    [transactionId, goalId, accountId, userId, householdId]);
 
   await signInAs(page, fixture);
   await page.goto("/goals");
@@ -71,8 +92,7 @@ testWithMutants("a goal is paid from an account, and going past its target needs
   for (const control of [from, amount, date, send, dialog.getByRole("button", { name: "Cancel", exact: true })]) await expectTouchable(control);
   await page.setViewportSize({ width: 1280, height: 800 });
 
-  const paid = await submitStep(page, CONTRIBUTE, () => send.click());
-  expect(paid.status()).toBe(201);
+  const first = await newPayment(await submitStep(page, CONTRIBUTE, () => send.click()));
   await readBack(CONTRIBUTE, moneyValue(FIRST, CURRENCY), {
     api: async () => {
       const response = await page.request.get(`/api/goals/${goalId}`, { headers });
@@ -96,17 +116,21 @@ testWithMutants("a goal is paid from an account, and going past its target needs
   await expect(confirm).toBeVisible();
   await expect(send).toBeDisabled();
   expect(await expenses()).toBe(FIRST);
+  expect(sent).toHaveLength(1);
   await confirm.click();
-  expect((await submitStep(page, CONTRIBUTE, () => send.click())).status()).toBe(201);
+  const second = await newPayment(await submitStep(page, CONTRIBUTE, () => send.click()));
   await expect(dialog).toBeHidden();
   expect(await expenses()).toBe(`${FIRST},${SECOND}`);
   expect(await storedGoal()).toBe(moneyValue("220.50", CURRENCY));
   expect(await storedBalance()).toBe(moneyValue("1779.50", CURRENCY));
 
-  // Each payment is one audited expense and one audited link.
-  expect(await storedValue(`SELECT string_agg(action || ' ' || entity_type, ',' ORDER BY action, entity_type) AS value
-    FROM audit_logs WHERE household_id = $1 AND user_id = $2 AND action IN ('CREATE', 'LINK')`, [householdId, userId]))
-    .toBe("CREATE transaction,CREATE transaction,LINK goal,LINK goal");
+  const path = `/api/goals/${goalId}/contributions/from-account`;
+  expect(sent.map(({ path: to, accountId: account, confirmOverfund }) => ({ to, account, confirmOverfund }))).toEqual([
+    { to: path, account: accountId, confirmOverfund: undefined }, { to: path, account: accountId, confirmOverfund: true }]);
+  expect(second).not.toBe(first);
+  for (const [id, paid] of [[first, FIRST], [second, SECOND]]) {
+    expect(await records(id)).toBe(`expense ${paid}; link ${paid}; contribution ${paid}; CREATE transaction; LINK goal`);
+  }
 
   await page.goto("/accounts");
   await expect(page.getByText(ACCOUNT_NAME, { exact: true }).first()).toBeVisible();

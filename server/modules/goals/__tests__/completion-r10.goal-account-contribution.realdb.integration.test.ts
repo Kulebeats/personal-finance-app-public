@@ -9,16 +9,18 @@
  * The household's USD→ZMW rate for the source date is 20.
  */
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
-import { and, eq, like } from "drizzle-orm";
+import { and, eq, inArray, like } from "drizzle-orm";
 import {
-  accounts, auditLogs, goals, householdFxRateOverrides, householdMembers, households, notifications,
-  transactionGoalLinks, transactions, users,
+  accounts, auditLogs, goalActivityLog, goalContributions, goals, householdFxRateOverrides, householdMembers,
+  households, notifications, outboxEvents, transactionCreateOwnerIntents, transactionGoalLinks, transactions, users,
 } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { hashPassword } from "../../../auth";
 import { getTestApp } from "../../../__tests__/fixtures";
+import { NotFoundError } from "../../../core/errors";
+import { goalService } from "../goals.service";
 
 type Member = { id: string; cookie: string };
 
@@ -146,6 +148,80 @@ describe("A contribution from an account is the expense and its link, together o
     const written = await writtenFor(goalId);
     expect([written.expenses.length, written.links, written.linkAudits, written.currentAmount]).toEqual([1, 1, 1, "50.00"]);
     expect(await balance(ids.zmw)).toBe("4950.00");
+  });
+
+  it("replays the committed contribution when the response goal read returned 404", async () => {
+    const goalId = await makeGoal("0.00");
+    const accountId = randomUUID();
+    await db.insert(accounts).values({
+      id: accountId, householdId, name: "Synthetic response failure account", type: "checking",
+      currency: "ZMW", initialBalance: "100.00", balance: "100.00",
+    });
+    const body = { accountId, amount: { amount: "13.25", currency: "ZMW" }, idempotencyKey: randomUUID() };
+
+    async function readback() {
+      const expenses = await db.select().from(transactions).where(eq(transactions.accountId, accountId));
+      const entityIds = [goalId, accountId, ...expenses.map(({ id }) => id)];
+      const [links, contributions, activity, intents, audits, events, accountBalance, [goal]] = await Promise.all([
+        db.select().from(transactionGoalLinks).where(eq(transactionGoalLinks.goalId, goalId)),
+        db.select().from(goalContributions).where(eq(goalContributions.goalId, goalId)),
+        db.select().from(goalActivityLog).where(eq(goalActivityLog.goalId, goalId)),
+        db.select().from(transactionCreateOwnerIntents)
+          .where(eq(transactionCreateOwnerIntents.idempotencyKey, body.idempotencyKey)),
+        db.select().from(auditLogs).where(inArray(auditLogs.entityId, entityIds)).orderBy(auditLogs.id),
+        db.select({ id: outboxEvents.id, eventType: outboxEvents.eventType, aggregateId: outboxEvents.aggregateId })
+          .from(outboxEvents).where(inArray(outboxEvents.aggregateId, entityIds)),
+        balance(accountId),
+        db.select({ currentAmount: goals.currentAmount }).from(goals).where(eq(goals.id, goalId)),
+      ]);
+      return { expenses, links, contributions, activity, intents, audits, events, accountBalance, goal };
+    }
+
+    // The controller calls getViewerGoal after the contribution transaction has committed.
+    const readViewerGoal = goalService.getViewerGoal.bind(goalService);
+    const responseError = new NotFoundError("Goal response not found");
+    let responseReadFailed = false;
+    const viewerRead = vi.spyOn(goalService, "getViewerGoal").mockImplementation(async (id, actor) => {
+      if (!responseReadFailed && id === goalId && actor.householdId === householdId && actor.userId === alice.id) {
+        responseReadFailed = true;
+        throw responseError;
+      }
+      return readViewerGoal(id, actor);
+    });
+    try {
+      const failed = await contribute(goalId, body).expect(404);
+      expect(failed.body).toMatchObject({ success: false, error: { code: "NOT_FOUND", message: responseError.message } });
+      expect(responseReadFailed).toBe(true);
+    } finally {
+      viewerRead.mockRestore();
+    }
+
+    const committed = await readback();
+    expect(committed.expenses).toHaveLength(1);
+    const [{ id: transactionId }] = committed.expenses;
+    expect(committed).toMatchObject({
+      expenses: [{ type: "expense", householdId, accountId, amount: "13.25", currency: "ZMW", date: SOURCE_DATE,
+        idempotencyKey: body.idempotencyKey, postedBalanceDelta: "-13.25" }],
+      links: [{ goalId, transactionId, linkType: "contribution", amount: "13.25", appliedDelta: "13.25" }],
+      contributions: [{ goalId, transactionId, amount: "13.25", appliedDelta: "13.25" }],
+      activity: [{ goalId, activityType: "transaction_linked", amount: "13.25" }],
+      intents: [{ transactionId, householdId, idempotencyKey: body.idempotencyKey, actorUserId: alice.id,
+        operation: "ordinary", postingConfirmed: true, requestDigest: expect.stringMatching(/^v1:[0-9a-f]{64}$/) }],
+      events: [{ eventType: "transaction.created", aggregateId: transactionId }],
+      accountBalance: "86.75",
+      goal: { currentAmount: "13.25" },
+    });
+    expect(committed.audits).toHaveLength(2);
+    expect(committed.audits).toEqual(expect.arrayContaining([
+      expect.objectContaining({ householdId, userId: alice.id, action: "CREATE", entityType: "transaction",
+        entityId: transactionId, details: expect.objectContaining({ operation: "goalContributionFromAccount", goalId }) }),
+      expect.objectContaining({ householdId, userId: alice.id, action: "LINK", entityType: "goal", entityId: goalId,
+        details: expect.objectContaining({ transactionId, linkId: committed.links[0].id }) }),
+    ]));
+
+    const replay = await contribute(goalId, body).expect(200);
+    expect(replay.body).toMatchObject({ success: true, data: { transactionId, replayed: true, goal: { id: goalId } } });
+    expect(await readback()).toEqual(committed);
   });
 
   it("refuses a key already used for another goal, and writes nothing for it", async () => {

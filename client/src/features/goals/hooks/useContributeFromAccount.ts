@@ -3,8 +3,9 @@
  * link to the goal commit together or not at all (#245, Astra round 2). A refusal
  * leaves nothing behind, so the same request (same key) can simply be sent again.
  */
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { apiCall, type ApiError } from "@/lib/api";
+import { useQueryClient } from "@tanstack/react-query";
+import type { ApiError } from "@/lib/api";
+import { useHouseholdActionMutation } from "@/hooks/household-action-online";
 import { invalidateGoalsAfterWrite } from "@/lib/goal-detail-freshness";
 import { normalizeGoalResult, type GoalWire } from "../goalMoney";
 import { transactionKeys } from "@/hooks/useTransactions";
@@ -36,11 +37,12 @@ export function isOverfundRefusal(error: unknown): boolean {
   return (error as ApiError).status === 409 && /Confirm overfunding/.test(error.message);
 }
 
+/** The goal is bound as it is sent, and an offline send is refused: a queued one could reach a goal chosen later. */
 export function useContributeFromAccount(goalId: string) {
   const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async (input: AccountContributionInput) => {
-      const res = await apiCall<AccountContributionResponse>(`/goals/${goalId}/contributions/from-account`, {
+  const mutation = useHouseholdActionMutation({
+    mutationFn: async ({ goalId, input }: { goalId: string; input: AccountContributionInput }, admission) => {
+      const res = await admission.send<AccountContributionResponse>(`/goals/${goalId}/contributions/from-account`, {
         method: "POST",
         body: JSON.stringify(input),
       });
@@ -54,4 +56,8 @@ export function useContributeFromAccount(goalId: string) {
       invalidateReportsForChange(queryClient, "transaction");
     },
   });
+  return {
+    isPending: mutation.isPending,
+    mutateAsync: (input: AccountContributionInput) => mutation.mutateAsync({ goalId, input }),
+  };
 }

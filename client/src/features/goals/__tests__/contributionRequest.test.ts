@@ -25,7 +25,17 @@ describe("contributionRequestFor", () => {
       afterContributionFailure(sent, failure(409, "Confirm overfunding to continue")),
       afterContributionFailure(sent, new TypeError("Failed to fetch")),
       afterContributionFailure(sent, failure(503, "Service unavailable")),
-    ]).toEqual([null, sent, sent, sent]);
+      // The goal is read again after the write commits, so a 404 can follow a recorded contribution.
+      afterContributionFailure(sent, failure(404, "Goal not found")),
+    ]).toEqual([null, sent, ...Array(3).fill({ ...sent, isUnanswered: true })]);
+  });
+
+  it("keeps a request whose outcome is unknown through later refusals", () => {
+    const sent = contributionRequestFor(null, "key-1", () => request("savings-1"));
+    const unanswered = afterContributionFailure(sent, new TypeError("Failed to fetch"));
+    for (const status of [403, 409, 422, 429]) {
+      expect(afterContributionFailure(unanswered, Object.assign(new Error("Refused"), { status }))).toEqual(unanswered);
+    }
   });
 
   it("builds a new request once the key changes", () => {
