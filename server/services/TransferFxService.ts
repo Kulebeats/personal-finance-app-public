@@ -28,6 +28,8 @@ export interface FxCalculationParams {
   toCurrency: string;
   baseCurrency: string;
   householdId: string;
+  /** The day the transfer is booked on, YYYY-MM-DD: the household amount uses that day's rate. */
+  date: string;
   fxRate?: string | null;
   fxSource?: string;
 }
@@ -38,7 +40,7 @@ export interface FxCalculationParams {
 export async function calculateFxData(
   params: FxCalculationParams
 ): Promise<FxData> {
-  const { amount, fromCurrency, toCurrency, baseCurrency, householdId, fxRate, fxSource } = params;
+  const { amount, fromCurrency, toCurrency, baseCurrency, householdId, date, fxRate, fxSource } = params;
 
   if (!fxRate) {
     throw new ValidationError(
@@ -87,21 +89,17 @@ export async function calculateFxData(
     convertedAmountCurrency = toCurrency;
 
     try {
-      const { getLatestFxRates } = await import("../core/calculations");
-      const fxRatesToBase = await getLatestFxRates(
-        [fromCurrency, toCurrency],
-        baseCurrency,
-        householdId
-      );
+      const { readDatedFlowRates } = await import("../repositories/fx/datedFlowRates");
+      const fxRatesToBase = await readDatedFlowRates([fromCurrency, toCurrency], baseCurrency, householdId, date);
 
       const fromToBaseRate = fxRatesToBase.get(fromCurrency);
       const toToBaseRate = fxRatesToBase.get(toCurrency);
 
-      if (fromToBaseRate && fromToBaseRate > 0) {
+      if (fromToBaseRate) {
         const convertedToBase = new Decimal(amount.toString()).times(fromToBaseRate);
         convertedAmountBase = roundMoney(convertedToBase, 2);
         convertedAmountCurrency = baseCurrency;
-      } else if (toToBaseRate && toToBaseRate > 0) {
+      } else if (toToBaseRate) {
         // Derive from->base using provided from->to fxRate and to->base rate
         const derivedFromToBaseRate = fxRateDecimal.times(toToBaseRate);
         const convertedToBase = new Decimal(amount.toString()).times(derivedFromToBaseRate);
@@ -157,6 +155,11 @@ export async function calculateFxData(
     convertedAmount: convertedAmountBase,
     convertedAmountCurrency,
   };
+}
+
+/** `convertedAmount` is the household-currency amount; without a rate to that currency there is none to store. */
+export function householdConvertedAmount(fxData: FxData, baseCurrency: string): string | null {
+  return fxData.convertedAmountCurrency === baseCurrency ? fxData.convertedAmount : null;
 }
 
 /**

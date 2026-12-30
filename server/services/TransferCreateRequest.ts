@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import Decimal from "decimal.js";
 import { Money, roundMoney } from "../core/money";
 import { calendarClock, householdDateAt } from "./householdCalendarToday";
-import { calculateFxData } from "./TransferFxService";
+import { calculateFxData, householdConvertedAmount } from "./TransferFxService";
 import { ValidationError } from "../utils/errorHandler";
 
 export interface TransferOptions {
@@ -95,17 +95,19 @@ export class TransferCreateRequest {
       household = await householdRepository.findById(householdId);
     }
     let fx;
+    const baseCurrency = household?.currency ?? "ZMW";
+    const date = input.date || householdDateAt(calendarClock.now(), household?.timeZone);
     if (convert) {
-      fx = await calculateFxData({ amount, fromCurrency, toCurrency, baseCurrency: household?.currency ?? "ZMW",
-        householdId, fxRate: input.fxRate, fxSource: input.fxSource });
+      fx = await calculateFxData({ amount, fromCurrency, toCurrency, baseCurrency,
+        householdId, date, fxRate: input.fxRate, fxSource: input.fxSource });
     }
     const posting: TransferPosting = {
-      householdId, ownerUserId: userId, date: input.date || householdDateAt(calendarClock.now(), household?.timeZone),
+      householdId, ownerUserId: userId, date,
       name: input.name, notes: input.notes, idempotencyKey: input.idempotencyKey, audit: input.audit,
       currency: fromCurrency, destinationCurrency: toCurrency,
       destinationAmount: fx ? roundMoney(new Decimal(amount.toString()).times(fx.fxRate), 2) : amount.toString(),
       ...(fx && { fxRate: fx.fxRate, fxBaseCurrency: fx.fxBaseCurrency, fxQuoteCurrency: fx.fxQuoteCurrency,
-        fxTimestamp: fx.fxTimestamp, fxSource: fx.fxSource, convertedAmount: fx.convertedAmount }),
+        fxTimestamp: fx.fxTimestamp, fxSource: fx.fxSource, convertedAmount: householdConvertedAmount(fx, baseCurrency) ?? undefined }),
     };
     const request = Object.freeze(new TransferCreateRequest());
     prepared.set(request, { from, to, amount: amount.toString(), posting, terms });

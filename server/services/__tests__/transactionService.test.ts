@@ -81,6 +81,8 @@ vi.mock("../../core/calculations", () => ({
   getLatestFxRates: vi.fn().mockResolvedValue(new Map<string, number>()),
 }));
 
+vi.mock("../../repositories/fx/datedFlowRates", () => ({ readDatedFlowRates: vi.fn().mockResolvedValue(new Map<string, string>()) }));
+
 vi.mock("../RuleService", () => ({
   ruleService: {
     applyRules: vi.fn(async (transaction: any) => transaction),
@@ -606,7 +608,7 @@ describe("TransactionService", () => {
         await import("../../repositories/TransactionRepository");
       const { accountRepository } =
         await import("../../repositories/AccountRepository");
-      const { getLatestFxRates } = await import("../../core/calculations");
+      const { readDatedFlowRates } = await import("../../repositories/fx/datedFlowRates");
 
       (transactionRepository.findByIdempotencyKey as any).mockResolvedValue(
         undefined,
@@ -624,10 +626,10 @@ describe("TransactionService", () => {
         });
 
       // Provide USD->ZMW and EUR->ZMW rates; base currency is ZMW
-      (getLatestFxRates as any).mockResolvedValue(
-        new Map<string, number>([
-          ["USD", 20],
-          ["EUR", 25],
+      vi.mocked(readDatedFlowRates).mockResolvedValue(
+        new Map([
+          ["USD", "20"],
+          ["EUR", "25"],
         ]),
       );
 

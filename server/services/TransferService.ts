@@ -17,6 +17,8 @@ import { invalidateOnChangeAfterCommit } from "./CacheInvalidation";
 import { Money, roundMoney } from "../core/money";
 import Decimal from "decimal.js";
 import { TransferCreateRequest, serviceTransferTerms, transferAmount, validateTransferRate, type TransferOptions } from "./TransferCreateRequest";
+import { calculateFxData, householdConvertedAmount } from "./TransferFxService";
+import { householdRepository } from "../repositories/HouseholdRepository";
 import { authorizedTransferReplay, transferQuoteAccounts } from "../repositories/TransferReplay";
 
 import { lockTransactionCreateGrant } from "../repositories/TransactionCreateBoundary";
@@ -172,6 +174,13 @@ export class TransferService {
       ? roundMoney(new Decimal(newAmount.toString()).times(data.fxRate), 2)
       : newAmount.toString();
 
+    // NEW-35: the household amount these terms would book, used only if the edit changes them.
+    const baseCurrency = isCrossCurrency ? (await householdRepository.findById(householdId))?.currency : undefined;
+    const quoteDate = data.date || existing.date;
+    const requotedAmount = isCrossCurrency && baseCurrency
+      ? householdConvertedAmount(await calculateFxData({ amount: newAmount, fromCurrency: fromAccount.currency,
+        toCurrency: toAccount.currency, baseCurrency, householdId, date: quoteDate, fxRate: data.fxRate }), baseCurrency)
+      : null;
 
     const { outflow, inflow, affectedAccountIds } = await withTransaction(async (tx) => {
       await lockTransactionCreateGrant(tx, householdId, { createActor: { householdId, userId } });
@@ -284,6 +293,23 @@ export class TransferService {
           .where(eq(accounts.id, accountId));
       }
 
+      // A rename or note edit keeps the household amount booked with the pair: `undefined` leaves each leg's own.
+      // A new date takes that day's rate.
+      const sameTerms = isCrossCurrency && lockedOutflow.fxRate !== null && new Decimal(lockedOutflow.fxRate).eq(data.fxRate!) &&
+        lockedOutflow.accountId === data.fromAccountId && lockedInflow.accountId === data.toAccountId &&
+        newAmount.equals(new Money(lockedOutflow.amount)) && new Money(destinationAmount).equals(new Money(lockedInflow.amount));
+      const sameDay = metadata.date === undefined || (metadata.date === lockedOutflow.date && metadata.date === lockedInflow.date);
+      const keepsAmount = sameTerms && sameDay;
+      const needsDayRate = isCrossCurrency && fromAccount.currency !== baseCurrency && toAccount.currency !== baseCurrency;
+      if (!keepsAmount && needsDayRate && metadata.date === undefined) {
+        // An older pair can hold two dates; neither may silently decide the rate.
+        if (lockedOutflow.date !== lockedInflow.date) {
+          throw new ValidationError("Choose one date for this transfer", [{ field: "date", message: "The two sides have different dates" }]);
+        }
+        if (lockedOutflow.date !== quoteDate) throw new ConflictError("Transfer was modified. Refresh before saving your changes.");
+      }
+      const convertedAmount = keepsAmount ? undefined : requotedAmount;
+
       // FIX DATA-TRANSFER-002: Update outflow with FX metadata
       const [updatedOutflow] = await tx
         .update(transactions)
@@ -293,7 +319,7 @@ export class TransferService {
           amount: newAmount.toString(),
           ...metadata,
           ...outgoing,
-          convertedAmount: isCrossCurrency ? destinationAmount : null, // Store destination amount
+          convertedAmount,
           fxRate: isCrossCurrency && data.fxRate ? data.fxRate : null,
           updatedAt: pairVersion,
         })
@@ -309,7 +335,7 @@ export class TransferService {
           amount: destinationAmount, // Use converted amount for cross-currency
           ...metadata,
           ...incoming,
-          convertedAmount: isCrossCurrency ? newAmount.toString() : null, // Store source amount
+          convertedAmount,
           fxRate: isCrossCurrency && data.fxRate ? data.fxRate : null,
           updatedAt: pairVersion,
         })
