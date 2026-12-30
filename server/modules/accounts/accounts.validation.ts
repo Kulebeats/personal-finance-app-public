@@ -8,6 +8,7 @@
 
 import { strictBooleanSchema } from "../../core/validation/query-boolean";
 import { z } from "zod";
+import { requiredName } from "../../core/validation/required-name";
 import Decimal from "decimal.js";
 
 // ============================================================================
@@ -101,7 +102,7 @@ const dateStringSchema = z
   );
 
 const accountBaseSchema = z.object({
-  name: z.string().min(1).max(100),
+  name: requiredName(100),
   type: accountTypeSchema,
   subtype: accountSubtypeSchema,
   currency: z.string().length(3).default("ZMW"),

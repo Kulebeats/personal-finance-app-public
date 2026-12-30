@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requiredName } from "../../core/validation/required-name";
 
 /**
  * A merchant logo is either an external image URL or the path of a logo this
@@ -16,7 +17,7 @@ const logoUrlSchema = z
   .optional();
 
 export const createMerchantSchema = z.object({
-  name: z.string().min(1).max(255),
+  name: requiredName(255),
   logoUrl: logoUrlSchema,
   category: z.string().max(100).optional().nullable(),
   defaultCategoryId: z.string().uuid().optional().nullable(),
@@ -27,7 +28,7 @@ export const createMerchantSchema = z.object({
 });
 
 export const updateMerchantSchema = z.object({
-  name: z.string().min(1).max(255).optional(),
+  name: requiredName(255).optional(),
   logoUrl: logoUrlSchema,
   category: z.string().max(100).optional().nullable(),
   defaultCategoryId: z.string().uuid().optional().nullable(),

@@ -7,6 +7,7 @@
  */
 
 import { z } from "zod";
+import { requiredName } from "../../core/validation/required-name";
 
 // ============================================================================
 // Household Role Enum
@@ -24,7 +25,7 @@ export const householdRoleSchema = z.enum([
 // ============================================================================
 
 export const createHouseholdSchema = z.object({
-  name: z.string().min(1).max(100),
+  name: requiredName(100),
   currency: z.string().length(3).default("USD"),
   timezone: z.string().max(50).optional(),
 });

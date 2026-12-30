@@ -7,6 +7,7 @@
  */
 
 import { z } from "zod";
+import { requiredName } from "../../core/validation/required-name";
 
 const validDateSchema = z
   .string()
@@ -88,7 +89,7 @@ export const ocrResultsSchema = z.object({
  */
 export const createTransactionSchema = z.object({
   accountId: z.string().uuid("Invalid account ID format"),
-  name: z.string().min(1).max(255), // as long as the scanned merchant and the transaction name
+  name: requiredName(255), // as long as the scanned merchant and the transaction name
   amount: z.string().regex(/^\d+(\.\d{1,2})?$/, "Invalid amount format"),
   date: validDateSchema,
   categoryId: z.string().uuid("Invalid category ID format").optional(),

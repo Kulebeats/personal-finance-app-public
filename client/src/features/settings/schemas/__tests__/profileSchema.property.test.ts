@@ -38,7 +38,7 @@ describe("Property 1: Zod Schema Validation Consistency", () => {
 
   it("accepts all valid profile data with required fields", () => {
     fc.assert(
-      fc.property(fc.string({ minLength: 1, maxLength: 100 }), (fullName) => {
+      fc.property(fc.string({ minLength: 1, maxLength: 100 }).filter((name) => name.trim() !== ""), (fullName) => {
         const data = { ...validBaseData, fullName };
         const result = profileSchema.safeParse(data);
         return result.success === true;
@@ -151,7 +151,7 @@ describe("Property 1: Zod Schema Validation Consistency", () => {
 
   it("consistently applies default values for optional fields", () => {
     fc.assert(
-      fc.property(fc.string({ minLength: 1, maxLength: 100 }), (fullName) => {
+      fc.property(fc.string({ minLength: 1, maxLength: 100 }).filter((name) => name.trim() !== ""), (fullName) => {
         const data = { ...validBaseData, fullName };
         const result = profileSchema.safeParse(data);
         if (!result.success) return false;

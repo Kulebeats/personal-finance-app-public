@@ -8,6 +8,7 @@
 
 import { strictBooleanSchema } from "../../core/validation/query-boolean";
 import { z } from "zod";
+import { requiredName } from "../../core/validation/required-name";
 import { moneyAmountStringSchema } from "../../core/validation/money";
 
 // ============================================================================
@@ -29,7 +30,7 @@ export const budgetModeSchema = z.enum(["by_category", "by_group"]);
 // ============================================================================
 
 export const createCategoryGroupSchema = z.object({
-  name: z.string().min(1).max(100),
+  name: requiredName(100),
   type: categoryGroupTypeSchema,
   budgetMode: budgetModeSchema.default("by_category"),
   color: z.string().max(20).optional(),
@@ -45,7 +46,7 @@ export const updateCategoryGroupSchema = createCategoryGroupSchema.partial();
 // ============================================================================
 
 export const createCategorySchema = z.object({
-  name: z.string().min(1).max(100),
+  name: requiredName(100),
   groupId: z.string().uuid(),
   color: z.string().max(20).optional(),
   icon: z.string().max(50).optional(),

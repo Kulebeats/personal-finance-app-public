@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requiredName } from "../../core/validation/required-name";
 import { positiveMoneyDtoSchema } from "../../core/validation/money";
 import { createTransactionBaseSchema } from "../transactions/transactions.validation";
 import { MAX_PATTERN_CONTRIBUTORS, patternOptionsSchema, patternSelectionSchema } from "@shared/recurring-pattern";
@@ -53,10 +54,7 @@ const positiveMoneyAmountSchema = positiveMoneyDtoSchema.transform(
 export const createRecurringSchema = z
   .object({
     accountId: z.string().uuid("Invalid account ID"),
-    name: z
-      .string()
-      .min(1, "Name is required")
-      .max(255, "Name cannot exceed 255 characters"),
+    name: requiredName(255, "Name cannot exceed 255 characters"),
     amount: positiveMoneyAmountSchema,
     amountType: z.enum(["fixed", "variable"]).default("fixed"),
     amountTolerance: z.number().int().min(0).max(50).default(0),
@@ -188,7 +186,7 @@ export const updateRecurringSchema = z
     confirmDenomination: z.boolean().optional(),
     expectedDefinition: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     accountId: z.string().uuid().optional(),
-    name: z.string().min(1).max(255).optional(),
+    name: requiredName(255).optional(),
     amount: positiveMoneyAmountSchema.optional(),
     amountType: z.enum(["fixed", "variable"]).optional(),
     amountTolerance: z.number().int().min(0).max(50).optional(),
