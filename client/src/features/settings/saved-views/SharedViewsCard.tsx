@@ -3,7 +3,7 @@
  * views, applies one to the Transactions list, and (owner and admin) creates,
  * edits and deletes them. Replaces the dead "Configure shared views" link.
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { Filter, Pencil, Plus, Trash2 } from "lucide-react";
 import type { SavedViewFilter, SavedViewResponse } from "@shared/saved-views";
@@ -23,6 +23,12 @@ interface SharedViewsCardProps {
   canManage: boolean;
 }
 
+interface ViewDialog<View> {
+  id: number;
+  view: View;
+  error: string | null;
+}
+
 export function SharedViewsCard({ canManage }: SharedViewsCardProps) {
   const [, setLocation] = useLocation();
   const views = useSavedViews();
@@ -30,30 +36,60 @@ export function SharedViewsCard({ canManage }: SharedViewsCardProps) {
   const categories = useCategories();
   const save = useSaveSavedView();
   const remove = useDeleteSavedView();
-  const [editing, setEditing] = useState<{ view: SavedViewResponse | null } | null>(null);
-  const [deleting, setDeleting] = useState<SavedViewResponse | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<ViewDialog<SavedViewResponse | null> | null>(null);
+  const [deleting, setDeleting] = useState<ViewDialog<SavedViewResponse> | null>(null);
+  const nextDialogId = useRef(0);
+  const saving = useRef(false);
+  const removing = useRef(false);
 
   const sharedAccounts = (accounts.data ?? []).filter((account) => !account.isPrivate)
     .map(({ id, name }) => ({ id, name }));
   const categoryOptions = (categories.data && "categories" in categories.data ? categories.data.categories : [])
     .map(({ id, name }) => ({ id, name }));
 
-  const onSave = async (name: string, filter: SavedViewFilter) => {
-    const view = editing?.view;
-    await save.mutateAsync(view
-      ? { mode: "update", id: view.id, input: { name, filter, version: view.version } }
-      : { mode: "create", input: { name, filter } });
+  const openEditor = (view: SavedViewResponse | null) => {
+    setEditing({ id: ++nextDialogId.current, view, error: null });
   };
 
-  const confirmDelete = async () => {
-    if (!deleting) return;
-    setDeleteError(null);
+  // Each opening owns its draft and errors, even when the same view is reopened.
+  const updateEditor = (next: typeof editing) => {
+    setEditing((current) => current?.id === editing?.id ? next : current);
+  };
+
+  const updateDelete = (next: typeof deleting) => {
+    setDeleting((current) => current?.id === deleting?.id ? next : current);
+  };
+
+  const onSave = async (name: string, filter: SavedViewFilter) => {
+    if (!editing || saving.current) return;
+    saving.current = true;
+    updateEditor({ ...editing, error: null });
+    const { view } = editing;
     try {
-      await remove.mutateAsync(deleting);
-      setDeleting(null);
+      await save.mutateAsync(view
+        ? { mode: "update", id: view.id, input: { name, filter, version: view.version } }
+        : { mode: "create", input: { name, filter } });
+      updateEditor(null);
     } catch (error) {
-      setDeleteError(error instanceof Error ? error.message : "The view could not be deleted. Please retry.");
+      updateEditor({ ...editing, error: error instanceof Error ? error.message : "The view could not be saved. Please retry." });
+    } finally {
+      saving.current = false;
+    }
+  };
+
+  const deleteTargetMissing = deleting !== null && views.data?.some(({ id }) => id === deleting.view.id) === false;
+
+  const confirmDelete = async () => {
+    if (!deleting || removing.current || deleteTargetMissing) return;
+    removing.current = true;
+    updateDelete({ ...deleting, error: null });
+    try {
+      await remove.mutateAsync(deleting.view);
+      updateDelete(null);
+    } catch (error) {
+      updateDelete({ ...deleting, error: error instanceof Error ? error.message : "The view could not be deleted. Please retry." });
+    } finally {
+      removing.current = false;
     }
   };
 
@@ -62,7 +98,7 @@ export function SharedViewsCard({ canManage }: SharedViewsCardProps) {
       <CardHeader className="flex flex-row items-center justify-between pb-2">
         <CardTitle className="text-base font-semibold">Shared views</CardTitle>
         {canManage && (
-          <Button size="sm" variant="outline" onClick={() => setEditing({ view: null })}>
+          <Button size="sm" variant="outline" onClick={() => openEditor(null)}>
             <Plus className="mr-1 h-4 w-4" aria-hidden="true" />New view
           </Button>
         )}
@@ -101,11 +137,11 @@ export function SharedViewsCard({ canManage }: SharedViewsCardProps) {
                 {canManage && (
                   <>
                     <Button size="icon" variant="ghost" aria-label={`Edit ${view.name}`} disabled={view.restricted}
-                      onClick={() => setEditing({ view })}>
+                      onClick={() => openEditor(view)}>
                       <Pencil className="h-4 w-4" aria-hidden="true" />
                     </Button>
                     <Button size="icon" variant="ghost" aria-label={`Delete ${view.name}`}
-                      onClick={() => { setDeleteError(null); setDeleting(view); }}>
+                      onClick={() => setDeleting({ id: ++nextDialogId.current, view, error: null })}>
                       <Trash2 className="h-4 w-4" aria-hidden="true" />
                     </Button>
                   </>
@@ -116,24 +152,25 @@ export function SharedViewsCard({ canManage }: SharedViewsCardProps) {
         </ul>
       </CardContent>
 
-      {canManage && (
-        <SavedViewDialog open={editing !== null} onOpenChange={(open) => { if (!open) setEditing(null); }}
-          view={editing?.view ?? null} accounts={sharedAccounts} categories={categoryOptions}
-          isSaving={save.isPending} onSave={onSave} />
+      {canManage && editing && (
+        <SavedViewDialog key={editing.id} onClose={() => updateEditor(null)}
+          view={editing.view} accounts={sharedAccounts} categories={categoryOptions}
+          error={editing.error} isSaving={save.isPending} onSave={onSave} />
       )}
-      <AlertDialog open={deleting !== null} onOpenChange={(open) => { if (!open) setDeleting(null); }}>
+      <AlertDialog open={deleting !== null} onOpenChange={(open) => { if (!open) updateDelete(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete “{deleting?.name}”?</AlertDialogTitle>
+            <AlertDialogTitle>Delete “{deleting?.view.name}”?</AlertDialogTitle>
             <AlertDialogDescription>
               The view is removed for every member. Transactions are not affected.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}
+          {deleteTargetMissing && <p role="status" className="text-sm text-muted-foreground">This view is no longer available.</p>}
+          {deleting?.error && <p role="alert" className="text-sm text-destructive">{deleting.error}</p>}
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction onClick={(event) => { event.preventDefault(); void confirmDelete(); }}
-              disabled={remove.isPending}>
+              disabled={remove.isPending || deleteTargetMissing}>
               Delete view
             </AlertDialogAction>
           </AlertDialogFooter>

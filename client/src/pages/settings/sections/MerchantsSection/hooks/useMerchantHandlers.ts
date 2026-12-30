@@ -15,6 +15,7 @@ import {
 
 interface MerchantHandlersParams {
   formDialog: UseMerchantFormDialogResult;
+  writingMerchant: { current: boolean };
   mergePreview: UseMerchantMergePreviewResult;
   bulkActions: UseMerchantBulkActionsResult;
   mutations: {
@@ -34,6 +35,7 @@ interface MerchantHandlersParams {
 
 export function useMerchantHandlers({
   formDialog,
+  writingMerchant,
   mergePreview,
   bulkActions,
   mutations,
@@ -105,9 +107,25 @@ export function useMerchantHandlers({
     );
   };
 
+  const uploadLogo = async (id: string, file: File, submittedUrl: string) => {
+    const draft = formDialog.actions.getDraft();
+    try {
+      const { logoUrl } = await mutations.uploadMerchantLogo.mutateAsync({ id, file });
+      if (formDialog.actions.getDraft() === draft) {
+        formDialog.actions.showSavedLogo(logoUrl, submittedUrl, file);
+      }
+      return true;
+    } catch {
+      // The upload mutation shows the specific error. Keep the file available for retry.
+      return false;
+    }
+  };
+
   const handleSaveMerchant = async () => {
     const { merchantForm, editingMerchant, logoFile } = formDialog.state;
-    if (!merchantForm.name.trim()) return;
+    const draft = formDialog.actions.getDraft();
+    if (!draft || writingMerchant.current || !merchantForm.name.trim()) return;
+    const submittedRevision = draft.revision;
     const logoUrl = merchantForm.logoUrl.trim() || null;
     const payload = {
       name: merchantForm.name.trim(),
@@ -120,6 +138,7 @@ export function useMerchantHandlers({
       isActive: merchantForm.isActive,
     };
 
+    writingMerchant.current = true;
     try {
       const savedMerchant = editingMerchant
         ? await mutations.updateMerchant.mutateAsync({
@@ -129,16 +148,20 @@ export function useMerchantHandlers({
           })
         : await mutations.createMerchant.mutateAsync({ ...payload, logoUrl });
 
-      if (logoFile) {
-        await mutations.uploadMerchantLogo.mutateAsync({
-          id: savedMerchant.id,
-          file: logoFile,
-        });
-        formDialog.actions.setLogoFile(null);
+      if (formDialog.actions.getDraft() !== draft) return;
+      // Bind the saved ID before uploading so a failed upload can retry as an edit.
+      formDialog.actions.setEditingMerchant(savedMerchant);
+      if (logoFile && !(await uploadLogo(savedMerchant.id, logoFile, merchantForm.logoUrl))) {
+        if (formDialog.actions.getDraft() === draft) formDialog.actions.markLogoUploadFailed(logoFile);
+        return;
       }
-      formDialog.actions.setDialogOpen(false);
+      if (formDialog.actions.getDraft() === draft && draft.revision === submittedRevision) {
+        formDialog.actions.setDialogOpen(false);
+      }
     } catch (error) {
       console.error("Failed to save merchant:", error);
+    } finally {
+      writingMerchant.current = false;
     }
   };
 
@@ -169,34 +192,47 @@ export function useMerchantHandlers({
 
   const handleAddAlias = () => {
     const { editingMerchant, aliasInput } = formDialog.state;
-    if (!editingMerchant || !aliasInput.trim()) return;
+    const draft = formDialog.actions.getDraft();
+    if (!editingMerchant || !draft || !aliasInput.trim()) return;
     // A refused alias stays in the field to correct.
     mutations.addMerchantAlias.mutate(
       { merchantId: editingMerchant.id, aliasName: aliasInput.trim() },
-      { onSuccess: () => formDialog.actions.setAliasInput((current) => (current === aliasInput ? "" : current)) },
-    );
-  };
-
-  const handleUploadLogo = () => {
-    const { editingMerchant, logoFile } = formDialog.state;
-    if (!editingMerchant || !logoFile) return;
-    mutations.uploadMerchantLogo.mutate(
-      { id: editingMerchant.id, file: logoFile },
       {
-        onSuccess: ({ logoUrl }) => {
-          formDialog.actions.showSavedLogo(editingMerchant.id, logoUrl);
-          formDialog.actions.setLogoFile((current) => (current === logoFile ? null : current));
+        onSuccess: () => {
+          if (formDialog.actions.getDraft() === draft) {
+            formDialog.actions.clearSavedAlias(aliasInput);
+          }
         },
       },
     );
   };
 
-  const handleRemoveLogo = () => {
-    const { editingMerchant } = formDialog.state;
-    if (!editingMerchant) return;
-    mutations.deleteMerchantLogo.mutate(editingMerchant.id, {
-      onSuccess: () => formDialog.actions.showSavedLogo(editingMerchant.id, null),
-    });
+  const handleUploadLogo = async () => {
+    const { editingMerchant, logoFile, merchantForm } = formDialog.state;
+    if (!editingMerchant || !logoFile || !formDialog.actions.getDraft() || writingMerchant.current) return;
+    writingMerchant.current = true;
+    try {
+      await uploadLogo(editingMerchant.id, logoFile, merchantForm.logoUrl);
+    } finally {
+      writingMerchant.current = false;
+    }
+  };
+
+  const handleRemoveLogo = async () => {
+    const { editingMerchant, merchantForm, logoFile } = formDialog.state;
+    const draft = formDialog.actions.getDraft();
+    if (!editingMerchant || !draft || writingMerchant.current) return;
+    writingMerchant.current = true;
+    try {
+      await mutations.deleteMerchantLogo.mutateAsync(editingMerchant.id);
+      if (formDialog.actions.getDraft() === draft) {
+        formDialog.actions.showSavedLogo(null, merchantForm.logoUrl, logoFile);
+      }
+    } catch {
+      // The remove mutation shows the error and the current logo stays visible.
+    } finally {
+      writingMerchant.current = false;
+    }
   };
 
   const applyLogoPresets = async () => {

@@ -99,7 +99,7 @@ export interface Category {
   householdId?: string;
   groupId?: string | null;
   groupName?: string | null;
-  groupType?: "income" | "expenses" | "transfers" | null;
+  groupType?: "income" | "expense" | "expenses" | "transfers" | null;
   icon?: string | null;
   color?: string | null;
   includeInBudget?: boolean;

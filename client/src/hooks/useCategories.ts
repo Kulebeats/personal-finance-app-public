@@ -18,7 +18,8 @@ export interface CategoryGroup {
   id: string;
   householdId: string;
   name: string;
-  type: "expenses" | "income" | "transfers";
+  /** The server stores a spending group as either "expenses" or "expense". */
+  type: "expenses" | "expense" | "income" | "transfers";
   displayOrder: number | null;
   budgetMode: string;
   rolloverEnabled: boolean;

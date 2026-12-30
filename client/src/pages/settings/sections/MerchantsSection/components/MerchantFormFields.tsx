@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -20,6 +21,11 @@ type MerchantFormFieldsProps = {
 
 export function MerchantFormFields({ state, updateForm }: MerchantFormFieldsProps) {
   const { state: viewState, derived, data, actions, mutations } = state;
+  const logoInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!viewState.logoFile && logoInput.current) logoInput.current.value = "";
+  }, [viewState.logoFile]);
 
   return (
     <div className="space-y-4 py-2">
@@ -64,6 +70,7 @@ export function MerchantFormFields({ state, updateForm }: MerchantFormFieldsProp
         <Label htmlFor="merchant-logo-file">Upload Logo</Label>
         <Input
           id="merchant-logo-file"
+          ref={logoInput}
           type="file"
           accept=".jpg,.jpeg,.png,.svg,.webp"
           onChange={(event) =>
@@ -82,7 +89,7 @@ export function MerchantFormFields({ state, updateForm }: MerchantFormFieldsProp
               variant="outline"
               size="sm"
               onClick={actions.handleUploadLogo}
-              disabled={!viewState.logoFile || mutations.uploadMerchantLogo.isPending}
+              disabled={!viewState.logoFile || derived.isSaving}
             >
               Upload
             </Button>
@@ -91,7 +98,7 @@ export function MerchantFormFields({ state, updateForm }: MerchantFormFieldsProp
               variant="ghost"
               size="sm"
               onClick={actions.handleRemoveLogo}
-              disabled={mutations.deleteMerchantLogo.isPending}
+              disabled={derived.isSaving}
             >
               Remove Logo
             </Button>

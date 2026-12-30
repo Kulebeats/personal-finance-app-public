@@ -3,8 +3,8 @@
  * (AccountDetailHeader.copy, DashboardGreeting, transferLeg,
  * GoalCreationWizard.validation tests); here the real app shows it.
  *
- * - "Copy balance history" puts the account's authorised CSV on the real
- *   clipboard, byte for byte what the export route serves, and says so.
+ * - "Copy balance history" sends the authorised CSV unchanged to the native
+ *   clipboard, reads back the same history, and says it was copied.
  * - The dashboard greets the user by name for the time of day in the user's
  *   display zone (not the browser's), never "User".
  * - Each transfer leg in the Transactions list names its direction and
@@ -128,22 +128,47 @@ test("Copy balance history puts the authorised CSV on the clipboard", async ({ p
   await signIn(page, fixture);
   await page.goto(`/accounts/${mainId}`);
   await page.getByRole("button", { name: "Edit", exact: true }).click({ timeout: READY_MS });
+  // Observe the argument without changing the native write or its result.
+  const capture = await page.evaluateHandle(() => {
+    const clipboard = navigator.clipboard;
+    const ownWriteText = Object.getOwnPropertyDescriptor(clipboard, "writeText");
+    const writeText = clipboard.writeText.bind(clipboard);
+    const writes: string[] = [];
+    clipboard.writeText = (text) => {
+      writes.push(text);
+      return writeText(text);
+    };
+    return () => {
+      if (ownWriteText) Object.defineProperty(clipboard, "writeText", ownWriteText);
+      else Reflect.deleteProperty(clipboard, "writeText");
+      return writes;
+    };
+  });
+  const exportPath = `/api/accounts/${mainId}/balance-history/export`;
   const exported = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === `/api/accounts/${mainId}/balance-history/export`);
+    new URL(response.url()).pathname === exportPath);
   await page.getByRole("menuitem", { name: "Copy balance history", exact: true }).click();
   const response = await exported;
   expect(response.status()).toBe(200);
   await expect(page.getByText("Balance history copied", { exact: true })).toBeVisible();
+  const writes = await capture.evaluate((restore) => restore());
+  await capture.dispose();
 
-  // Read-back: the clipboard holds exactly the seeded history (fixed dates,
-  // signed balances), byte for byte what the export route serves. The export
-  // is an attachment, so Chromium keeps no body for the click's own response:
-  // the route is read again through the same session.
-  const clipboard = await page.evaluate(() => navigator.clipboard.readText());
-  expect(csvLines(clipboard)).toEqual(["Date,Amount", ...SNAPSHOTS.map(([date, balance]) => `${date},${balance}`)]);
-  const served = await page.request.get(`/api/accounts/${mainId}/balance-history/export`);
+  // Chromium keeps no body for the attachment response, so fetch the same
+  // route independently through the signed-in session.
+  const served = await page.request.get(exportPath);
   expect(served.status()).toBe(200);
-  expect(clipboard).toBe(await served.text());
+  const servedBody = await served.body();
+  const seededCsv = ["Date,Amount", ...SNAPSHOTS.map(([date, balance]) => `${date},${balance}`)].join("\n");
+  expect(servedBody).toEqual(Buffer.from(seededCsv, "utf8"));
+  const servedCsv = servedBody.toString("utf8");
+  expect(writes).toEqual([servedCsv]);
+
+  // Windows can return CRLF from the real clipboard after an exact LF write.
+  const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+  const expectedReadbacks = [servedCsv];
+  if (process.platform === "win32") expectedReadbacks.push(servedCsv.replace(/\n/g, "\r\n"));
+  expect(expectedReadbacks).toContain(clipboard);
 });
 
 test.describe("greeting zone", () => {

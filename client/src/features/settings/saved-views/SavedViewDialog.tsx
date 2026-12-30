@@ -3,7 +3,7 @@
  * The server validates the filter strictly; this form only offers the fields
  * the Transactions page can apply, and keeps tag filters it does not edit.
  */
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import type { SavedViewFilter, SavedViewResponse } from "@shared/saved-views";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,13 +15,13 @@ import { Label } from "@/components/ui/label";
 export interface SavedViewOption { id: string; name: string }
 
 interface SavedViewDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onClose: () => void;
   view: SavedViewResponse | null;
   accounts: SavedViewOption[];
   categories: SavedViewOption[];
+  error: string | null;
   isSaving: boolean;
-  onSave: (name: string, filter: SavedViewFilter) => Promise<void>;
+  onSave: (name: string, filter: SavedViewFilter) => void;
 }
 
 type Draft = Record<"name" | "search" | "accountId" | "categoryId" | "type" | "owner" | "reviewed"
@@ -77,25 +77,19 @@ function Text({ id, label, value, onChange, type = "text" }: {
   );
 }
 
-export function SavedViewDialog({ open, onOpenChange, view, accounts, categories, isSaving, onSave }: SavedViewDialogProps) {
+export function SavedViewDialog({ onClose, view, accounts, categories, error, isSaving, onSave }: SavedViewDialogProps) {
   const [draft, setDraft] = useState<Draft>(() => toDraft(view));
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => { if (open) { setDraft(toDraft(view)); setError(null); } }, [open, view]);
   const set = (field: keyof Draft) => (value: string) => setDraft((current) => ({ ...current, [field]: value }));
 
-  const submit = async (event: FormEvent) => {
+  const submit = (event: FormEvent) => {
     event.preventDefault();
-    setError(null);
-    try {
-      await onSave(draft.name.trim(), toFilter(draft, view?.filter));
-      onOpenChange(false);
-    } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : "The view could not be saved. Please retry.");
-    }
+    const name = draft.name.trim();
+    if (!name || isSaving) return;
+    onSave(name, toFilter(draft, view?.filter));
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="max-w-lg">
         <form onSubmit={submit} className="space-y-4">
           <DialogHeader>
@@ -124,7 +118,7 @@ export function SavedViewDialog({ open, onOpenChange, view, accounts, categories
           </div>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+            <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
             <Button type="submit" disabled={isSaving || !draft.name.trim()}>{isSaving ? "Saving…" : "Save view"}</Button>
           </DialogFooter>
         </form>

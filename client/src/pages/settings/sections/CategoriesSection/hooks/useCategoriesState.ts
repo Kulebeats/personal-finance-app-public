@@ -82,7 +82,7 @@ export function useCategoriesState() {
 
     groups.forEach((group) => {
       if (group.type === "income") byType.income.push(group);
-      else if (group.type === "expenses") byType.expenses.push(group);
+      else if (group.type === "expense" || group.type === "expenses") byType.expenses.push(group);
       else if (group.type === "transfers") byType.transfers.push(group);
     });
 

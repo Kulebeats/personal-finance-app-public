@@ -11,6 +11,7 @@ import CategoriesSection from "../index";
 const mockSeedCategories = vi.fn();
 const mockCreateCategory = vi.fn();
 const mockUpdateCategory = vi.fn();
+const mockUpdateCategoryGroup = vi.fn();
 const mockDeleteCategory = vi.fn();
 const mockReorderCategories = vi.fn();
 
@@ -100,6 +101,7 @@ vi.mock("@/hooks/use-settings", () => ({
   })),
   useUpdateCategoryGroup: vi.fn(() => ({
     mutateAsync: vi.fn(),
+    mutate: mockUpdateCategoryGroup,
     isPending: false,
   })),
   useArchiveCategoryGroup: vi.fn(() => ({
@@ -265,6 +267,53 @@ describe("CategoriesSection", () => {
 
     // Should show expense type section with Food & Drink group
     expect(screen.getByText("Food & Drink")).toBeInTheDocument();
+  });
+
+  it("shows both expense group types and preserves a legacy type when renaming the group", () => {
+    const [food, salary] = defaultCategoriesData.groups;
+    const legacy = { ...food, id: "group-legacy", name: "Legacy housing", type: "expense", displayOrder: 1 };
+    mockedUseCategories.mockReturnValue({
+      data: {
+        groups: [
+          { ...food, displayOrder: 0 },
+          { ...salary, displayOrder: 0 },
+          legacy,
+          { ...legacy, id: "group-archived", name: "Old housing", isArchived: true, displayOrder: 2 },
+          { ...legacy, id: "group-transfer", name: "Money moves", type: "transfers" },
+          { ...legacy, id: "group-other", name: "Other group", type: "other" },
+        ],
+        categories: [
+          ...defaultCategoriesData.categories,
+          { ...defaultCategoriesData.categories[0], id: "cat-rent", name: "Rent", groupId: legacy.id },
+        ],
+      },
+      isLoading: false,
+      error: null,
+    } as unknown as ReturnType<typeof useCategories>);
+    render(<CategoriesSection />, { wrapper: createWrapper() });
+
+    const expenseGroupNames = () => {
+      const headings = screen.getAllByRole("heading").map(heading => heading.textContent);
+      return headings.slice(headings.indexOf("Expenses") + 1, headings.indexOf("Transfers"));
+    };
+    expect(expenseGroupNames()).toEqual(["Food & Drink", "Legacy housing"]);
+    expect(screen.getByText("Rent")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Salary" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Money moves" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("switch", { name: "Show archived categories" }));
+    expect(expenseGroupNames()).toEqual(["Food & Drink", "Legacy housing", "Old housing"]);
+    expect(screen.queryByRole("heading", { name: "Other group" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit Legacy housing group" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Edit Group" }));
+    expect(dialog.queryByLabelText("Type")).not.toBeInTheDocument();
+    fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "Housing" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    expect(mockUpdateCategoryGroup).toHaveBeenCalledExactlyOnceWith({
+      id: legacy.id,
+      data: { name: "Housing", type: "expense", budgetMode: "by_category", rolloverEnabled: false },
+    }, { onSuccess: expect.any(Function) });
   });
 
   it("displays income categories section", () => {

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   useMerchants,
   useCreateMerchant,
@@ -47,6 +47,7 @@ export function useMerchantsSectionState() {
     Record<string, string>
   >({});
   const [isApplyingLogoPresets, setIsApplyingLogoPresets] = useState(false);
+  const writingMerchant = useRef(false);
 
   // Data queries
   const { data: merchants, isLoading } = useMerchants();
@@ -83,6 +84,7 @@ export function useMerchantsSectionState() {
 
   const handlers = useMerchantHandlers({
     formDialog,
+    writingMerchant,
     mergePreview,
     bulkActions,
     mutations: {
@@ -103,7 +105,9 @@ export function useMerchantsSectionState() {
   const isSaving =
     createMerchant.isPending ||
     updateMerchant.isPending ||
-    deleteMerchant.isPending;
+    deleteMerchant.isPending ||
+    uploadMerchantLogo.isPending ||
+    deleteMerchantLogo.isPending;
   const deleteTransactionCount =
     merchantDetails.data?.merchant?.transactionCount ??
     formDialog.state.editingMerchant?.transactionCount ??
@@ -127,6 +131,7 @@ export function useMerchantsSectionState() {
       merchantForm: formDialog.state.merchantForm,
       aliasInput: formDialog.state.aliasInput,
       logoFile: formDialog.state.logoFile,
+      logoUploadFailed: formDialog.state.logoUploadFailed,
       deleteAction: formDialog.state.deleteAction,
       mergeSource,
       mergeTarget: formDialog.state.mergeTarget,

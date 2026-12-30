@@ -23,12 +23,15 @@ const DEFAULT_FORM_STATE: MerchantFormState = {
   isActive: true,
 };
 
+type MerchantDraft = { revision: number };
+
 export interface MerchantFormDialogState {
   editingMerchant: Merchant | null;
   isDialogOpen: boolean;
   merchantForm: MerchantFormState;
   aliasInput: string;
   logoFile: File | null;
+  logoUploadFailed: boolean;
   deleteAction: DeleteAction;
   mergeTarget: string;
   deleteAcknowledged: boolean;
@@ -38,10 +41,12 @@ export interface MerchantFormDialogActions {
   setEditingMerchant: React.Dispatch<React.SetStateAction<Merchant | null>>;
   setDialogOpen: (open: boolean) => void;
   setMerchantForm: React.Dispatch<React.SetStateAction<MerchantFormState>>;
-  setAliasInput: React.Dispatch<React.SetStateAction<string>>;
-  setLogoFile: React.Dispatch<React.SetStateAction<File | null>>;
-  /** Shows a logo that was uploaded or removed on the server, if that merchant is still the one open. */
-  showSavedLogo: (merchantId: string, logoUrl: string | null) => void;
+  setAliasInput: (alias: string) => void;
+  clearSavedAlias: (submittedAlias: string) => void;
+  setLogoFile: (file: File | null) => void;
+  markLogoUploadFailed: (file: File) => void;
+  getDraft: () => MerchantDraft | null;
+  showSavedLogo: (logoUrl: string | null, submittedUrl: string, submittedFile: File | null) => void;
   setDeleteAction: (action: DeleteAction) => void;
   setMergeTarget: (target: string) => void;
   setDeleteAcknowledged: (acknowledged: boolean) => void;
@@ -63,16 +68,19 @@ export function useMerchantFormDialog(
   merchants: Merchant[] | undefined
 ): UseMerchantFormDialogResult {
   const [editingMerchant, setEditingMerchant] = useState<Merchant | null>(null);
-  const [isDialogOpen, setDialogOpen] = useState(false);
-  const [merchantForm, setMerchantForm] =
+  const [isDialogOpen, setIsDialogOpen] = useState(false);
+  const [merchantForm, setForm] =
     useState<MerchantFormState>(DEFAULT_FORM_STATE);
-  const [aliasInput, setAliasInput] = useState("");
-  const [logoFile, setLogoFile] = useState<File | null>(null);
+  const [aliasInput, setAlias] = useState("");
+  const [logoFile, setFile] = useState<File | null>(null);
+  const [failedLogoFile, setFailedLogoFile] = useState<File | null>(null);
   const [deleteAction, setDeleteAction] = useState<DeleteAction>("soft");
   const [mergeTarget, setMergeTarget] = useState<string>("");
   const [deleteAcknowledged, setDeleteAcknowledged] = useState(false);
 
-  const openMerchantId = useRef<string | null>(null);
+  // Reopening the same merchant starts a new draft.
+  const currentDraft = useRef<MerchantDraft | null>(null);
+  useEffect(() => () => { currentDraft.current = null; }, []);
 
   // Merge default target effect
   useEffect(() => {
@@ -92,20 +100,54 @@ export function useMerchantFormDialog(
     setDeleteAcknowledged(false);
   }, [deleteAction, isDialogOpen]);
 
-  const openCreate = () => {
-    openMerchantId.current = null;
-    setEditingMerchant(null);
-    setMerchantForm(DEFAULT_FORM_STATE);
-    setAliasInput("");
-    setLogoFile(null);
+  const setDialogOpen = (open: boolean) => {
+    if (open) currentDraft.current ??= { revision: 0 };
+    else currentDraft.current = null;
+    setIsDialogOpen(open);
+  };
+
+  const openDraft = () => {
+    currentDraft.current = { revision: 0 };
+    setAlias("");
+    setFile(null);
+    setFailedLogoFile(null);
     setDeleteAction("soft");
-    setDialogOpen(true);
+    setIsDialogOpen(true);
+  };
+
+  const markDraftEdited = () => {
+    if (currentDraft.current) currentDraft.current.revision++;
+  };
+
+  const setMerchantForm: MerchantFormDialogActions["setMerchantForm"] = (next) => {
+    markDraftEdited();
+    setForm(next);
+  };
+
+  const setAliasInput = (next: string) => {
+    markDraftEdited();
+    setAlias(next);
+  };
+
+  const clearSavedAlias = (submittedAlias: string) => {
+    setAlias((prev) => prev === submittedAlias ? "" : prev);
+  };
+
+  const setLogoFile: MerchantFormDialogActions["setLogoFile"] = (next) => {
+    markDraftEdited();
+    setFile(next);
+    setFailedLogoFile(null);
+  };
+
+  const openCreate = () => {
+    setEditingMerchant(null);
+    setForm(DEFAULT_FORM_STATE);
+    openDraft();
   };
 
   const openEdit = (merchant: Merchant) => {
-    openMerchantId.current = merchant.id;
     setEditingMerchant(merchant);
-    setMerchantForm({
+    setForm({
       name: merchant.name,
       logoUrl: merchant.logoUrl || "",
       category: merchant.category || "",
@@ -113,16 +155,14 @@ export function useMerchantFormDialog(
       notes: merchant.notes || "",
       isActive: merchant.isActive ?? true,
     });
-    setAliasInput("");
-    setLogoFile(null);
-    setDeleteAction("soft");
-    setDialogOpen(true);
+    openDraft();
   };
 
-  const showSavedLogo = (merchantId: string, logoUrl: string | null) => {
-    if (openMerchantId.current !== merchantId) return;
+  const showSavedLogo: MerchantFormDialogActions["showSavedLogo"] = (logoUrl, submittedUrl, submittedFile) => {
     setEditingMerchant((prev) => prev && { ...prev, logoUrl });
-    setMerchantForm((prev) => ({ ...prev, logoUrl: logoUrl ?? "" }));
+    setForm((prev) => prev.logoUrl === submittedUrl ? { ...prev, logoUrl: logoUrl ?? "" } : prev);
+    setFile((prev) => prev === submittedFile ? null : prev);
+    setFailedLogoFile(null);
   };
 
   const logoPreset = useMemo(
@@ -137,6 +177,7 @@ export function useMerchantFormDialog(
       merchantForm,
       aliasInput,
       logoFile,
+      logoUploadFailed: logoFile !== null && logoFile === failedLogoFile,
       deleteAction,
       mergeTarget,
       deleteAcknowledged,
@@ -146,7 +187,10 @@ export function useMerchantFormDialog(
       setDialogOpen,
       setMerchantForm,
       setAliasInput,
+      clearSavedAlias,
       setLogoFile,
+      markLogoUploadFailed: setFailedLogoFile,
+      getDraft: () => currentDraft.current,
       showSavedLogo,
       setDeleteAction,
       setMergeTarget,
