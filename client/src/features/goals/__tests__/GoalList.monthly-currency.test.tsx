@@ -525,6 +525,27 @@ describe.each([
     expect(listRequests).toBe(2);
   });
 
+  it("says the total could not be loaded, not that it is being checked, while the list cannot be refreshed", async () => {
+    let listRequests = 0;
+    const client = renderGoals("ZMW", "ZMW", "USD", undefined, path => {
+      if (path === "/api/goals?includeCompleted=true" && ++listRequests === 2) {
+        return Response.json({ success: false, error: { code: "UNAVAILABLE" } }, { status: 503 });
+      }
+    });
+    const total = monthlyCard(await visibleGoalPanel(tab, firstGoal, secondGoal), card);
+    expect(await total.findByText("$" + convertedAmount, { exact: true })).toBeVisible();
+
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: goalKeys.list({ includeArchived: false, includeCompleted: true }) });
+    });
+    expect(await total.findByRole("alert")).toHaveTextContent("Unable to load total");
+    expect(total.queryByText("Checking total…")).not.toBeInTheDocument();
+
+    await userEvent.setup().click(total.getByRole("button", { name: "Try again" }));
+    expect(await total.findByText("$" + convertedAmount, { exact: true })).toBeVisible();
+    expect(total.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("retains a verified total and offers a scoped retry after a transient summary failure", async () => {
     let summaryRequests = 0;
     let listRequests = 0;

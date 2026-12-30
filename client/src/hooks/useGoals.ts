@@ -350,6 +350,7 @@ interface ApiResponse<T> {
 
 // CSRF-aware API helper (attaches x-csrf-token + self-heals on stale token).
 import { apiCall, type ApiError } from "@/lib/api";
+import { noteGoalListRefusal } from "./goal-list-refusals";
 
 // Query keys
 export const goalKeys = {
@@ -390,9 +391,10 @@ export function useGoals(params?: {
   type?: GoalType;
   status?: GoalStatus;
 }) {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: goalKeys.list(params),
-    queryFn: async () => {
+    queryFn: async ({ queryKey }) => {
       const query = new URLSearchParams();
       if (params?.includeArchived) query.set("includeArchived", "true");
       if (params?.includeCompleted) query.set("includeCompleted", "true");
@@ -401,7 +403,10 @@ export function useGoals(params?: {
       const queryStr = query.toString();
       const res = await apiCall<ApiResponse<GoalWire[]>>(
         `/goals${queryStr ? `?${queryStr}` : ""}`
-      );
+      ).catch((error: unknown) => {
+        noteGoalListRefusal(queryClient, queryKey, error);
+        throw error;
+      });
       return res.data.map(normalizeGoal);
     },
     staleTime: 30_000,
