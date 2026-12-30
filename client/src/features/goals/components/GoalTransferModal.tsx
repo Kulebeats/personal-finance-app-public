@@ -142,6 +142,18 @@ export function GoalTransferModal({
     () => goals.find((goal) => goal.id === toGoalId),
     [goals, toGoalId]
   );
+  // A target the source cannot pay (another currency, or the source itself) is dropped, not left to send.
+  const isTargetAvailable = availableTargets.some((goal) => goal.id === toGoalId);
+  useEffect(() => {
+    if (toGoalId && !isTargetAvailable) setToGoalId("");
+  }, [toGoalId, isTargetAvailable]);
+  // A goal is never an account: each tab starts with its own source. Opened from a goal, that goal
+  // pays the others, or is the one an account pays into.
+  const changeMode = (next: typeof mode) => {
+    setMode(next);
+    setFromId(next === "goal-to-goal" ? sourceGoal?.id ?? "" : "");
+    if (sourceGoal) setToGoalId(next === "goal-to-goal" ? "" : sourceGoal.id);
+  };
   // A confirmation given for one goal never carries over to another.
   useEffect(() => setConfirmOverfund(false), [toGoalId]);
   // Both modes move money into the target, so both follow the over-fund rule (goals QA F5).
@@ -157,16 +169,16 @@ export function GoalTransferModal({
   // Sent exactly as typed: a JS number would round 2.675 to 2.67 (#245, Astra round 3).
   const amountCheck = checkTransferAmount(amount);
   const exactAmount = amountCheck.amount;
+  const sourceCurrency = mode === "goal-to-goal" ? fromGoal?.currency : fromAccount?.currency;
   const canSubmit =
-    fromId &&
-    toGoalId &&
+    sourceCurrency &&
+    isTargetAvailable &&
     exactAmount &&
-    fromId !== toGoalId &&
     (!asksOverfund || confirmOverfund) &&
     (!isBudget || !!budgetCategory);
 
   const handleSubmit = async () => {
-    if (!canSubmit || !exactAmount) return;
+    if (!canSubmit || !exactAmount || !sourceCurrency) return;
 
     try {
       if (mode === "goal-to-goal") {
@@ -175,7 +187,7 @@ export function GoalTransferModal({
           toGoalId,
           amount: {
             amount: exactAmount,
-            currency: fromGoal?.currency || "ZMW",
+            currency: sourceCurrency,
           },
           reason: reason || undefined,
           confirmOverfund: overfundConfirmed,
@@ -186,7 +198,7 @@ export function GoalTransferModal({
         dateDefault.hold(); // sent with this key: a late zone must not move it
         const sent = contributionRequestFor(sentContribution.current, contributionKey, () => ({
           accountId: fromId,
-          amount: { amount: exactAmount, currency: fromAccount?.currency || "ZMW" },
+          amount: { amount: exactAmount, currency: sourceCurrency },
           date: dateDefault.date,
           reason: reason || undefined,
           categoryId: isBudget ? budgetCategory?.id : undefined,
@@ -197,7 +209,7 @@ export function GoalTransferModal({
 
         toast({
           title: "Contribution added",
-          description: `Added ${exactAmount} to ${
+          description: `Added ${exactAmount} ${sourceCurrency} to ${
             targetGoal?.name ?? "goal"
           }.`,
         });
@@ -232,7 +244,7 @@ export function GoalTransferModal({
 
         <GoalTransferForm
           mode={mode}
-          onModeChange={setMode}
+          onModeChange={changeMode}
           goals={goals}
           accounts={accounts}
           availableTargets={availableTargets}
