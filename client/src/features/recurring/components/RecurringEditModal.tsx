@@ -33,6 +33,7 @@ interface RecurringEditModalProps {
   onFormChange: (updates: Partial<RecurringEditForm>) => void;
   onSave: () => void;
   isSaving: boolean;
+  saveBlocked?: boolean;
   /** Legacy DTO compatibility only; verifiedCurrency controls the denomination display. */
   currency?: string;
   verifiedCurrency?: "ZMW" | null;
@@ -45,6 +46,7 @@ export function RecurringEditModal({
   onFormChange,
   onSave,
   isSaving,
+  saveBlocked,
   verifiedCurrency,
 }: RecurringEditModalProps) {
   const reminderDays = form.reminderDays ?? String(DEFAULT_REMINDER_DAYS);
@@ -60,7 +62,7 @@ export function RecurringEditModal({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 py-4">
+        <fieldset className="min-w-0 space-y-4 py-4" disabled={isSaving}>
           {/* Name */}
           <div className="space-y-2">
             <Label htmlFor="edit-recurring-name">Name</Label>
@@ -107,6 +109,7 @@ export function RecurringEditModal({
             <Label htmlFor="edit-recurring-frequency">Frequency</Label>
             <Select
               value={form.frequency}
+              disabled={isSaving}
               onValueChange={(val) =>
                 onFormChange({
                   frequency: val as RecurringEditForm["frequency"],
@@ -165,6 +168,7 @@ export function RecurringEditModal({
               <Switch
                 id="edit-recurring-reminder-email"
                 checked={form.reminderEmail}
+                disabled={isSaving}
                 onCheckedChange={(checked) =>
                   onFormChange({ reminderEmail: checked })
                 }
@@ -205,7 +209,7 @@ export function RecurringEditModal({
               className="min-h-[80px]"
             />
           </div>
-        </div>
+        </fieldset>
 
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>
@@ -213,7 +217,8 @@ export function RecurringEditModal({
           </Button>
           <Button
             onClick={onSave}
-            disabled={isSaving || reminderDaysInvalid || (form.confirmDenomination === true && (!form.amount || !form.expectedDefinition))}
+            disabled={isSaving || saveBlocked || reminderDaysInvalid ||
+              (form.confirmDenomination === true && (!form.amount || !form.expectedDefinition))}
           >
             {isSaving ? "Saving..." : "Save Changes"}
           </Button>

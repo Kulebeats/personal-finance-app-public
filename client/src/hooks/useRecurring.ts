@@ -700,8 +700,7 @@ export function useUpdateRecurring() {
     },
     onSuccess: (rule) => {
       queryClient.setQueryData(recurringKeys.detail(rule.id), rule);
-      queryClient.invalidateQueries({ queryKey: recurringKeys.list() });
-      queryClient.invalidateQueries({ queryKey: recurringKeys.calendar() });
+      queryClient.invalidateQueries({ queryKey: recurringKeys.all });
       toast({
         title: "Rule updated",
         description: `${rule.name} has been updated.`,
@@ -735,9 +734,7 @@ export function useSkipRecurring() {
     },
     onSuccess: (rule) => {
       queryClient.setQueryData(recurringKeys.detail(rule.id), rule);
-      queryClient.invalidateQueries({ queryKey: recurringKeys.list() });
-      queryClient.invalidateQueries({ queryKey: recurringKeys.upcoming() });
-      queryClient.invalidateQueries({ queryKey: recurringKeys.calendar() });
+      queryClient.invalidateQueries({ queryKey: recurringKeys.all });
       toast({
         title: "Occurrence skipped",
         description: `Next due: ${rule.nextDueDate}`,

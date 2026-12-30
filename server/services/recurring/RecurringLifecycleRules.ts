@@ -16,6 +16,8 @@
  *   occurrence falls after it, the rule has ended: processing marks it
  *   inactive, and the list, upcoming and the forecast no longer treat it as
  *   active.
+ * - An edited schedule keeps its new day: the day of the month and the weekday
+ *   the rule repeats on follow its next due date (rescheduledDays).
  *
  * @module services/recurring/RecurringLifecycleRules
  */
@@ -35,6 +37,8 @@ export function firstOccurrenceOnOrAfter(rule: RecurringTransaction, today: stri
     if (after <= next) break;
     next = after;
   }
+  // A date still behind today would be paid at once, as a missed one.
+  if (next < today) throw new ConflictError("Set a more recent next due date before resuming this rule");
   return next;
 }
 
@@ -43,6 +47,32 @@ export function skipOutcome(rule: RecurringTransaction, occurrenceDate: string |
   if (occurrenceDate === undefined || occurrenceDate === rule.nextDueDate) return "skip";
   if (occurrenceDate < rule.nextDueDate) return "noop";
   throw new ConflictError("Only the next occurrence can be skipped");
+}
+
+const isMonthBased = ({ frequency, intervalUnit }: RecurringTransaction) =>
+  frequency === "custom" ? intervalUnit === "months" || intervalUnit === "years"
+    : !["daily", "weekly", "biweekly"].includes(frequency);
+
+/**
+ * The days an edited rule repeats on. They are stored apart from nextDueDate,
+ * so without this a bill moved from the 15th to the 20th returns to the 15th.
+ * A month-end rule whose next date is short of it (31st, now 28 February)
+ * keeps its 31st.
+ */
+export function rescheduledDays(
+  rule: RecurringTransaction,
+  edit: Partial<RecurringTransaction>,
+): Pick<Partial<RecurringTransaction>, "dayOfMonth" | "dayOfWeek"> {
+  const next = { ...rule, ...edit };
+  const isUnchanged = (["nextDueDate", "frequency", "intervalUnit", "intervalValue"] as const)
+    .every(field => next[field] === rule[field]);
+  if (isUnchanged) return {};
+
+  const due = new Date(`${next.nextDueDate}T00:00:00Z`);
+  const day = due.getUTCDate();
+  const lastDay = new Date(Date.UTC(due.getUTCFullYear(), due.getUTCMonth() + 1, 0)).getUTCDate();
+  const isMonthEnd = isMonthBased(rule) && rule.dayOfMonth !== null && rule.dayOfMonth > lastDay && day === lastDay;
+  return { dayOfMonth: isMonthEnd ? rule.dayOfMonth : day, dayOfWeek: due.getUTCDay() };
 }
 
 /** The next occurrence would fall after the inclusive end date. */

@@ -4,6 +4,8 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { recurringKeys, type RecurringTransaction } from "@/hooks/useRecurring";
+import { clearCsrfToken } from "@/lib/csrf";
+import { activateOperationLifetime, createOperationLifetime, retireOperationLifetime } from "@/lib/operation-lifetime";
 import Recurring from "@/pages/Recurring";
 
 const householdCurrency = vi.hoisted(() => ({ value: "ZMW" }));
@@ -20,6 +22,13 @@ vi.mock("@/contexts/SessionContext", () => ({ useSession: () => ({ lifetime: nul
 
 const upcomingPath = "/api/recurring/upcoming?days=30";
 const upcomingKey = recurringKeys.upcoming(30);
+const managementListPath = "/api/recurring?includePaused=true";
+const managementListKey = recurringKeys.list({ includePaused: true });
+// Legacy rows can carry null currency in the response even though MoneyDto uses a string.
+type RecurringRuleWire = Omit<RecurringTransaction, "amount"> & {
+  amount: Omit<RecurringTransaction["amount"], "currency"> & { currency: string | null };
+};
+let resumeOperation: ReturnType<typeof createOperationLifetime> | undefined;
 const listRule: RecurringTransaction = {
   id: "local",
   householdId: "household",
@@ -34,8 +43,15 @@ const listRule: RecurringTransaction = {
   createdAt: "2026-01-01T12:00:00Z",
   updatedAt: "2026-01-01T12:00:00Z",
 };
-// The wire can contain null even though the older client DTO types currency as string.
-const upcoming = [
+const pausedBill: RecurringTransaction = {
+  ...listRule, id: "paused-bill", name: "Paused gym", isPaused: true,
+  amount: { amount: "900.00", currency: "ZMW" }, verifiedCurrency: "ZMW",
+};
+const pausedLegacy: RecurringRuleWire = {
+  ...pausedBill, id: "paused-legacy", name: "Paused legacy bill",
+  amount: { amount: "17.25", currency: null }, verifiedCurrency: null,
+};
+const upcoming: RecurringRuleWire[] = [
   {
     ...listRule,
     id: "usd",
@@ -59,6 +75,7 @@ function currencyText(amount: number, currency: string) {
 function mountRecurring(
   readUpcoming: () => Response | Promise<Response>,
   readRules: () => Response | Promise<Response> = () => ok([listRule]),
+  resume?: { path: string; respond: (init?: RequestInit) => Response },
 ) {
   const requests: { path: string; method: string }[] = [];
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -67,9 +84,11 @@ function mountRecurring(
     requests.push({ path, method });
     if (method === "GET") {
       if (path === upcomingPath) return readUpcoming();
-      if (path === "/api/recurring") return readRules();
+      if (path === managementListPath) return readRules();
       if (path.startsWith("/api/recurring/calendar?")) return ok([]);
+      if (resume && path === "/api/csrf-token") return Response.json({ csrfToken: "synthetic-csrf" });
     }
+    if (resume && path === resume.path && method === "POST") return resume.respond(init);
     throw new Error(`Unexpected recurring test request: ${method} ${path}`);
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
@@ -104,10 +123,97 @@ function simulateWestOfUtcAtDueDate() {
 
 afterEach(() => {
   cleanup();
+  if (resumeOperation) retireOperationLifetime(resumeOperation);
+  resumeOperation = undefined;
+  clearCsrfToken();
   onlineManager.setOnline(true);
   householdCurrency.value = "ZMW";
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("lists confirmed and unconfirmed paused rules while counting only active rules", async () => {
+  const pausedPay: RecurringTransaction = { ...pausedBill, id: "paused-pay", name: "Paused pay", type: "income" };
+  const rules: RecurringRuleWire[] = [
+    listRule,
+    { ...listRule, id: "pay", name: "Active pay", type: "income", amount: { amount: "80.00", currency: "ZMW" } },
+    { ...pausedLegacy, id: "active-legacy", name: "Active legacy bill", isPaused: false },
+    pausedBill,
+    pausedLegacy,
+    pausedPay,
+  ];
+  const { client, requests, user } = mountRecurring(() => ok([listRule]), () => ok(rules));
+  const upcomingList = within(await screen.findByTestId("upcoming-bills-list"));
+  expect(upcomingList.getByText("Local rent")).toBeVisible();
+  expect(upcomingList.getAllByTestId("upcoming-bill-item")).toHaveLength(1);
+  expect(screen.getByRole("grid", { name: "Recurring transactions calendar" })).toBeVisible();
+  await waitFor(() => expect(requests.some(({ path }) => path.startsWith("/api/recurring/calendar?"))).toBe(true));
+
+  await user.click(screen.getByRole("button", { name: "List view" }));
+  const rows = screen.getAllByTestId("recurring-rule-row");
+  expect(rows).toHaveLength(6);
+  for (const rule of [pausedBill, pausedLegacy, pausedPay]) {
+    const pausedRow = screen.getByText(rule.name).closest<HTMLElement>('[data-testid="recurring-rule-row"]')!;
+    expect(within(pausedRow).getByText("Paused", { exact: true })).toBeVisible();
+  }
+
+  const total = screen.getByRole("heading", { name: "Total Recurring" });
+  const summary = within(total.parentElement!);
+  expect(summary.getByText(currencyText(200, "ZMW"), { exact: true })).toBeVisible();
+  expect(summary.getByText("Bills").parentElement).toHaveTextContent(currencyText(120, "ZMW"));
+  expect(summary.getByText("Income").parentElement).toHaveTextContent(currencyText(80, "ZMW"));
+  expect(summary.getByText("1 rule is not included because its amount is not confirmed in ZMW.")).toBeVisible();
+  expect(screen.getByText("You have 3 recurring transactions set up.")).toBeVisible();
+  expect(client.getQueryData(managementListKey)).toEqual(rules);
+  expect(requests.filter(({ path }) => path === managementListPath)).toEqual([{ path: managementListPath, method: "GET" }]);
+});
+
+it("keeps paused-only rules manageable and resumes a rule through its own action", async () => {
+  clearCsrfToken();
+  const subject = "synthetic-owner";
+  resumeOperation = createOperationLifetime({ subject, household: pausedBill.householdId });
+  activateOperationLifetime(resumeOperation);
+  const resumed = { ...pausedBill, isPaused: false };
+  let currentRule = pausedBill;
+  const resumePath = `/api/recurring/${pausedBill.id}/resume`;
+  const respond = vi.fn((_init?: RequestInit) => {
+    currentRule = resumed;
+    return ok(resumed);
+  });
+  const { client, requests, user } = mountRecurring(() => ok([]), () => ok([currentRule, pausedLegacy]), {
+    path: resumePath, respond,
+  });
+  await user.click(await screen.findByRole("button", { name: "List view" }));
+  expect(screen.getAllByTestId("recurring-rule-row")).toHaveLength(2);
+  expect(screen.queryByText("No recurring rules")).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "All Scheduled" })).not.toBeInTheDocument();
+  const summary = within(screen.getByRole("heading", { name: "Total Recurring" }).parentElement!);
+  expect(summary.getAllByText(currencyText(0, "ZMW"), { exact: true })).toHaveLength(3);
+  expect(summary.queryByText(/not confirmed in/)).not.toBeInTheDocument();
+  expect(await screen.findByText("No upcoming bills")).toBeVisible();
+  expect(client.getQueryData(managementListKey)).toEqual([pausedBill, pausedLegacy]);
+  const managementReads = () => requests.filter(({ path }) => path === managementListPath);
+  const upcomingReads = () => requests.filter(({ path }) => path === upcomingPath);
+  expect(managementReads()).toEqual([{ path: managementListPath, method: "GET" }]);
+  expect(upcomingReads()).toEqual([{ path: upcomingPath, method: "GET" }]);
+
+  const pausedRow = within(screen.getByText(pausedBill.name).closest<HTMLElement>('[data-testid="recurring-rule-row"]')!);
+  await user.click(pausedRow.getByRole("button", { name: "Actions" }));
+  await user.click(screen.getByRole("menuitem", { name: "Resume" }));
+  expect(await screen.findByText("You have 1 recurring transactions set up.")).toBeVisible();
+  expect(pausedRow.queryByText("Paused", { exact: true })).not.toBeInTheDocument();
+  expect(client.getQueryData(managementListKey)).toEqual([resumed, pausedLegacy]);
+  expect(requests.filter(({ method }) => method === "POST")).toEqual([{ path: resumePath, method: "POST" }]);
+  expect(managementReads()).toEqual(Array.from({ length: 2 }, () => ({ path: managementListPath, method: "GET" })));
+  expect(upcomingReads()).toEqual(Array.from({ length: 2 }, () => ({ path: upcomingPath, method: "GET" })));
+  expect(requests.filter(({ path }) => path === "/api/csrf-token")).toEqual([{ path: "/api/csrf-token", method: "GET" }]);
+  expect(respond).toHaveBeenCalledTimes(1);
+  const [init] = respond.mock.calls[0];
+  expect(init?.credentials).toBe("include");
+  const headers = new Headers(init?.headers);
+  expect(headers.get("x-csrf-token")).toBe("synthetic-csrf");
+  expect(headers.get("x-capital-subject")).toBe(subject);
+  expect(headers.get("x-capital-household")).toBe(pausedBill.householdId);
 });
 
 it.each([403, 503, 200])("shows native amounts and dates, then recovers from HTTP %i with unusable data", async (status) => {
@@ -260,7 +366,7 @@ it("waits for the first rules read and labels its total separately from the cale
   const { client, requests, user } = mountRecurring(() => ok(upcoming), () => rules.promise);
 
   expect(await screen.findByRole("status")).toHaveTextContent("Connect to the internet to load recurring transactions.");
-  await waitFor(() => expect(client.getQueryState(recurringKeys.list())?.fetchStatus).toBe("paused"));
+  await waitFor(() => expect(client.getQueryState(managementListKey)?.fetchStatus).toBe("paused"));
   expect(screen.queryByRole("grid")).not.toBeInTheDocument();
   expect(screen.queryByText("Total Recurring")).not.toBeInTheDocument();
   expect(screen.queryByText("No recurring rules")).not.toBeInTheDocument();
@@ -299,7 +405,7 @@ it.each(["", "invalid"])("keeps loaded bills usable before household currency %j
   const usd = currencyText(41.05, "USD");
   const zmw = currencyText(120, "ZMW");
   const totalCard = screen.getByRole("heading", { name: "Total Recurring" }).parentElement;
-  const cachedRules = client.getQueryData(recurringKeys.list());
+  const cachedRules = client.getQueryData(managementListKey);
   const cachedUpcoming = client.getQueryData(upcomingKey);
   expect(cachedRules).toEqual([listRule]);
   expect(cachedUpcoming).toEqual(upcoming);
@@ -315,7 +421,7 @@ it.each(["", "invalid"])("keeps loaded bills usable before household currency %j
   await user.click(screen.getByRole("button", { name: "View All" }));
   const dialog = within(await screen.findByRole("dialog", { name: "All Upcoming Bills" }));
   expect(dialog.getByText(usd)).toBeVisible();
-  const recurringReads = requests.filter(({ path }) => path === "/api/recurring" || path === upcomingPath);
+  const recurringReads = requests.filter(({ path }) => path === managementListPath || path === upcomingPath);
   expect(recurringReads).toHaveLength(2);
 
   publishCurrency("ZMW");
@@ -325,8 +431,8 @@ it.each(["", "invalid"])("keeps loaded bills usable before household currency %j
   expect(totalCard).toHaveTextContent(zmw);
   expect(totalCard).toHaveTextContent("One amount per rule, regardless of payment frequency.");
   expect(screen.queryByText(/unavailable until the household currency/)).not.toBeInTheDocument();
-  expect(client.getQueryData(recurringKeys.list())).toBe(cachedRules);
+  expect(client.getQueryData(managementListKey)).toBe(cachedRules);
   expect(client.getQueryData(upcomingKey)).toBe(cachedUpcoming);
-  expect(requests.filter(({ path }) => path === "/api/recurring" || path === upcomingPath)).toEqual(recurringReads);
+  expect(requests.filter(({ path }) => path === managementListPath || path === upcomingPath)).toEqual(recurringReads);
   expect(requests.every(({ method }) => method === "GET")).toBe(true);
 });
