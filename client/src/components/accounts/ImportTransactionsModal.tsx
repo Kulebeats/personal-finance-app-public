@@ -20,6 +20,7 @@ import { Label } from "@/components/ui/label";
 import { Loader2, AlertCircle } from "lucide-react";
 import { useImportTransactions } from "@/hooks";
 import { parseTransactionCsv } from "./parseTransactionCsv";
+import { isCsvFile } from "./parseBalanceCsv";
 import { DateFormatSelect } from "../import/DateFormatSelect";
 import { ImportDatePreview } from "../import/ImportDatePreview";
 import type { ImportDateFormat } from "@shared/import-date";
@@ -119,7 +120,7 @@ export function ImportTransactionsModal({
       setIsDragging(false);
 
       const droppedFile = e.dataTransfer.files[0];
-      if (droppedFile && droppedFile.type === "text/csv") {
+      if (isCsvFile(droppedFile)) {
         handleFileSelect(droppedFile);
       } else {
         ++draftVersion.current;

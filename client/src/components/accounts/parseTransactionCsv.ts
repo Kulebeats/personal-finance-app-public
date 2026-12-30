@@ -16,19 +16,23 @@ export function parseCsvRecords(text: string): string[][] {
   let record: string[] = [];
   let field = "";
   let inQuotes = false;
+  let isQuoteClosed = false;
   const source = text.startsWith(BYTE_ORDER_MARK) ? text.slice(1) : text;
   for (let i = 0; i < source.length; i++) {
     const char = source[i];
     if (inQuotes) {
       if (char !== '"') field += char;
       else if (source[i + 1] === '"') { field += '"'; i++; }
-      else inQuotes = false;
-    } else if (char === '"' && field.trim() === "") { field = ""; inQuotes = true; }
-    else if (char === ",") { record = [...record, field]; field = ""; }
+      else { inQuotes = false; isQuoteClosed = true; }
+    } else if (char === '"' && field.trim() === "" && !isQuoteClosed) { field = ""; inQuotes = true; }
+    else if (char === ",") { record = [...record, field]; field = ""; isQuoteClosed = false; }
     else if (char === "\n" || char === "\r") {
       if (char === "\r" && source[i + 1] === "\n") i++;
       records.push([...record, field]);
-      record = []; field = "";
+      record = []; field = ""; isQuoteClosed = false;
+    } else if (isQuoteClosed && char.trim() !== "") {
+      // "1"2 is not 12: joining the pieces would invent a value.
+      throw new Error(`Row ${records.length + 1}: unexpected text after a closing quote`);
     } else field += char;
   }
   if (inQuotes) throw new Error(`Row ${records.length + 1}: a quoted cell is never closed`);

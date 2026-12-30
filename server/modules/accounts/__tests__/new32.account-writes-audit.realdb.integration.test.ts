@@ -183,6 +183,58 @@ describe("NEW-32 account writes commit with exactly one audit row", () => {
     })]);
   });
 
+  it.each(["10000000000000.00", "-10000000000000.00", "9999999999999.990"])(
+    "rejects an invalid second balance of %s without committing the first overwrite",
+    async amount => {
+      await db.insert(accountBalanceSnapshots).values({ accountId: ids.sharedAccount, date: "2026-10-01", balance: "25.00" });
+      const before = await state();
+      const rejected = await signed(request(app).post(`/api/accounts/${ids.sharedAccount}/balance-history/import`))
+        .send({ data: [
+          { date: "2026-10-01", amount: "912.25" },
+          { date: "2026-10-02", amount },
+        ] });
+
+      expect.soft(rejected.status).toBe(400);
+      expect.soft(rejected.body).toMatchObject({ success: false, error: {
+        code: "VALIDATION_ERROR", fields: [{ field: "data.1.amount", message: expect.any(String) }],
+      } });
+      expect(await state()).toEqual(before);
+    },
+  );
+
+  it("imports both signed balance limits with exact cents, including padding and numeric input", async () => {
+    const max = "9999999999999.99";
+    const before = await state();
+    const result = await signed(request(app).post(`/api/accounts/${ids.sharedAccount}/balance-history/import`))
+      .send({ data: [
+        { date: "2026-10-01", amount: max },
+        { date: "2026-10-02", amount: `-${max}` },
+        { date: "2026-10-03", amount: `0000${max}` },
+        { date: "2026-10-04", amount: `-0000${max}` },
+        { date: "2026-10-05", amount: 42.5 },
+        { date: "2026-10-06", amount: "00000000000000.00" },
+      ] }).expect(200);
+
+    expect(result.body.data).toEqual({ imported: 6 });
+    expect(await db.select({ date: accountBalanceSnapshots.date, balance: accountBalanceSnapshots.balance })
+      .from(accountBalanceSnapshots).where(eq(accountBalanceSnapshots.accountId, ids.sharedAccount))
+      .orderBy(accountBalanceSnapshots.date)).toEqual([
+      { date: "2026-10-01", balance: max },
+      { date: "2026-10-02", balance: `-${max}` },
+      { date: "2026-10-03", balance: max },
+      { date: "2026-10-04", balance: `-${max}` },
+      { date: "2026-10-05", balance: "42.50" },
+      { date: "2026-10-06", balance: "0.00" },
+    ]);
+    const after = await state();
+    expect(after.accounts).toEqual(before.accounts);
+    expect(after.transactions).toEqual(before.transactions);
+    expect(added(before, after)).toEqual([expect.objectContaining({
+      household_id: a, user_id: actors.get("member")!.id, action: "CREATE",
+      entity_type: "balance_history_import", entity_id: ids.sharedAccount,
+    })]);
+  });
+
   it("refuses a signed member when the target becomes another user's private account", async () => {
     await db.insert(accountBalanceSnapshots).values({ accountId: ids.sharedAccount, date: "2026-10-01", balance: "25.00" });
     const before = await state();

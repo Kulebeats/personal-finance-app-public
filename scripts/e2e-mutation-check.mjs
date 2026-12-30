@@ -105,7 +105,8 @@ const SPECS = [
     m('a merchant merge is undone after an edit, and an archived merchant is restored', 'merchant-merge', 'POST', /^\/api\/merchants\/[0-9a-f-]+\/merge$/, 'targetMerchantId'),
     m('a rule is previewed without changes, then applied only to the past transactions it matches', 'rule-apply-to-past', 'POST', '/api/rules', 'actions.0.value')] },
   { spec: 'e2e/completion-j07-merchant-assets.spec.ts', config: COMPLETION, mutants: [
-    m('a merchant gets an alias and a logo that later saves keep, and loses them only when asked', 'merchant-alias', 'POST', /^\/api\/merchants\/[0-9a-f-]+\/aliases$/, 'aliasName')] },
+    m('a merchant gets an alias and a logo that later saves keep, and loses them only when asked', 'merchant-alias', 'POST', /^\/api\/merchants\/[0-9a-f-]+\/aliases$/, 'aliasName'),
+    m('Add Merchant retries a failed logo upload on the saved merchant', 'merchant-create-notes', 'POST', '/api/merchants', 'notes')] },
   { spec: 'e2e/completion-j07-categories.spec.ts', config: COMPLETION, mutants: [
     m('a category group and category are created, renamed, archived and restored in Settings', 'category-group', 'POST', '/api/categories/groups', 'name'),
     m('a category group and category are created, renamed, archived and restored in Settings', 'category', 'POST', '/api/categories', 'name'),
@@ -157,6 +158,8 @@ const SPECS = [
   { spec: 'e2e/completion-r05-household-general.spec.ts', config: COMPLETION, mutants: [
     m('a household owner renames it without changing the currency or fiscal year', 'household-rename',
       'PUT', '/api/household/general', 'name')] },
+  { spec: 'e2e/completion-j05-balance-history-import.spec.ts', config: COMPLETION, mutants: [
+    m('a balance history file is imported to the cent, and its download can be imported again', 'balance-history-import', 'POST', /^\/api\/accounts\/[0-9a-f-]+\/balance-history\/import$/, 'data.1.amount')] },
   { spec: 'e2e/completion-r08-reconcile-balance.spec.ts', config: COMPLETION, mutants: [
     m('account detail previews a card statement and posts one reviewed correction', 'card', 'POST', ACCOUNTS, 'initialBalance')] },
   { spec: 'e2e/completion-qa01-receipts.spec.ts', config: COMPLETION, mutants: [

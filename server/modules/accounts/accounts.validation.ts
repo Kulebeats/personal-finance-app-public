@@ -197,7 +197,11 @@ export const balanceHistoryImportSchema = z.object({
   data: z.array(
     z.object({
       date: dateStringSchema,
-      amount: amountSchema,
+      // numeric(15, 2) allows 13 integer digits after removing leading zeros.
+      amount: amountSchema.pipe(z.string().refine((amount) => {
+        const [whole] = amount.split(".", 1);
+        return whole.replace(/^-?0*/, "").length <= 13;
+      }, { message: "Amount must be between -9999999999999.99 and 9999999999999.99" })),
     }),
   ),
 });

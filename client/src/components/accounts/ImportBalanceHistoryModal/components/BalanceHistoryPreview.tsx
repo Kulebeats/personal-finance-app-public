@@ -43,7 +43,7 @@ export function BalanceCsvFormatInfo() {
         Required CSV format (2 columns):
       </p>
       <p className="text-xs text-muted-foreground">
-        Date (YYYY-MM-DD), Amount
+        Date (YYYY-MM-DD, not in the future), Amount
       </p>
       <p className="text-xs text-muted-foreground mt-1">
         For credit cards and loans, enter the amount owed as a positive number
