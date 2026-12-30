@@ -20,6 +20,7 @@ import {
   rules,
   users,
   households,
+  householdMembers,
 } from "@shared/schema";
 import { ruleService } from "../service";
 import {
@@ -69,6 +70,11 @@ describe("dryRunRule visibility (SCP-334)", () => {
         lockedUntil: u.lockedUntil,
       });
     }
+
+    // The projected read checks the reader's current membership in SQL.
+    await db.insert(householdMembers).values([
+      { householdId, userId: owner.id, role: "owner" }, { householdId, userId: other.id, role: "member" },
+    ]);
 
     accountId = randomUUID();
     await db.insert(accounts).values({

@@ -14,6 +14,7 @@
 
 import { eq, and, isNull, getTableColumns } from "drizzle-orm";
 import { couponCashDescriptionFields } from "../services/grz/couponCashDescription";
+import { transferCounterpartFields } from "../core/authz/transfer-counterpart";
 import { db } from "../db";
 import {
   transactions,
@@ -148,8 +149,9 @@ export class TransactionRepository extends TransactionRepositoryDelegates {
     projectCashDescription = false,
   ): Promise<Transaction | undefined> {
     if (projectCashDescription) {
-      const [row] = await db.select({ ...getTableColumns(transactions), ...couponCashDescriptionFields() }).from(transactions)
-        .where(and(eq(transactions.id, id), visibleTransactionPredicate({ householdId, userId, role: "member" }))).limit(1);
+      const actor = { householdId, userId, role: "member" as const };
+      const [row] = await db.select({ ...getTableColumns(transactions), ...couponCashDescriptionFields(), ...transferCounterpartFields(actor) })
+        .from(transactions).where(and(eq(transactions.id, id), visibleTransactionPredicate(actor))).limit(1);
       return row;
     }
     const txn = await this.findById(id, householdId);

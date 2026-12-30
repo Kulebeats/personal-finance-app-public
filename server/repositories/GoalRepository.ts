@@ -6,8 +6,10 @@ import {
   type Goal,
   type InsertGoal,
 } from "@shared/schema";
-import { eq, and, isNull, or, sql } from "drizzle-orm";
+import { eq, and, getTableColumns, isNull, or, sql } from "drizzle-orm";
 import { visibleTransactionPredicate } from "../core/authz/transaction-visibility";
+import { withheldCashText } from "../services/grz/couponCashDescription";
+import { qualified } from "../services/grz/instrumentIdentity";
 import type { HouseholdContext } from "../middleware/householdGuard";
 import { withTransaction, type TransactionType } from "../utils/withTransaction";
 import { Money } from "../core/money";
@@ -193,8 +195,15 @@ export class GoalRepository {
   ): Promise<Array<typeof goalContributions.$inferSelect>> {
     const citedVisible = sql`exists (select 1 from ${transactions}
       where ${transactions.id} = ${goalContributions.transactionId} and ${visibleTransactionPredicate(actor)})`;
+    // FIN-01: a link's contribution copies the cash row's notes, so it follows their verdict. A
+    // contribution a member entered themself has no link and keeps its own note.
+    const notes = sql<string | null>`case when exists (select 1 from transaction_goal_links mirrored
+        where mirrored.goal_id = ${qualified(goalContributions.goalId)} and mirrored.link_type = 'contribution'
+          and mirrored.transaction_id = ${qualified(goalContributions.transactionId)})
+      and exists (select 1 from ${transactions} where ${transactions.id} = ${qualified(goalContributions.transactionId)}
+        and ${withheldCashText()}) then null else ${qualified(goalContributions.notes)} end`;
     return await db
-      .select()
+      .select({ ...getTableColumns(goalContributions), notes })
       .from(goalContributions)
       .where(and(
         eq(goalContributions.goalId, goalId),

@@ -493,11 +493,16 @@ describe("NEW-13 flow readers prefer the household's own dated override", () => 
       // called directly rather than over HTTP) commits an unpriced, posted row meanwhile.
       const balanceOf = async () => (await db.select({ balance: accounts.balance }).from(accounts).where(eq(accounts.id, own.account)))[0].balance;
       const fundedBefore = await act(balanceOf, "the balance read before the late write");
-      const late = await act(() => transactionService.createTransaction(createTransactionSchema.parse({
+      let committed: (id: string) => void = () => undefined;
+      const lateId = new Promise<string>(resolve => { committed = resolve; });
+      // Once committed, the call goes on to match recurring rules. That read checks T-bill custody
+      // (FIN-01), so it waits on this lock too and the call returns only after the release.
+      const late = track(() => transactionService.createTransaction(createTransactionSchema.parse({
         accountId: own.account, merchantId: own.merchant, type: "expense", date: DAY_AFTER, name: "NEW13F late spend",
         amount: { amount: "10.00", currency: "USD" },
-      }), own.actor.householdId, own.actor.userId), "the late transaction write");
-      const [lateRow] = await act(() => db.select().from(transactions).where(eq(transactions.id, late.transaction.id)), "the late row read");
+      }), own.actor.householdId, own.actor.userId, undefined, undefined, { onCommitted: ({ id }) => committed(id) }));
+      const savedId = await act(() => Promise.race([lateId, valueOf(late).then(({ transaction }) => transaction.id)]), "the late transaction write");
+      const [lateRow] = await act(() => db.select().from(transactions).where(eq(transactions.id, savedId)), "the late row read");
       expect(lateRow).toMatchObject({ date: DAY_AFTER, currency: "USD", postingMode: "posted" });
       expect(new Money(lateRow.postedBalanceDelta!).equals(new Money("-10.00"))).toBe(true);
       const fundedAfter = await act(balanceOf, "the balance read after the late write");
@@ -506,6 +511,7 @@ describe("NEW-13 flow readers prefer the household's own dated override", () => 
       const page = await valueOf(pending);
       expect(page.pagination.count).toBe(1);
       expect(page.transactions.map(row => [row.date, row.amount])).toEqual([[DAY, { amount: "250.00", currency: "ZMW" }]]);
+      expect((await valueOf(late)).transaction.id).toBe(savedId);
     });
     const refused = await listMerchantTransactions(own.actor, own.merchant, { limit: 50, offset: 0 }).catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(CalculationError);

@@ -14,9 +14,11 @@
  */
 import { randomUUID } from "node:crypto";
 import request from "supertest";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray } from "drizzle-orm";
-import { accounts, dataExports, grzTBills, investmentTransactions, transactions } from "@shared/schema";
+import {
+  accounts, auditLogs, dataExports, grzTBills, investmentTransactions, ruleExecutionLog, transactions, transactionSplits,
+} from "@shared/schema";
 import { AIAnalyticsService } from "../../modules/ai/ai.analytics.service";
 import { db } from "../../db";
 import { processTBillMaturities } from "../../services/investment/processTBillMaturities";
@@ -28,7 +30,7 @@ import { drainPersonalExportQueue } from "../../modules/settings/settings.privac
 import { deleteFixtureTBills } from "./tbill-maturity-audit.fixture";
 
 const year = new Date().getUTCFullYear() - 1;
-const maturity = `${year}-12-31`, receiptDate = `${year + 1}-01-05`;
+const maturity = `${year}-12-31`;
 const BILL = "R13_CASH_TEXT_BILL";
 /** Face 10000.00, bought at 8000.00: withholding 300.00, interest 1700.00. */
 const TERMS = "Face 10000.00";
@@ -57,9 +59,18 @@ async function confirmedBill(custodyAccount: string) {
   const id = randomUUID();
   await db.insert(grzTBills).values({ id, householdId: a, accountId: custodyAccount, tbillName: BILL, tenorDays: 364,
     faceValue: "10000.00", purchasePrice: "8000.00", purchaseDate: `${year - 1}-12-31`, maturityDate: maturity, status: "active" });
-  await processTBillMaturities();
+  // Scope candidate discovery. The real worker still locks the bill and checks its household date.
+  const scan = db.query.grzTBills.findMany.bind(db.query.grzTBills);
+  const scopedScan = vi.spyOn(db.query.grzTBills, "findMany").mockImplementation(() => scan({
+    where: and(eq(grzTBills.id, id), eq(grzTBills.householdId, a)),
+  }));
+  try {
+    expect(await processTBillMaturities()).toMatchObject({ matured: 1, failed: 0 });
+  } finally {
+    scopedScan.mockRestore();
+  }
   await send("post", `/api/grz/tbills/${id}/confirm-receipt`).send({ operationId: randomUUID(), accountId: ids.sharedAccount,
-    date: receiptDate, receiptConfirmed: true, receivedAmount: { amount: "9700.00", currency: "ZMW" } }).expect(200);
+    date: maturity, receiptConfirmed: true, receivedAmount: { amount: "9700.00", currency: "ZMW" } }).expect(200);
   return id;
 }
 
@@ -128,6 +139,55 @@ describe("R1-05 follow-up: GRZ cash-row text follows custody", () => {
     }
     // Nothing stored is rewritten.
     expect((await storedInterest())[0].notes).toContain(TERMS);
+  });
+
+  it("dry-runs rules on shared interest without matching or copying newly private T-bill terms", async () => {
+    const billId = await confirmedBill(custody);
+    const [bill] = await db.select().from(grzTBills).where(eq(grzTBills.id, billId));
+    const transactionId = bill?.maturityIncomeTxId;
+    if (!transactionId) throw new Error("Confirmed receipt has no interest transaction");
+
+    async function authorRule(name: string, condition: { type: string; operator: string; value: string }) {
+      const created = await send("post", "/api/rules", "member").send({
+        name, conditions: [condition], applyToPast: false,
+        actions: [{ type: "split_transaction", value: "", splitConfig: [{ percentage: 50 }, { percentage: 50 }] }],
+      }).expect(201);
+      return created.body.data.rule.id as string;
+    }
+    const termsRule = await authorRule("Match interest notes", { type: "description", operator: "contains", value: "Face 10000" });
+    const amountRule = await authorRule("Match booked interest", { type: "amount", operator: "equals", value: "1700.00" });
+    const dryRun = (ruleId: string) => send("post", `/api/rules/${ruleId}/dry-run`, "member").send({ transactionId }).expect(200);
+    const snapshot = async () => ({
+      cash: await db.select().from(transactions).where(eq(transactions.id, transactionId)),
+      destination: await db.select().from(accounts).where(eq(accounts.id, ids.sharedAccount)),
+      splits: await db.select().from(transactionSplits).where(eq(transactionSplits.transactionId, transactionId)).orderBy(transactionSplits.id),
+      audit: await db.select().from(auditLogs).where(eq(auditLogs.entityId, transactionId)).orderBy(auditLogs.id),
+      ruleRuns: await db.select().from(ruleExecutionLog).where(eq(ruleExecutionLog.transactionId, transactionId)).orderBy(ruleExecutionLog.id),
+    });
+    const before = await snapshot();
+    expect(before.cash).toEqual([expect.objectContaining({ accountId: ids.sharedAccount, amount: "1700.00", currency: "ZMW",
+      notes: expect.stringContaining(TERMS) })]);
+    const shared = await dryRun(termsRule);
+    expect.soft(shared.body.data.matches).toBe(true);
+    expect.soft(shared.body.data.proposedUpdates?.notes).toContain(TERMS);
+    expect.soft(await snapshot()).toEqual(before);
+
+    await makePrivate(custody);
+    const visible = await send("get", `/api/transactions/${transactionId}`, "member").expect(200);
+    expect.soft(visible.body.data).toMatchObject({ id: transactionId, accountId: ids.sharedAccount,
+      amount: { amount: "1700.00", currency: "ZMW" } });
+    const hidden = await dryRun(termsRule);
+    const planned = await dryRun(amountRule);
+    expect.soft(hidden.body.data).toMatchObject({ matches: false, proposedSplits: [] });
+    expect.soft(planned.body.data).toMatchObject({ matches: true, proposedSplits: [{ amount: "850.00" }, { amount: "850.00" }] });
+    // Each marker includes data beyond the condition the member supplied.
+    for (const detail of [BILL, TERMS, "purchase 8000.00", "WHT 300.00"]) {
+      expect.soft(visible.text).not.toContain(detail);
+      expect.soft(hidden.text).not.toContain(detail);
+      expect.soft(planned.text).not.toContain(detail);
+      expect.soft(planned.body.data.proposedUpdates?.notes ?? "").not.toContain(detail);
+    }
+    expect(await snapshot()).toEqual(before);
   });
 
   it("Thandi's recent and search tools withhold a privately held bill's name and do not match on it", async () => {

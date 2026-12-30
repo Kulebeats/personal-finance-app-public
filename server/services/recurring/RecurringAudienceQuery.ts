@@ -15,6 +15,7 @@ import { NotFoundError } from "../../utils/errorHandler";
 import { ruleNotEndedPredicate, upcomingDatePredicate } from "../../repositories/RecurringRepository";
 import { householdToday } from "../householdCalendarToday";
 import { recurringQueryRepository } from "../../repositories/RecurringQueryRepository";
+import { carriesHiddenCustodyText } from "./RecurringCustodyText";
 import { PATTERN_ORIGIN_ACTION, visiblePatternOriginPredicate } from "./RecurringPatternProvenance";
 import { DENOMINATION_ACTION, DENOMINATION_INVALIDATED_ACTION, verifiedRecurringCurrencySql, withRecurringDefinitionMetadata, type RecurringLinkUnits, type VisibleRecurringRule } from "./RecurringDenomination";
 
@@ -76,6 +77,8 @@ export function visibleRulePredicate(actor: HouseholdContext) {
       eq(recurringTransactions.detectionMethod, "suggested"), visiblePatternOriginPredicate(actor),
       sql`exists (select 1 from ${accounts} where ${eq(accounts.id, recurringTransactions.accountId)} and ${eq(accounts.currency, "ZMW")})`,
     )),
+    // FIN-01: a copy of a holding's text follows that holding's custody, not only the cash row it came from.
+    sql`not ${carriesHiddenCustodyText(actor)}`,
     // Normal signed creates can be pointer-only. A foreign household's reverse
     // UUID claim is not owned provenance and cannot block this household's rule.
     sql`not exists (select 1 from ${transactions} as ${direct} where ${direct.recurringTransactionId} = ${recurringTransactions.id}

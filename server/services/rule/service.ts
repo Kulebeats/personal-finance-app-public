@@ -381,10 +381,12 @@ export class RuleService {
     // against another member's PRIVATE transaction (which would leak its
     // name/amount/category). findByIdWithVisibility returns undefined for a
     // private transaction the requester doesn't own, exactly like a missing row.
+    // FIN-01: match and propose on the text and fields this member may read, never the stored ones.
     const transaction = await transactionRepository.findByIdWithVisibility(
       transactionId,
       householdId,
-      userId
+      userId,
+      true
     );
     if (!transaction) {
       throw new NotFoundError("Transaction");

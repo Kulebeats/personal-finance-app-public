@@ -25,6 +25,8 @@ import { db } from "../../db";
 import { householdToday } from "../householdCalendarToday";
 import { can } from "../../core/authz/capabilities";
 import { listVisibleRecurringRules } from "./RecurringAudienceQuery";
+import { copiedCashIds, postingTextWithheld } from "./RecurringCustodyText";
+import { WITHHELD_EXPENSE_NAME, WITHHELD_INCOME_NAME } from "../grz/cashLabels";
 import { lockHouseholdBeforeMembers, withWritableRecurringRule } from "./withWritableRecurringRule";
 import { isPastEnd } from "./RecurringLifecycleRules";
 import { lockRecurringReferences, recurringPostingMetadata, type LockedRecurringAudience } from "./RecurringAudienceReferences";
@@ -186,6 +188,10 @@ export class RecurringProcessingService extends RecurringCreationService {
             { lockTransactionsForUpdate: true, lockAccountsForUpdate: true });
           const metadata = recurringPostingMetadata(audience, locked, actor);
 
+          // FIN-01: a posting never repeats text copied from a holding that is now private.
+          const withheld = await postingTextWithheld(tx, locked.id);
+          const copiedFromCash = await copiedCashIds(tx, locked.id);
+
           const occurrenceDate = locked.nextDueDate;
           const idempotencyKey = recurringOccurrenceKey(
             locked.id,
@@ -199,7 +205,7 @@ export class RecurringProcessingService extends RecurringCreationService {
                 householdId,
                 accountId: locked.accountId,
                 date: occurrenceDate,
-                name: locked.name,
+                name: !withheld ? locked.name : locked.type === "expense" ? WITHHELD_EXPENSE_NAME : WITHHELD_INCOME_NAME,
                 amount: locked.amount,
                 ...metadata,
                 type: locked.type as "income" | "expense",
@@ -213,7 +219,7 @@ export class RecurringProcessingService extends RecurringCreationService {
                 // collision from a concurrent/retried run is caught below as an
                 // idempotent skip, never a double-create.
                 idempotencyKey,
-                notes: locked.notes
+                notes: locked.notes && !withheld
                   ? `[Auto] ${locked.notes}`
                   : "[Auto] Recurring transaction",
               },
@@ -228,6 +234,8 @@ export class RecurringProcessingService extends RecurringCreationService {
                     recurringTransactionId: locked.id,
                     occurrenceDate,
                     idempotencyKey,
+                    // Always present: an empty list says the text came from no GRZ income.
+                    copiedFromCash,
                   },
                 },
               },

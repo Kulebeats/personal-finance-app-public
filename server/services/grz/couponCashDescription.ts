@@ -1,10 +1,11 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, or, sql } from "drizzle-orm";
 import { transactions } from "@shared/schema";
 import type { TransactionType } from "../../utils/withTransaction";
 import { qualified } from "./instrumentIdentity";
+import { identifiedScheduledCopy, withheldScheduledCopy } from "../recurring/RecurringCustodyText";
+import { GRZ_COUPON_CASH_DESCRIPTION, GRZ_TBILL_INTEREST_DESCRIPTION, WITHHELD_EXPENSE_NAME, WITHHELD_INCOME_NAME } from "./cashLabels";
 
-export const GRZ_COUPON_CASH_DESCRIPTION = "GRZ coupon income";
-export const GRZ_TBILL_INTEREST_DESCRIPTION = "T-Bill interest";
+export { GRZ_COUPON_CASH_DESCRIPTION, GRZ_TBILL_INTEREST_DESCRIPTION } from "./cashLabels";
 
 /** Descriptions are a read projection; booked cash and original proof stay intact.
  * A sealed producer or actual coupon receipt link identifies coupon cash. Only
@@ -26,7 +27,7 @@ export function identifiedCouponCash() {
  */
 export async function identifiedCouponCashForAudit(tx: TransactionType, id: string) {
   const [row] = await tx.select({ id: transactions.id }).from(transactions)
-    .where(and(eq(transactions.id, id), identifiedCouponCash())).limit(1);
+    .where(and(eq(transactions.id, id), or(identifiedCouponCash(), identifiedScheduledCopy()))).limit(1);
   return row !== undefined;
 }
 
@@ -68,15 +69,23 @@ export function protectedTBillInterestName() {
         and interest_custody.is_private = false))`;
 }
 
+/** This ledger row's stored text is withheld; copies of it elsewhere follow the same verdict (FIN-01). */
+export function withheldCashText() {
+  return sql<boolean>`(${protectedCouponCashDescription()} or ${protectedTBillInterestName()}
+    or ${withheldScheduledCopy("name")} or ${withheldScheduledCopy("notes")})`;
+}
+
 /** Interest notes carry the bill's face, purchase price and WHT; they follow the name. */
 export function couponCashDescriptionFields() {
   const protect = protectedCouponCashDescription();
   const tbill = protectedTBillInterestName();
   return {
     name: sql<string>`case when ${protect} then ${GRZ_COUPON_CASH_DESCRIPTION}
-      when ${tbill} then ${GRZ_TBILL_INTEREST_DESCRIPTION} else ${transactions.name} end`,
-    notes: sql<string | null>`case when ${protect} or ${tbill} then null else ${transactions.notes} end`,
+      when ${tbill} then ${GRZ_TBILL_INTEREST_DESCRIPTION}
+      when ${withheldScheduledCopy("name")} then case when ${transactions.type} = 'expense' then ${WITHHELD_EXPENSE_NAME} else ${WITHHELD_INCOME_NAME} end
+      else ${transactions.name} end`,
+    notes: sql<string | null>`case when ${protect} or ${tbill} or ${withheldScheduledCopy("notes")} then null else ${transactions.notes} end`,
     originalName: sql<string | null>`case when ${protect} or ${tbill} then null else ${transactions.originalName} end`,
-    merchantId: sql<string | null>`case when ${protect} then null else ${transactions.merchantId} end`,
+    merchantId: sql<string | null>`case when ${protect} or ${withheldScheduledCopy("merchantId")} then null else ${transactions.merchantId} end`,
   };
 }

@@ -1,11 +1,13 @@
 import { db } from "../db";
-import { goalActivityLog, goals, type GoalActivityLog } from "@shared/schema";
-import { desc, eq, inArray, and, sql } from "drizzle-orm";
+import { goalActivityLog, goals, transactions, type GoalActivityLog } from "@shared/schema";
+import { desc, eq, getTableColumns, inArray, and, sql } from "drizzle-orm";
 import type { TransactionType } from "../utils/withTransaction";
 import type { HouseholdContext } from "../middleware/householdGuard";
 import { readableMembershipPredicate } from "../core/authz/transaction-visibility";
 import { visibleGoalActivitySources } from "../core/authz/goal-activity-visibility";
 import { readGoalSourceVisibility } from "./goal/GoalViewerProgress";
+import { couponCashDescriptionFields, withheldCashText } from "./grz/couponCashDescription";
+import { qualified } from "./grz/instrumentIdentity";
 import { NotFoundError } from "../core/errors";
 import { Money } from "../core/money";
 
@@ -16,6 +18,16 @@ type LoggedAmount = Money | number | null | undefined;
 function loggedAmount(value: LoggedAmount): string | null {
   if (value === undefined || value === null) return null;
   return value instanceof Money ? value.toString() : value.toFixed(2);
+}
+
+/** FIN-01: an entry keeps the name its cash row had; it reads as that row does now once the text is withheld. */
+function activityMetadata() {
+  const metadata = qualified(goalActivityLog.metadata);
+  const cited = sql`${transactions.id}::text = lower(${metadata}->>'transactionId')`;
+  return sql<unknown>`case when ${metadata} ? 'transactionName'
+      and exists (select 1 from ${transactions} where ${cited} and ${withheldCashText()})
+    then jsonb_set(${metadata}, '{transactionName}', (select to_jsonb(${couponCashDescriptionFields().name}::text) from ${transactions} where ${cited}))
+    else ${metadata} end`;
 }
 
 export type GoalActivityType =
@@ -113,7 +125,7 @@ export class GoalActivityLogService {
     }
 
     const baseQuery = db
-      .select()
+      .select({ ...getTableColumns(goalActivityLog), metadata: activityMetadata() })
       .from(goalActivityLog)
       .where(and(...conditions))
       .orderBy(desc(goalActivityLog.createdAt), desc(goalActivityLog.id));
