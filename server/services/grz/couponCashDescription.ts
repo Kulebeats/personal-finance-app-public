@@ -69,10 +69,14 @@ export function protectedTBillInterestName() {
         and interest_custody.is_private = false))`;
 }
 
-/** This ledger row's stored text is withheld; copies of it elsewhere follow the same verdict (FIN-01). */
+/**
+ * Copies of this ledger row's text kept elsewhere (a goal's contribution note and activity) are
+ * withheld (FIN-01). A copy keeps the words the row had when it was made, so an edit of the row
+ * since does not clear it: only where the text came from decides.
+ */
 export function withheldCashText() {
   return sql<boolean>`(${protectedCouponCashDescription()} or ${protectedTBillInterestName()}
-    or ${withheldScheduledCopy("name")} or ${withheldScheduledCopy("notes")})`;
+    or ${withheldScheduledCopy()})`;
 }
 
 /** Interest notes carry the bill's face, purchase price and WHT; they follow the name. */
