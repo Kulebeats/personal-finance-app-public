@@ -61,6 +61,12 @@ function responseFor(page: Page, path: string, method: "GET" | "POST" = "POST") 
   return page.waitForResponse(response => response.url() === url && response.request().method() === method);
 }
 
+/** Reads the body as it arrives: the app then leaves for /login, and the browser drops unread bodies. */
+async function answerFor(page: Page, path: string) {
+  const response = await responseFor(page, path);
+  return { response, body: await response.json() };
+}
+
 async function expectScope(response: Response, userId: string, householdId: string | null) {
   expect(await response.request().headerValue("x-capital-subject")).toBe(userId);
   expect(await response.request().headerValue("x-capital-household")).toBe(householdId);
@@ -96,15 +102,15 @@ async function eraseFromSecurity(page: Page, subject: Subject, householdId: stri
   const stepUp = page.getByRole("dialog", { name: "Confirm it's you", exact: true });
   await stepUp.getByLabel("Password", { exact: true }).fill(subject.password);
   const [verified, erased] = await Promise.all([
-    responseFor(page, STEP_UP), responseFor(page, DELETE_ACCOUNT),
+    answerFor(page, STEP_UP), answerFor(page, DELETE_ACCOUNT),
     stepUp.getByRole("button", { name: "Confirm", exact: true }).click(),
   ]);
-  await expectScope(verified, subject.userId, householdId);
-  expect(verified.status()).toBe(200);
-  expect((await verified.json()).success).toBe(true);
-  await expectScope(erased, subject.userId, householdId);
-  expect(erased.status()).toBe(200);
-  expect(await erased.json()).toMatchObject({ success: true, data: null, meta: { message: "Account permanently deleted" } });
+  await expectScope(verified.response, subject.userId, householdId);
+  expect(verified.response.status()).toBe(200);
+  expect(verified.body.success).toBe(true);
+  await expectScope(erased.response, subject.userId, householdId);
+  expect(erased.response.status()).toBe(200);
+  expect(erased.body).toMatchObject({ success: true, data: null, meta: { message: "Account permanently deleted" } });
   await expect(page).toHaveURL(/\/login$/);
   expect(await sessionStatus(page)).toEqual({ state: "anonymous" });
 }
