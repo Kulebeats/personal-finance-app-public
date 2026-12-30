@@ -81,7 +81,7 @@ export function BudgetWalkthrough({ onClose }: BudgetWalkthroughProps) {
         <button
           type="button"
           onClick={handleNext}
-          className="px-6 py-2 bg-orange-500 text-white font-bold rounded-md hover:bg-orange-600 transition-colors shadow-sm"
+          className="px-6 py-2 max-md:min-h-11 bg-orange-500 text-white font-bold rounded-md hover:bg-orange-600 transition-colors shadow-sm"
         >
           {step === steps.length - 1 ? "Finish Setup" : "Next Step"}
         </button>

@@ -45,7 +45,9 @@ const CHANGED_BUDGET_MESSAGE = "The budget changed. Reopen the editor to review 
 interface MoveMoneyState {
   authority: EditAuthority;
   defaultApplyScope: ApplyScope;
+  /** Empty until the user picks a source for an overspent budget. */
   fromBudgetId: string;
+  toBudgetId: string;
   amount: string;
   year: number;
   month: number;
@@ -95,7 +97,7 @@ interface MoveMoneyPayload {
 interface UseBudgetModalsOptions {
   selectedYear: number;
   selectedMonth: number;
-  moveMoneyOptions: Array<{ id: string }>;
+  moveMoneyOptions: Array<{ id: string; isFlexBucket?: boolean }>;
   /** Budgets for the selected period. */
   budgets?: ReadonlyArray<BudgetDenomination & { categoryId?: string | null; householdId?: string }>;
   householdId?: string;
@@ -222,18 +224,24 @@ export function useBudgetModals({
 
   const handleMoveMoney = (item: BudgetCategory) => {
     if (!canEdit || !isLiveOperation(operation)) return;
-    const fromBudgetId = moveMoneyOptions[0]?.id;
-    if (!fromBudgetId || canCommitProgress?.() === false) {
+    const hasOptions = moveMoneyOptions.length > 0;
+    if (!hasOptions || canCommitProgress?.() === false) {
       toast({
         title: "Money not moved",
-        description: fromBudgetId ? PROGRESS_RETRY_MESSAGE : "No budgets are available to move.",
+        description: hasOptions ? PROGRESS_RETRY_MESSAGE : "No budgets are available to move.",
         variant: "destructive",
       });
       return;
     }
-    const amount =
-      item.remaining !== null && item.remaining < 0 ? Math.abs(item.remaining).toFixed(2) : "";
-    setMoveMoneyDraft({ authority, defaultApplyScope, fromBudgetId, amount, year: selectedYear, month: selectedMonth });
+    const isOverspent = item.remaining !== null && item.remaining < 0;
+    const amount = isOverspent && item.remaining !== null ? Math.abs(item.remaining).toFixed(2) : "";
+    // Money leaves the budget that was clicked, unless it is overspent: then it needs the money.
+    // On the flex system money always leaves the flex budget.
+    const clickedId = moveMoneyOptions.find(option => option.id === item.budgetId)?.id ?? "";
+    const flexId = moveMoneyOptions.find(option => option.isFlexBucket)?.id;
+    const fromBudgetId = flexId ?? (isOverspent ? "" : clickedId);
+    const toBudgetId = clickedId === fromBudgetId ? "" : clickedId;
+    setMoveMoneyDraft({ authority, defaultApplyScope, fromBudgetId, toBudgetId, amount, year: selectedYear, month: selectedMonth });
   };
 
   const handleCommitItemBudget = (

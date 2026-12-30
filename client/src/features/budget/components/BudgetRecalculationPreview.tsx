@@ -27,7 +27,7 @@ export function BudgetRecalculationPreview({ categories, categoryGroups, preview
       <div><div className="font-medium text-sm">Historical budget averages</div>
         <p className="text-xs text-muted-foreground">Review suggestions and choose any changes individually.</p></div>
       <DialogTrigger asChild><button ref={opener} disabled={!preview.allowed || (!preview.canApply && !locked)}
-        className="text-xs font-medium px-3 py-1.5 border rounded disabled:opacity-60">Preview averages</button></DialogTrigger>
+        className="text-xs font-medium px-3 py-1.5 max-md:min-h-11 border rounded disabled:opacity-60">Preview averages</button></DialogTrigger>
     </div>
     <DialogContent className="max-w-3xl" onCloseAutoFocus={event => {
       event.preventDefault();
@@ -46,9 +46,9 @@ export function BudgetRecalculationPreview({ categories, categoryGroups, preview
         {preview.rechecking && <p role="status" aria-live="polite">Checking current budgets…</p>}
         <div className="flex flex-wrap gap-3">
           {preview.canRetry && <button type="button" disabled={preview.rechecking} onClick={() => { void preview.apply(); }}
-            className="px-3 py-2 text-sm border rounded disabled:opacity-60">Retry the same confirmed changes</button>}
+            className="px-3 py-2 max-md:min-h-11 text-sm border rounded disabled:opacity-60">Retry the same confirmed changes</button>}
           <button type="button" disabled={preview.rechecking} onClick={() => { void preview.recheck(); }}
-            className="px-3 py-2 text-sm border rounded disabled:opacity-60">Recheck current budgets</button>
+            className="px-3 py-2 max-md:min-h-11 text-sm border rounded disabled:opacity-60">Recheck current budgets</button>
         </div>
       </div>}
       {preview.status === "ready" && preview.data && !unknownNames && <>
@@ -69,7 +69,7 @@ export function BudgetRecalculationPreview({ categories, categoryGroups, preview
           </tr>)}</tbody>
         </table></div> : <p>No budget suggestions for these months.</p>}
         {rows?.length && !preview.confirming ? <button type="button" onClick={() => preview.reviewSelection(true)} disabled={!preview.selected.length || !preview.canApply}
-          className="justify-self-start px-3 py-2 text-sm border rounded disabled:opacity-60">Review selected changes</button> : null}
+          className="justify-self-start px-3 py-2 max-md:min-h-11 text-sm border rounded disabled:opacity-60">Review selected changes</button> : null}
         {preview.confirming && <section role="region" aria-labelledby={confirmationId} className="space-y-3 border rounded p-4">
           <h3 id={confirmationId} className="font-semibold">Confirm budget changes</h3>
           <p>Apply only the selected changes for {previewMonthLabel(preview.data.targetPeriod)}. Other months and unselected budgets stay unchanged.</p>
@@ -80,16 +80,16 @@ export function BudgetRecalculationPreview({ categories, categoryGroups, preview
           </li>)}</ul>
           <div className="flex flex-wrap gap-3">
             <button type="button" disabled={locked} onClick={() => preview.reviewSelection(false)}
-              className="px-3 py-2 text-sm border rounded disabled:opacity-60">Back to suggestions</button>
+              className="px-3 py-2 max-md:min-h-11 text-sm border rounded disabled:opacity-60">Back to suggestions</button>
             <button type="button" disabled={!preview.canApply} onClick={() => { void preview.apply(); }}
-              className="px-3 py-2 text-sm border rounded bg-primary text-primary-foreground disabled:opacity-60">
+              className="px-3 py-2 max-md:min-h-11 text-sm border rounded bg-primary text-primary-foreground disabled:opacity-60">
               {`Confirm changes for ${previewMonthLabel(preview.data.targetPeriod)}`}
             </button>
           </div>
         </section>}
       </>}
       <button onClick={() => { void preview.refresh(); }} disabled={preview.status === "checking" || locked}
-        className="justify-self-start px-3 py-2 text-sm border rounded disabled:opacity-60">Refresh preview</button>
+        className="justify-self-start px-3 py-2 max-md:min-h-11 text-sm border rounded disabled:opacity-60">Refresh preview</button>
     </DialogContent>
   </Dialog>;
 }

@@ -177,6 +177,8 @@ export class BudgetForecastService extends BudgetCoreService {
       fromBudgetId: string;
       toBudgetId: string;
       amount: string;
+      /** The amount's currency; it must be the one both budgets are kept in. */
+      currency?: string;
       year: number;
       month: number;
       applyScope?: "this_month" | "all_future";
@@ -252,7 +254,7 @@ export class BudgetForecastService extends BudgetCoreService {
                 if (!explicit) throw new ValidationError("Cannot move money from or to an unbudgeted month");
               } else {
                 await budgetRepository.ensurePeriodExists({ budgetId: candidate.id, startDate, endDate,
-                  budgetAmount: candidate.amount }, tx);
+                  budgetAmount: candidate.amount, currency: candidate.currency }, tx);
               }
             }
 
@@ -287,6 +289,14 @@ export class BudgetForecastService extends BudgetCoreService {
               throw new ConflictError(
                 "Budget period was modified by another request, please retry",
               );
+            }
+
+            // Nothing here converts, so 100 taken in one currency must not arrive as 100 in another.
+            const currency = input.currency ?? fromPeriod.currency;
+            if (!isCurrencyCode(currency) || fromPeriod.currency !== currency || toPeriod.currency !== currency) {
+              throw new ValidationError("Money can only move between budgets in the same currency", [
+                { field: "toBudgetId", message: "Choose a budget in the same currency" },
+              ]);
             }
 
             // Re-check sufficiency against the value we just locked - never
@@ -340,7 +350,8 @@ export class BudgetForecastService extends BudgetCoreService {
           if (actor) {
             await businessAuditService.log({
               tx, householdId, userId: actor.userId, action: "TRANSFER", entityType: "budget", entityId: fromBudget.id,
-              details: { toBudgetId: toBudget.id, amount: input.amount }, ipAddress: actor.ipAddress,
+              details: { toBudgetId: toBudget.id, amount: input.amount, currency: input.currency ?? fromBudget.currency,
+                year: input.year, month: input.month, applyScope: scope, months }, ipAddress: actor.ipAddress,
             });
           }
         });

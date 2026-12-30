@@ -31,6 +31,7 @@ interface MoveMoneyModalProps {
   onClose: () => void;
   options: BudgetOption[];
   initialFromId?: string;
+  initialToId?: string;
   initialAmount?: string;
   defaultApplyScope: ApplyScope;
   disabledReason?: string;
@@ -44,6 +45,7 @@ export function MoveMoneyModal({
   onClose,
   options,
   initialFromId,
+  initialToId,
   initialAmount,
   defaultApplyScope,
   disabledReason,
@@ -60,33 +62,32 @@ export function MoveMoneyModal({
     if (!isOpen) return;
     setFromId(initialFromId || "");
     setAmount(initialAmount || "");
-    setToId("");
+    setToId(initialToId || "");
     setApplyScope(defaultApplyScope);
-  }, [isOpen, initialFromId, initialAmount, defaultApplyScope]);
+  }, [isOpen, initialFromId, initialToId, initialAmount, defaultApplyScope]);
 
+  // The amount is in the source budget's own currency, never a fixed one, and stays in it.
+  const from = options.find((option) => option.id === fromId);
+  const currency = from?.currency;
+  const to = options.find((option) => option.id === toId);
+  const isUnusableTarget = Boolean(from && to) && (from?.id === to?.id || from?.currency !== to?.currency);
   useEffect(() => {
-    if (!fromId) return;
-    if (fromId === toId) {
-      setToId("");
-    }
-  }, [fromId, toId]);
+    if (isUnusableTarget) setToId("");
+  }, [isUnusableTarget]);
 
   const amountValue = parseMoneyInputDecimal(amount);
   const hasValidAmount =
     amountValue !== null && amountValue.greaterThan(0);
-  const fromAvailable = options.some(option => option.id === fromId);
-  const toAvailable = options.some(option => option.id === toId);
+  const fromAvailable = from !== undefined;
+  const toAvailable = to !== undefined;
   const targetsChanged = (fromId && !fromAvailable) || (toId && !toAvailable);
   const changedTargetMessage = fromLocked && !fromAvailable
     ? "The source budget changed. Close and reopen Move Money."
     : "The selected budgets changed. Choose available budgets and try again.";
   const warning = disabledReason || (targetsChanged ? changedTargetMessage : null);
-  const canSubmit = !disabledReason && fromAvailable && toAvailable && fromId !== toId && hasValidAmount && !isSaving;
+  const canSubmit = !disabledReason && fromAvailable && toAvailable && !isUnusableTarget && hasValidAmount && !isSaving;
 
-  const toOptions = options.filter((option) => option.id !== fromId);
-
-  // The amount is in the source budget's own currency, never a fixed one.
-  const currency = options.find((option) => option.id === fromId)?.currency;
+  const toOptions = options.filter((option) => option.id !== fromId && (!from || option.currency === currency));
 
   return (
     <BudgetDialogShell
@@ -190,7 +191,7 @@ export function MoveMoneyModal({
                 value={amount}
                 onChange={(event) => setAmount(event.target.value)}
                 disabled={Boolean(disabledReason)}
-                className="w-full text-right py-2 px-3 rounded-md border border-border bg-background dark:bg-card focus:border-primary focus:ring-1 focus:ring-primary outline-none text-sm font-medium disabled:opacity-60"
+                className="w-full text-right py-2 px-3 max-md:min-h-11 rounded-md border border-border bg-background dark:bg-card focus:border-primary focus:ring-1 focus:ring-primary outline-none text-sm font-medium disabled:opacity-60"
               />
             </div>
           </div>

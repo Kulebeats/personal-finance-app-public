@@ -20,10 +20,6 @@ export const budgetPeriodSchema = z.literal("monthly");
 const nonNegativeMoneyAmountSchema = nonNegativeMoneyDtoSchema.transform(
   (value) => value.amount,
 );
-const positiveMoneyAmountSchema = positiveMoneyDtoSchema.transform(
-  (value) => value.amount,
-);
-
 // BUDGET-VAL-001: Use positive amount (rejects zero) for budget creation
 export const createBudgetSchema = z
   .object({
@@ -181,12 +177,12 @@ export const ensureFlexBudgetSchema = z.object({}).strict();
 export const moveBudgetSchema = z.object({
   fromBudgetId: z.string().uuid(),
   toBudgetId: z.string().uuid(),
-  amount: positiveMoneyAmountSchema,
+  amount: positiveMoneyDtoSchema,
   year: z.number().int().min(2000).max(2100),
   month: z.number().int().min(1).max(12),
   applyScope: z.enum(["this_month", "all_future"]).optional(),
   months: z.number().int().min(1).max(36).optional(),
-});
+}).transform(input => ({ ...input, amount: input.amount.amount, currency: input.amount.currency }));
 
 // Type exports
 export type CreateBudgetInput = z.infer<typeof createBudgetSchema>;

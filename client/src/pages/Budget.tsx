@@ -263,6 +263,7 @@ export default function Budget() {
         onClose={modals.closeMoveMoneyModal}
         options={budgetData.moveMoneyOptions}
         initialFromId={modals.moveMoneyState?.fromBudgetId}
+        initialToId={modals.moveMoneyState?.toBudgetId}
         initialAmount={modals.moveMoneyState?.amount}
         defaultApplyScope={modals.moveMoneyState?.defaultApplyScope ?? budgetData.defaultApplyScope}
         disabledReason={budgetData.moveMoneyDisabledReason}

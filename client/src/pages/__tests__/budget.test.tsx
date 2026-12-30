@@ -441,7 +441,11 @@ describe("Budget page", () => {
       await screen.findByRole("button", { name: /move money for banking fees/i })
     );
     await screen.findByText("Move money");
-    fireEvent.click(screen.getByLabelText("To"));
+    // The overspent budget that was clicked needs the money; its source is the user's choice.
+    expect(screen.getByLabelText("To")).toHaveTextContent("Banking Fees");
+    expect(screen.getByLabelText("From")).toHaveTextContent("Select source budget");
+    expect(screen.getByLabelText("Amount")).toHaveValue("2.00");
+    fireEvent.click(screen.getByLabelText("From"));
     fireEvent.click(screen.getByRole("option", { name: "Rent" }));
 
     const amountInput = screen.getByLabelText("Amount");
@@ -455,8 +459,8 @@ describe("Budget page", () => {
     const moveBudget = mockUseMoveBudgetAmount.mock.results[0].value;
     expect(moveBudget.mutate).toHaveBeenCalledWith(
       {
-        fromBudgetId: "budget-food",
-        toBudgetId: "budget-rent",
+        fromBudgetId: "budget-rent",
+        toBudgetId: "budget-banking-fees",
         amount: { amount: "15", currency: "ZMW" },
         applyScope: "all_future",
         year: 2025,
