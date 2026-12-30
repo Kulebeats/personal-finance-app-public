@@ -113,7 +113,7 @@ describe("useTransactions reports cache invalidation (audit v2 B2)", () => {
     const purchase = { accountId: "card", name: "Purchase", type: "expense" as const,
       date: "2026-01-10", amount: { amount: "45.50", currency } };
     mockTransactionsApi.create.mockResolvedValue({ transaction: { id: "p1" }, isDuplicate: false });
-    mockTransactionsApi.update.mockResolvedValue({ id: "p1", name: purchase.name });
+    mockTransactionsApi.update.mockResolvedValue({ id: "p1", name: purchase.name, amount: { amount: "65.50", currency } });
     mockTransactionsApi.delete.mockResolvedValue({ success: true });
     mockTransactionsApi.bulkDelete.mockResolvedValue({ successCount: 1, totalCount: 1 });
     mockTransactionsApi.createTransfer.mockResolvedValue({ isDuplicate: false });

@@ -58,3 +58,77 @@ it("does not reopen a window that was closed before the refusal", async () => {
   });
   expect(view.current.selectedTransaction).toBeNull();
 });
+
+/** Two category edits in a row, both still unanswered. */
+function editCategoryTwice() {
+  const first = Promise.withResolvers<TransactionWithDetails>();
+  const second = Promise.withResolvers<TransactionWithDetails>();
+  save.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const view = openWindow();
+  act(() => view.current.handleUpdateTransaction("tx-1", { categoryId: "cat-2" }));
+  act(() => view.current.handleUpdateTransaction("tx-1", { categoryId: "cat-3" }));
+  const shown = () => view.current.selectedTransaction?.categoryId;
+  const accept = (edit: typeof first) => act(async () => edit.resolve(open));
+  const refuse = (edit: typeof first) => act(async () => edit.reject(new Error("synthetic refusal")));
+  const reopen = (transaction: TransactionWithDetails) => act(() => {
+    view.current.setSelectedTransaction(null);
+    view.current.setSelectedTransaction(transaction);
+  });
+  const edit = (categoryId: string) => act(async () => view.current.handleUpdateTransaction("tx-1", { categoryId }));
+  return { first, second, shown, accept, refuse, reopen, edit };
+}
+
+it("keeps the newer category when an older edit is refused, before or after the newer one is saved", async () => {
+  const late = editCategoryTwice();
+  await late.accept(late.second);
+  await late.refuse(late.first);
+  expect(late.shown()).toBe("cat-3");
+
+  const early = editCategoryTwice();
+  await early.refuse(early.first);
+  expect(early.shown()).toBe("cat-3");
+  await early.accept(early.second);
+  expect(early.shown()).toBe("cat-3");
+});
+
+it("goes back to the last saved category when the newest edit is refused", async () => {
+  const saved = editCategoryTwice();
+  await saved.accept(saved.first);
+  await saved.refuse(saved.second);
+  expect(saved.shown()).toBe("cat-2");
+
+  const savedLater = editCategoryTwice();
+  await savedLater.refuse(savedLater.second);
+  expect(savedLater.shown()).toBe("cat-1");
+  await savedLater.accept(savedLater.first);
+  expect(savedLater.shown()).toBe("cat-2");
+
+  const neither = editCategoryTwice();
+  await neither.refuse(neither.first);
+  await neither.refuse(neither.second);
+  expect(neither.shown()).toBe("cat-1");
+});
+
+it("leaves a window opened again on its stored values when an earlier edit is refused", async () => {
+  const { first, second, shown, refuse, reopen } = editCategoryTwice();
+  reopen({ ...open, categoryId: "cat-9" });
+  await refuse(first);
+  await refuse(second);
+  expect(shown()).toBe("cat-9");
+});
+
+it("shows an earlier edit that is saved after the window was opened again, but not over a newer edit", async () => {
+  const saved = editCategoryTwice();
+  saved.reopen(open);
+  await saved.accept(saved.second);
+  await saved.accept(saved.first);
+  expect(saved.shown()).toBe("cat-3");
+
+  const edited = editCategoryTwice();
+  edited.reopen(open);
+  save.mockResolvedValueOnce(open);
+  await edited.edit("cat-4");
+  await edited.accept(edited.first);
+  await edited.accept(edited.second);
+  expect(edited.shown()).toBe("cat-4");
+});

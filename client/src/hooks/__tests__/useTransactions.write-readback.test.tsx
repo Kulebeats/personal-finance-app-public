@@ -11,7 +11,7 @@ import { useAccount } from "../useAccounts";
 import { useBudgetProgress } from "../useBudgets";
 import { useGoal } from "../useGoals";
 import { useReportsGoalsProgress, useReportsNetWorth } from "../use-reports";
-import { transactionKeys, useCreateTransaction, useInfiniteTransactions, useUpdateTransaction } from "../useTransactions";
+import { transactionKeys, useCreateTransaction, useInfiniteTransactions, useTransaction, useUpdateTransaction } from "../useTransactions";
 
 const { transactionToast } = vi.hoisted(() => ({ transactionToast: vi.fn() }));
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: transactionToast }) }));
@@ -24,6 +24,7 @@ vi.mock("@/lib/mockReportsData", async (importOriginal) => ({
 
 const accountId = "write-refresh-account";
 const transactionId = "write-refresh-transaction";
+const transactionPath = `/api/transactions/${transactionId}`;
 const goalId = "write-refresh-goal";
 const goalPath = `/api/goals/${goalId}`;
 const goalReportPath = "/api/reports/goals/progress";
@@ -42,11 +43,13 @@ const updateData: UpdateTransactionInput = { name: newName, date: "2025-08-10", 
 const ok = (data: unknown) => Response.json({ success: true, data });
 const clients: ReturnType<typeof createDataQueryClient>[] = [];
 type WriteKind = "create" | "edit";
+type AmountEdit = { submitted: string; receipt: unknown };
 
 function mountWrite(kind: WriteKind, {
   holdFirstReads = false, holdReply = false, acknowledge = false, incompleteReply = false,
-  feedback = "hook",
-}: { holdFirstReads?: boolean; holdReply?: boolean; acknowledge?: boolean; incompleteReply?: boolean; feedback?: "hook" | "caller" } = {}) {
+  feedback = "hook", amountEdit,
+}: { holdFirstReads?: boolean; holdReply?: boolean; acknowledge?: boolean; incompleteReply?: boolean;
+  feedback?: "hook" | "caller"; amountEdit?: AmountEdit } = {}) {
   activateOperationLifetime(createOperationLifetime({ subject: actor, household }));
   // Leave the client unbound to exercise the hooks' own lifetime checks,
   // independent of the production client's retirement wrapper.
@@ -64,14 +67,17 @@ function mountWrite(kind: WriteKind, {
   const readCount = (path: string) => reads.get(path) ?? 0;
   const write = vi.fn();
   let committed = false;
+  const savedAmount = amountEdit ? "40.00" : "35.00";
+  const savedBalance = amountEdit ? "460.00" : "465.00";
+  const editData = amountEdit ? { amount: zmw(amountEdit.submitted), updatedAt: originalVersion } : updateData;
 
   const transaction = (current: boolean) => ({
-    id: transactionId, accountId, name: current ? newName : "Original purchase",
-    updatedAt: current ? confirmedVersion : originalVersion, amount: zmw(current ? "35.00" : "25.00"),
+    id: transactionId, accountId, name: current && !amountEdit ? newName : "Original purchase",
+    updatedAt: current ? confirmedVersion : originalVersion, amount: zmw(current ? savedAmount : "25.00"),
   });
   const goal = (current: boolean) => ({
     id: goalId, currency: "ZMW", progressAvailability: "available",
-    currentAmount: zmw(current ? "35.00" : "25.00"), targetAmount: zmw("100.00"),
+    currentAmount: zmw(current ? savedAmount : "25.00"), targetAmount: zmw("100.00"),
   });
   const report = (current: boolean) => ({ goals: [goal(current)] });
   const releaseFirstReads = () => {
@@ -94,6 +100,7 @@ function mountWrite(kind: WriteKind, {
       }
       committed = true;
       if (holdReply) await releaseReply.promise;
+      if (amountEdit) return ok({ ...transaction(true), amount: amountEdit.receipt });
       if (acknowledge) return ok(transaction(true));
       if (incompleteReply) return ok(kind === "create" ? {} : { ...transaction(true), id: "unrelated-row" });
       if (kind === "create") {
@@ -105,9 +112,10 @@ function mountWrite(kind: WriteKind, {
     reads.set(pathname, readCount(pathname) + 1);
     if (pathname === goalPath) return holdFirstReads && readCount(pathname) === 1 ? oldGoal.promise : ok(goal(committed));
     if (pathname === goalReportPath) return holdFirstReads && readCount(pathname) === 1 ? oldReport.promise : ok(report(committed));
-    if (pathname === `/api/accounts/${accountId}`) return ok({ id: accountId, balance: zmw(committed ? "465.00" : "475.00") });
-    if (pathname === "/api/budgets/progress") return ok([{ id: "budget", spent: zmw(committed ? "35.00" : "25.00") }]);
-    if (pathname === "/api/reports/net-worth") return ok({ latest: { netWorth: zmw(committed ? "465.00" : "475.00") } });
+    if (pathname === transactionPath) return ok(transaction(committed));
+    if (pathname === `/api/accounts/${accountId}`) return ok({ id: accountId, balance: zmw(committed ? savedBalance : "475.00") });
+    if (pathname === "/api/budgets/progress") return ok([{ id: "budget", spent: zmw(committed ? savedAmount : "25.00") }]);
+    if (pathname === "/api/reports/net-worth") return ok({ latest: { netWorth: zmw(committed ? savedBalance : "475.00") } });
     if (pathname === "/api/transactions") {
       const rows = committed || kind === "edit" ? [transaction(committed)] : [];
       return Response.json({
@@ -121,12 +129,13 @@ function mountWrite(kind: WriteKind, {
     <QueryClientProvider client={client}>{children}</QueryClientProvider>;
   const { result } = renderHook(() => ({
     create: useCreateTransaction({ feedback }), edit: useUpdateTransaction(),
+    detail: useTransaction(amountEdit ? transactionId : ""),
     feed: useInfiniteTransactions(), account: useAccount(accountId), budget: useBudgetProgress(2025, 8),
     goal: useGoal(goalId), report: useReportsGoalsProgress(), netWorth: useReportsNetWorth(period),
   }), { wrapper });
   const submit = () => kind === "create"
     ? result.current.create.mutateAsync(createData)
-    : result.current.edit.mutateAsync({ id: transactionId, data: updateData });
+    : result.current.edit.mutateAsync({ id: transactionId, data: editData });
   return { result, client, write, submit, readCount, releaseReply, releaseFirstReads };
 }
 
@@ -203,6 +212,65 @@ it.each(["create", "edit"] as const)("reconciles a %s with a parsed reply that c
   expect(transactionToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Transaction updated" }));
   if (kind === "create") expect(transactionToast).not.toHaveBeenCalled();
   expect(write).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { reason: "the old amount", receipt: zmw("25.00") },
+  { reason: "the wrong currency", receipt: { amount: "40.00", currency: "USD" } },
+  { reason: "no amount", receipt: undefined },
+  { reason: "a number instead of text", receipt: { amount: 40, currency: "ZMW" } },
+  { reason: "a hexadecimal amount", receipt: { amount: "0x28", currency: "ZMW" } },
+])("rechecks a committed amount edit when the same-id receipt contains $reason", async ({ receipt }) => {
+  const { result, submit, write, readCount } = mountWrite("edit", { amountEdit: { submitted: "40.00", receipt } });
+  await waitFor(() => {
+    expect(result.current.detail.data).toMatchObject({ id: transactionId, amount: zmw("25.00"), updatedAt: originalVersion });
+    expect(result.current.feed.data?.pages[0].transactions[0]?.amount).toEqual(zmw("25.00"));
+    expect(result.current.account.data?.balance).toEqual(zmw("475.00"));
+    expect(result.current.budget.data?.[0].spent).toEqual(zmw("25.00"));
+    expect(result.current.goal.data?.currentAmount).toBe("25.00");
+    expect(result.current.report.data?.goals[0]?.currentAmount).toEqual(zmw("25.00"));
+    expect(result.current.netWorth.data?.latest.netWorth).toEqual(zmw("475.00"));
+  });
+  const priorDetailReads = readCount(transactionPath);
+
+  await act(async () => {
+    const confirmed = await submit().then(() => true, () => false);
+    expect.soft(confirmed).toBe(false);
+  });
+
+  expect.soft(transactionToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Transaction updated" }));
+  // The write may have committed. The independent GETs establish the current amounts.
+  await waitFor(() => {
+    expect(readCount(transactionPath)).toBeGreaterThan(priorDetailReads);
+    expect(result.current.detail.data).toMatchObject({ id: transactionId, amount: zmw("40.00"), updatedAt: confirmedVersion });
+    expect(result.current.feed.data?.pages[0].transactions[0]?.amount).toEqual(zmw("40.00"));
+    expect(result.current.account.data?.balance).toEqual(zmw("460.00"));
+    expect(result.current.budget.data?.[0].spent).toEqual(zmw("40.00"));
+    expect(result.current.goal.data?.currentAmount).toBe("40.00");
+    expect(result.current.report.data?.goals[0]?.currentAmount).toEqual(zmw("40.00"));
+    expect(result.current.netWorth.data?.latest.netWorth).toEqual(zmw("460.00"));
+  });
+  expect(write).toHaveBeenCalledExactlyOnceWith("PUT", transactionPath, { amount: zmw("40.00"), updatedAt: originalVersion });
+  expect(transactionToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: "Transaction updated" }));
+});
+
+it.each(["40.00", "40"])("accepts a ZMW 40.00 receipt for the requested ZMW %s", async (submitted) => {
+  const { result, submit, write } = mountWrite("edit", { amountEdit: { submitted, receipt: zmw("40.00") } });
+  await waitFor(() => {
+    expect(result.current.detail.data?.amount).toEqual(zmw("25.00"));
+    expect(result.current.goal.data?.currentAmount).toBe("25.00");
+    expect(result.current.report.data?.goals[0]?.currentAmount).toEqual(zmw("25.00"));
+  });
+  await act(async () => {
+    await expect(submit()).resolves.toMatchObject({ id: transactionId, amount: zmw("40.00"), updatedAt: confirmedVersion });
+  });
+  await waitFor(() => {
+    expect(result.current.feed.data?.pages[0].transactions[0]?.amount).toEqual(zmw("40.00"));
+    expect(result.current.goal.data?.currentAmount).toBe("40.00");
+    expect(result.current.report.data?.goals[0]?.currentAmount).toEqual(zmw("40.00"));
+  });
+  expect(write).toHaveBeenCalledExactlyOnceWith("PUT", transactionPath, { amount: zmw(submitted), updatedAt: originalVersion });
+  expect(transactionToast).toHaveBeenLastCalledWith(expect.objectContaining({ title: "Transaction updated" }));
 });
 
 it.each(["create", "edit"] as const)("keeps the acknowledged %s receipt and mounted feed behavior", async (kind) => {

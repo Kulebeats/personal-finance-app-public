@@ -70,6 +70,17 @@ export const isParsableMoneyString = (
   }
 };
 
+/** An amount as the API sends it: a plain decimal string, never a number, hex or exponent. */
+const WIRE_AMOUNT_PATTERN = /^-?\d+(\.\d+)?$/;
+const isWireAmount = (amount: unknown): amount is string =>
+  typeof amount === "string" && WIRE_AMOUNT_PATTERN.test(amount);
+
+/** Whether a reply carries exactly this money: same currency, equal decimal value ("40" is "40.00"). */
+export const isSameMoney = (received: MoneyValue | null | undefined, expected: MoneyDto): boolean =>
+  isMoneyDto(received) && received.currency === expected.currency &&
+  isWireAmount(received.amount) && isWireAmount(expected.amount) &&
+  new Decimal(received.amount).equals(new Decimal(expected.amount));
+
 const GROUPED_MONEY_PATTERN =
   /^[+-]?(?:(?:\d+)|(?:\d{1,3}(?:,\d{3})+))(?:\.\d+)?$/;
 
