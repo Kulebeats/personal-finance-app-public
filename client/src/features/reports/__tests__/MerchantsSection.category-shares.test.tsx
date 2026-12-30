@@ -1,7 +1,6 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MerchantsSection } from "../components/MerchantsSection";
-import type { MerchantFilters } from "../components/merchants.types";
 
 vi.mock("../components/MerchantsSection/components/MerchantsChartsRow", () => ({ MerchantsChartsRow: () => null }));
 vi.mock("../components/MerchantsSection/components/MerchantTrendChart", () => ({ MerchantTrendChart: () => null }));
@@ -10,12 +9,6 @@ afterEach(cleanup);
 
 const money = (amount: string) => ({ amount, currency: "ZMW" });
 const change = () => {};
-const filters: MerchantFilters = {
-  search: "", onSearchChange: change, minSpend: "", onMinSpendChange: change, maxSpend: "", onMaxSpendChange: change,
-  range: "month", onRangeChange: change, customFrom: "", onCustomFromChange: change, customTo: "", onCustomToChange: change,
-  categoryFilter: "all", onCategoryFilterChange: change, categoryOptions: [], limit: 25, onLimitChange: change,
-  sort: "name_asc", onSortChange: change,
-};
 
 function show(dining: string, books: string, categoryTotal: string) {
   render(<MerchantsSection
@@ -36,7 +29,6 @@ function show(dining: string, books: string, categoryTotal: string) {
     isLoading={false}
     isCategoryLoading={false}
     isTrendLoading={false}
-    filters={filters}
     currency="ZMW"
   />);
 }

@@ -1,7 +1,7 @@
 /**
  * MerchantsSection Component
  *
- * Complex section displaying merchant spending with filters, charts, and tables
+ * Complex section displaying merchant spending with charts and tables
  */
 
 import { Card } from "@/components/ui/card";
@@ -11,13 +11,11 @@ import { moneyValueToDecimal, toMoneyNumber, type MoneyValue } from "@/lib/money
 import { PRIMARY_CHART_COLOR } from "../utils/chartTheme";
 import { formatCurrency } from "../utils/reportFormatters";
 import { CHART_COLORS } from "../constants";
-import { MerchantsFilters } from "./MerchantsFilters";
 import { MerchantsTables } from "./MerchantsTables";
 import { formatMerchantShare } from "./merchantShare";
 import { MerchantsChartsRow } from "./MerchantsSection/components/MerchantsChartsRow";
 import { MerchantTrendChart } from "./MerchantsSection/components/MerchantTrendChart";
 import type {
-  MerchantFilters,
   MerchantItem,
   MerchantPanelRead,
   MerchantTrendSeries,
@@ -38,7 +36,6 @@ interface MerchantsSectionProps {
   isTrendLoading: boolean;
   categoryRead?: MerchantPanelRead;
   trendRead?: MerchantPanelRead;
-  filters: MerchantFilters;
   currency: string | null; // null until known: amounts then show without a currency
 }
 
@@ -57,7 +54,6 @@ export function MerchantsSection({
   isTrendLoading,
   categoryRead,
   trendRead,
-  filters,
   currency,
 }: MerchantsSectionProps) {
   const barData = items.slice(0, 10).map((item) => ({
@@ -105,9 +101,6 @@ export function MerchantsSection({
 
   return (
     <div className="flex-1 overflow-auto space-y-6">
-      {/* Filters Toolbar */}
-      <MerchantsFilters filters={filters} />
-
       {items.length === 0 ? (
         <div className="flex items-center justify-center h-64 text-sm text-muted-foreground">
           No merchant spending for this period.

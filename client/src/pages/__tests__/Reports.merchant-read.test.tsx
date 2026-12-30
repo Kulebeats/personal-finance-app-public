@@ -276,3 +276,18 @@ it("withdraws cached merchant amounts and export after refusal until the retry s
   await view.user.keyboard("{Escape}");
   expect(view.calls.every(call => call.method === "GET")).toBe(true);
 });
+
+it("keeps an open filter open when merchant spending finishes loading", async () => {
+  const reply = Promise.withResolvers<Response>();
+  const { user } = await show(() => reply.promise);
+  expect(screen.getByRole("status")).toHaveTextContent("Loading merchant spending");
+  screen.getByRole("combobox", { name: "Date range" }).focus();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("option", { name: "Custom range" })).toBeVisible();
+
+  await act(async () => { reply.resolve(json(warm)); });
+  expect(await screen.findByRole("columnheader", { name: "Merchant", hidden: true })).toBeInTheDocument();
+
+  await user.click(screen.getByRole("option", { name: "Custom range" }));
+  expect(await screen.findByLabelText("From date")).toBeVisible();
+});

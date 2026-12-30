@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SettingsProvider } from "@/contexts/SettingsContext";
 import { setCalendarTimeZone } from "@/lib/calendarZone";
 import { activateOperationLifetime, createOperationLifetime, retireOperationLifetime } from "@/lib/operation-lifetime";
+import { MerchantsFilters } from "../components/MerchantsFilters";
 import { MerchantsSection } from "../components/MerchantsSection";
 import { useMerchantFilters } from "../hooks/useMerchantFilters";
 
@@ -35,7 +36,10 @@ function breakdown(juniperSpend: string, cobaltSpend: string, total: string, cur
 
 function MerchantReport() {
   const data = useMerchantFilters({ yearRange });
-  return <MerchantsSection {...data} currency={null} />;
+  return <>
+    <MerchantsFilters filters={data.filters} />
+    <MerchantsSection {...data} currency={null} />
+  </>;
 }
 
 let client: QueryClient | undefined;

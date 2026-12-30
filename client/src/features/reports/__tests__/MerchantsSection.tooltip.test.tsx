@@ -3,7 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { MerchantsSection } from "../components/MerchantsSection";
-import type { MerchantFilters, MerchantItem } from "../components/merchants.types";
+import type { MerchantItem } from "../components/merchants.types";
 
 type Row = Record<string, unknown>;
 type DataKey = string | number | ((row: Row) => unknown);
@@ -76,12 +76,6 @@ vi.mock("recharts", async original => {
 });
 
 const noop = () => {};
-const filters: MerchantFilters = {
-  search: "", onSearchChange: noop, minSpend: "", onMinSpendChange: noop, maxSpend: "", onMaxSpendChange: noop,
-  range: "month", onRangeChange: noop, customFrom: "", onCustomFromChange: noop, customTo: "", onCustomToChange: noop,
-  categoryFilter: "all", onCategoryFilterChange: noop, categoryOptions: [], limit: 10, onLimitChange: noop,
-  sort: "spend_desc", onSortChange: noop,
-};
 
 function mount(items: MerchantItem[], currency: string | null) {
   render(<MerchantsSection
@@ -96,7 +90,6 @@ function mount(items: MerchantItem[], currency: string | null) {
     isLoading={false}
     isCategoryLoading={false}
     isTrendLoading={false}
-    filters={filters}
     currency={currency}
   />);
   return userEvent.setup();

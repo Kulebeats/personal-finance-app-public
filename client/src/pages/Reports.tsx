@@ -195,25 +195,22 @@ export default function Reports() {
         {activeTab === "annual" ? (
           <AnnualDashboard aggregation={aggregation} />
         ) : activeTab === "merchants" ? (
-          <Card className="p-6 shadow-sm min-h-[600px] flex flex-col">
-            {merchantStatus !== "ready" ? (
-              <div className="space-y-4">
-                <MerchantsFilters filters={merchantData.filters} />
-                {merchantStatus === "error" ? (
-                  <WidgetErrorState
-                    title="Unable to load merchant spending"
-                    message="Merchant spending could not be loaded for this range."
-                    onRetry={merchantData.retryMerchantBreakdown}
-                    className="border-none shadow-none"
-                  />
-                ) : (
-                  <p role="status" className="text-sm text-muted-foreground">
-                    {merchantStatus === "paused"
-                      ? "Waiting for a connection to load merchant spending."
-                      : "Loading merchant spending…"}
-                  </p>
-                )}
-              </div>
+          <Card className="p-6 shadow-sm min-h-[600px] flex flex-col gap-6">
+            {/* One toolbar for every state: a second copy would close an open filter when the data arrives. */}
+            <MerchantsFilters filters={merchantData.filters} />
+            {merchantStatus === "error" ? (
+              <WidgetErrorState
+                title="Unable to load merchant spending"
+                message="Merchant spending could not be loaded for this range."
+                onRetry={merchantData.retryMerchantBreakdown}
+                className="border-none shadow-none"
+              />
+            ) : merchantStatus !== "ready" ? (
+              <p role="status" className="text-sm text-muted-foreground">
+                {merchantStatus === "paused"
+                  ? "Waiting for a connection to load merchant spending."
+                  : "Loading merchant spending…"}
+              </p>
             ) : <MerchantsSection
               items={merchantData.items}
               categoryItems={merchantData.categoryItems}
@@ -230,7 +227,6 @@ export default function Reports() {
               categoryRead={merchantData.categoryRead}
               trendRead={merchantData.trendRead}
               currency={reportsData.currency}
-              filters={merchantData.filters}
             />}
           </Card>
         ) : (
