@@ -30,8 +30,8 @@ testWithMutants("switches actual holding and portfolio values between ZMW and US
       // Owned synthetic reference quotes exercise the real FX repository.
       // These current display rates attest no historical cost or dated return.
       await client.query(`insert into fx_rates(id,from_currency,to_currency,rate,date,source)
-        values($1,'USD','ZMW',20,current_date,'synthetic_browser_r12_unit'),
-              ($2,'ZMW','USD',0.05,current_date,'synthetic_browser_r12_unit')`, quoteIds);
+        values($1,'USD','ZMW',20,(now() at time zone 'UTC')::date,'synthetic_browser_r12_unit'),
+              ($2,'ZMW','USD',0.05,(now() at time zone 'UTC')::date,'synthetic_browser_r12_unit')`, quoteIds);
       await client.query("COMMIT");
     } catch (error) { await client.query("ROLLBACK"); throw error; }
   });
