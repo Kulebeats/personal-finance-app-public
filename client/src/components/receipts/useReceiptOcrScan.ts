@@ -1,4 +1,5 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useIsMutating, useQueryClient, type MutationFilters } from "@tanstack/react-query";
 import { isValid, parseISO } from "date-fns";
 import { toast } from "sonner";
 import type { OcrExtractedData } from "@shared/schema";
@@ -6,6 +7,7 @@ import { readExplicitReceiptTotal } from "@shared/receipt-total";
 import { useOcrProcessor } from "@/hooks/useOcrProcessor";
 import {
   MAX_RECEIPT_OCR_TEXT_LENGTH,
+  receiptOcrStoreMutationKey,
   useCreateTransactionFromReceipt,
   useStoreOcrResults,
 } from "@/hooks/useReceipts";
@@ -31,7 +33,17 @@ export function useReceiptOcrScan({
   autoCreate, requireReview, confidenceThreshold,
 }: ReceiptOcrOptions) {
   const scan = useRef<AbortController | null>(null);
+  const scanWork = useRef<AbortController | null>(null);
+  const [scanPending, setScanPending] = useState(false);
+  const queryClient = useQueryClient();
   const storeOcr = useStoreOcrResults();
+  // A superseded OCR store may still settle after the newest store has completed.
+  const storeFilter: MutationFilters = {
+    mutationKey: receiptOcrStoreMutationKey,
+    exact: true,
+    predicate: ({ state }) => (state.variables as { receiptId?: string } | undefined)?.receiptId === receiptId,
+  };
+  const storePending = useIsMutating(storeFilter) > 0;
   const createTransaction = useCreateTransactionFromReceipt();
   const { processImage, cancelProcessing, isProcessing, status } = useOcrProcessor({
     onError: (error) => toast.error("OCR failed: " + error),
@@ -40,6 +52,10 @@ export function useReceiptOcrScan({
   const abortScan = useCallback(() => {
     scan.current?.abort();
     scan.current = null;
+    if (scanWork.current) {
+      scanWork.current = null;
+      setScanPending(false);
+    }
   }, []);
 
   // An intervening context change retires the attempt even when the prior values return.
@@ -60,6 +76,15 @@ export function useReceiptOcrScan({
 
     const controller = new AbortController();
     scan.current = controller;
+    scanWork.current = controller;
+    setScanPending(true);
+    let storing = false;
+    let creating = false;
+    const finishScanWork = () => {
+      if (scanWork.current !== controller) return;
+      scanWork.current = null;
+      setScanPending(false);
+    };
     const operation = captureOperationLifetime();
     const isCurrent = () => scan.current === controller &&
       !controller.signal.aborted && operation === captureOperationLifetime() && operation?.active !== false;
@@ -87,6 +112,7 @@ export function useReceiptOcrScan({
           }
         : undefined;
 
+      storing = true;
       storeOcr.mutate({
         receiptId, ocrData: data, confidence, rawText, allowAutomaticMatch: !!automaticTransaction, context,
       }, {
@@ -100,12 +126,16 @@ export function useReceiptOcrScan({
           const receiptScanId = saved.data?.receiptScanId;
           if (automaticTransaction && saved.data?.autoMatched === false && saved.data.canAutoCreate === true &&
             typeof receiptScanId === "string" && receiptScanId.length > 0) {
-            createTransaction.mutate({ receiptId, context, data: { ...automaticTransaction, receiptScanId } });
+            creating = true;
+            createTransaction.mutate({ receiptId, context, data: { ...automaticTransaction, receiptScanId } }, {
+              onSettled: finishScanWork,
+            });
           }
         },
         onError: (error) => {
           if (isCurrent()) toastActionError("The scanned details could not be saved.", error);
         },
+        onSettled: () => { if (!creating) finishScanWork(); },
       });
     };
 
@@ -114,8 +144,12 @@ export function useReceiptOcrScan({
       await processImage(objectUrl, { operation, isCurrent, onSuccess: saveScan });
     }, operation).catch((error) => {
       if (isCurrent()) reportProtectedMediaError(error);
-    });
+    }).finally(() => { if (!storing) finishScanWork(); });
   };
 
-  return { runScan, cancelScan, isProcessing, status, createTransaction };
+  return {
+    runScan, cancelScan, isProcessing, status, createTransaction,
+    scanPending: scanPending || storePending,
+    hasScanPending: () => scanWork.current !== null || queryClient.isMutating(storeFilter) > 0,
+  };
 }

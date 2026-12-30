@@ -10,6 +10,7 @@ type ReceiptFooterProps = {
     matchStatus?: string | null;
   } | null;
   canPost: boolean;
+  canDelete: boolean;
   onDelete: () => void;
   isCreatingTransaction: boolean;
 };
@@ -18,19 +19,22 @@ export function ReceiptFooter({
   activeTab,
   receipt,
   canPost,
+  canDelete,
   onDelete,
   isCreatingTransaction,
 }: ReceiptFooterProps) {
   return (
     <div className="p-4 border-t bg-muted/10 flex flex-wrap justify-between items-center gap-2">
-      <Button
-        variant="ghost"
-        className="text-destructive hover:text-destructive hover:bg-destructive/10"
-        onClick={onDelete}
-      >
-        <Trash2 className="h-4 w-4 mr-2" />
-        Delete Receipt
-      </Button>
+      {canDelete && (
+        <Button
+          variant="ghost"
+          className="text-destructive hover:text-destructive hover:bg-destructive/10"
+          onClick={onDelete}
+        >
+          <Trash2 className="h-4 w-4 mr-2" />
+          Delete Receipt
+        </Button>
+      )}
 
       {activeTab === "details" && receipt?.ocrStatus === "completed" && receipt.matchStatus !== "matched" && (
         <Button

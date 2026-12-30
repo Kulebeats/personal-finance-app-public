@@ -1,27 +1,22 @@
 import { format, parseISO } from "date-fns";
 import { AlertTriangle, CheckCircle2, Link2, Loader2, Search } from "lucide-react";
 
-import type { MoneyDto } from "@/lib/api";
+import type { TransactionMatchItem } from "./receiptMatchTransactions";
 import { parseMoneyInputNumber, toMoneyNumber } from "@/lib/money";
 import { formatCurrency } from "@/lib/format";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { ScrollArea } from "../ui/scroll-area";
 
-type TransactionMatchItem = {
-  id: string;
-  name: string;
-  originalName?: string | null;
-  type: string;
-  amount: MoneyDto;
-  date: string;
-};
-
 type ReceiptMatchTabProps = {
   searchQuery: string;
   onSearchQueryChange: (value: string) => void;
   transactionDateRange: { startDate: string; endDate: string };
-  transactionsLoading: boolean;
+  transactionRead: "loading" | "paused" | "unavailable" | "ready";
+  onRetryTransactions: () => void;
+  hasTransactions: boolean;
+  hasUnknownCurrency: boolean;
+  hasMoreTransactions: boolean;
   filteredTransactions: TransactionMatchItem[];
   selectedTransactionId: string | null;
   onToggleTransaction: (transactionId: string) => void;
@@ -38,7 +33,11 @@ export function ReceiptMatchTab({
   searchQuery,
   onSearchQueryChange,
   transactionDateRange,
-  transactionsLoading,
+  transactionRead,
+  onRetryTransactions,
+  hasTransactions,
+  hasUnknownCurrency,
+  hasMoreTransactions,
   filteredTransactions,
   selectedTransactionId,
   onToggleTransaction,
@@ -49,6 +48,13 @@ export function ReceiptMatchTab({
   receiptCurrency,
 }: ReceiptMatchTabProps) {
   const receiptAmountNum = parseMoneyInputNumber(receiptAmount);
+  const resultScope = hasMoreTransactions ? "loaded transactions" : "transactions";
+  const confirmedCurrency = hasUnknownCurrency ? " with a confirmed currency" : "";
+  const emptyMessage = hasUnknownCurrency && !hasTransactions
+    ? `No ${resultScope} have a confirmed currency for matching.`
+    : (hasTransactions || hasMoreTransactions) && searchQuery.trim()
+      ? `No ${resultScope}${confirmedCurrency} match your search.`
+      : `No transactions ${hasMoreTransactions ? "in the loaded results" : "found in this date range"}.`;
   return (
     <div className="space-y-4 flex-1 flex flex-col overflow-hidden">
       <div className="relative">
@@ -64,13 +70,30 @@ export function ReceiptMatchTab({
 
       <p className="text-xs text-muted-foreground">
         Receipt currency {receiptCurrency || "unknown"}.{" "}
-        Showing transactions from{" "}
+        {transactionRead === "ready" ? "Showing transactions from" : "Transaction date range:"}{" "}
         {format(parseISO(transactionDateRange.startDate), "MMM d")} to{" "}
         {format(parseISO(transactionDateRange.endDate), "MMM d, yyyy")}
       </p>
 
+      {hasMoreTransactions && (
+        <p className="text-xs text-muted-foreground">Only the first page of transactions is shown.</p>
+      )}
+
+      {hasUnknownCurrency && hasTransactions && (
+        <p className="text-xs text-muted-foreground">Transactions without a confirmed currency are unavailable for matching.</p>
+      )}
+
       <ScrollArea className="flex-1 -mx-2 px-2">
-        {transactionsLoading ? (
+        {transactionRead === "unavailable" ? (
+          <div role="alert" className="space-y-3 py-10 text-center">
+            <p className="text-sm text-muted-foreground">Transactions could not be loaded.</p>
+            <Button type="button" variant="outline" size="sm" onClick={onRetryTransactions}>Retry</Button>
+          </div>
+        ) : transactionRead === "paused" ? (
+          <p role="status" className="py-10 text-center text-sm text-muted-foreground">
+            Connect to the internet to load transactions.
+          </p>
+        ) : transactionRead === "loading" ? (
           <div
             className="flex items-center justify-center py-10"
             role="status"
@@ -81,11 +104,7 @@ export function ReceiptMatchTab({
           </div>
         ) : filteredTransactions.length === 0 ? (
           <div className="text-center py-10">
-            <p className="text-sm text-muted-foreground">
-              {searchQuery
-                ? "No transactions match your search."
-                : "No transactions found in this date range."}
-            </p>
+            <p className="text-sm text-muted-foreground">{emptyMessage}</p>
           </div>
         ) : (
           <div className="space-y-2">

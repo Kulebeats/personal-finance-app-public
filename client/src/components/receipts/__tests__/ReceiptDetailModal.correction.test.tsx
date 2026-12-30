@@ -4,19 +4,20 @@
  * raw scan and never a guessed amount or date. The real dialog, form and
  * hooks run; only the network and unrelated reads are replaced.
  */
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { keepPreviousData, onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReceiptDto } from "@shared/receipt-dto";
 import { clearCsrfToken } from "@/lib/api";
 import { accountKeys } from "@/hooks/useAccounts";
 import { receiptKeys } from "@/hooks/useReceipts";
+import { transactionKeys } from "@/hooks/useTransactions";
 import { activateOperationLifetime, createOperationLifetime, retireOperationLifetime } from "@/lib/operation-lifetime";
 import { ReceiptDetailModal } from "../ReceiptDetailModal";
 
 type Scan = { merchantName: string; amount: string; date: string; currency: string };
 type WorkerResult = { onSuccess?: (data: Scan, confidence: number, rawText: string) => void };
-type MatchCandidate = { id: string; name: string; date: string; type: string; amount: { amount: string; currency: string } };
+type MatchCandidate = { id: string; name: string; date: string; type: string; amount: { amount: string; currency: string | null } };
 const mock = vi.hoisted(() => ({
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
@@ -34,7 +35,6 @@ const mock = vi.hoisted(() => ({
     refused: false,
   },
   accounts: [{ id: "account-1", name: "Cash", currency: "ZMW" }],
-  transactions: [] as MatchCandidate[],
 }));
 const { toastError, toastSuccess, scan, preferences } = mock;
 vi.mock("@/hooks/useOcrProcessor", () => ({
@@ -58,7 +58,6 @@ vi.mock("@/hooks/useAccounts", async (original) => ({
   ...await original<typeof import("@/hooks/useAccounts")>(),
   useAccounts: () => ({ data: mock.accounts, isLoading: false }),
 }));
-vi.mock("@/hooks/useTransactions", () => ({ useTransactions: () => ({ data: { transactions: mock.transactions }, isLoading: false }) }));
 vi.mock("@/hooks/use-settings", () => ({
   useUserPreferences: () => ({ data: preferences.current, isError: preferences.refused }),
   useMerchants: () => ({ data: [], isLoading: false }),
@@ -73,6 +72,11 @@ const SCANNED: ReceiptDto = {
   createdAt: "2026-11-25T08:00:00.000Z", updatedAt: "2026-11-25T08:00:00.000Z",
 };
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
+const listResponse = (rows: MatchCandidate[]) => json({ success: true, data: rows });
+const matchWindow = { startDate: "2026-11-11", endDate: "2026-12-09", limit: 100 };
+const matchQueryKey = transactionKeys.list(matchWindow);
+const matchUrl = "/api/transactions?limit=100&startDate=2026-11-11&endDate=2026-12-09";
+const candidate = { id: "txn-1", name: "Raven Market", type: "expense", date: "2026-11-25", amount: { amount: "45.50", currency: "ZMW" } };
 const SCAN_ID = "e096a77f-2837-4f17-ace5-7a1cd29bb82a";
 const scanSaved = () => json({ success: true, data: { autoMatched: false, canAutoCreate: true, receiptScanId: SCAN_ID } });
 const provedScan = { ...scan.result };
@@ -88,6 +92,9 @@ describe("ReceiptDetailModal", () => {
   let created: unknown[];
   let saved: unknown[];
   let matched: unknown[];
+  let transactions: MatchCandidate[];
+  let transactionRequests: string[];
+  let readTransactions: () => Response | Promise<Response>;
   let saveScan: () => Response | Promise<Response>;
   let client: QueryClient;
 
@@ -102,7 +109,9 @@ describe("ReceiptDetailModal", () => {
     mock.waitForBlob = Promise.resolve();
     mock.waitForWorker = Promise.resolve();
     mock.accounts = [{ id: "account-1", name: "Cash", currency: "ZMW" }];
-    mock.transactions = [];
+    transactions = [];
+    transactionRequests = [];
+    readTransactions = () => listResponse(transactions);
     mock.worker.mockReset();
     mock.worker.mockImplementation(async (_url: string, invocation: WorkerResult) => {
       await mock.waitForWorker;
@@ -117,13 +126,18 @@ describe("ReceiptDetailModal", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.includes("/csrf-token")) return json({ csrfToken: "test-csrf" });
+      if (url.startsWith("/api/transactions?")) {
+        transactionRequests.push(url);
+        return readTransactions();
+      }
       if (url.endsWith("/ocr-results")) {
         saved.push(JSON.parse(String(init?.body)));
         return saveScan();
       }
       if (url.endsWith("/match")) {
-        matched.push(JSON.parse(String(init?.body)));
-        return json({ success: true, data: {} });
+        const payload = JSON.parse(String(init?.body));
+        matched.push(payload);
+        return json({ success: true, data: { matched: true, receiptId: url.split("/").at(-2), transactionId: payload.transactionId } });
       }
       if (url.endsWith("/create-transaction")) {
         created.push(JSON.parse(String(init?.body)));
@@ -140,7 +154,13 @@ describe("ReceiptDetailModal", () => {
       throw new Error(`Unexpected request: ${url}`);
     }));
   });
-  afterEach(() => { cleanup(); retireOperationLifetime(); client.clear(); vi.unstubAllGlobals(); });
+  afterEach(() => {
+    cleanup();
+    retireOperationLifetime();
+    client.clear();
+    onlineManager.setOnline(true);
+    vi.unstubAllGlobals();
+  });
 
   const dialog = (id: string | null) => (
     <QueryClientProvider client={client}>
@@ -155,6 +175,21 @@ describe("ReceiptDetailModal", () => {
 
   const rescan = () => fireEvent.click(screen.getByRole("button", { name: "Re-scan Receipt" }));
   const createButton = () => screen.getByRole("button", { name: "Create Transaction" });
+  const matchButton = () => screen.queryByRole("button", { name: "Match to Selected Transaction" });
+
+  async function openMatch() {
+    await open();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Match Transaction" }), { button: 0 });
+    return within(await screen.findByRole("tabpanel", { name: "Match Transaction" }));
+  }
+
+  function expectNoMatchCandidates(tab: ReturnType<typeof within>) {
+    expect(tab.queryByText("Raven Market")).not.toBeInTheDocument();
+    expect(tab.queryByText(/45\.50 ZMW/)).not.toBeInTheDocument();
+    expect(tab.queryByText(/No (loaded )?transactions/)).not.toBeInTheDocument();
+    expect(matchButton()).not.toBeInTheDocument();
+    expect(matched).toEqual([]);
+  }
 
   it("saves the corrected amount and date, and refreshes the balances they move", async () => {
     const refresh = vi.spyOn(client, "invalidateQueries");
@@ -285,7 +320,7 @@ describe("ReceiptDetailModal", () => {
 
   it("blocks both posting and linking when the receipt shows a different currency", async () => {
     receipt = { ...SCANNED, ocrData: { ...SCANNED.ocrData, currency: "USD" } };
-    mock.transactions = [{ id: "txn-1", name: "Raven Market", type: "expense", date: "2026-11-25", amount: { amount: "45.50", currency: "ZMW" } }];
+    transactions = [candidate];
     await open();
     expect(screen.getByRole("combobox", { name: "Account" })).toHaveTextContent("Cash (ZMW)");
     expect(screen.getByText(/Select a USD account/)).toBeInTheDocument();
@@ -297,16 +332,14 @@ describe("ReceiptDetailModal", () => {
   });
 
   it("clears a match selection when the transaction leaves the current list", async () => {
-    const transaction = { id: "txn-1", name: "Raven Market", type: "expense", date: "2026-11-25", amount: { amount: "45.50", currency: "ZMW" } };
-    mock.transactions = [transaction];
-    await open();
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "Match Transaction" }), { button: 0 });
-    const row = await screen.findByRole("button", { name: /Raven Market.*ZMW/ });
-    const matchButton = () => screen.queryByRole("button", { name: "Match to Selected Transaction" });
+    transactions = [candidate];
+    const tab = await openMatch();
+    const row = await tab.findByRole("button", { name: /Raven Market.*ZMW/ });
     fireEvent.click(row);
     expect(matchButton()).toBeEnabled();
     const search = screen.getByRole("textbox", { name: "Search transactions" });
     fireEvent.change(search, { target: { value: "another merchant" } });
+    expect(tab.getByText("No transactions match your search.")).toBeInTheDocument();
     expect(matchButton()).not.toBeInTheDocument();
     fireEvent.change(search, { target: { value: "" } });
     expect(matchButton()).not.toBeInTheDocument();
@@ -314,6 +347,167 @@ describe("ReceiptDetailModal", () => {
     fireEvent.click(screen.getByRole("button", { name: /Raven Market.*ZMW/ }));
     fireEvent.click(matchButton()!);
     await waitFor(() => expect(matched).toEqual([{ transactionId: "txn-1" }]));
+  });
+
+  it("withdraws cached candidates after a failed refresh and retries the same date window", async () => {
+    transactions = [candidate];
+    const tab = await openMatch();
+    const search = tab.getByRole("textbox", { name: "Search transactions" });
+    fireEvent.change(search, { target: { value: "raven" } });
+    fireEvent.click(await tab.findByRole("button", { name: /Raven Market.*ZMW/ }));
+    expect(matchButton()).toBeEnabled();
+
+    readTransactions = () => json({ success: false, error: { message: "Unavailable" } }, 503);
+    await act(async () => { await client.refetchQueries({ queryKey: matchQueryKey, exact: true }); });
+    const alert = await tab.findByRole("alert");
+    expect(alert).toHaveTextContent("Transactions could not be loaded.");
+    expect(client.getQueryData(matchQueryKey)).toMatchObject({ transactions: [candidate] });
+    expectNoMatchCandidates(tab);
+    expect(search).toHaveValue("raven");
+
+    const retry = deferred<Response>();
+    readTransactions = () => retry.promise;
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await tab.findByRole("status")).toHaveTextContent("Loading transactions...");
+    expectNoMatchCandidates(tab);
+    expect(transactionRequests).toEqual([matchUrl, matchUrl, matchUrl]);
+
+    await act(async () => retry.resolve(listResponse([{ ...candidate, amount: { amount: "52.25", currency: "ZMW" } }])));
+    const restored = await tab.findByRole("button", { name: /Raven Market.*52\.25 ZMW/ });
+    expect(restored).toHaveAttribute("aria-pressed", "false");
+    expect(matchButton()).not.toBeInTheDocument();
+    expect(search).toHaveValue("raven");
+    fireEvent.click(restored);
+    fireEvent.click(matchButton()!);
+    await waitFor(() => expect(matched).toEqual([{ transactionId: candidate.id }]));
+  });
+
+  it("preserves the selection on an ordinary successful refresh", async () => {
+    transactions = [candidate];
+    const tab = await openMatch();
+    fireEvent.click(await tab.findByRole("button", { name: /Raven Market.*ZMW/ }));
+    expect(matchButton()).toBeEnabled();
+
+    const pending = deferred<Response>();
+    readTransactions = () => pending.promise;
+    act(() => { void client.refetchQueries({ queryKey: matchQueryKey, exact: true }); });
+    expect(await tab.findByRole("status")).toHaveTextContent("Loading transactions...");
+    expectNoMatchCandidates(tab);
+
+    await act(async () => pending.resolve(listResponse([candidate])));
+    expect(await tab.findByRole("button", { name: /Raven Market.*currently selected/ })).toHaveAttribute("aria-pressed", "true");
+    expect(matchButton()).toBeEnabled();
+  });
+
+  it.each([
+    { problem: "missing list data", data: undefined },
+    { problem: "non-array list data", data: { transactions: [] } },
+    { problem: "a null row among ordinary transactions", data: [candidate, null] },
+    { problem: "an impossible date", data: [{ ...candidate, date: "2026-11-31" }] },
+    { problem: "an invalid name", data: [{ ...candidate, name: 42 }] },
+    { problem: "an invalid alternative name", data: [{ ...candidate, originalName: {} }] },
+    { problem: "an invalid amount", data: [{ ...candidate, amount: { ...candidate.amount, amount: "12.30xyz" } }] },
+    { problem: "an invalid amount with a legacy currency", data: [{ ...candidate, amount: { amount: "NaN", currency: null } }] },
+    { problem: "a missing currency field", data: [{ ...candidate, amount: { amount: "12.30" } }] },
+  ])("reports $problem in a successful response as unavailable", async ({ data }) => {
+    readTransactions = () => json({ success: true, data });
+    const tab = await openMatch();
+    expect(await tab.findByRole("alert")).toHaveTextContent("Transactions could not be loaded.");
+    expectNoMatchCandidates(tab);
+  });
+
+  it("recognizes a window containing only an older transaction with unknown currency", async () => {
+    transactions = [{ ...candidate, name: "Legacy Market", amount: { amount: "12.30", currency: null } }];
+    const tab = await openMatch();
+    expect(await tab.findByText("No transactions have a confirmed currency for matching.")).toBeInTheDocument();
+    expect(tab.queryByRole("alert")).not.toBeInTheDocument();
+    expect(tab.queryByText("No transactions found in this date range.")).not.toBeInTheDocument();
+    expect(tab.queryByText(/Legacy Market|12\.30/)).not.toBeInTheDocument();
+    expect(matchButton()).not.toBeInTheDocument();
+    expect(matched).toEqual([]);
+  });
+
+  it("keeps ordinary matches available in a window containing an older transaction with unknown currency", async () => {
+    transactions = [candidate, { ...candidate, id: "txn-legacy", name: "Legacy Market", amount: { amount: "12.30", currency: null } }];
+    const tab = await openMatch();
+    expect(await tab.findByText("Transactions without a confirmed currency are unavailable for matching.")).toBeInTheDocument();
+    const search = tab.getByRole("textbox", { name: "Search transactions" });
+    fireEvent.change(search, { target: { value: "Legacy" } });
+    expect(tab.getByText("No transactions with a confirmed currency match your search.")).toBeInTheDocument();
+    expect(tab.queryByText(/Legacy Market|12\.30/)).not.toBeInTheDocument();
+    expect(matchButton()).not.toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: "Raven" } });
+    fireEvent.click(tab.getByRole("button", { name: /Raven Market.*ZMW/ }));
+    fireEvent.click(matchButton()!);
+    await waitFor(() => expect(matched).toEqual([{ transactionId: candidate.id }]));
+  });
+
+  it("shows a confirmed empty window only after the first read succeeds", async () => {
+    const pending = deferred<Response>();
+    readTransactions = () => pending.promise;
+    const tab = await openMatch();
+    expect(tab.getByRole("status")).toHaveTextContent("Loading transactions...");
+    expectNoMatchCandidates(tab);
+    fireEvent.change(tab.getByRole("textbox", { name: "Search transactions" }), { target: { value: "raven" } });
+    await act(async () => pending.resolve(listResponse([])));
+    expect(await tab.findByText("No transactions found in this date range.")).toBeInTheDocument();
+    expect(tab.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("says when a search covers only the loaded page of transactions", async () => {
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({ ...candidate, id: `txn-${index}` }));
+    readTransactions = () => json({ success: true, data: firstPage, pagination: { total: 101, hasNext: true } });
+    const tab = await openMatch();
+    expect(await tab.findByText("Only the first page of transactions is shown.")).toBeInTheDocument();
+    fireEvent.change(tab.getByRole("textbox", { name: "Search transactions" }), { target: { value: "cedar" } });
+    expect(tab.getByText("No loaded transactions match your search.")).toBeInTheDocument();
+    expect(tab.queryByText("No transactions found in this date range.")).not.toBeInTheDocument();
+    expect(transactionRequests).toEqual([matchUrl]);
+  });
+
+  it("withdraws cached candidates while a refetch is paused and until it returns", async () => {
+    transactions = [candidate];
+    const tab = await openMatch();
+    fireEvent.click(await tab.findByRole("button", { name: /Raven Market.*ZMW/ }));
+    expect(matchButton()).toBeEnabled();
+
+    const pending = deferred<Response>();
+    readTransactions = () => pending.promise;
+    act(() => {
+      onlineManager.setOnline(false);
+      void client.refetchQueries({ queryKey: matchQueryKey, exact: true });
+    });
+    expect(await tab.findByRole("status")).toHaveTextContent("Connect to the internet to load transactions.");
+    expect(client.getQueryState(matchQueryKey)?.fetchStatus).toBe("paused");
+    expect(client.getQueryData(matchQueryKey)).toMatchObject({ transactions: [candidate] });
+    expectNoMatchCandidates(tab);
+    expect(transactionRequests).toEqual([matchUrl]);
+
+    act(() => onlineManager.setOnline(true));
+    await waitFor(() => expect(tab.getByRole("status")).toHaveTextContent("Loading transactions..."));
+    expectNoMatchCandidates(tab);
+    await act(async () => pending.resolve(listResponse([candidate])));
+    expect(await tab.findByRole("button", { name: /Raven Market.*ZMW/ })).toHaveAttribute("aria-pressed", "false");
+    expect(matchButton()).not.toBeInTheDocument();
+  });
+
+  it("withholds placeholder candidates from the previous receipt date window", async () => {
+    client.setQueryDefaults(transactionKeys.all, { placeholderData: keepPreviousData });
+    transactions = [candidate];
+    const tab = await openMatch();
+    fireEvent.click(await tab.findByRole("button", { name: /Raven Market.*ZMW/ }));
+    expect(matchButton()).toBeEnabled();
+
+    const pending = deferred<Response>();
+    readTransactions = () => pending.promise;
+    const updatedReceipt = { ...SCANNED, ocrData: { ...SCANNED.ocrData, date: "2026-12-27" } };
+    act(() => client.setQueryData(receiptKeys.detail(SCANNED.id), { success: true, data: updatedReceipt }));
+    expect(await tab.findByRole("status")).toHaveTextContent("Loading transactions...");
+    expectNoMatchCandidates(tab);
+    await act(async () => pending.resolve(listResponse([])));
+    expect(await tab.findByText("No transactions found in this date range.")).toBeInTheDocument();
+    expect(transactionRequests).toEqual([matchUrl, "/api/transactions?limit=100&startDate=2026-12-13&endDate=2027-01-10"]);
   });
 
   it("ignores a delayed blob after A to B to A", async () => {
@@ -391,7 +585,11 @@ describe("ReceiptDetailModal", () => {
 
   it("offers no second transaction for a receipt that already has one", async () => {
     receipt = { ...SCANNED, matchStatus: "matched", matchedTransactionId: "transaction-1" };
+    transactions = [candidate];
     await open();
     expect(screen.queryByRole("button", { name: "Create Transaction" })).not.toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Match Transaction" }), { button: 0 });
+    expect(await screen.findByRole("button", { name: /Raven Market.*ZMW/ })).toBeDisabled();
+    expect(matchButton()).not.toBeInTheDocument();
   });
 });

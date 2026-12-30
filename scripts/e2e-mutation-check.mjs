@@ -121,6 +121,8 @@ const SPECS = [
       'PUT', /^\/api\/transactions\/[0-9a-f-]+\/refund-of$/, 'originalTransactionId')] },
   { spec: 'e2e/completion-recurring-detect.spec.ts', config: COMPLETION, mutants: [
     m('a payment found in the history becomes one rule on the chosen account, and is not offered again', 'recurring-confirm', 'POST', '/api/recurring/confirm', 'accountId')] },
+  { spec: 'e2e/completion-j10-recurring-edit.spec.ts', config: COMPLETION, mutants: [
+    m('a monthly bill moves to a new day, amount and end date, and stays on that day until it ends', 'recurring-edit', 'PUT', /^\/api\/recurring\/[0-9a-f-]+$/, 'amount.amount')] },
   { spec: 'e2e/completion-j08-budget-move.spec.ts', config: COMPLETION, mutants: [
     m('an overspent budget is topped up from another for one month, and all limits are cleared on request', 'budget-move', 'POST', '/api/budgets/move', 'amount')] },
   { spec: 'e2e/completion-j08-budget-rollover.spec.ts', config: COMPLETION, mutants: [
@@ -164,6 +166,12 @@ const SPECS = [
     m('account detail previews a card statement and posts one reviewed correction', 'card', 'POST', ACCOUNTS, 'initialBalance')] },
   { spec: 'e2e/completion-qa01-receipts.spec.ts', config: COMPLETION, mutants: [
     m('a scanned receipt is corrected and saved once as an expense on the chosen account @phone', 'receipt-expense', 'POST', /^\/api\/receipts\/[0-9a-f-]+\/create-transaction$/, 'amount', 'accountId')] },
+  { spec: 'e2e/completion-j13-receipt-match.spec.ts', config: COMPLETION, mutants: [
+    m('an owner links an uploaded receipt to a chosen existing purchase and reads it back after reload', 'receipt-match',
+      'POST', /^\/api\/receipts\/[0-9a-f-]+\/match$/, 'transactionId')] },
+  { spec: 'e2e/completion-j13-receipt-lifecycle.spec.ts', config: COMPLETION, mutants: [
+    m('an owner scans a receipt, retries matching and deletes the receipt and its files', 'receipt-lifecycle-ocr',
+      'POST', /^\/api\/receipts\/[0-9a-f-]+\/ocr-results$/, 'amount')] },
   { spec: 'e2e/completion-r08-split-save.spec.ts', config: COMPLETION, mutants: [
     m('split save retains the recorded cash balance impact after reopen and reload', 'cash expense', 'POST', TRANSACTIONS, 'amount', 'accountId'),
     m('split save retains the recorded credit balance impact after reopen and reload', 'credit expense', 'POST', TRANSACTIONS, 'amount', 'accountId')] },
@@ -280,10 +288,11 @@ const NOT_MUTATED = {
     writes: [LOGIN_FORM] },
   'e2e/completion-r01.spec.ts': { reason: 'its device writes are a step-up password, refused if changed, and a revoke DELETE with no body; direct API writes use ledgerRequest and mounted writes use the protected browser ledger',
     writes: [LOGIN_FORM, STEP_UP, w('DELETE', /^\/api\/settings\/security\/sessions\/[^/]+$/, {})] },
-  'e2e/completion-r04-recurring-lifecycle.spec.ts': { reason: 'pause sends no body; skip sends only occurrenceDate, which is never stored (a changed date is a no-op or a 409)', writes: [
+  'e2e/completion-r04-recurring-lifecycle.spec.ts': { reason: 'pause and resume send no body; skip sends only occurrenceDate, which is never stored (a changed date is a no-op or a 409)', writes: [
     LOGIN_FORM,
     w('POST', /^\/api\/recurring\/[^/]+\/skip$/, { occurrenceDate: 'names the occurrence skipped and is never stored; a changed date is a no-op or a 409' }),
     w('POST', /^\/api\/recurring\/[^/]+\/pause$/, {}),
+    w('POST', /^\/api\/recurring\/[^/]+\/resume$/, {}),
   ] },
   'e2e/completion-r04-recurring-upcoming.spec.ts': { reason: 'read-only; the rules are seeded in the database', writes: [LOGIN_FORM] },
   'e2e/completion-r18-controls.spec.ts': { reason: 'control inventory: its checks open and close controls; the only saves are the Reports onboarding, the Accounts owner filter it switches and resets, and Logout',
