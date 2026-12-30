@@ -1,20 +1,20 @@
 /**
- * OPS-013: the mounted budget rollover door when a newer run of the same period
- * takes over. The older run has already read its figures; an expense dated last
- * month then arrives, and the newer run reads the later figures. The older run
- * must leave the newer run's period and audit rows alone. The competing runner
- * bypasses the advisory locks to model lost exclusivity; the request, journal,
- * reads and writes are real. Other households are left out of the job.
+ * OPS-013: the mounted budget rollover door when the same daily slot or the
+ * next daily slot takes over. The older run has already read its figures. An
+ * expense dated last month then arrives, and the newer run reads the later
+ * figures. The older run must leave the newer run's period and audit rows alone.
+ * The competing runner bypasses the advisory locks to model lost exclusivity.
+ * The request, journal, reads and writes are real. Only the fixture household is processed.
  */
 import { randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import request from "supertest";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   accounts, auditLogs, budgetPeriods, budgets, categories, categoryGroups, householdPreferences, households, jobs, transactions,
 } from "@shared/schema";
 import { getTestApp } from "../../__tests__/fixtures";
-import { SCHEDULED_RUN_PREFIX } from "../../core/scheduling/jobJournal";
+import { SCHEDULED_RUN_PREFIX, type ScheduledPeriod } from "../../core/scheduling/jobJournal";
 import { SCHEDULED_JOBS } from "../../core/scheduling/jobRegistry";
 import { defaultJobRunDependencies, runScheduledJob, type JobRunDependencies } from "../../core/scheduling/scheduledJob";
 import { db } from "../../db";
@@ -22,6 +22,7 @@ import { budgetRepository } from "../../repositories/BudgetRepository";
 import { budgetService } from "../../services/BudgetService";
 
 const JOB_NAME = "budget.rollover";
+const JOURNAL_NAME = SCHEDULED_RUN_PREFIX + JOB_NAME;
 const CRON_SECRET = "synthetic-ops013-rollover";
 const GATE_TIMEOUT_MS = 10_000;
 const PERIOD = { startDate: "2003-06-01", endDate: "2003-06-30" };
@@ -33,7 +34,12 @@ beforeAll(async () => {
   expect(rolloverJob.cron).toBe("45 1 * * *");
   app = await getTestApp();
 }, 60_000);
-beforeEach(() => {
+const runningJobs = () => db.select({ id: jobs.id }).from(jobs)
+  .where(and(eq(jobs.name, JOURNAL_NAME), eq(jobs.status, "running")));
+
+beforeEach(async () => {
+  // A real start retires all running periods of this job, including unrelated ones.
+  expect(await runningJobs(), "no preexisting rollover attempt may be retired by the fixture").toEqual([]);
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.stubEnv("CRON_SECRET", CRON_SECRET);
 });
@@ -184,6 +190,121 @@ describe("POST /api/cron/budget-rollover late loser (OPS-013, real Postgres)", (
       await Promise.allSettled(started);
       await db.delete(jobs).where(journal);
       await clean();
+    }
+  }, 60_000);
+
+  it("returns an incomplete June 15 outcome after the June 16 slot has completed the rollover", async () => {
+    const olderNow = new Date("2003-06-15T01:50:00.000Z");
+    const newerNow = new Date("2003-06-16T01:50:00.000Z");
+    const earlierSlot: ScheduledPeriod = {
+      identity: "budget.rollover@2003-06-15T01:45:00.000Z", scheduledFor: new Date("2003-06-15T01:45:00.000Z"),
+    };
+    const laterSlot: ScheduledPeriod = {
+      identity: "budget.rollover@2003-06-16T01:45:00.000Z", scheduledFor: new Date("2003-06-16T01:45:00.000Z"),
+    };
+    const journal = and(eq(jobs.name, JOURNAL_NAME), inArray(jobs.idempotencyKey, [earlierSlot.identity, laterSlot.identity]));
+    const readJournal = () => db.select().from(jobs).where(journal).orderBy(jobs.runAt, jobs.id);
+    const evidence = ({ identity, scheduledFor }: ScheduledPeriod) => ({
+      name: JOURNAL_NAME, idempotencyKey: identity, runAt: scheduledFor, payload: { scheduledFor: scheduledFor.toISOString() },
+    });
+    expect(await readJournal(), "both daily slots must start empty").toEqual([]);
+    vi.setSystemTime(olderNow);
+
+    const { householdId, budgetId, seed, spendInMay, read, clean } = fixture();
+    const process = budgetService.processBudgetRollover.bind(budgetService);
+    vi.spyOn(budgetService, "processBudgetRollover").mockImplementation(async (id, date) =>
+      id === householdId ? process(id, date) : { created: 0, updated: 0, total: 0 });
+    const older = gate(), newer = gate(), gates = [older, newer];
+    const persist = budgetRepository.persistBudgetPeriodRollovers.bind(budgetRepository);
+    const writes = vi.spyOn(budgetRepository, "persistBudgetPeriodRollovers").mockImplementation(async (...args) => {
+      await gates.shift()?.pause();
+      return persist(...args);
+    });
+    const expectCarry = (call: number, amount: string) => {
+      const [progress, startDate, endDate] = writes.mock.calls[call];
+      expect({ startDate, endDate }).toEqual(PERIOD);
+      expect(progress.map(({ id, rolloverIn }) => ({ id, amount: rolloverIn.toString() }))).toEqual([{ id: budgetId, amount }]);
+    };
+    const started: Promise<unknown>[] = [];
+    const track = <T>(task: Promise<T>): Promise<T> => {
+      started.push(task);
+      void task.catch(() => undefined);
+      return task;
+    };
+    try {
+      await seed(true);
+      const baseline = await read();
+      expect(baseline).toMatchObject({ periods: [{ ...PERIOD, budgetAmount: "1200.00", version: 3, rolloverIn: "0.00" }], audits: [] });
+      expect(await runningJobs(), "no rollover attempt before the signed HTTP run").toEqual([]);
+
+      const loser = track(Promise.resolve(post()));
+      await older.reached(loser, "the June 15 HTTP run");
+      expectCarry(0, "450.00");
+      const original = await readJournal();
+      expect(original).toMatchObject([{
+        ...evidence(earlierSlot), startedAt: olderNow, status: "running", lastError: null, result: null,
+      }]);
+
+      vi.setSystemTime(newerNow);
+      await spendInMay("50.00");
+      expect(await runningJobs(), "only the original HTTP run can be superseded").toEqual([{ id: original[0].id }]);
+      expect(await readJournal(), "no additional run may own either slot before the takeover").toMatchObject([
+        { ...evidence(earlierSlot), id: original[0].id, status: "running" },
+      ]);
+      const winner = track(runScheduledJob(rolloverJob, unlocked, newerNow));
+      await newer.reached(winner, "the June 16 scheduled run");
+      expectCarry(1, "400.00");
+      const takeover = await readJournal();
+      expect(takeover).toMatchObject([
+        { ...evidence(earlierSlot), id: original[0].id, status: "failed", lastError: "RUN_SUPERSEDED", completedAt: newerNow,
+          result: null },
+        { ...evidence(laterSlot), startedAt: newerNow, status: "running", lastError: null, result: null },
+      ]);
+      expect(takeover[1].id).not.toBe(original[0].id);
+      expect(await read()).toEqual(baseline);
+
+      newer.release();
+      const completed = await winner;
+      if (completed.status !== "completed") throw new Error(`June 16 rollover did not complete: ${completed.status}`);
+      expect(completed.summary).toMatchObject({ processedHouseholds: 1, createdCount: 0, updatedCount: 1, failed: 0 });
+      const settledJournal = await readJournal();
+      expect(settledJournal[0]).toEqual(takeover[0]);
+      expect(settledJournal).toMatchObject([takeover[0], {
+        ...evidence(laterSlot), id: takeover[1].id, status: "completed", lastError: null, result: completed.summary,
+      }]);
+      const settled = await read();
+      expect(settled.periods).toEqual([expect.objectContaining({ ...PERIOD, id: baseline.periods[0].id, budgetId,
+        currency: "ZMW", budgetAmount: "1200.00", version: 3, rolloverIn: "400.00", spentAmount: "0.00" })]);
+      expect(settled.audits).toEqual([expect.objectContaining({ householdId, userId: null, entityId: settled.periods[0].id,
+        entityType: "budget_period", action: "UPDATE", details: expect.objectContaining({
+          source: "budget_rollover", oldValue: { budgetId, spentAmount: "0.00", rolloverIn: "0.00" },
+          newValue: { budgetId, spentAmount: "0.00", rolloverIn: "400.00" },
+        }) })]);
+
+      // Leave the clock on June 16. The resumed response belongs to the original June 15 slot.
+      older.release();
+      const response = await loser;
+      expect(response.status).toBe(500);
+      expect(response.body).toMatchObject({ success: false, jobs: [
+        { name: JOB_NAME, status: "failed", errorCode: "RUN_SUPERSEDED", summary: null, periodCompleted: false },
+      ] });
+      expect(await read()).toEqual(settled);
+      expect(await readJournal()).toEqual(settledJournal);
+
+      const replay = await track(Promise.resolve(post().expect(200)));
+      expect(replay.body).toMatchObject({ success: true, jobs: [{ name: JOB_NAME, status: "skipped", reason: "PERIOD_DONE" }] });
+      expect(writes).toHaveBeenCalledTimes(2);
+      expect(await read()).toEqual(settled);
+      expect(await readJournal()).toEqual(settledJournal);
+    } finally {
+      older.release();
+      newer.release();
+      await Promise.allSettled(started);
+      try {
+        await db.delete(jobs).where(journal);
+      } finally {
+        await clean();
+      }
     }
   }, 60_000);
 });
