@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { SummaryCards } from "../components/SummaryCards";
 import { INCOME_COLOR, EXPENSE_COLOR } from "../utils/chartTheme";
+import { formatCurrency } from "../utils/reportFormatters";
 
 const money = (value: number, currency: string = "USD") => ({
   amount: value.toFixed(2),
@@ -51,6 +52,28 @@ describe("SummaryCards", () => {
   it("shows each amount in its own currency, to that currency's minor units", () => {
     render(<SummaryCards totals={{ ...totals(0, 0, 0, 0, "ZMW"), expenses: { amount: "4250", currency: "JPY" } }} />);
     expect(screen.getByText("JP¥4,250")).toBeDefined();
+  });
+
+  it("keeps adjacent large cents in their respective cards and shows the signed net amount", () => {
+    render(<SummaryCards totals={{
+      income: { amount: "90071992547409.93", currency: "USD" },
+      expenses: { amount: "90071992547409.94", currency: "USD" },
+      savings: { amount: "-0.01", currency: "USD" },
+      savingsRate: 0,
+    }} />);
+
+    expect(screen.getByText("Total Income").parentElement)
+      .toHaveTextContent(/^US\$90,071,992,547,409\.93\s*Total Income$/);
+    expect(screen.getByText("Total Expenses").parentElement)
+      .toHaveTextContent(/^US\$90,071,992,547,409\.94\s*Total Expenses$/);
+    expect(screen.getByText("Total Net Income").parentElement)
+      .toHaveTextContent(/^-US\$0\.01\s*Total Net Income$/);
+  });
+
+  it("formats exact bare decimals without guessing a currency", () => {
+    expect(formatCurrency("90071992547409.93", null)).toBe("90,071,992,547,409.93");
+    expect(formatCurrency("90071992547409.94", null)).toBe("90,071,992,547,409.94");
+    expect(formatCurrency("-0.01", null)).toBe("-0.01");
   });
 
   it("shows no amount and no guessed currency while the totals are unknown", () => {

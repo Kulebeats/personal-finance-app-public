@@ -56,7 +56,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mount(report: ReportsSpendingBreakdownResponse) {
+async function mount(report: ReportsSpendingBreakdownResponse, categoryReport?: ReportsSpendingBreakdownResponse) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
   client = queryClient;
   const baseCurrency = report.range.baseCurrency;
@@ -75,7 +75,7 @@ async function mount(report: ReportsSpendingBreakdownResponse) {
     if (url.pathname === "/api/reports/spending/trend") return json(trend);
     if (url.pathname === "/api/reports/spending/breakdown") {
       if (url.searchParams.get("groupBy") === "merchant") return readMerchants();
-      if (url.searchParams.get("groupBy") === "merchantCategory") return json({ ...report,
+      if (url.searchParams.get("groupBy") === "merchantCategory") return json(categoryReport ?? { ...report,
         groupBy: "merchantCategory", items: [], total: { amount: "0.00", currency: baseCurrency },
       });
     }
@@ -177,6 +177,30 @@ it("uses the exact decimal winner when converting the two amounts to Number woul
   expect(displayedMerchants()).toEqual([cobalt, juniper]);
   expect(summary("Total spend")).toHaveTextContent(/(?:US)?\$\s*200,000,000,000,000\.00/);
   expectTop(cobalt, "45.0%");
+});
+
+it("shows exact USD amounts in the merchant and category tables and in Total spend", async () => {
+  const report = breakdown("90071992547409.93", "90071992547409.94", "180143985094819.87", "USD");
+  await mount(report, {
+    ...report,
+    groupBy: "merchantCategory",
+    items: report.items.map(item => {
+      const label = item.id === juniperId ? "Dining" : "Books";
+      return { ...item, id: label, entityId: label, entityType: "merchantCategory" as const, label };
+    }),
+  });
+
+  const dining = await screen.findByRole("row", { name: /^Dining\b/ });
+  const books = screen.getByRole("row", { name: /^Books\b/ });
+  const juniperRow = merchantTable().getByRole("row", { name: /^Juniper Cafe\b/ });
+  const cobaltRow = merchantTable().getByRole("row", { name: /^Cobalt Books\b/ });
+  for (const row of [dining, juniperRow]) {
+    expect(within(row).getAllByRole("cell")[1]).toHaveTextContent(/^US\$90,071,992,547,409\.93$/);
+  }
+  for (const row of [books, cobaltRow]) {
+    expect(within(row).getAllByRole("cell")[1]).toHaveTextContent(/^US\$90,071,992,547,409\.94$/);
+  }
+  expect(summary("Total spend")).toHaveTextContent(/^Total spend\s*US\$180,143,985,094,819\.87$/);
 });
 
 it("uses the lower merchant ID for equal spends independently of the first displayed row", async () => {

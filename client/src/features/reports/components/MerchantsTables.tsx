@@ -5,6 +5,7 @@ import { formatMerchantShare } from "./merchantShare";
 import type { MerchantItem } from "./merchants.types";
 
 type MerchantsTablesProps = {
+  showCategories?: boolean;
   items: MerchantItem[];
   categoryItems: MerchantItem[];
   selectedMerchantId: string | null;
@@ -15,6 +16,7 @@ type MerchantsTablesProps = {
 };
 
 export function MerchantsTables({
+  showCategories = true,
   items,
   categoryItems,
   selectedMerchantId,
@@ -59,7 +61,7 @@ export function MerchantsTables({
         </table>
       </div>
 
-      <div className="overflow-x-auto">
+      {showCategories && <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="text-xs text-muted-foreground uppercase">
             <tr className="border-b border-border">
@@ -84,7 +86,7 @@ export function MerchantsTables({
             ))}
           </tbody>
         </table>
-      </div>
+      </div>}
     </div>
   );
 }

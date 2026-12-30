@@ -17,7 +17,18 @@ export function formatCurrency(
   value: MoneyValue | number,
   currency: string | null,
 ): string {
-  return formatMoney(value, currency ?? "");
+  const isDto = typeof value === "object" && value !== null && "amount" in value && "currency" in value;
+  const amount = isDto ? value.amount : value;
+  if (typeof amount !== "string" || amount.trim() !== amount || !/^[+-]?\d+(?:\.\d+)?$/.test(amount)) {
+    return formatMoney(value, currency ?? "");
+  }
+
+  // Pass the decimal string to Intl intact so the amount keeps its exact minor units.
+  const unit = isDto ? value.currency : currency;
+  const formatter = unit
+    ? new Intl.NumberFormat("en-ZM", { style: "currency", currency: unit })
+    : new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return formatter.format(amount as `${number}`);
 }
 
 /**

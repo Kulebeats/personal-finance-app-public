@@ -6,14 +6,13 @@
 
 import { useState, useMemo, useEffect } from "react";
 import {
-  useReportsSpendingBreakdown,
-  useReportsSpendingTrend,
   useCurrentMonthRange,
   useLastNMonthsRange,
 } from "@/hooks/use-reports";
 import { useMerchants } from "@/hooks/use-settings";
 import { DEFAULT_MERCHANT_LIMIT } from "../constants";
 import { useMerchantBreakdownRead } from "./useMerchantBreakdownRead";
+import { useMerchantCategories, useSelectedMerchantTrend } from "./useMerchantPanelReads";
 import {
   sumMoneyDto,
   toMoneyNumber,
@@ -83,16 +82,7 @@ export function useMerchantFilters({
   const primary = useMerchantBreakdownRead({ ...dateRange, limit }, enabled);
   const merchantBreakdown = primary.data;
 
-  const { data: categoryBreakdown, isLoading: isLoadingCategories } =
-    useReportsSpendingBreakdown(
-      {
-        from: dateRange.from,
-        to: dateRange.to,
-        groupBy: "merchantCategory",
-        limit: 12,
-      },
-      { enabled }
-    );
+  const { data: categoryBreakdown, read: categoryRead } = useMerchantCategories(dateRange, enabled);
 
   // Derived data
   const categoryMap = useMemo(() => {
@@ -161,17 +151,10 @@ export function useMerchantFilters({
   }, [filteredItems, selectedMerchantId]);
 
   const visibleSelection = selectedMerchant ? selectedMerchantId : null;
-  const trendMerchantId = visibleSelection === NO_MERCHANT_ID ? null : visibleSelection;
-  const { data: trendData, isLoading: isLoadingTrend } =
-    useReportsSpendingTrend(
-      {
-        from: dateRange.from,
-        to: dateRange.to,
-        interval: "month",
-        merchantId: trendMerchantId ?? undefined,
-      },
-      { enabled: enabled && Boolean(trendMerchantId) }
-    );
+  const noMerchantSelected = visibleSelection === NO_MERCHANT_ID;
+  const { data: trendData, read: trendRead } = useSelectedMerchantTrend(
+    dateRange, noMerchantSelected ? null : visibleSelection, enabled,
+  );
 
   const usesFilteredTotal =
     search.trim().length > 0 ||
@@ -206,6 +189,7 @@ export function useMerchantFilters({
         data: trendData.series.map((point) => ({
           x: point.date,
           y: toMoneyNumber(point.current),
+          amount: point.current,
         })),
       },
     ];
@@ -270,6 +254,7 @@ export function useMerchantFilters({
     // Selection
     selectedMerchantId: visibleSelection,
     selectedMerchantLabel: selectedMerchant?.label || null,
+    noMerchantSelected,
     onMerchantSelect: setSelectedMerchantId,
     // Loading states
     merchantBreakdownAvailable: merchantBreakdown !== undefined,
@@ -277,7 +262,10 @@ export function useMerchantFilters({
     canExportCurrentView: primary.canExport,
     retryMerchantBreakdown: primary.retry,
     isLoading: primary.status === "loading" || primary.status === "paused",
-    isCategoryLoading: isLoadingCategories,
-    isTrendLoading: isLoadingTrend,
+    categoryRead,
+    trendRead,
+    isCategoryLoading: categoryRead.status === "loading" || categoryRead.status === "paused",
+    isTrendLoading: !noMerchantSelected && !!visibleSelection &&
+      (trendRead.status === "loading" || trendRead.status === "paused"),
   };
 }

@@ -19,6 +19,7 @@ import { MerchantTrendChart } from "./MerchantsSection/components/MerchantTrendC
 import type {
   MerchantFilters,
   MerchantItem,
+  MerchantPanelRead,
   MerchantTrendSeries,
 } from "./merchants.types";
 
@@ -30,10 +31,13 @@ interface MerchantsSectionProps {
   categoryTotal: MoneyValue;
   selectedMerchantId: string | null;
   selectedMerchantLabel: string | null;
+  noMerchantSelected?: boolean;
   onMerchantSelect: (id: string) => void;
   isLoading: boolean;
   isCategoryLoading: boolean;
   isTrendLoading: boolean;
+  categoryRead?: MerchantPanelRead;
+  trendRead?: MerchantPanelRead;
   filters: MerchantFilters;
   currency: string | null; // null until known: amounts then show without a currency
 }
@@ -46,22 +50,27 @@ export function MerchantsSection({
   categoryTotal,
   selectedMerchantId,
   selectedMerchantLabel,
+  noMerchantSelected,
   onMerchantSelect,
   isLoading,
   isCategoryLoading,
   isTrendLoading,
+  categoryRead,
+  trendRead,
   filters,
   currency,
 }: MerchantsSectionProps) {
   const barData = items.slice(0, 10).map((item) => ({
     merchant: item.label,
     spend: toMoneyNumber(item.value),
+    amount: item.value,
   }));
 
   const pieData = categoryItems.map((item, index) => ({
-    id: item.id,
+    id: `category-${index}`,
     label: item.label,
     value: toMoneyNumber(item.value),
+    amount: item.value,
     color: item.color || CHART_COLORS[index % CHART_COLORS.length],
   }));
   let topMerchant: { item: MerchantItem; amount: ReturnType<typeof moneyValueToDecimal> } | undefined;
@@ -84,21 +93,7 @@ export function MerchantsSection({
     return acc;
   }, {} as ChartConfig);
 
-  const trendChartConfig = trendData.reduce((acc, series) => {
-    acc[series.id] = { label: series.id, color: PRIMARY_CHART_COLOR };
-    return acc;
-  }, {} as ChartConfig);
-
-  const trendXs = Array.from(
-    new Set(trendData.flatMap((s) => s.data.map((p) => String(p.x)))),
-  );
-  const trendRows = trendXs.map((x) => {
-    const row: Record<string, string | number> = { x };
-    for (const s of trendData) {
-      row[s.id] = s.data.find((p) => String(p.x) === x)?.y ?? 0;
-    }
-    return row;
-  });
+  const categoriesReady = categoryRead ? categoryRead.status === "ready" : !isCategoryLoading;
 
   if (isLoading) {
     return (
@@ -146,21 +141,22 @@ export function MerchantsSection({
             pieData={pieData}
             pieChartConfig={pieChartConfig}
             isCategoryLoading={isCategoryLoading}
-            currency={currency}
+            categoryRead={categoryRead}
           />
 
           {/* Trend Chart */}
           <MerchantTrendChart
             trendData={trendData}
-            trendRows={trendRows}
-            trendChartConfig={trendChartConfig}
             selectedMerchantId={selectedMerchantId}
             selectedMerchantLabel={selectedMerchantLabel}
+            noMerchantSelected={noMerchantSelected}
             isTrendLoading={isTrendLoading}
+            trendRead={trendRead}
             currency={currency}
           />
 
           <MerchantsTables
+            showCategories={categoriesReady}
             items={items}
             categoryItems={categoryItems}
             selectedMerchantId={selectedMerchantId}

@@ -1,4 +1,9 @@
-import type { MoneyValue } from "@shared/money";
+import type { MoneyDto, MoneyValue } from "@shared/money";
+
+export interface MerchantPanelRead {
+  status: "ready" | "loading" | "paused" | "error";
+  retry?: () => void;
+}
 
 export interface MerchantItem {
   id: string;
@@ -32,5 +37,5 @@ export interface MerchantFilters {
 
 export type MerchantTrendSeries = Array<{
   id: string;
-  data: Array<{ x: string; y: number }>;
+  data: Array<{ x: string; y: number; amount?: MoneyDto }>;
 }>;

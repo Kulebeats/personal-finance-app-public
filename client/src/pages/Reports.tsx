@@ -222,10 +222,13 @@ export default function Reports() {
               categoryTotal={merchantData.categoryTotal}
               selectedMerchantId={merchantData.selectedMerchantId}
               selectedMerchantLabel={merchantData.selectedMerchantLabel}
+              noMerchantSelected={merchantData.noMerchantSelected}
               onMerchantSelect={merchantData.onMerchantSelect}
               isLoading={merchantData.isLoading}
               isCategoryLoading={merchantData.isCategoryLoading}
               isTrendLoading={merchantData.isTrendLoading}
+              categoryRead={merchantData.categoryRead}
+              trendRead={merchantData.trendRead}
               currency={reportsData.currency}
               filters={merchantData.filters}
             />}
