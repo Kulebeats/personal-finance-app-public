@@ -61,17 +61,24 @@ function responseFor(page: Page, path: string, method: "GET" | "POST" = "POST") 
   return page.waitForResponse(response => response.url() === url && response.request().method() === method);
 }
 
-async function answerFor(page: Page, path: string) {
-  const response = await responseFor(page, path);
-  return { response, body: await response.json() };
-}
-
-/** The app leaves for /login once erased, and the browser drops unread bodies: hold that page until they are read. */
-async function holdSignInUntil(page: Page, read: Promise<unknown>) {
-  await page.route(url => url.pathname === "/login", async route => {
-    await read.catch(() => undefined); // The caller awaits the same promise and reports its failure.
-    await route.fallback();
-  }); // Not { times: 1 }: expiring drops interception under the harness's own route.
+/**
+ * The app leaves for /login as soon as it has read the last answer, and a body the browser has not
+ * finished by then can never be read from here. So copy each answer inside the page, before the app gets it.
+ */
+async function copyAnswers(page: Page, paths: string[]) {
+  const copies = new Map<string, string>();
+  await page.exposeFunction("keepAnswer", (path: string, body: string) => { copies.set(path, body); });
+  await page.evaluate(watched => {
+    const send = window.fetch.bind(window);
+    const { keepAnswer } = window as unknown as { keepAnswer: (path: string, body: string) => Promise<void> };
+    window.fetch = async (...request: Parameters<typeof fetch>) => {
+      const response = await send(...request);
+      const path = new URL(response.url).pathname;
+      if (watched.includes(path)) await keepAnswer(path, await response.clone().text());
+      return response;
+    };
+  }, paths);
+  return (path: string) => JSON.parse(copies.get(path) ?? "null");
 }
 
 async function expectScope(response: Response, userId: string, householdId: string | null) {
@@ -108,17 +115,18 @@ async function eraseFromSecurity(page: Page, subject: Subject, householdId: stri
 
   const stepUp = page.getByRole("dialog", { name: "Confirm it's you", exact: true });
   await stepUp.getByLabel("Password", { exact: true }).fill(subject.password);
-  const answers = Promise.all([answerFor(page, STEP_UP), answerFor(page, DELETE_ACCOUNT)]);
-  await holdSignInUntil(page, answers);
-  await stepUp.getByRole("button", { name: "Confirm", exact: true }).click();
-  const [verified, erased] = await answers;
-  await expectScope(verified.response, subject.userId, householdId);
-  expect(verified.response.status()).toBe(200);
-  expect(verified.body.success).toBe(true);
-  await expectScope(erased.response, subject.userId, householdId);
-  expect(erased.response.status()).toBe(200);
-  expect(erased.body).toMatchObject({ success: true, data: null, meta: { message: "Account permanently deleted" } });
+  const answerOf = await copyAnswers(page, [STEP_UP, DELETE_ACCOUNT]);
+  const [verified, erased] = await Promise.all([
+    responseFor(page, STEP_UP), responseFor(page, DELETE_ACCOUNT),
+    stepUp.getByRole("button", { name: "Confirm", exact: true }).click(),
+  ]);
+  await expectScope(verified, subject.userId, householdId);
+  expect(verified.status()).toBe(200);
+  await expectScope(erased, subject.userId, householdId);
+  expect(erased.status()).toBe(200);
   await expect(page).toHaveURL(/\/login$/);
+  expect(answerOf(STEP_UP)).toMatchObject({ success: true });
+  expect(answerOf(DELETE_ACCOUNT)).toMatchObject({ success: true, data: null, meta: { message: "Account permanently deleted" } });
   expect(await sessionStatus(page)).toEqual({ state: "anonymous" });
 }
 
