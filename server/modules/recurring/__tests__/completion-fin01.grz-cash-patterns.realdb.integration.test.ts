@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import request from "supertest";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { householdMonthRange } from "@shared/household-calendar";
 import {
   accounts, auditLogs, grzBondPayments, grzBonds, householdMembers, households, outboxEvents,
@@ -11,6 +11,8 @@ import {
 import { createSignedHousehold, insertAccount, type SignedHousehold } from "../../../__tests__/signed-household-fixture";
 import { hashPassword } from "../../../auth";
 import { db, pool } from "../../../db";
+import { calendarClock } from "../../../services/householdCalendarToday";
+import { recurringService } from "../../../services/recurring/RecurringService";
 import type { ConfirmPatternInput } from "../recurring.validation";
 
 const timezone = "Africa/Lusaka";
@@ -47,7 +49,7 @@ async function bookCouponPair() {
   if (!Array.isArray(cookies) || !cookies.length) throw new Error("Expected a signed peer fixture session");
   const memberHeaders = { Cookie: cookies.join("; "),
     "X-Capital-Subject": memberId, "X-Capital-Household": householdId };
-  const signed = (method: "get" | "post" | "put", path: string, signer: "owner" | "peer" = "peer") =>
+  const signed = (method: "get" | "post" | "put" | "delete", path: string, signer: "owner" | "peer" = "peer") =>
     request(app)[method](path).set(signer === "owner" ? household.headers : memberHeaders);
 
   const custodyId = await insertAccount(household, { name: "Synthetic bond custody", type: "savings" });
@@ -143,6 +145,19 @@ async function storedState() {
   };
 }
 
+/** Book both due rules, then leave the audit as releases before the origin note wrote it. */
+async function bookAsOlderRelease(dueDate: string) {
+  const clock = vi.spyOn(calendarClock, "now").mockReturnValue(new Date(`${dueDate}T12:00:00Z`));
+  try {
+    expect(await recurringService.processRecurring(fixture.householdId)).toMatchObject({ processed: 2, created: 2, errors: [] });
+  } finally {
+    clock.mockRestore();
+  }
+  const stripped = await db.update(auditLogs).set({ details: sql`${auditLogs.details} - 'copiedFromCash'` })
+    .where(and(eq(auditLogs.householdId, fixture.householdId), sql`${auditLogs.details} ? 'copiedFromCash'`)).returning({ id: auditLogs.id });
+  expect(stripped).toHaveLength(2);
+}
+
 async function cleanup() {
   await owner?.cleanup(async () => {
     if (bondId) {
@@ -225,4 +240,48 @@ describe("FIN-01 signed recurring patterns from GRZ coupon cash", () => {
       action: "created", newState: expect.objectContaining({ name: preview.name }),
     }));
   });
+
+  it.each([
+    { condition: "an income rule", type: "income", loseEditAudit: false, withheld: "Recurring income" },
+    { condition: "a rule edited to an expense", type: "expense", loseEditAudit: false, withheld: "Recurring expense" },
+    { condition: "a rule whose edit to an expense left no audit", type: "expense", loseEditAudit: true, withheld: "Recurring expense" },
+  ])("withholds an older posting's copied text after deletion of $condition", async ({ type, loseEditAudit, withheld }) => {
+    const { signed, householdId, cashId } = fixture;
+    const ordinaryName = "Allotment share";
+    const preview = await sharedPreview();
+    const dueDate = preview.suggestedNextDueDate;
+    const ruleId = (await confirm(preview).expect(201)).body.data.id as string;
+    if (type === "expense") await signed("put", `${recurringPath}/${ruleId}`).send({ type }).expect(200);
+    if (loseEditAudit) {
+      const lost = await db.delete(auditLogs).where(and(eq(auditLogs.householdId, householdId), eq(auditLogs.entityId, ruleId),
+        eq(auditLogs.action, "UPDATE"))).returning({ id: auditLogs.id });
+      expect(lost).toHaveLength(1);
+    }
+    const ordinary = await signed("post", recurringPath).send({ accountId: cashId, name: ordinaryName, type: "income",
+      frequency: "yearly", amount: { amount: "12.00", currency: "ZMW" }, nextDueDate: dueDate }).expect(201);
+
+    await bookAsOlderRelease(dueDate);
+    const booked = await db.select({ id: transactions.id, name: transactions.name }).from(transactions)
+      .where(and(eq(transactions.householdId, householdId), eq(transactions.source, "recurring")));
+    expect(booked.map(row => row.name).sort()).toEqual([ordinaryName, preview.name].sort());
+    const copyId = booked.find(row => row.name === preview.name)!.id;
+    const ordinaryId = booked.find(row => row.name === ordinaryName)!.id;
+    for (const id of [ruleId, ordinary.body.data.id]) await signed("delete", `${recurringPath}/${id}`, "owner").expect(200);
+    const beforePrivacy = await signed("get", `/api/transactions/${copyId}`).expect(200);
+    expect(beforePrivacy.body.data).toMatchObject({ name: preview.name, type, recurringTransactionId: null });
+
+    await privatizeCustody();
+
+    const detail = await signed("get", `/api/transactions/${copyId}`).expect(200);
+    const list = await signed("get", `/api/transactions?accountId=${cashId}&startDate=${dueDate}&endDate=${dueDate}`).expect(200);
+    const listed = (list.body.data as { id: string }[]).filter(row => row.id === copyId);
+    expect(listed).toHaveLength(1);
+    for (const row of [detail.body.data, listed[0]]) {
+      expect.soft(row).toMatchObject({ id: copyId, name: withheld, type, date: dueDate, amount: couponAmount });
+    }
+    expect.soft(normalize(detail.text + list.text)).not.toContain(bondMarker);
+    // An ordinary rule never read the bond, so its posting keeps its name.
+    const kept = await signed("get", `/api/transactions/${ordinaryId}`).expect(200);
+    expect(kept.body.data).toMatchObject({ name: ordinaryName, type: "income" });
+  }, 30_000);
 });
