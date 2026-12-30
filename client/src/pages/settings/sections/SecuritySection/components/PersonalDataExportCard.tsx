@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useId, useState } from "react";
 import { Download, FileJson, Loader2 } from "lucide-react";
 import { SettingsCard } from "@/features/settings/components/SettingsCard";
 import { Button } from "@/components/ui/button";
@@ -8,8 +8,11 @@ import {
   useDownloadPersonalExport,
   usePersonalExports,
   useRequestPersonalExport,
+  type PersonalExportHistoryItem,
 } from "@/hooks/usePersonalDataExport";
-import type { PersonalExportItem, PersonalExportStatus } from "@shared/personal-data-export";
+import type { PersonalExportStatus } from "@shared/personal-data-export";
+
+const RECENT_EXPORT_LIMIT = 5;
 
 const STATUS_LABEL: Record<PersonalExportStatus, string> = {
   queued: "Queued",
@@ -34,9 +37,9 @@ const formatDate = (iso: string | null) =>
     : "Unknown";
 
 interface ExportRowProps {
-  item: PersonalExportItem;
+  item: PersonalExportHistoryItem;
   downloadDisabled: boolean;
-  onDownload: (item: PersonalExportItem) => void;
+  onDownload: (item: PersonalExportHistoryItem) => void;
 }
 
 function ExportRow({ item, downloadDisabled, onDownload }: Readonly<ExportRowProps>) {
@@ -69,6 +72,8 @@ function ExportRow({ item, downloadDisabled, onDownload }: Readonly<ExportRowPro
 
 /** Request and download a copy of your own data (DPA right of access). */
 export function PersonalDataExportCard() {
+  const [showAll, setShowAll] = useState(false);
+  const historyId = useId();
   const { data: exports, isPending, isError, errorUpdateCount, fetchStatus, needsRefresh, online, refetch } = usePersonalExports();
   const requestExport = useRequestPersonalExport();
   const { isPending: isDownloading, download } = useDownloadPersonalExport();
@@ -112,16 +117,24 @@ export function PersonalDataExportCard() {
             : "You have not exported your data yet."}
         </p>
       ) : (
-        <ul className="space-y-2" aria-label="Your data exports">
-          {exports.slice(0, 5).map((item) => (
-            <ExportRow
-              key={item.id}
-              item={item}
-              downloadDisabled={!online || isDownloading || needsRefresh}
-              onDownload={download}
-            />
-          ))}
-        </ul>
+        <div className="space-y-2">
+          <ul id={historyId} className="space-y-2" aria-label="Your data exports">
+            {(showAll ? exports : exports.slice(0, RECENT_EXPORT_LIMIT)).map((item) => (
+              <ExportRow
+                key={item.id}
+                item={item}
+                downloadDisabled={!online || isDownloading || needsRefresh}
+                onDownload={download}
+              />
+            ))}
+          </ul>
+          {exports.length > RECENT_EXPORT_LIMIT && (
+            <Button type="button" size="sm" variant="outline" aria-controls={historyId} aria-expanded={showAll}
+              onClick={() => setShowAll(current => !current)}>
+              {showAll ? "Show fewer exports" : "Show more exports"}
+            </Button>
+          )}
+        </div>
       )}
     </SettingsCard>
   );
