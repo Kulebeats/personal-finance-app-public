@@ -38,7 +38,17 @@ type ProjectionResult = {
   projectedAmount: number;
   totalContributed: number;
   requiredMonthlyContribution: number | null;
+  /** Before inflation; absent from an older server. */
+  nominalAmount?: number;
+  totalInterest?: number;
 };
+
+/** Contributions are not adjusted for inflation, so growth is only known on the same basis. */
+function growthBeforeInflation(result: ProjectionResult, inflationRate: number): number | null {
+  if (result.totalInterest !== undefined) return result.totalInterest;
+  if (inflationRate !== 0) return null;
+  return toMoneyNumber(parseMoneyString(result.projectedAmount).minus(result.totalContributed).toFixed(2));
+}
 
 export function GoalProjectionCalculator() {
   const { formatCurrency } = useFormat();
@@ -71,6 +81,7 @@ export function GoalProjectionCalculator() {
   const result = calculateMutation.data?.data;
   // The result describes the values it was calculated from, not later edits.
   const resultInputs = calculateMutation.variables;
+  const growth = result && resultInputs ? growthBeforeInflation(result, resultInputs.inflationRate) : null;
 
   return (
     <Card className="w-full">
@@ -173,6 +184,11 @@ export function GoalProjectionCalculator() {
                 <p className="text-xs text-muted-foreground">
                   Adjusted for {resultInputs.inflationRate}% inflation (Real Value)
                 </p>
+                {result.nominalAmount !== undefined && (
+                  <p className="text-sm text-muted-foreground">
+                    {formatCurrency(result.nominalAmount)} before inflation
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-4 text-sm">
@@ -183,11 +199,9 @@ export function GoalProjectionCalculator() {
                   </p>
                 </div>
                 <div>
-                  <p className="text-muted-foreground">Investment Growth</p>
-                  <p className="font-medium text-green-600">
-                    {formatCurrency(
-                      toMoneyNumber(parseMoneyString(result.projectedAmount).minus(result.totalContributed).toFixed(2))
-                    )}
+                  <p className="text-muted-foreground">Investment Growth (before inflation)</p>
+                  <p className={growth === null ? "font-medium" : "font-medium text-green-600"}>
+                    {growth === null ? "Unavailable" : formatCurrency(growth)}
                   </p>
                 </div>
               </div>

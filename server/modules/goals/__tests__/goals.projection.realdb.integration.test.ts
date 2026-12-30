@@ -115,6 +115,18 @@ describe("POST /api/goals/calculate-projection REAL-DB HTTP Integration", () => 
       expect(res.body.data.totalContributed).toBeGreaterThanOrEqual(3400);
     });
 
+    it("returns growth on the same basis as the contributions, apart from the inflation-adjusted value (NEW-35)", async () => {
+      const res = await request(app)
+        .post("/api/goals/calculate-projection")
+        .set("Cookie", authCookie)
+        .send({ currentAmount: 0, monthlyContribution: 100, returnRate: 12, inflationRate: 10, years: 1 })
+        .expect(200);
+
+      expect(res.body.data).toMatchObject({
+        projectedAmount: 1152.95, nominalAmount: 1268.25, totalContributed: 1200, totalInterest: 68.25,
+      });
+    });
+
     it("returns a required monthly contribution when a target amount is supplied", async () => {
       const res = await request(app)
         .post("/api/goals/calculate-projection")
