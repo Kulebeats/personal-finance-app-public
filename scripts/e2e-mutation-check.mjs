@@ -104,6 +104,10 @@ const SPECS = [
   { spec: 'e2e/completion-j07-organisation.spec.ts', config: COMPLETION, mutants: [
     m('a merchant merge is undone after an edit, and an archived merchant is restored', 'merchant-merge', 'POST', /^\/api\/merchants\/[0-9a-f-]+\/merge$/, 'targetMerchantId'),
     m('a rule is previewed without changes, then applied only to the past transactions it matches', 'rule-apply-to-past', 'POST', '/api/rules', 'actions.0.value')] },
+  { spec: 'e2e/completion-j07-categories.spec.ts', config: COMPLETION, mutants: [
+    m('a category group and category are created, renamed, archived and restored in Settings', 'category-group', 'POST', '/api/categories/groups', 'name'),
+    m('a category group and category are created, renamed, archived and restored in Settings', 'category', 'POST', '/api/categories', 'name'),
+    m('a category group and category are created, renamed, archived and restored in Settings', 'category-rename', 'PUT', /^\/api\/categories\/[0-9a-f-]+$/, 'name')] },
   { spec: 'e2e/completion-j08-budget-rollover.spec.ts', config: COMPLETION, mutants: [
     m('last month\'s unspent budget is carried once, after both rollover switches are on', 'budget-rollover-switch', 'PUT', /^\/api\/budgets\/[0-9a-f-]+$/, 'rolloverEnabled'),
     m('last month\'s unspent budget is carried once, after both rollover switches are on', 'household-rollover-switch', 'PUT', '/api/settings/preferences', 'autoRolloverBudget')] },
