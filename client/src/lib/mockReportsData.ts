@@ -599,9 +599,10 @@ export function getMockNetWorthChangesData({ from, to }: CalendarDateRange): Rep
 // MOCK DEBT ANALYSIS DATA
 // ============================================================================
 
-export function getMockDebtAnalysisData(): unknown {
+export function getMockDebtAnalysisData({ from, to }: CalendarDateRange): unknown {
   const currency = "ZMW";
   return {
+    range: { from, to, currency },
     baseCurrency: currency,
     totalDebt: toMoneyDto(150000, currency),
     debtPaydown: rand(36000, 0.2),

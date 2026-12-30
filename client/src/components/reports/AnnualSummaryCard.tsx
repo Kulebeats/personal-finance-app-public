@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { ArrowUpRight, ArrowDownRight } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
+import type { AnnualReportMoney } from "@/lib/annualComparison";
 import { cn } from "@/lib/utils";
 
 // ============================================================================
@@ -22,6 +23,7 @@ function Sparkline({ data, color, className }: SparklineProps) {
   const max = Math.max(...observed);
   const min = Math.min(...observed);
   const range = max - min || 1;
+  if (!Number.isFinite(range)) return null;
   const height = 24;
   const width = 80;
   const step = width / (data.length - 1);
@@ -67,15 +69,15 @@ function Sparkline({ data, color, className }: SparklineProps) {
 
 interface AnnualSummaryCardProps {
   title: string;
-  /** Null when the figure was never known; it is not zero. */
-  value: number | null;
+  /** Null when there is no confirmed amount. */
+  value: AnnualReportMoney | null;
   subtitle: string;
   changePct?: number;
   invertChange?: boolean;
   icon: ReactNode;
   accentColor: string;
   sparklineData?: Array<number | null>;
-  formatValue: (v: number) => string;
+  formatValue: (amount: `${number}`, currency: string) => string;
 }
 
 export function AnnualSummaryCard({
@@ -89,16 +91,17 @@ export function AnnualSummaryCard({
   sparklineData,
   formatValue,
 }: AnnualSummaryCardProps) {
+  const change = typeof changePct === "number" && Number.isFinite(changePct) ? changePct : undefined;
   const isPositive =
-    changePct !== undefined
+    change !== undefined
       ? invertChange
-        ? changePct <= 0
-        : changePct >= 0
+        ? change <= 0
+        : change >= 0
       : true;
 
   const displayChange =
-    changePct !== undefined
-      ? `${changePct >= 0 ? "+" : ""}${changePct.toFixed(1)}%`
+    change !== undefined
+      ? `${change >= 0 ? "+" : ""}${change.toFixed(1)}%`
       : null;
 
   return (
@@ -158,7 +161,7 @@ export function AnnualSummaryCard({
           </p>
           <div className="flex items-end justify-between gap-2">
             <h3 className="text-2xl font-bold tracking-tight text-foreground">
-              {value === null ? "Not available" : formatValue(value)}
+              {value === null ? "Not available" : formatValue(value.amount, value.currency)}
             </h3>
             {sparklineData && sparklineData.length > 0 && (
               <Sparkline data={sparklineData} color={accentColor} />

@@ -5,6 +5,8 @@
  */
 
 import React from "react";
+import { isCurrencyCode } from "@shared/denomination";
+import type { ReportsAnnualResponse } from "@shared/reports";
 import {
   useReportsAnnual,
   useCurrentYearRange,
@@ -12,7 +14,7 @@ import {
   useReportsNetWorthChanges,
 } from "@/hooks/use-reports";
 import { useDrillDown } from "@/hooks/use-drilldown";
-import { TrendingWidget } from "./TrendingWidget";
+import { TrendingWidget, type MonetaryTrendingDataPoint } from "./TrendingWidget";
 import { toMoneyNumber } from "@/lib/money";
 import { AggregationLevel } from "./AggregationFilter";
 import { monthRangeOf } from "./annualPeriods";
@@ -30,27 +32,43 @@ interface BaseWidgetProps {
   aggregation?: AggregationLevel;
 }
 
-interface BarClickDatum {
-  label: string;
-  value: number;
-  periodStart?: string;
-  [key: string]: string | number | undefined;
+function moneyPoint(label: unknown, raw: unknown, currency: unknown, periodStart?: string): MonetaryTrendingDataPoint {
+  const point = { label: typeof label === "string" ? label : "", periodStart };
+  if (!point.label || !isCurrencyCode(currency) || !raw || typeof raw !== "object" ||
+      !("amount" in raw) || !("currency" in raw) || raw.currency !== currency ||
+      typeof raw.amount !== "string" || !/^-?\d+(?:\.\d{1,2})?$/.test(raw.amount)) {
+    return { ...point, value: null, money: null };
+  }
+  const coordinate = Number(raw.amount);
+  return {
+    ...point,
+    value: Number.isFinite(coordinate) ? coordinate : null,
+    money: { amount: raw.amount as `${number}`, currency },
+  };
+}
+
+function annualTrendData(data: ReportsAnnualResponse | undefined, field: "income" | "expenses" | "savingsContributions") {
+  const months = data?.monthly;
+  return Array.isArray(months)
+    ? months.map(month => moneyPoint(month?.month, month?.[field], data?.baseCurrency, month?.periodStart))
+    : [];
+}
+
+function clickedMonth({ periodStart }: MonetaryTrendingDataPoint) {
+  // R12.3: the clicked month's own dates, independent of the label or array index.
+  return typeof periodStart === "string" && /^\d{4}-(?:0[1-9]|1[0-2])-01$/.test(periodStart)
+    ? monthRangeOf(periodStart) : null;
 }
 
 export const IncomePerMonthWidget: React.FC<BaseWidgetProps> = (props) => {
   const { year } = useCurrentYearRange();
   const { drillDown } = useDrillDown();
   const { data, isLoading, error } = useReportsAnnual({ year });
-  const trendingData = (data?.monthly || []).map((m) => ({
-    label: m.month,
-    value: toMoneyNumber(m.income),
-    periodStart: m.periodStart,
-  }));
+  const trendingData = annualTrendData(data, "income");
 
-  const handleBarClick = (datum: BarClickDatum) => {
-    // R12.3: the clicked month's own dates, never its label or array index.
-    if (typeof datum.periodStart !== "string") return;
-    drillDown({ ...monthRangeOf(datum.periodStart), type: "income" });
+  const handleBarClick = (datum: MonetaryTrendingDataPoint) => {
+    const month = clickedMonth(datum);
+    if (month) drillDown({ ...month, type: "income" });
   };
 
   return (
@@ -72,16 +90,11 @@ export const ExpensesPerMonthWidget: React.FC<BaseWidgetProps> = (props) => {
   const { year } = useCurrentYearRange();
   const { drillDown } = useDrillDown();
   const { data, isLoading, error } = useReportsAnnual({ year });
-  const trendingData = (data?.monthly || []).map((m) => ({
-    label: m.month,
-    value: toMoneyNumber(m.expenses),
-    periodStart: m.periodStart,
-  }));
+  const trendingData = annualTrendData(data, "expenses");
 
-  const handleBarClick = (datum: BarClickDatum) => {
-    // R12.3: the clicked month's own dates, never its label or array index.
-    if (typeof datum.periodStart !== "string") return;
-    drillDown({ ...monthRangeOf(datum.periodStart), type: "expense" });
+  const handleBarClick = (datum: MonetaryTrendingDataPoint) => {
+    const month = clickedMonth(datum);
+    if (month) drillDown({ ...month, type: "expense" });
   };
 
   return (
@@ -103,16 +116,11 @@ export const SavingsPerMonthWidget: React.FC<BaseWidgetProps> = (props) => {
   const { year } = useCurrentYearRange();
   const { drillDown } = useDrillDown();
   const { data, isLoading, error } = useReportsAnnual({ year });
-  const trendingData = (data?.monthly || []).map((m) => ({
-    label: m.month,
-    value: toMoneyNumber(m.savingsContributions),
-    periodStart: m.periodStart,
-  }));
+  const trendingData = annualTrendData(data, "savingsContributions");
 
-  const handleBarClick = (datum: BarClickDatum) => {
-    // R12.3: the clicked month's own dates, never its label or array index.
-    if (typeof datum.periodStart !== "string") return;
-    drillDown({ ...monthRangeOf(datum.periodStart) });
+  const handleBarClick = (datum: MonetaryTrendingDataPoint) => {
+    const month = clickedMonth(datum);
+    if (month) drillDown(month);
   };
 
   return (
@@ -133,10 +141,10 @@ export const SavingsPerMonthWidget: React.FC<BaseWidgetProps> = (props) => {
 export const DebtPerMonthWidget: React.FC<BaseWidgetProps> = (props) => {
   const { from, to } = useCurrentYearRange();
   const { data, isLoading, error } = useReportsDebt({ from, to });
-  const trendingData = (data?.paymentTrend || []).map((m) => ({
-    label: m.period,
-    value: toMoneyNumber(m.amount),
-  }));
+  const payments = data?.paymentTrend;
+  const trendingData = Array.isArray(payments)
+    ? payments.map(point => moneyPoint(point?.period, point?.amount, data?.range?.currency))
+    : [];
   return (
     <TrendingWidget
       {...props}

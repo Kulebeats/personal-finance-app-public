@@ -3,6 +3,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import Decimal from "decimal.js";
 import type { ReportsAnnualResponse } from "@shared/reports";
 import { reportKeys } from "@/hooks/use-reports";
 import { protectedFetch } from "@/lib/protected-fetch";
@@ -15,7 +16,7 @@ vi.mock("wouter", async importOriginal => ({
 }));
 vi.mock("@/contexts/SettingsContext", () => ({
   useSettings: () => ({ timezone: "Africa/Lusaka" }),
-  useFormatters: () => ({ formatCurrency: (amount: number) => "ZMW " + amount.toFixed(2) }),
+  useFormatters: () => ({ formatCurrency: (amount: number | string) => "ZMW " + new Decimal(amount).toFixed(2) }),
 }));
 vi.mock("@/lib/mockReportsData", async importOriginal => ({
   ...(await importOriginal<typeof import("@/lib/mockReportsData")>()),

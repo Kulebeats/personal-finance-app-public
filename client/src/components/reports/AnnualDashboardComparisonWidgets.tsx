@@ -43,13 +43,19 @@ export const IncomeVsExpensesComparisonWidget: React.FC<BaseWidgetProps> = (
 
   const compData = useMemo((): ComparisonDataPoint[] => {
     const grouping = props.aggregation === "quarterly" ? "quarterly" : "monthly";
-    return groupByPeriod(data?.monthly ?? [], grouping).map((bucket) => ({
-      label: grouping === "monthly" ? bucket.rows[0].month : bucket.label,
-      periodStart: bucket.periodStart,
-      periodEnd: bucket.periodEnd,
-      primary: toMoneyNumber(sumField(bucket, (m) => m.income)),
-      secondary: toMoneyNumber(sumField(bucket, (m) => m.expenses)),
-    }));
+    return groupByPeriod(data?.monthly ?? [], grouping).map((bucket) => {
+      const income = sumField(bucket, (m) => m.income);
+      const expenses = sumField(bucket, (m) => m.expenses);
+      return {
+        label: grouping === "monthly" ? bucket.rows[0].month : bucket.label,
+        periodStart: bucket.periodStart,
+        periodEnd: bucket.periodEnd,
+        primary: toMoneyNumber(income),
+        secondary: toMoneyNumber(expenses),
+        primaryMoney: income,
+        secondaryMoney: expenses,
+      };
+    });
   }, [data, props.aggregation]);
 
   return (
@@ -82,6 +88,8 @@ export const IncomeVsSavedComparisonWidget: React.FC<BaseWidgetProps> = (
       label: m.month,
       primary: toMoneyNumber(m.income),
       secondary: toMoneyNumber(m.savingsContributions),
+      primaryMoney: m.income,
+      secondaryMoney: m.savingsContributions,
     }));
   }, [data]);
 
@@ -130,6 +138,7 @@ export const DebtToIncomeComparisonWidget: React.FC<BaseWidgetProps> = (
       error={error}
       primaryColor="#f97316"
       secondaryColor="#64748b"
+      unit="percent"
       defaultChartType="line"
     />
   );
@@ -148,6 +157,7 @@ export const NetWorthTrendWidget: React.FC<BaseWidgetProps> = (props) => {
       label: String(point.x),
       primary: toMoneyNumber(point.y),
       secondary: 0,
+      primaryMoney: point.y,
     }));
   }, [data]);
 

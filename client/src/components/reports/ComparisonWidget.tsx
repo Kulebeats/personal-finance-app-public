@@ -20,7 +20,8 @@ import {
   ChartLegendContent,
   type ChartConfig,
 } from "@/components/ui/chart";
-import { useFormatters } from "@/contexts/SettingsContext";
+import type { MoneyDto } from "@shared/money";
+import { useReportMoney } from "./useReportMoney";
 
 // ============================================================================
 // TYPES
@@ -28,9 +29,12 @@ import { useFormatters } from "@/contexts/SettingsContext";
 
 export interface ComparisonDataPoint {
   label: string;
+  /** Chart coordinates. The exact amounts to print are the money fields. */
   primary: number;
   secondary: number;
-  [key: string]: string | number;
+  primaryMoney?: MoneyDto;
+  secondaryMoney?: MoneyDto;
+  [key: string]: string | number | MoneyDto | undefined;
 }
 
 interface ComparisonWidgetProps {
@@ -47,6 +51,8 @@ interface ComparisonWidgetProps {
   onHide?: () => void;
   className?: string;
   defaultChartType?: ChartType;
+  /** What the coordinates measure when a point carries no money. */
+  unit?: "number" | "percent";
   onBarClick?: (datum: ComparisonDataPoint) => void;
 }
 
@@ -68,9 +74,10 @@ export function ComparisonWidget({
   onHide,
   className,
   defaultChartType = "bar",
+  unit = "number",
   onBarClick,
 }: ComparisonWidgetProps) {
-  const { formatCurrency } = useFormatters();
+  const formatMoney = useReportMoney();
   const [chartType, setChartType] = React.useState<ChartType>(defaultChartType);
 
   const isEmpty = !isLoading && data.length === 0;
@@ -89,6 +96,8 @@ export function ComparisonWidget({
         label: d.label,
         [primaryKey]: d.primary,
         [secondaryKey]: d.secondary,
+        primaryMoney: d.primaryMoney,
+        secondaryMoney: d.secondaryMoney,
       })),
     [data, primaryKey, secondaryKey],
   );
@@ -99,6 +108,25 @@ export function ComparisonWidget({
       if (original) onBarClick(original);
     }
   };
+
+  const formatTick = (value: number) =>
+    unit === "percent" ? `${value}%` : `${(value / 1000).toFixed(0)}k`;
+
+  const tooltip = (
+    <ChartTooltip
+      content={
+        <ChartTooltipContent
+          formatter={(value, name, item) => {
+            const money: MoneyDto | undefined =
+              item.dataKey === primaryKey ? item.payload.primaryMoney : item.payload.secondaryMoney;
+            const shown = money ? formatMoney(money)
+              : unit === "percent" ? `${Number(value).toFixed(1)}%` : Number(value).toLocaleString();
+            return `${name}: ${shown}`;
+          }}
+        />
+      }
+    />
+  );
 
   const renderChart = () => {
     if (chartType === "bar") {
@@ -120,15 +148,9 @@ export function ComparisonWidget({
             <YAxis
               tickLine={false}
               axisLine={false}
-              tickFormatter={(value) => `${(Number(value) / 1000).toFixed(0)}k`}
+              tickFormatter={formatTick}
             />
-            <ChartTooltip
-              content={
-                <ChartTooltipContent
-                  formatter={(value) => formatCurrency(Number(value))}
-                />
-              }
-            />
+            {tooltip}
             <ChartLegend content={<ChartLegendContent />} />
             <Bar
               dataKey={primaryKey}
@@ -166,15 +188,9 @@ export function ComparisonWidget({
             <YAxis
               tickLine={false}
               axisLine={false}
-              tickFormatter={(value) => `${(Number(value) / 1000).toFixed(0)}k`}
+              tickFormatter={formatTick}
             />
-            <ChartTooltip
-              content={
-                <ChartTooltipContent
-                  formatter={(value) => formatCurrency(Number(value))}
-                />
-              }
-            />
+            {tooltip}
             <ChartLegend content={<ChartLegendContent />} />
             <Area
               dataKey={primaryKey}
@@ -215,15 +231,9 @@ export function ComparisonWidget({
           <YAxis
             tickLine={false}
             axisLine={false}
-            tickFormatter={(value) => `${(Number(value) / 1000).toFixed(0)}k`}
+            tickFormatter={formatTick}
           />
-          <ChartTooltip
-            content={
-              <ChartTooltipContent
-                formatter={(value) => formatCurrency(Number(value))}
-              />
-            }
-          />
+          {tooltip}
           <ChartLegend content={<ChartLegendContent />} />
           <Line
             dataKey={primaryKey}

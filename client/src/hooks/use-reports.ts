@@ -1073,7 +1073,7 @@ export function useReportsDebt(
         "@/lib/mockReportsData"
       );
       if (USE_MOCK_DATA) {
-        return getMockDebtAnalysisData() as ReportsDebtResponse;
+        return getMockDebtAnalysisData(queryParams) as ReportsDebtResponse;
       }
       return fetchJson<ReportsDebtResponse>(
         `/api/reports/debt${toQueryString(queryParams)}`

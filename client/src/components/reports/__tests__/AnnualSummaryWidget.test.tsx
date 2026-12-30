@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
+import Decimal from "decimal.js";
 import AnnualSummaryWidget from "../AnnualSummaryWidget";
 import * as hooks from "@/hooks/use-reports";
 
@@ -17,7 +18,7 @@ vi.mock("@/hooks/use-reports", () => ({
 // Mock context
 vi.mock("@/contexts/SettingsContext", () => ({
   useFormatters: () => ({
-    formatCurrency: (val: number) => `$${val.toFixed(2)}`,
+    formatCurrency: (val: number | string) => `$${new Decimal(val).toFixed(2)}`,
   }),
 }));
 
@@ -42,6 +43,8 @@ describe("AnnualSummaryWidget", () => {
   it("should render all 5 summary cards", () => {
     (hooks.useReportsAnnual as any).mockReturnValue({
       data: {
+        year: 2026,
+        baseCurrency: "USD",
         totals: {
           income: money(100000),
           expenses: money(60000),
@@ -79,6 +82,8 @@ describe("AnnualSummaryWidget", () => {
   it("should display formatted currency values", () => {
     (hooks.useReportsAnnual as any).mockReturnValue({
       data: {
+        year: 2026,
+        baseCurrency: "USD",
         totals: {
           income: money(100000),
           expenses: money(60000),
@@ -107,6 +112,8 @@ describe("AnnualSummaryWidget", () => {
   it("should use monthsInRange for average calculations", () => {
     (hooks.useReportsAnnual as any).mockReturnValue({
       data: {
+        year: 2026,
+        baseCurrency: "USD",
         totals: {
           income: money(60000), // 60000 / 6 = 10000
           expenses: money(30000),
@@ -134,6 +141,8 @@ describe("AnnualSummaryWidget", () => {
   it("should show YoY comparison percentages with trend icons", () => {
     (hooks.useReportsAnnual as any).mockReturnValue({
       data: {
+        year: 2026,
+        baseCurrency: "USD",
         totals: {
           income: money(100000),
           expenses: money(60000),
@@ -168,6 +177,8 @@ describe("AnnualSummaryWidget", () => {
   it("should render 5-column grid on large screens", () => {
     (hooks.useReportsAnnual as any).mockReturnValue({
       data: {
+        year: 2026,
+        baseCurrency: "USD",
         totals: {
           income: money(100000),
           expenses: money(60000),

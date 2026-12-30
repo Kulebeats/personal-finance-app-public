@@ -33,7 +33,7 @@ import {
 import { cn } from "@/lib/utils";
 import { Layers } from "lucide-react";
 import { toMoneyNumber } from "@/lib/money";
-import { useFormatters } from "@/contexts/SettingsContext";
+import { useReportMoney } from "./useReportMoney";
 
 // ============================================================================
 // CHART COLORS
@@ -87,31 +87,44 @@ export function ExpenseClassificationWidget({
 }) {
   const yearRange = useCurrentYearRange();
   const { data, isLoading, error } = useReportsExpenseClassification(yearRange);
-  const { formatCurrency } = useFormatters();
+  const formatMoney = useReportMoney();
 
   const chartData = data
     ? [
         {
           name: "Fixed",
           value: toMoneyNumber(data.classification.fixed.amount),
+          money: data.classification.fixed.amount,
           percent: data.classification.fixed.percent,
           fill: COLORS.fixed,
         },
         {
           name: "Variable",
           value: toMoneyNumber(data.classification.variable.amount),
+          money: data.classification.variable.amount,
           percent: data.classification.variable.percent,
           fill: COLORS.variable,
         },
         {
           name: "Discretionary",
           value: toMoneyNumber(data.classification.discretionary.amount),
+          money: data.classification.discretionary.amount,
           percent: data.classification.discretionary.percent,
           fill: COLORS.discretionary,
         },
       ]
     : [];
   const totalValue = toMoneyNumber(data?.total ?? 0);
+
+  const tooltip = (
+    <ChartTooltip
+      content={
+        <ChartTooltipContent
+          formatter={(_value, _name, item) => `${item.payload.name}: ${formatMoney(item.payload.money)}`}
+        />
+      }
+    />
+  );
 
   return (
     <WidgetCard
@@ -143,7 +156,7 @@ export function ExpenseClassificationWidget({
                   width={80}
                   tick={{ fontSize: 12 }}
                 />
-                <ChartTooltip content={<ChartTooltipContent />} />
+                {tooltip}
                 <Bar dataKey="value" radius={[0, 4, 4, 0]}>
                   {chartData.map((entry, index) => (
                     <Cell key={`cell-${index}`} fill={entry.fill} />
@@ -152,7 +165,7 @@ export function ExpenseClassificationWidget({
               </BarChart>
             ) : (
               <PieChart width={320} height={180}>
-                <ChartTooltip content={<ChartTooltipContent />} />
+                {tooltip}
                 <Pie
                   data={chartData}
                   cx="50%"
@@ -187,7 +200,7 @@ export function ExpenseClassificationWidget({
                   {item.percent.toFixed(0)}%
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  {formatCurrency(item.value)}
+                  {formatMoney(item.money)}
                 </p>
               </div>
             ))}
