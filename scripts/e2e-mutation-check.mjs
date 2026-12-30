@@ -108,6 +108,11 @@ const SPECS = [
     m('a category group and category are created, renamed, archived and restored in Settings', 'category-group', 'POST', '/api/categories/groups', 'name'),
     m('a category group and category are created, renamed, archived and restored in Settings', 'category', 'POST', '/api/categories', 'name'),
     m('a category group and category are created, renamed, archived and restored in Settings', 'category-rename', 'PUT', /^\/api\/categories\/[0-9a-f-]+$/, 'name')] },
+  { spec: 'e2e/completion-transactions-bulk.spec.ts', config: COMPLETION, mutants: [
+    m('transactions picked by hand are categorized, tagged, reviewed and deleted together', 'bulk-category', 'PUT', '/api/transactions/bulk-category', 'categoryId'),
+    m('transactions picked by hand are categorized, tagged, reviewed and deleted together', 'bulk-tags', 'PUT', '/api/transactions/bulk-tags', 'tagIds.0'),
+    m('transactions picked by hand are categorized, tagged, reviewed and deleted together', 'bulk-review', 'PUT', '/api/transactions/bulk-review', 'reviewed'),
+    m('transactions picked by hand are categorized, tagged, reviewed and deleted together', 'bulk-delete', 'DELETE', '/api/transactions/bulk', 'transactionIds.0')] },
   { spec: 'e2e/completion-j08-budget-rollover.spec.ts', config: COMPLETION, mutants: [
     m('last month\'s unspent budget is carried once, after both rollover switches are on', 'budget-rollover-switch', 'PUT', /^\/api\/budgets\/[0-9a-f-]+$/, 'rolloverEnabled'),
     m('last month\'s unspent budget is carried once, after both rollover switches are on', 'household-rollover-switch', 'PUT', '/api/settings/preferences', 'autoRolloverBudget')] },
