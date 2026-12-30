@@ -429,6 +429,8 @@ export function useConfirmPattern() {
     },
     onSuccess: (rule) => {
       queryClient.invalidateQueries({ queryKey: recurringKeys.all });
+      // The pattern's transactions now belong to the rule.
+      queryClient.invalidateQueries({ queryKey: ["transactions"] });
       toast({
         title: "Recurring rule created",
         description: `${rule.name} has been added.`,
