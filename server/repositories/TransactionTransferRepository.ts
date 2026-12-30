@@ -13,6 +13,7 @@ import {
   transactions,
   transactionCreateOwnerIntents,
   accounts,
+  households,
   type Transaction,
 } from "@shared/schema";
 import { EventTypes, outboxEventService } from "../core/events";
@@ -20,7 +21,7 @@ import { withTransaction } from "../utils/withTransaction";
 import { invalidateOnChangeAfterCommit } from "../services/CacheInvalidation";
 import { goalAccountAssignmentService } from "../services/GoalAccountAssignmentService";
 import { Money } from "../core/money";
-import { NotFoundError, ValidationError } from "../utils/errorHandler";
+import { ConflictError, NotFoundError, ValidationError } from "../utils/errorHandler";
 import { logger } from "../utils/logger";
 import { businessAuditService } from "../services/BusinessAuditService";
 
@@ -125,6 +126,14 @@ export class TransactionTransferRepository {
           (commonData.destinationCurrency && commonData.destinationCurrency !== lockedTo.currency) ||
           (lockedFrom.currency !== lockedTo.currency && (!commonData.destinationAmount || !commonData.destinationCurrency))) {
         throw new ValidationError("Transfer account denominations changed", [{ field: "currency", message: "Refresh the transfer quote" }]);
+      }
+      // The grant's household lock holds off a currency change (it takes the row FOR UPDATE), so the
+      // amount in the household's currency is booked only in the currency it was priced in.
+      if (request?.quotedBaseCurrency) {
+        const [household] = await tx.select({ currency: households.currency }).from(households).where(eq(households.id, actor.householdId));
+        if (household?.currency !== request.quotedBaseCurrency) {
+          throw new ConflictError("The household currency changed. Refresh and try the transfer again.");
+        }
       }
       // An established replay above can still return its original pair after a calendar change.
       const latestDate = await latestTransactionWriteDate(tx, actor.householdId);
