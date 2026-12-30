@@ -137,6 +137,7 @@ export function useCashFlowData(
       links: sankeyData.sankey.links.map((link) => ({
         ...link,
         value: toMoneyNumber(link.value),
+        amount: link.value,
       })),
     };
   }, [sankeyData]);

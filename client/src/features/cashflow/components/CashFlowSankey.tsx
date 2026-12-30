@@ -1,4 +1,5 @@
 import { ResponsiveSankey } from "@nivo/sankey";
+import { SankeyLinkTooltip } from "@/features/reports/components/SankeyLinkTooltip";
 import { type useCashFlowData } from "../hooks/useCashFlowData";
 import { CASH_FLOW_CHART_COLORS } from "./chartTokens";
 
@@ -40,6 +41,7 @@ export default function CashFlowSankey({ data }: CashFlowSankeyProps) {
       labelPadding={16}
       label={(node) => (node as { id: string; label?: string }).label ?? node.id}
       labelTextColor={{ from: "color", modifiers: [["darker", 1]] }}
+      linkTooltip={SankeyLinkTooltip}
       theme={{
         text: { fill: "hsl(var(--foreground))", fontWeight: 600 },
         tooltip: {

@@ -9,6 +9,7 @@ import { Loader2 } from "lucide-react";
 import { PRIMARY_CHART_COLOR, chartTheme } from "../utils/chartTheme";
 import { toMoneyNumber } from "@/lib/money";
 import type { MoneyValue } from "@shared/money";
+import { SankeyLinkTooltip, type SankeyMoneyLink } from "./SankeyLinkTooltip";
 
 interface SankeyNode {
   id: string;
@@ -32,7 +33,7 @@ interface SankeyData {
 interface CashFlowSectionProps {
   data: { sankey: SankeyData } | null;
   isLoading: boolean;
-  onNodeClick?: (node: SankeyNodeDatum<SankeyNode, { source: string; target: string; value: number }> | SankeyLinkDatum<SankeyNode, { source: string; target: string; value: number }>) => void;
+  onNodeClick?: (node: SankeyNodeDatum<SankeyNode, SankeyMoneyLink> | SankeyLinkDatum<SankeyNode, SankeyMoneyLink>) => void;
 }
 
 export function CashFlowSection({
@@ -62,6 +63,7 @@ export function CashFlowSection({
         links: data.sankey.links.map((link) => ({
           ...link,
           value: toMoneyNumber(link.value),
+          amount: link.value,
         })),
       }
     : null;
@@ -94,7 +96,7 @@ export function CashFlowSection({
         labelOrientation="horizontal"
         labelPadding={16}
         label={(node) => {
-          const n = node as SankeyNodeDatum<SankeyNode, { source: string; target: string; value: number }> & { label?: string };
+          const n = node as SankeyNodeDatum<SankeyNode, SankeyMoneyLink> & { label?: string };
           return n.label ?? n.id;
         }}
         labelTextColor={{
@@ -102,6 +104,7 @@ export function CashFlowSection({
           modifiers: [["darker", 1]],
         }}
         onClick={onNodeClick}
+        linkTooltip={SankeyLinkTooltip}
         theme={{
           ...chartTheme,
           text: {
