@@ -14,10 +14,10 @@ import { EventTypes, outboxEventService } from "../core/events";
 import { withTransaction } from "../utils/withTransaction";
 import { goalAccountAssignmentService } from "./GoalAccountAssignmentService";
 import { invalidateOnChangeAfterCommit } from "./CacheInvalidation";
-import { Money, roundMoney } from "../core/money";
+import { Money } from "../core/money";
 import Decimal from "decimal.js";
 import { TransferCreateRequest, serviceTransferTerms, transferAmount, validateTransferRate, type TransferOptions } from "./TransferCreateRequest";
-import { calculateFxData, householdConvertedAmount } from "./TransferFxService";
+import { calculateFxData, convertTransferAmount, householdConvertedAmount } from "./TransferFxService";
 import { householdRepository } from "../repositories/HouseholdRepository";
 import { authorizedTransferReplay, transferQuoteAccounts } from "../repositories/TransferReplay";
 
@@ -171,7 +171,7 @@ export class TransferService {
 
     // FIX DATA-TRANSFER-002: Calculate destination amount for cross-currency transfers
     const destinationAmount = isCrossCurrency && data.fxRate
-      ? roundMoney(new Decimal(newAmount.toString()).times(data.fxRate), 2)
+      ? convertTransferAmount(newAmount, toAccount.currency, data.fxRate)
       : newAmount.toString();
 
     // NEW-35: the household amount these terms would book, used only if the edit changes them.

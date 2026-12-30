@@ -185,8 +185,11 @@ function scheduledCopy(custodyReadable: CustodyCheck, field?: CopiedField): SQL<
         and ${incomeOfUnreadableCustody(custodyReadable)}))))`;
 }
 
-/** FIN-01: this booked posting's field repeats a holding whose custody is no longer shared. */
-export function withheldScheduledCopy(field: CopiedField): SQL<boolean> {
+/**
+ * FIN-01: this booked posting's field repeats a holding whose custody is no longer shared.
+ * With no field, the posting came from such a holding, whatever its text says today.
+ */
+export function withheldScheduledCopy(field?: CopiedField): SQL<boolean> {
   return scheduledCopy(sharedCustody, field);
 }
 

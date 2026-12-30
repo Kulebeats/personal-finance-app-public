@@ -8,7 +8,8 @@
  */
 
 import { ValidationError } from "../utils/errorHandler";
-import { Money, roundMoney } from "../core/money";
+import { Money } from "../core/money";
+import { exactProduct } from "../core/money/exact-sum";
 import { logger } from "../utils/logger";
 import Decimal from "decimal.js";
 
@@ -32,6 +33,14 @@ export interface FxCalculationParams {
   date: string;
   fxRate?: string | null;
   fxSource?: string;
+}
+
+/**
+ * An amount taken through one or more rates and rounded once, to the cent. Decimal's
+ * global 20 digits are too few: 4999999999.99 at 1.000000000001 would book 5000000000.00.
+ */
+export function convertTransferAmount(amount: Money, toCurrency: string, ...rates: string[]): string {
+  return rates.reduce((value, rate) => exactProduct(value, rate, toCurrency), amount).toString();
 }
 
 /**
@@ -68,8 +77,7 @@ export async function calculateFxData(
   }
 
   // Calculate converted amount in target currency
-  const convertedToTargetRaw = new Decimal(amount.toString()).times(fxRateDecimal);
-  const convertedToTarget = roundMoney(convertedToTargetRaw, 2);
+  const convertedToTarget = convertTransferAmount(amount, toCurrency, fxRate);
 
   // Determine which currency to store the converted amount in
   let convertedAmountBase: string;
@@ -96,14 +104,11 @@ export async function calculateFxData(
       const toToBaseRate = fxRatesToBase.get(toCurrency);
 
       if (fromToBaseRate) {
-        const convertedToBase = new Decimal(amount.toString()).times(fromToBaseRate);
-        convertedAmountBase = roundMoney(convertedToBase, 2);
+        convertedAmountBase = convertTransferAmount(amount, baseCurrency, fromToBaseRate);
         convertedAmountCurrency = baseCurrency;
       } else if (toToBaseRate) {
         // Derive from->base using provided from->to fxRate and to->base rate
-        const derivedFromToBaseRate = fxRateDecimal.times(toToBaseRate);
-        const convertedToBase = new Decimal(amount.toString()).times(derivedFromToBaseRate);
-        convertedAmountBase = roundMoney(convertedToBase, 2);
+        convertedAmountBase = convertTransferAmount(amount, baseCurrency, fxRate, toToBaseRate);
         convertedAmountCurrency = baseCurrency;
 
         logger.warn("Derived base FX rate for cross-currency transfer", {
@@ -113,7 +118,6 @@ export async function calculateFxData(
           baseCurrency,
           providedFxRate: fxRate,
           toToBaseRate,
-          derivedFromToBaseRate: derivedFromToBaseRate.toString(),
         });
       } else {
         logger.warn("Missing FX rates for base currency conversion", {
@@ -160,17 +164,4 @@ export async function calculateFxData(
 /** `convertedAmount` is the household-currency amount; without a rate to that currency there is none to store. */
 export function householdConvertedAmount(fxData: FxData, baseCurrency: string): string | null {
   return fxData.convertedAmountCurrency === baseCurrency ? fxData.convertedAmount : null;
-}
-
-/**
- * Calculate destination amount for cross-currency transfers
- */
-export function calculateDestinationAmount(
-  amount: Money,
-  fxData: FxData | null
-): string {
-  if (!fxData) {
-    return amount.toString();
-  }
-  return roundMoney(new Decimal(amount.toString()).times(fxData.fxRate), 2);
 }

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import Decimal from "decimal.js";
-import { Money, roundMoney } from "../core/money";
+import { Money } from "../core/money";
 import { calendarClock, householdDateAt } from "./householdCalendarToday";
-import { calculateFxData, householdConvertedAmount } from "./TransferFxService";
+import { calculateFxData, convertTransferAmount, householdConvertedAmount } from "./TransferFxService";
 import { ValidationError } from "../utils/errorHandler";
 
 export interface TransferOptions {
@@ -69,7 +69,16 @@ export function serviceTransferTerms(from: string, to: string, amount: Money, in
 }
 
 // Only the quote producer can associate original request terms with calculated posting data.
-const prepared = new WeakMap<TransferCreateRequest, { from: string; to: string; amount: string; posting: TransferPosting; terms: string }>();
+interface PreparedTransfer {
+  from: string;
+  to: string;
+  amount: string;
+  posting: TransferPosting;
+  terms: string;
+  /** The household currency `convertedAmount` was priced in; the write checks it is still that one. */
+  quotedBaseCurrency?: string;
+}
+const prepared = new WeakMap<TransferCreateRequest, PreparedTransfer>();
 export function readPreparedTransfer(input: TransferCreateRequest) {
   const record = prepared.get(input);
   if (!record) throw new TypeError("Invalid prepared transfer");
@@ -105,12 +114,12 @@ export class TransferCreateRequest {
       householdId, ownerUserId: userId, date,
       name: input.name, notes: input.notes, idempotencyKey: input.idempotencyKey, audit: input.audit,
       currency: fromCurrency, destinationCurrency: toCurrency,
-      destinationAmount: fx ? roundMoney(new Decimal(amount.toString()).times(fx.fxRate), 2) : amount.toString(),
+      destinationAmount: fx ? convertTransferAmount(amount, toCurrency, fx.fxRate) : amount.toString(),
       ...(fx && { fxRate: fx.fxRate, fxBaseCurrency: fx.fxBaseCurrency, fxQuoteCurrency: fx.fxQuoteCurrency,
         fxTimestamp: fx.fxTimestamp, fxSource: fx.fxSource, convertedAmount: householdConvertedAmount(fx, baseCurrency) ?? undefined }),
     };
     const request = Object.freeze(new TransferCreateRequest());
-    prepared.set(request, { from, to, amount: amount.toString(), posting, terms });
+    prepared.set(request, { from, to, amount: amount.toString(), posting, terms, quotedBaseCurrency: fx && baseCurrency });
     return request;
   }
 }
