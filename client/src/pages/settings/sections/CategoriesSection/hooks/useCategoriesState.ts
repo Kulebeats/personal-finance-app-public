@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   useCategories,
   useCreateCategory,
@@ -55,6 +55,20 @@ export function useCategoriesState() {
   const [editingGroup, setEditingGroup] = useState<CategoryGroup | null>(null);
   const [isCategoryDialogOpen, setCategoryDialogOpen] = useState(false);
   const [isGroupDialogOpen, setGroupDialogOpen] = useState(false);
+  const [hasTriedToSave, setHasTriedToSave] = useState(false);
+  const dialogVisit = useRef(0);
+
+  const showDialog = (setOpen: (open: boolean) => void) => {
+    dialogVisit.current += 1;
+    setHasTriedToSave(false);
+    setOpen(true);
+  };
+
+  /** A refused save keeps the form and what was typed; only success closes it, and only the form that sent it. */
+  const closeOnSuccess = (setOpen: (open: boolean) => void) => {
+    const visit = dialogVisit.current;
+    return { onSuccess: () => { if (visit === dialogVisit.current) setOpen(false); } };
+  };
 
   // Categorize by type
   const categoriesByType = useMemo(() => {
@@ -110,7 +124,7 @@ export function useCategoriesState() {
       rolloverEnabled: false,
       rolloverStartBalance: "",
     });
-    setCategoryDialogOpen(true);
+    showDialog(setCategoryDialogOpen);
   };
 
   const openEditCategory = (category: Category) => {
@@ -126,7 +140,7 @@ export function useCategoriesState() {
         ? String(category.rolloverStartBalance)
         : "",
     });
-    setCategoryDialogOpen(true);
+    showDialog(setCategoryDialogOpen);
   };
 
   const openCreateGroup = (type: string = "expenses") => {
@@ -137,7 +151,7 @@ export function useCategoriesState() {
       budgetMode: "by_category",
       rolloverEnabled: false,
     });
-    setGroupDialogOpen(true);
+    showDialog(setGroupDialogOpen);
   };
 
   const openEditGroup = (group: CategoryGroup) => {
@@ -149,11 +163,16 @@ export function useCategoriesState() {
         "by_category") as GroupFormState["budgetMode"],
       rolloverEnabled: group.rolloverEnabled || false,
     });
-    setGroupDialogOpen(true);
+    showDialog(setGroupDialogOpen);
   };
 
+  const categoryIssue = !categoryForm.name.trim() ? "Enter a category name."
+    : !categoryForm.groupId ? "Choose a group." : null;
+  const groupIssue = groupForm.name.trim() ? null : "Enter a group name.";
+
   const handleSaveCategory = () => {
-    if (!categoryForm.name.trim() || !categoryForm.groupId) return;
+    setHasTriedToSave(true);
+    if (categoryIssue) return;
 
     const payload = {
       groupId: categoryForm.groupId,
@@ -166,16 +185,15 @@ export function useCategoriesState() {
     };
 
     if (editingCategory) {
-      updateCategory.mutate({ id: editingCategory.id, data: payload });
+      updateCategory.mutate({ id: editingCategory.id, data: payload }, closeOnSuccess(setCategoryDialogOpen));
     } else {
-      createCategory.mutate(payload);
+      createCategory.mutate(payload, closeOnSuccess(setCategoryDialogOpen));
     }
-
-    setCategoryDialogOpen(false);
   };
 
   const handleSaveGroup = () => {
-    if (!groupForm.name.trim()) return;
+    setHasTriedToSave(true);
+    if (groupIssue) return;
 
     const payload = {
       name: groupForm.name.trim(),
@@ -185,12 +203,10 @@ export function useCategoriesState() {
     };
 
     if (editingGroup) {
-      updateGroup.mutate({ id: editingGroup.id, data: payload });
+      updateGroup.mutate({ id: editingGroup.id, data: payload }, closeOnSuccess(setGroupDialogOpen));
     } else {
-      createGroup.mutate(payload);
+      createGroup.mutate(payload, closeOnSuccess(setGroupDialogOpen));
     }
-
-    setGroupDialogOpen(false);
   };
 
   const handleCategoryDelete = () => {
@@ -204,7 +220,7 @@ export function useCategoriesState() {
     if (editingCategory) {
       updateCategory.mutate(
         { id: editingCategory.id, data: { isArchived: false } },
-        { onSuccess: () => setCategoryDialogOpen(false) },
+        closeOnSuccess(setCategoryDialogOpen),
       );
     }
   };
@@ -248,6 +264,10 @@ export function useCategoriesState() {
     setGroupDialogOpen,
     editingCategory,
     editingGroup,
+    categoryIssue: hasTriedToSave ? categoryIssue : null,
+    groupIssue: hasTriedToSave ? groupIssue : null,
+    isSavingCategory: createCategory.isPending || updateCategory.isPending,
+    isSavingGroup: createGroup.isPending || updateGroup.isPending,
 
     // Form state
     categoryForm,

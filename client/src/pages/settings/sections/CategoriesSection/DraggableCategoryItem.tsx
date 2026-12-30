@@ -134,7 +134,7 @@ export const DraggableCategoryItem: React.FC<DraggableCategoryItemProps> = ({
       <button
         type="button"
         onClick={() => onEdit(category)}
-        className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-2 text-muted-foreground hover:text-primary transition-all rounded-full hover:bg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        className="opacity-0 max-md:flex max-md:size-11 max-md:items-center max-md:justify-center max-md:opacity-100 group-hover:opacity-100 focus:opacity-100 p-2 text-muted-foreground hover:text-primary transition-all rounded-full hover:bg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
         aria-label={`Edit ${category.name} category`}
       >
         <Pencil className="h-3.5 w-3.5" aria-hidden="true" />

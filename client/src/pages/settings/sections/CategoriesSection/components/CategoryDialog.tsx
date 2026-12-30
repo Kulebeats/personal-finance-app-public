@@ -31,6 +31,9 @@ interface CategoryDialogProps {
   onRestore?: () => void;
   editingCategory: Category | null;
   groups: CategoryGroup[];
+  /** What is missing, once the user has tried to save. */
+  issue: string | null;
+  isSaving: boolean;
 }
 
 export function CategoryDialog({
@@ -43,6 +46,8 @@ export function CategoryDialog({
   onRestore,
   editingCategory,
   groups,
+  issue,
+  isSaving,
 }: CategoryDialogProps) {
   const triggerRef = useRef<HTMLElement | null>(null);
 
@@ -86,6 +91,8 @@ export function CategoryDialog({
                 }))
               }
               placeholder="e.g. Groceries"
+              aria-invalid={!!issue && !formState.name.trim()}
+              aria-describedby={issue ? "category-issue" : undefined}
             />
           </div>
 
@@ -179,6 +186,10 @@ export function CategoryDialog({
           </div>
         </div>
 
+        {issue && (
+          <p id="category-issue" role="alert" className="text-sm text-destructive">{issue}</p>
+        )}
+
         <DialogFooter className="flex justify-between sm:justify-between">
           {editingCategory ? (
             editingCategory.isArchived ? (
@@ -202,8 +213,8 @@ export function CategoryDialog({
             >
               Cancel
             </Button>
-            <Button type="button" onClick={onSubmit}>
-              Save
+            <Button type="button" onClick={onSubmit} disabled={isSaving}>
+              {isSaving ? "Saving..." : "Save"}
             </Button>
           </div>
         </DialogFooter>
