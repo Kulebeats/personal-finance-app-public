@@ -2,6 +2,8 @@ import { test, expect, type Page } from "./protected-test";
 import { createCompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { parse } from "csv-parse/sync";
 import { readBack, submitStep, type SubmitStep } from "./utils/submit";
 import { testWithMutants } from "./utils/mutants";
 import { storedValue } from "./utils/observe";
@@ -18,6 +20,60 @@ async function openInvestments(page: Page, fixture: Awaited<ReturnType<typeof cr
   await page.getByPlaceholder(/enter your password/i).fill(fixture.password);
   await page.getByRole("button", { name: /sign in/i }).click(); await expect(page).toHaveURL("/"); await page.goto("/investments");
   await expect(page.getByRole("heading", { name: "No Holdings Yet" })).toBeVisible();
+}
+
+async function downloadTaxCsv(page: Page, year: number, clickExport: () => Promise<void>) {
+  const path = `/api/investments/tax/zra-export?year=${year}&format=csv`;
+  const filename = `zra_tax_export_${year}.csv`;
+  const observer = await page.evaluateHandle((exportPath) => {
+    const nativeFetch = window.fetch;
+    const expectedUrl = new URL(exportPath, location.origin).href;
+    const restore = () => { window.fetch = nativeFetch; };
+    let captured: Promise<number[] | null> | undefined;
+    window.fetch = (input, init) => {
+      const result = nativeFetch.call(window, input, init);
+      const request = input instanceof Request ? input : undefined;
+      const url = new URL(request?.url ?? String(input), location.href);
+      if ((init?.method ?? request?.method ?? "GET") === "GET" && url.href === expectedUrl) {
+        restore();
+        // Clone the actual protected fetch before the app consumes it as a Blob.
+        captured = result.then(async response => Array.from(new Uint8Array(await response.clone().arrayBuffer()))).catch(() => null);
+      }
+      return result;
+    };
+    return {
+      restore,
+      async read() {
+        const bytes = await captured;
+        if (!bytes) throw new Error("Could not observe the original tax CSV response");
+        return bytes;
+      },
+    };
+  }, path);
+  try {
+    const [served, download] = await Promise.all([
+      page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return response.request().method() === "GET" && url.pathname + url.search === path;
+      }),
+      page.waitForEvent("download"),
+      clickExport(),
+    ]);
+    expect(served.status()).toBe(200);
+    expect(served.headers()["content-type"]).toMatch(/^text\/csv\b/);
+    expect(served.headers()["content-disposition"]).toBe(`attachment; filename="${filename}"`);
+    expect(download.suggestedFilename()).toBe(filename);
+    const downloadedBytes = await readFile(await download.path());
+    const servedBytes = Buffer.from(await observer.evaluate(capture => capture.read()));
+    expect(downloadedBytes.equals(servedBytes), "the browser downloads the original protected CSV bytes").toBe(true);
+    return parse(downloadedBytes.toString("utf8"));
+  } finally {
+    try {
+      await observer.evaluate(capture => capture.restore());
+    } finally {
+      await observer.dispose();
+    }
+  }
 }
 
 for (const mode of ["existing", "new"] as const) {
@@ -116,6 +172,43 @@ for (const mode of ["existing", "new"] as const) {
       (select count(*)::int from investment_transactions i where i.account_id=a.id and i.type='maturity') as postings
       from accounts a where a.id=$1 and a.household_id=$3`, [accountId, bond.id, fixture.householdId, coupons[0].id, date, mark.id, maturityDate])).rows);
     expect(persisted).toEqual([{ balance: "1149.00", receipts: 1, coupons: 1, settlements: 1, postings: 1 }]);
+
+    const year = Number(date.slice(0, 4));
+    const taxReport = page.getByRole("tabpanel", { name: "Tax Report", exact: true });
+    const waitForTaxSummary = () => page.waitForResponse(response => response.request().method() === "GET" &&
+      new URL(response.url()).pathname === "/api/investments/tax/summary");
+    const [defaultSummary] = await Promise.all([
+      waitForTaxSummary(),
+      page.getByRole("tab", { name: "Tax Report", exact: true }).click(),
+    ]);
+    let summary = defaultSummary;
+    // If midnight UTC started a new year during settlement, select the actual receipt year.
+    if (new URL(defaultSummary.url()).searchParams.get("year") === String(year + 1)) {
+      [summary] = await Promise.all([
+        waitForTaxSummary(),
+        taxReport.getByRole("button", { name: "Previous year", exact: true }).click(),
+      ]);
+    }
+    expect(new URL(summary.url()).searchParams.get("year")).toBe(String(year));
+    expect(summary.status()).toBe(200);
+    // The coupon is the only contribution. The confirmed principal cash and valuation difference are outside these totals.
+    expect(await summary.json()).toEqual({ year, currency: "ZMW", interestIncome: "40.00", dividendIncome: "0.00",
+      realizedGains: "0.00", grossIncome: "40.00", totalWht: "6.00", netIncome: "34.00" });
+    await expect(taxReport.getByText(`Detailed sources for the ${year} period`, { exact: true })).toBeVisible();
+    for (const [label, amount] of [["Gross Income", "K40.00"], ["Total WHT", "K6.00"], ["Net Income", "K34.00"]]) {
+      const card = taxReport.locator(".glass-card").filter({ has: page.getByText(label, { exact: true }) });
+      await expect(card.getByText(amount, { exact: true })).toBeVisible();
+    }
+
+    const csv = await downloadTaxCsv(page, year, () => taxReport.getByRole("button", { name: "Export CSV", exact: true }).click());
+    expect(csv).toEqual([
+      ["date", "type", "security", "grossAmount", "whtPaid", "netAmount", "institution", "currency"],
+      [date, "coupon", "Principal recovery issue", "40.00", "6.00", "34.00", "Various", "ZMW"],
+    ]);
+
+    const exportAudit = await withFixtureClient(async client => (await client.query(`select action, details from audit_logs
+      where household_id=$1 and user_id=$2 and entity_type='data_export'`, [fixture.householdId, fixture.userId])).rows);
+    expect(exportAudit).toEqual([{ action: "PROCESS", details: { exportType: "investment_tax_zra", fileFormat: "csv", year, phase: "requested" } }]);
   });
 }
 function cashState(householdId: string) {

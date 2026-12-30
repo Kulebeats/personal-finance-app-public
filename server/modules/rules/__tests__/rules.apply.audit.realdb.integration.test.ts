@@ -50,8 +50,8 @@ const createTransaction = (accountId: string, name = NAME) => signed(request(app
 async function ruleAudits(transactionId?: string) {
   const { rows } = await pool.query(
     `select * from audit_logs where entity_type='transaction' and action='UPDATE' and details ? 'ruleId'
-       ${transactionId ? "and entity_id=$1" : ""} order by created_at, id`,
-    transactionId ? [transactionId] : [],
+       and ${transactionId ? "entity_id=$1" : "entity_id in (select id from transactions where household_id=$1)"} order by created_at, id`,
+    [transactionId ?? a],
   );
   return rows;
 }

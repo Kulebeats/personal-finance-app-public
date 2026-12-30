@@ -2,7 +2,7 @@ import { Suspense, type ReactNode } from "react";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { Router as WouterRouter } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
 import type { SessionStatus } from "@shared/session-status";
@@ -72,6 +72,9 @@ const investmentGoal: GoalWire = {
 const envelope = (data: unknown) => Response.json({ success: true, data });
 let wasOnline: boolean;
 let documentClass: string;
+
+// The route loads this page on demand; its first load alone can outlast a findBy.
+beforeAll(async () => { await import("@/pages/Investments"); });
 
 beforeEach(() => {
   wasOnline = onlineManager.isOnline();
