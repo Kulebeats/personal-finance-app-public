@@ -7,6 +7,7 @@
  */
 
 import { toMoneyDto } from "../../core/money";
+import { isCurrencyCode } from "@shared/denomination";
 import type { MoneyDto } from "@shared/money";
 import { goalService } from "./goals.service";
 import { ValidationError } from "../../utils/errorHandler";
@@ -81,16 +82,18 @@ export const mapGoalTransferMoney = <T extends { amount?: string | number }>(
 });
 
 /**
- * A listed transfer as the viewer may see it: a transfer that touches a goal
- * whose progress they cannot see keeps its row but not its amount (owner
- * decision on #235 F1). The amount is null, the shape a hidden link delta has.
+ * Listed transfers keep their row when either goal's progress is hidden
+ * (#235 F1) or the native currency cannot be established.
  */
-export const mapViewerTransferMoney = <T extends { amount: string; amountVisible: boolean }>(
-  { amountVisible, ...transfer }: T,
-  currency: string
+export const mapViewerTransferMoney = <
+  T extends { amount: string; amountVisible: boolean; fromGoalCurrency: string | null; toGoalCurrency: string | null }
+>(
+  { amount, amountVisible, fromGoalCurrency, toGoalCurrency, ...transfer }: T
 ) => ({
   ...transfer,
-  amount: amountVisible === true ? toMoneyDto(transfer.amount, currency) : null,
+  amount: amountVisible === true && fromGoalCurrency === toGoalCurrency && isCurrencyCode(fromGoalCurrency)
+    ? toMoneyDto(amount, fromGoalCurrency)
+    : null,
 });
 
 /**
