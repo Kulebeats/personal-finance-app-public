@@ -111,6 +111,8 @@ const SPECS = [
     m('a category group and category are created, renamed, archived and restored in Settings', 'category-group', 'POST', '/api/categories/groups', 'name'),
     m('a category group and category are created, renamed, archived and restored in Settings', 'category', 'POST', '/api/categories', 'name'),
     m('a category group and category are created, renamed, archived and restored in Settings', 'category-rename', 'PUT', /^\/api\/categories\/[0-9a-f-]+$/, 'name')] },
+  { spec: 'e2e/completion-j07-reorder.spec.ts', config: COMPLETION, mutants: [
+    m('a category moved with the keyboard keeps its new place, and a hidden archived one keeps its own', 'category-order', 'PUT', '/api/categories/reorder', 'categoryIds.0')] },
   { spec: 'e2e/completion-transactions-bulk.spec.ts', config: COMPLETION, mutants: [
     m('transactions picked by hand are categorized, tagged, reviewed and deleted together', 'bulk-category', 'PUT', '/api/transactions/bulk-category', 'categoryId'),
     m('transactions picked by hand are categorized, tagged, reviewed and deleted together', 'bulk-tags', 'PUT', '/api/transactions/bulk-tags', 'tagIds.0'),
@@ -132,6 +134,8 @@ const SPECS = [
     m('a goal is paid from an account, and going past its target needs a yes', 'goal-account-contribution', 'POST', /^\/api\/goals\/[0-9a-f-]+\/contributions\/from-account$/, 'amount')] },
   { spec: 'e2e/completion-j09-goal-lifecycle.spec.ts', config: COMPLETION, mutants: [
     m('a goal contribution is reversed and the goal is completed, reopened, archived and restored', 'goal-contribution', 'POST', /^\/api\/goals\/[0-9a-f-]+\/contribute$/, 'amount')] },
+  { spec: 'e2e/completion-j09-debt-payoff.spec.ts', config: COMPLETION, mutants: [
+    m('a debt\'s payoff plan follows its new terms, and two debts are compared both ways', 'debt-goal-edit', 'PUT', /^\/api\/goals\/[0-9a-f-]+$/, 'monthlyPayment.amount')] },
   { spec: 'e2e/completion-fin17-summary-refresh.spec.ts', config: COMPLETION, mutants: [
     m('the transaction summary refreshes after a transaction is added', 'transaction', 'POST', TRANSACTIONS, 'amount')] },
   { spec: 'e2e/completion-new28-transaction-owner.spec.ts', config: COMPLETION, mutants: [
@@ -162,6 +166,8 @@ const SPECS = [
       'PUT', '/api/household/general', 'name')] },
   { spec: 'e2e/completion-j05-balance-history-import.spec.ts', config: COMPLETION, mutants: [
     m('a balance history file is imported to the cent, and its download can be imported again', 'balance-history-import', 'POST', /^\/api\/accounts\/[0-9a-f-]+\/balance-history\/import$/, 'data.1.amount')] },
+  { spec: 'e2e/completion-j04-account-edit.spec.ts', config: COMPLETION, mutants: [
+    m('an account is edited, refused when it changed elsewhere, and deleted from its own page', 'account-edit', 'PUT', /^\/api\/accounts\/[0-9a-f-]+$/, 'name')] },
   { spec: 'e2e/completion-r08-reconcile-balance.spec.ts', config: COMPLETION, mutants: [
     m('account detail previews a card statement and posts one reviewed correction', 'card', 'POST', ACCOUNTS, 'initialBalance')] },
   { spec: 'e2e/completion-qa01-receipts.spec.ts', config: COMPLETION, mutants: [

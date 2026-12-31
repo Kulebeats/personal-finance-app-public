@@ -72,6 +72,12 @@ async function escapeFrom(page: Page, layer: Locator): Promise<void> {
   await expect.poll(() => layer.evaluate((element) => element.contains(document.activeElement)), {
     message: "the opened layer has taken focus",
   }).toBe(true);
+  // A modal Radix layer ignores Escape until the render after it takes focus. That render
+  // also sets its own pointer-events, while the page behind it has them off.
+  await expect.poll(() => layer.evaluate((element) => document.body.style.pointerEvents !== "none" ||
+    element.closest<HTMLElement>('[style*="pointer-events: auto"]') !== null), {
+    message: "the opened layer listens for Escape",
+  }).toBe(true);
   await page.keyboard.press("Escape");
 }
 
