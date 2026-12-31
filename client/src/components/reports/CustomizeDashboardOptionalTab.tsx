@@ -15,11 +15,11 @@ import {
   OPTIONAL_WIDGET_METADATA,
   type WidgetMetadata,
 } from "./widgetConstants";
-import type { IdentifiedWidgetPreference } from "@shared/reports";
 import { CustomizeDashboardSortableItem } from "./CustomizeDashboardSortableItem";
+import type { OptionalWidgetRow } from "./dashboardWidgetPreferences";
 
 type CustomizeDashboardOptionalTabProps = {
-  orderedOptional: IdentifiedWidgetPreference[];
+  orderedOptional: OptionalWidgetRow[];
   toggleOptional: (id: string, enabled: boolean) => void;
   handleDragEnd: (event: DragEndEvent) => void;
   sensors: SensorDescriptor<SensorOptions>[];
@@ -43,7 +43,7 @@ export function CustomizeDashboardOptionalTab({
           onDragEnd={handleDragEnd}
         >
           <SortableContext
-            items={orderedOptional.map((item) => item.id)}
+            items={orderedOptional.filter((item) => item.canReorder).map((item) => item.id)}
             strategy={verticalListSortingStrategy}
           >
             {orderedOptional.map((item) => {
@@ -57,6 +57,7 @@ export function CustomizeDashboardOptionalTab({
                   id={item.id}
                   metadata={metadata}
                   enabled={item.enabled}
+                  canReorder={item.canReorder}
                   onToggle={(checked) => toggleOptional(item.id, checked)}
                 />
               );

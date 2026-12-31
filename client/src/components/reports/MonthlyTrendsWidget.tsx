@@ -10,6 +10,7 @@ import { useFormatters } from "@/contexts/SettingsContext";
 import { AggregationLevel } from "./AggregationFilter";
 import { MonthlyTrendsChart } from "./MonthlyTrendsChart";
 import { groupByPeriod, sumField, type PeriodBucket } from "./annualPeriods";
+import { readElapsedMonths, startedAnnualMonths } from "./startedAnnualMonths";
 
 interface MonthlyTrendsWidgetProps {
   aggregation?: AggregationLevel;
@@ -38,23 +39,28 @@ export default function MonthlyTrendsWidget({
 
   const buckets = useMemo(() => {
     if (!data || aggregation === "weekly" || aggregation === "custom") return [];
-    return groupByPeriod(data.monthly ?? [], aggregation).map((bucket) => ({
+    const elapsedMonths = readElapsedMonths(data);
+    if (elapsedMonths === 0) return [];
+    const months = Array.isArray(data.monthly) ? data.monthly : [];
+    const started = startedAnnualMonths(months, year, elapsedMonths);
+    if (!started.complete) return null;
+    return groupByPeriod(started.rows.filter(row => row !== null), aggregation).map((bucket) => ({
       periodStart: bucket.periodStart,
       label: bucket.label,
       income: sumTrendField(bucket, data.baseCurrency, (m) => m.income),
       expenses: sumTrendField(bucket, data.baseCurrency, (m) => m.expenses),
-      savings: sumTrendField(bucket, data.baseCurrency, (m) => m.savingsContributions),
+      savings: sumTrendField(bucket, data.baseCurrency, (m) => m.netSavings),
     }));
-  }, [data, aggregation]);
+  }, [data, aggregation, year]);
 
-  const isEmpty = !isLoading && buckets.length === 0;
+  const isEmpty = !isLoading && buckets?.length === 0;
 
   return (
     <WidgetCard
       title={`${
         aggregation.charAt(0).toUpperCase() + aggregation.slice(1)
       } Trends`}
-      description="Income vs Expenses vs Savings"
+      description="Income, expenses, and net savings over time"
       icon={<TrendingUp className="h-4 w-4 text-primary" />}
       isLoading={isLoading}
       error={error}
@@ -68,7 +74,11 @@ export default function MonthlyTrendsWidget({
       }
     >
       <div className="h-[340px] w-full">
-        {isEmpty ? (
+        {buckets === null ? (
+          <p className="flex h-full items-center justify-center text-sm text-muted-foreground">
+            Monthly data unavailable for this period.
+          </p>
+        ) : isEmpty ? (
           <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
             No data for this year. Add transactions or change the year.
           </div>

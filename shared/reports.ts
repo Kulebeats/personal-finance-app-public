@@ -40,6 +40,8 @@ export type ReportsAnnualResponse = {
   compareYear?: number;
   baseCurrency: string;
   monthsInRange: number;
+  /** Started months in the selected range. Older servers omit this field. */
+  elapsedMonths?: number;
 
   totals: {
     income: MoneyDto;
@@ -411,9 +413,11 @@ export type ReportsFinancialRatiosResponse = {
 // Debt Analysis (Section 9.3)
 export type ReportsDebtResponse = {
   range: { from: string; to: string; currency: string };
+  /** Started months in the selected range. Older servers omit this field. */
+  elapsedMonths?: number;
   totalDebt: MoneyDto;
   debtByType: Array<{ type: string; balance: MoneyDto; accounts: number }>;
-  paymentTrend: Array<{ period: string; amount: MoneyDto }>;
+  paymentTrend: Array<{ period: string; periodStart?: string; amount: MoneyDto }>;
   topDebtAccounts: Array<{
     id: string;
     name: string;
@@ -504,11 +508,12 @@ export type ReportsSubcategoryBreakdownResponse = {
   range: { from: string; to: string; currency: string };
   type: "income" | "expense" | "savingsContributions" | "debt";
   categoryId?: string;
+  groupedBy?: "goal" | "liabilityAccount";
   total: MoneyDto;
   items: Array<{
     id: string;
     label: string;
-    parentCategory: { id: string; name: string };
+    parentCategory?: { id: string; name: string };
     value: MoneyDto;
     percent: number;
     color?: string;
@@ -577,11 +582,33 @@ export type CustomChartQueryConfig = {
   groupBy?: string;
   period?: CustomChartPeriod;
   aggregation?: CustomChartAggregation;
+  showComparison?: boolean;
 };
+
+export type CustomComparisonPeriod = {
+  from: string;
+  to: string;
+  /** Savings rate uses percent points. All other metrics use money. */
+  value: MoneyDto | number;
+  asOf?: string;
+};
+
+export function isCustomComparisonYear(from: string, to: string): boolean {
+  const year = from.slice(0, 4);
+  return /^\d{4}$/.test(year) && from === `${year}-01-01` && to === `${year}-12-31`;
+}
 
 export type ReportsCustomResponse = {
   chartId?: string;
   config: CustomChartQueryConfig;
+  /** Net worth availability in the requested period. A live value has no historical points. */
+  netWorth?: AnnualNetWorth;
+  comparison?: {
+    metric: string;
+    currency: string;
+    current: CustomComparisonPeriod;
+    previous: CustomComparisonPeriod;
+  } | null;
   data: Array<{
     label: string;
     primary: number;
@@ -589,9 +616,15 @@ export type ReportsCustomResponse = {
     groupKey?: string;
   }>;
   totals: {
+    /** For net worth, the latest recorded balance or a compatibility zero. Read netWorth for availability. */
     primary: number;
     secondary?: number;
     average?: number;
+  };
+  /** Exact monetary values in chart order, alongside the numeric geometry. */
+  money?: {
+    points: Array<{ label: string; groupKey?: string; primary: MoneyDto; secondary?: MoneyDto }>;
+    totals: { primary: MoneyDto; secondary?: MoneyDto; average?: MoneyDto };
   };
   generatedAt?: string;
 };

@@ -8,8 +8,11 @@ export function annualChangePct(
   comparison: ReportsAnnualResponse["comparison"],
   figure: AnnualComparedFigure,
 ): number | undefined {
-  if (!comparison || comparison.noBasis?.includes(figure)) return undefined;
-  return comparison[`${figure}ChangePct` as const];
+  if (!comparison) return undefined;
+  const { noBasis } = comparison;
+  if (noBasis !== undefined && (!Array.isArray(noBasis) || noBasis.includes(figure))) return undefined;
+  const change = comparison[`${figure}ChangePct` as const];
+  return Number.isFinite(change) ? change : undefined;
 }
 
 const formatDay = (date: string, options: Intl.DateTimeFormatOptions) =>

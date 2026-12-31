@@ -164,6 +164,9 @@ describe("AnalyticsReportRepository", () => {
       expect(result.debtByType).toHaveLength(2);
       expect(result.topDebtAccounts.map((a) => a.name)).toEqual(["Car Loan", "Credit Card"]);
       expect(result.paymentTrend).toHaveLength(1);
+      expect(result).not.toHaveProperty("elapsedMonths");
+      expect(result.paymentTrend[0]).toEqual({ period: "Jan", amount: money(500) });
+      expect(result.paymentTrend[0]).not.toHaveProperty("periodStart");
     });
   });
 

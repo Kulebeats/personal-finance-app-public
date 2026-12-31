@@ -13,6 +13,8 @@ import type { CustomChartQueryConfig } from "@shared/reports";
 import { SpendingReportRepository } from "./SpendingReportRepository";
 import { CashflowReportRepository } from "./CashflowReportRepository";
 import { NetWorthReportRepository } from "./NetWorthReportRepository";
+import { db } from "../../db";
+import { householdToday } from "../../services/householdCalendarToday";
 import {
   getDebtAnalysis,
   getFinancialRatios,
@@ -103,6 +105,7 @@ export class AnalyticsReportRepository extends BaseReportRepository {
     return executeCustomChart(
       {
         getHouseholdCurrency: (id) => this.getHouseholdCurrency(id),
+        getHouseholdToday: (id) => householdToday(db, id),
         spending: this.spending,
         cashflow: this.cashflow,
         netWorth: this.netWorth,

@@ -99,5 +99,6 @@ describe("R12 card spend: purchases are expenses, repayments are neither", () =>
     const debt = await get("/api/reports/debt");
     const paid = debt.paymentTrend.filter((point: { amount: { amount: string } }) => point.amount.amount !== "0.00");
     expect(paid.map((point: { amount: unknown }) => point.amount)).toEqual([zmw("200.00")]);
+    expect(paid).toEqual([expect.objectContaining({ periodStart: `${today.slice(0, 7)}-01`, amount: zmw("200.00") })]);
   });
 });

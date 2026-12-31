@@ -1,5 +1,5 @@
 // CustomChartWidget: bar and horizontal-bar rendering.
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid } from "recharts";
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, ReferenceLine } from "recharts";
 import {
   ChartContainer,
   ChartTooltip,
@@ -9,6 +9,7 @@ import {
   type ChartConfig,
 } from "@/components/ui/chart";
 import type { ReportsCustomResponse } from "@shared/reports";
+import type { ChartTooltipFormatter } from "../../customChartMoney";
 import type { ChartType } from "../../shared/ChartTypeSwitcher";
 import { CHART_COLORS } from "./chartColors";
 
@@ -18,9 +19,11 @@ interface Props {
   primaryMetric: string;
   secondaryMetric: string | undefined;
   formatValue: (value: number) => string;
+  tooltipFormatter?: ChartTooltipFormatter;
+  referenceValue?: number;
 }
 
-export function CustomBarChart({ chartData, activeChartType, primaryMetric, secondaryMetric, formatValue }: Props) {
+export function CustomBarChart({ chartData, activeChartType, primaryMetric, secondaryMetric, formatValue, tooltipFormatter, referenceValue }: Props) {
   const keys = secondaryMetric
     ? ["primary", "secondary"]
     : ["primary"];
@@ -81,7 +84,8 @@ export function CustomBarChart({ chartData, activeChartType, primaryMetric, seco
         <ChartTooltip
           content={
             <ChartTooltipContent
-              formatter={(value) => formatValue(Number(value))}
+              labelFormatter={(_label, payload) => payload[0]?.payload?.label}
+              formatter={tooltipFormatter ?? (value => formatValue(Number(value)))}
             />
           }
         />
@@ -94,6 +98,14 @@ export function CustomBarChart({ chartData, activeChartType, primaryMetric, seco
             radius={4}
           />
         ))}
+        {referenceValue !== undefined && (
+          <ReferenceLine
+            {...(isHorizontal ? { x: referenceValue } : { y: referenceValue })}
+            ifOverflow="extendDomain"
+            stroke="currentColor"
+            strokeDasharray="6 4"
+          />
+        )}
       </BarChart>
     </ChartContainer>
   );

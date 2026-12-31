@@ -7,6 +7,7 @@
 import React from "react";
 import { WidgetCard, WidgetEmptyState } from "./shared/WidgetCard";
 import { useReportsGoalsProgress } from "@/hooks/use-reports";
+import { WidgetErrorState } from "@/components/dashboard/WidgetErrorState";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
 import { Target, CheckCircle2, Clock, AlertTriangle } from "lucide-react";
@@ -122,25 +123,32 @@ export function GoalsProgressWidget({
   className?: string;
   onHide?: () => void;
 }) {
-  const { data, isLoading, error } = useReportsGoalsProgress({});
-
-  const hasGoals = data && data.goals.length > 0;
+  const { data, isLoading, fetchStatus, error, refetch } = useReportsGoalsProgress({});
+  const paused = fetchStatus === "paused";
+  const confirmed = !paused && !isLoading && !error && Array.isArray(data?.goals) ? data : undefined;
 
   return (
     <WidgetCard
       title="Goals Progress"
       description={
-        data?.summary ? `${data.summary.onTrackCount} on track` : undefined
+        confirmed?.summary ? `${confirmed.summary.onTrackCount} on track` : undefined
       }
       icon={<Target className="h-4 w-4 text-primary" />}
-      isLoading={isLoading}
-      error={error}
+      isLoading={isLoading && !paused}
       className={className}
       onHide={onHide}
     >
-      {hasGoals ? (
+      {paused ? (
+        <p role="status" className="p-4 text-center text-sm text-muted-foreground">Waiting for a connection to load goals.</p>
+      ) : !confirmed ? (
+        <WidgetErrorState
+          title="Unable to load goals progress"
+          onRetry={() => { void refetch(); }}
+          className="border-none shadow-none"
+        />
+      ) : confirmed.goals.length > 0 ? (
         <div className="space-y-4">
-          {data.goals.slice(0, 4).map((goal) =>
+          {confirmed.goals.slice(0, 4).map((goal) =>
             goal.progressAvailability === "unavailable" || goal.progress === null ||
             !hasNativeAmount(goal.currentAmount) || !hasNativeAmount(goal.targetAmount) ? (
               <UnavailableGoalItem
@@ -162,9 +170,9 @@ export function GoalsProgressWidget({
             ),
           )}
 
-          {data.goals.length > 4 && (
+          {confirmed.goals.length > 4 && (
             <p className="text-xs text-muted-foreground text-center">
-              +{data.goals.length - 4} more goals
+              +{confirmed.goals.length - 4} more goals
             </p>
           )}
         </div>

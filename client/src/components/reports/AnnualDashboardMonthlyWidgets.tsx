@@ -15,10 +15,15 @@ import {
 } from "@/hooks/use-reports";
 import { useDrillDown } from "@/hooks/use-drilldown";
 import { TrendingWidget, type MonetaryTrendingDataPoint } from "./TrendingWidget";
-import { toMoneyNumber } from "@/lib/money";
 import { AggregationLevel } from "./AggregationFilter";
 import { monthRangeOf } from "./annualPeriods";
-import { formatNetWorthChange, netWorthChangeLabel } from "./netWorthChangePresentation";
+import { readElapsedMonths, startedAnnualMonths } from "./startedAnnualMonths";
+import {
+  formatNetWorthChange,
+  netWorthChangeCoordinate,
+  netWorthChangeLabel,
+  readNetWorthChange,
+} from "./netWorthChangePresentation";
 import {
   INCOME_COLOR,
   EXPENSE_COLOR,
@@ -47,11 +52,16 @@ function moneyPoint(label: unknown, raw: unknown, currency: unknown, periodStart
   };
 }
 
-function annualTrendData(data: ReportsAnnualResponse | undefined, field: "income" | "expenses" | "savingsContributions") {
-  const months = data?.monthly;
-  return Array.isArray(months)
-    ? months.map(month => moneyPoint(month?.month, month?.[field], data?.baseCurrency, month?.periodStart))
-    : [];
+function monthlyTrend<Row>(input: Row[] | undefined, year: number, elapsedMonths: unknown,
+  point: (row: Row | null) => MonetaryTrendingDataPoint) {
+  const { rows, complete } = startedAnnualMonths(Array.isArray(input) ? input : [], year, elapsedMonths);
+  const visible = elapsedMonths === undefined ? rows : rows.filter(row => row !== null);
+  return { data: visible.map(point), average: complete ? undefined : null };
+}
+
+function annualTrendData(data: ReportsAnnualResponse | undefined, year: number, field: "income" | "expenses" | "netSavings") {
+  return monthlyTrend(data?.monthly, year, readElapsedMonths(data),
+    month => moneyPoint(month?.month, month?.[field], data?.baseCurrency, month?.periodStart));
 }
 
 function clickedMonth({ periodStart }: MonetaryTrendingDataPoint) {
@@ -64,7 +74,7 @@ export const IncomePerMonthWidget: React.FC<BaseWidgetProps> = (props) => {
   const { year } = useCurrentYearRange();
   const { drillDown } = useDrillDown();
   const { data, isLoading, error } = useReportsAnnual({ year });
-  const trendingData = annualTrendData(data, "income");
+  const trend = annualTrendData(data, year, "income");
 
   const handleBarClick = (datum: MonetaryTrendingDataPoint) => {
     const month = clickedMonth(datum);
@@ -76,7 +86,7 @@ export const IncomePerMonthWidget: React.FC<BaseWidgetProps> = (props) => {
       {...props}
       title="Income per Month"
       description="Monthly income tracking"
-      data={trendingData}
+      {...trend}
       isLoading={isLoading}
       error={error}
       color={INCOME_COLOR}
@@ -90,7 +100,7 @@ export const ExpensesPerMonthWidget: React.FC<BaseWidgetProps> = (props) => {
   const { year } = useCurrentYearRange();
   const { drillDown } = useDrillDown();
   const { data, isLoading, error } = useReportsAnnual({ year });
-  const trendingData = annualTrendData(data, "expenses");
+  const trend = annualTrendData(data, year, "expenses");
 
   const handleBarClick = (datum: MonetaryTrendingDataPoint) => {
     const month = clickedMonth(datum);
@@ -102,7 +112,7 @@ export const ExpensesPerMonthWidget: React.FC<BaseWidgetProps> = (props) => {
       {...props}
       title="Expenses per Month"
       description="Monthly spending tracking"
-      data={trendingData}
+      {...trend}
       isLoading={isLoading}
       error={error}
       color={EXPENSE_COLOR}
@@ -116,7 +126,7 @@ export const SavingsPerMonthWidget: React.FC<BaseWidgetProps> = (props) => {
   const { year } = useCurrentYearRange();
   const { drillDown } = useDrillDown();
   const { data, isLoading, error } = useReportsAnnual({ year });
-  const trendingData = annualTrendData(data, "savingsContributions");
+  const trend = annualTrendData(data, year, "netSavings");
 
   const handleBarClick = (datum: MonetaryTrendingDataPoint) => {
     const month = clickedMonth(datum);
@@ -126,9 +136,9 @@ export const SavingsPerMonthWidget: React.FC<BaseWidgetProps> = (props) => {
   return (
     <TrendingWidget
       {...props}
-      title="Savings per Month"
-      description="Monthly savings contributions"
-      data={trendingData}
+      title="Net Savings per Month"
+      description="Monthly income minus expenses"
+      {...trend}
       isLoading={isLoading}
       error={error}
       color={NET_WORTH_COLOR}
@@ -139,18 +149,16 @@ export const SavingsPerMonthWidget: React.FC<BaseWidgetProps> = (props) => {
 };
 
 export const DebtPerMonthWidget: React.FC<BaseWidgetProps> = (props) => {
-  const { from, to } = useCurrentYearRange();
+  const { from, to, year } = useCurrentYearRange();
   const { data, isLoading, error } = useReportsDebt({ from, to });
-  const payments = data?.paymentTrend;
-  const trendingData = Array.isArray(payments)
-    ? payments.map(point => moneyPoint(point?.period, point?.amount, data?.range?.currency))
-    : [];
+  const trend = monthlyTrend(data?.paymentTrend, year, readElapsedMonths(data),
+    point => moneyPoint(point?.period, point?.amount, data?.range?.currency));
   return (
     <TrendingWidget
       {...props}
       title="Debt paid per Month"
       description="Monthly debt repayment"
-      data={trendingData}
+      {...trend}
       isLoading={isLoading}
       error={error}
       color={PRIMARY_CHART_COLOR}
@@ -162,10 +170,15 @@ export const DebtPerMonthWidget: React.FC<BaseWidgetProps> = (props) => {
 export const NetWorthChangeWidget: React.FC<BaseWidgetProps> = (props) => {
   const { from, to } = useCurrentYearRange();
   const { data, isLoading, error } = useReportsNetWorthChanges({ from, to });
-  const trendingData = (data?.periods || []).map((m) => ({
-    label: netWorthChangeLabel(m),
-    value: toMoneyNumber(m.change),
-  }));
+  const currency = data?.range?.currency;
+  const periods = Array.isArray(data?.periods) ? data.periods : [];
+  const trendingData = periods.map((period): MonetaryTrendingDataPoint => {
+    const money = readNetWorthChange(period.change, currency);
+    return { label: netWorthChangeLabel(period), value: netWorthChangeCoordinate(money), money };
+  });
+  const average = readNetWorthChange(data?.avgMonthlyChange, currency);
+  const averageCoordinate = netWorthChangeCoordinate(average);
+
   return (
     <TrendingWidget
       {...props}
@@ -174,13 +187,10 @@ export const NetWorthChangeWidget: React.FC<BaseWidgetProps> = (props) => {
       data={trendingData}
       isLoading={isLoading}
       error={error}
-      color={(d: { value: number }) =>
-        d.value >= 0 ? NET_WORTH_COLOR : EXPENSE_COLOR
-      }
+      color={({ value }) => value === null ? "transparent" : value < 0 ? EXPENSE_COLOR : NET_WORTH_COLOR}
       avgColor="#64748b"
-      average={data?.avgMonthlyChange
-        ? { value: toMoneyNumber(data.avgMonthlyChange), label: "Avg/Month" } : null}
-      formatValue={(amount) => formatNetWorthChange(amount, data?.range?.currency)}
+      average={average && averageCoordinate !== null ? { value: averageCoordinate, label: "Avg/Month", money: average } : null}
+      formatMoneyValue={formatNetWorthChange}
     />
   );
 };

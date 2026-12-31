@@ -54,8 +54,9 @@ interface TrendingWidgetProps<Point extends TrendPoint> {
   onHide?: () => void;
   className?: string;
   onBarClick?: (datum: Point) => void;
-  average?: { value: number; label: string } | null;
+  average?: TrendReference | null;
   formatValue?: (value: number) => string;
+  formatMoneyValue?: (money: ReportMoney) => string;
 }
 
 function isMonetaryPoint(point: TrendPoint): point is MonetaryTrendingDataPoint {
@@ -105,9 +106,11 @@ export function TrendingWidget<Point extends TrendPoint>({
   onBarClick,
   average,
   formatValue,
+  formatMoneyValue,
 }: TrendingWidgetProps<Point>) {
   const { formatCurrency } = useFormatters();
   const format = formatValue ?? formatCurrency;
+  const formatMoney = formatMoneyValue ?? ((money: ReportMoney) => formatCurrency(money.amount, money.currency));
   const monetary = data.some(isMonetaryPoint);
   const reference = useMemo<TrendReference | null>(
     () => average !== undefined ? average : trendReference(data),
@@ -176,7 +179,7 @@ export function TrendingWidget<Point extends TrendPoint>({
                       if (!monetary) return format(Number(coordinate));
                       const point: TrendPoint | undefined = item?.payload;
                       return point && isMonetaryPoint(point) && point.money
-                        ? formatCurrency(point.money.amount, point.money.currency)
+                        ? formatMoney(point.money)
                         : "Amount unavailable";
                     }}
                   />
@@ -189,7 +192,7 @@ export function TrendingWidget<Point extends TrendPoint>({
                 strokeDasharray="4 4"
                 label={{
                   value: `${reference.label}: ${reference.money
-                    ? formatCurrency(reference.money.amount, reference.money.currency)
+                    ? formatMoney(reference.money)
                     : format(reference.value)}`,
                   position: "insideTopRight",
                   fill: avgColor,

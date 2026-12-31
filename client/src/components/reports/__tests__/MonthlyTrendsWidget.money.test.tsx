@@ -81,10 +81,10 @@ vi.mock("recharts", async original => {
 const money = (amount: string, currency = "ZMW") => ({ amount, currency });
 const zero = money("0.00");
 type Month = ReportsAnnualResponse["monthly"][number];
-function month(monthIndex: number, label: string, income: string, expenses: string, savings: string): Month {
+function month(monthIndex: number, label: string, income: string, expenses: string, netSavings: string): Month {
   return {
     month: `${label} 2026`, periodStart: `2026-${String(monthIndex + 1).padStart(2, "0")}-01`, monthIndex,
-    income: money(income), expenses: money(expenses), savingsContributions: money(savings), netSavings: zero,
+    income: money(income), expenses: money(expenses), savingsContributions: money("44.25"), netSavings: money(netSavings),
     debtPaid: zero, netWorthChange: zero, savingsRate: 0, netSavingsRate: 0,
   };
 }
@@ -122,7 +122,7 @@ function ViewerTrends({ aggregation }: { aggregation: Group }) {
   </div>;
 }
 
-async function mount(numberFormat: NumberFormat, grouping: Group, months = monthly) {
+async function mount(numberFormat: NumberFormat, grouping: Group, months: unknown = monthly, elapsedMonths?: unknown) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } });
   client = queryClient;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -133,7 +133,7 @@ async function mount(numberFormat: NumberFormat, grouping: Group, months = month
       } } });
     }
     if ((init?.method ?? "GET") === "GET" && url.pathname === "/api/reports/annual" && url.searchParams.get("year") === "2026") {
-      return Response.json({ success: true, data: { baseCurrency: "ZMW", year: 2026, monthly: months } });
+      return Response.json({ success: true, data: { baseCurrency: "ZMW", year: 2026, monthly: months, elapsedMonths } });
     }
     throw new Error(`Unexpected report request ${init?.method ?? "GET"} ${url.href}`);
   }));
@@ -146,7 +146,7 @@ async function mount(numberFormat: NumberFormat, grouping: Group, months = month
   const viewer = await screen.findByTestId("viewer-preferences");
   expect(viewer).toHaveAttribute("data-currency", "USD");
   expect(viewer).toHaveAttribute("data-number-format", numberFormat);
-  await screen.findByRole("group", { name: "Bar chart buckets" });
+  if (elapsedMonths === undefined) await screen.findByRole("group", { name: "Bar chart buckets" });
   return (aggregation: Group) => view.rerender(tree(aggregation));
 }
 
@@ -168,10 +168,10 @@ it.each([["Bar", "US"], ["Bar", "EU"], ["Line", "EU"], ["Area", "EU"]] as const)
     if (mode !== "Bar") fireEvent.click(screen.getByLabelText(`Switch to ${mode} chart`));
     for (const aggregation of ["monthly", "quarterly", "annual"] as const) {
       group(aggregation);
-      for (const [label, income, expenses, savings] of expected[aggregation]) {
+      for (const [label, income, expenses, netSavings] of expected[aggregation]) {
         const tip = hoverBucket(mode, label);
         expect(tip.getByText(label)).toBeVisible();
-        for (const amount of [income, expenses, savings]) expect(tip.getByText(kwacha(amount, format))).toBeVisible();
+        for (const amount of [income, expenses, netSavings]) expect(tip.getByText(kwacha(amount, format))).toBeVisible();
       }
     }
   },
@@ -190,4 +190,82 @@ it.each([
   expect(tip.getAllByText(/^(?:K|\$)\s*\d/)).toHaveLength(2);
   expect(tip.getByTestId("coordinate-expenses")).toHaveTextContent(/^absent$/);
   expect(tip.queryByText(/^(?:(?:K|\$)\s*)?0\.00$/)).not.toBeInTheDocument();
+});
+
+it("keeps negative and genuine zero net savings in the monthly trend", async () => {
+  await mount("US", "monthly", [
+    { ...january, netSavings: money("-13.21") }, { ...february, netSavings: zero },
+  ]);
+  const januaryTip = hoverBucket("Bar", "Jan");
+  expect(januaryTip.getByTestId("coordinate-savings")).toHaveTextContent(/^-13\.21$/);
+  expect(januaryTip.getByText("-K13.21")).toBeVisible();
+  const februaryTip = hoverBucket("Bar", "Feb");
+  expect(februaryTip.getByTestId("coordinate-savings")).toHaveTextContent(/^0$/);
+  expect(februaryTip.getByText("K0.00")).toBeVisible();
+});
+
+it.each([
+  ["missing", undefined],
+  ["another currency", money("17.22", "USD")],
+  ["malformed", money("missing")],
+] as const)("leaves the quarterly net savings unavailable when a month is %s", async (_case, netSavings) => {
+  await mount("US", "quarterly", [january, { ...february, netSavings }, april]);
+  const tip = hoverBucket("Bar", "Q1");
+  expect(tip.getByText(kwacha("90071992548630.01", "US"))).toBeVisible();
+  expect(tip.getByText(kwacha("81111111111133.98", "US"))).toBeVisible();
+  expect(tip.getByText("Amount unavailable")).toBeVisible();
+  expect(tip.getByTestId("coordinate-savings")).toHaveTextContent(/^absent$/);
+  expect(tip.queryByText("K88.50")).not.toBeInTheDocument();
+});
+
+const startedMonths = [
+  { ...january, netSavings: money("8960881436298.00") },
+  month(1, "Feb", "0.00", "0.00", "0.00"),
+  month(2, "Mar", "1.20", "0.05", "1.15"),
+  { ...april, netSavings: money("4.69") },
+];
+const futureMonths = Array.from({ length: 8 }, (_, index) => month(index + 4, `Future ${index + 5}`, "0.00", "0.00", "0.00"));
+
+it("groups the dated started months in order and shows a partial second quarter without future quarters", async () => {
+  const regroup = await mount("US", "quarterly", [...startedMonths, ...futureMonths].reverse(), 4);
+  const chart = within(await screen.findByRole("group", { name: "Bar chart buckets" }));
+  expect(chart.getAllByRole("button").map(button => button.textContent)).toEqual(["Q1", "Q2"]);
+
+  const q1 = hoverBucket("Bar", "Q1");
+  for (const amount of ["90071992547411.13", "81111111111111.98", "8960881436299.15"]) {
+    expect(q1.getByText(kwacha(amount, "US"))).toBeVisible();
+  }
+  const q2 = hoverBucket("Bar", "Q2");
+  for (const amount of ["17.03", "12.34", "4.69"]) expect(q2.getByText(kwacha(amount, "US"))).toBeVisible();
+
+  regroup("monthly");
+  expect(chart.getAllByRole("button").map(button => button.textContent)).toEqual(["Jan", "Feb", "Mar", "Apr"]);
+  const feb = hoverBucket("Bar", "Feb");
+  expect(feb.getAllByText("K0.00")).toHaveLength(3);
+  for (const key of ["income", "expenses", "savings"]) expect(feb.getByTestId(`coordinate-${key}`)).toHaveTextContent(/^0$/);
+});
+
+it("includes December in a completed year", async () => {
+  const december = month(11, "Dec", "55.10", "17.01", "38.09");
+  await mount("US", "monthly", [...startedMonths, ...futureMonths.slice(0, 7), december].reverse(), 12);
+  const chart = within(await screen.findByRole("group", { name: "Bar chart buckets" }));
+  expect(chart.getAllByRole("button")).toHaveLength(12);
+  expect(hoverBucket("Bar", "Dec").getByText("K38.09")).toBeVisible();
+});
+
+it("shows the existing empty state when no month has started", async () => {
+  await mount("US", "quarterly", Array.from({ length: 12 }, (_, index) => month(index, `Future ${index + 1}`, "0.00", "0.00", "0.00")), 0);
+  expect(await screen.findByText("No data for this year. Add transactions or change the year.")).toBeVisible();
+  expect(screen.queryByRole("group", { name: "Bar chart buckets" })).not.toBeInTheDocument();
+});
+
+it.each([
+  ["missing started month", [startedMonths[0], startedMonths[2], startedMonths[3]], 4],
+  ["conflicting started month", [...startedMonths, month(2, "Duplicate", "50.00", "10.00", "40.00")], 4],
+  ["invalid date", [...startedMonths.slice(0, 3), { ...startedMonths[3], periodStart: "2026-04-15" }], 4],
+  ["invalid elapsed count", startedMonths, "4"],
+] as const)("withholds grouped sums for a %s", async (_case, months, elapsedMonths) => {
+  await mount("US", "quarterly", [...months, ...futureMonths], elapsedMonths);
+  expect(await screen.findByText("Monthly data unavailable for this period.")).toBeVisible();
+  expect(screen.queryByRole("group", { name: "Bar chart buckets" })).not.toBeInTheDocument();
 });

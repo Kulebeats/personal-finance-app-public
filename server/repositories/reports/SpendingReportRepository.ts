@@ -17,16 +17,17 @@ import { BaseReportRepository } from "./BaseReportRepository";
 import type {
   ReportsSpendingBreakdownResponse,
   ReportsSpendingTrendResponse,
+  ReportsSubcategoryBreakdownResponse,
 } from "@shared/reports";
 import type { MoneyDto } from "@shared/money";
 import { Money } from "../../core/money";
-import { actualsThrough } from "../../services/householdCalendarToday";
+import { actualsThrough, householdToday } from "../../services/householdCalendarToday";
 import type {
   ReportsSpendingBreakdownQuery,
   ReportsSpendingTrendQuery,
   ReportsCashflowQuery,
 } from "../../modules/reports/reports.validation";
-import type { QueryWithUser, SpendingBreakdownSnapshot } from "./types";
+import type { DateRangeFilter, QueryWithUser, SpendingBreakdownSnapshot } from "./types";
 import {
   moneyFromDto,
   moneyFromValue,
@@ -42,8 +43,11 @@ import { bucketMerchantTrend, type MerchantSpendingDay, type MerchantTrendCompar
 import {
   assertSpendingInputs, bookedSpendingCurrency, spendingBreakdownSelection, withSpendingBreakdownSnapshot,
 } from "./spendingBreakdownInputs";
+import { targetBreakdownRepository } from "./targetBreakdowns";
 
 type SpendingBreakdownReadQuery = QueryWithUser<ReportsSpendingBreakdownQuery> & { requestedCategoryId?: string };
+const isMerchantBreakdown = (query: SpendingBreakdownReadQuery) =>
+  query.merchantId !== undefined || query.groupBy === "merchant" || query.groupBy === "merchantCategory";
 
 /**
  * Repository for spending analytics.
@@ -73,10 +77,23 @@ export class SpendingReportRepository extends BaseReportRepository {
     query: SpendingBreakdownReadQuery,
     snapshot?: SpendingBreakdownSnapshot,
   ): Promise<ReportsSpendingBreakdownResponse> {
-    const merchantScoped = query.merchantId !== undefined || query.groupBy === "merchant" || query.groupBy === "merchantCategory";
+    const merchantScoped = isMerchantBreakdown(query);
     const read = (current: SpendingBreakdownSnapshot) => this.readSpendingBreakdown(householdId, query, current, merchantScoped);
     if (snapshot && !merchantScoped) return read(snapshot);
     return withSpendingBreakdownSnapshot(householdId, query.userId, query.scope ?? "household", merchantScoped, read);
+  }
+
+  /** Compare two ranges with the same authority, grouping and household day. */
+  getSpendingBreakdownPair(householdId: string, query: SpendingBreakdownReadQuery,
+    previousRange: (today: string) => DateRangeFilter | null) {
+    const merchantScoped = isMerchantBreakdown(query);
+    return withSpendingBreakdownSnapshot(householdId, query.userId, query.scope ?? "household", merchantScoped, async snapshot => {
+      const today = await householdToday(snapshot.tx, householdId);
+      const current = await this.readSpendingBreakdown(householdId, query, snapshot, merchantScoped, today);
+      const prior = previousRange(today);
+      const previous = prior && await this.readSpendingBreakdown(householdId, { ...query, ...prior }, snapshot, merchantScoped, today);
+      return { today, current, previous };
+    });
   }
 
   private async readSpendingBreakdown(
@@ -84,10 +101,11 @@ export class SpendingReportRepository extends BaseReportRepository {
     query: SpendingBreakdownReadQuery,
     snapshot: SpendingBreakdownSnapshot,
     merchantScoped: boolean,
+    today?: string,
   ): Promise<ReportsSpendingBreakdownResponse> {
     const { from, to, limit = 10, includeOther = false, requestedCategoryId } = query;
     const { currency, tx: executor, activeAccountsOnly } = snapshot;
-    const countedTo = await actualsThrough(executor, householdId, to);
+    const countedTo = today === undefined ? await actualsThrough(executor, householdId, to) : to < today ? to : today;
     const { groupBy, effectiveTransactions, scopedEntries } = spendingBreakdownSelection(
       householdId, { ...query, to: countedTo }, merchantScoped, activeAccountsOnly,
     );
@@ -378,8 +396,8 @@ export class SpendingReportRepository extends BaseReportRepository {
    * - scope/userId: household or user-specific view.
    *
    * Behavior:
-   * - Uses getSpendingBreakdown with groupBy=category.
-   * - Filters results to requested category/group if provided.
+   * - Groups income and expenses by category, savings by goal and debt by receiving account.
+   * - Applies category and group filters to income and expenses.
    *
    * Original: ReportRepository lines 2641-2705.
    */
@@ -396,11 +414,14 @@ export class SpendingReportRepository extends BaseReportRepository {
       confidenceLevel?: number;
       groupId?: string;
     }
-  ) {
+  ): Promise<ReportsSubcategoryBreakdownResponse> {
+    if (query.type === "savingsContributions" || query.type === "debt") {
+      return targetBreakdownRepository.getBreakdown(householdId, { ...query, type: query.type });
+    }
     const {
       from,
       to,
-      type = "expense",
+      type: requestedType,
       scope = "household",
       includePending = false,
       userId,
@@ -408,15 +429,14 @@ export class SpendingReportRepository extends BaseReportRepository {
       groupId,
     } = query;
     const normalizedCategoryId = categoryId?.toLowerCase();
-
-    const currency = await this.getHouseholdCurrency(householdId);
+    const type = requestedType === "income" ? "income" : "expense";
 
     // Get spending breakdown filtered by parent category or group if provided
     const breakdown = await this.getSpendingBreakdown(householdId, {
       from,
       to,
       groupBy: "category",
-      type: (type === "income" ? "income" : "expense") as "income" | "expense",
+      type,
       scope: scope as "household" | "mine",
       userId,
       categoryGroupId: groupId,
@@ -436,8 +456,8 @@ export class SpendingReportRepository extends BaseReportRepository {
       }));
 
     return {
-      range: { from, to, currency },
-      type: type as "income" | "expense" | "savingsContributions" | "debt",
+      range: { from, to, currency: breakdown.range.baseCurrency },
+      type,
       categoryId,
       total: breakdown.total,
       items,

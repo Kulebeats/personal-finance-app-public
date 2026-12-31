@@ -35,6 +35,8 @@ import {
   useResetReportWidgetPreferences,
 } from "@/hooks/use-report-widget-preferences";
 import { cn } from "@/lib/utils";
+import { optionalWidgetRows, registeredWidgetMetadata } from "./dashboardWidgetPreferences";
+import { OPTIONAL_WIDGET_METADATA } from "./widgetConstants";
 
 // Widget metadata for display
 const WIDGET_INFO: Record<
@@ -127,6 +129,8 @@ export function WidgetGalleryModal({
   };
 
   if (!preferences) return null;
+  const savedOptional = preferences.optionalWidgets;
+  const optional = Object.keys(savedOptional).length > 0 ? optionalWidgetRows(savedOptional) : [];
 
   return (
     <Dialog open={open} onOpenChange={next => { if (!pending) setOpen(next); }}>
@@ -148,6 +152,7 @@ export function WidgetGalleryModal({
               </h3>
               <div className="space-y-3">
                 {Object.entries(preferences.coreWidgets || {})
+                  .filter(([id]) => registeredWidgetMetadata("coreWidgets", id))
                   .sort((a, b) => a[1].order - b[1].order)
                   .map(([id, config]) => {
                     const info = WIDGET_INFO[id] || {
@@ -198,48 +203,47 @@ export function WidgetGalleryModal({
                 Detailed Analysis
               </h3>
               <div className="space-y-3">
-                {Object.entries(preferences.optionalWidgets || {})
-                  .sort((a, b) => a[1].order - b[1].order)
-                  .map(([id, config]) => {
-                    const info = WIDGET_INFO[id] || {
-                      title: id,
-                      description: "Widget",
-                      icon: LayoutGrid,
-                    };
-                    const Icon = info.icon;
+                {optional.map(({ id, enabled }) => {
+                  const metadata = OPTIONAL_WIDGET_METADATA[id];
+                  const info = WIDGET_INFO[id] || {
+                    title: metadata.label,
+                    description: metadata.description,
+                    icon: BarChart3,
+                  };
+                  const Icon = info.icon;
 
-                    return (
-                      <div
-                        key={id}
-                        className={cn(
-                          "flex items-center justify-between p-3 rounded-lg border",
-                          config.enabled
-                            ? "bg-card border-border"
-                            : "bg-muted/30 border-transparent"
-                        )}
-                      >
-                        <div className="flex items-center gap-3">
-                          <div className="p-2 rounded-md bg-secondary text-secondary-foreground">
-                            <Icon className="h-4 w-4" />
-                          </div>
-                          <div>
-                            <p className="font-medium text-sm">{info.title}</p>
-                            <p className="text-xs text-muted-foreground">
-                              {info.description}
-                            </p>
-                          </div>
+                  return (
+                    <div
+                      key={id}
+                      className={cn(
+                        "flex items-center justify-between p-3 rounded-lg border",
+                        enabled
+                          ? "bg-card border-border"
+                          : "bg-muted/30 border-transparent"
+                      )}
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="p-2 rounded-md bg-secondary text-secondary-foreground">
+                          <Icon className="h-4 w-4" />
                         </div>
-                        <Switch
-                          aria-label={`Show ${info.title}`}
-                          disabled={pending}
-                          checked={config.enabled}
-                          onCheckedChange={(checked) =>
-                            changeWidget("optionalWidgets", id, checked)
-                          }
-                        />
+                        <div>
+                          <p className="font-medium text-sm">{info.title}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {info.description}
+                          </p>
+                        </div>
                       </div>
-                    );
-                  })}
+                      <Switch
+                        aria-label={`Show ${info.title}`}
+                        disabled={pending}
+                        checked={enabled}
+                        onCheckedChange={(checked) =>
+                          changeWidget("optionalWidgets", id, checked)
+                        }
+                      />
+                    </div>
+                  );
+                })}
               </div>
             </section>
           </div>

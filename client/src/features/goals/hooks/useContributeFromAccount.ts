@@ -6,7 +6,9 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { ApiError } from "@/lib/api";
 import { useHouseholdActionMutation } from "@/hooks/household-action-online";
+import { refreshGoalContributionReports } from "@/lib/goal-contribution-report-refresh";
 import { invalidateGoalsAfterWrite } from "@/lib/goal-detail-freshness";
+import { captureOperationLifetime } from "@/lib/operation-lifetime";
 import { normalizeGoalResult, type GoalWire } from "../goalMoney";
 import { transactionKeys } from "@/hooks/useTransactions";
 import { accountKeys } from "@/hooks/useAccounts";
@@ -48,7 +50,10 @@ export function useContributeFromAccount(goalId: string) {
       });
       return normalizeGoalResult(res.data);
     },
-    onSuccess: () => {
+    onMutate: captureOperationLifetime,
+    onSuccess: (_result, _variables, operation) => {
+      // Transaction invalidation below already refreshes the savings breakdown.
+      refreshGoalContributionReports(queryClient, operation, false);
       void invalidateGoalsAfterWrite(queryClient);
       queryClient.invalidateQueries({ queryKey: transactionKeys.all });
       queryClient.invalidateQueries({ queryKey: accountKeys.all });

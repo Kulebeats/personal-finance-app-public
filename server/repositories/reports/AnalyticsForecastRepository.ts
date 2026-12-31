@@ -1,6 +1,6 @@
 import type { MoneyDto } from "@shared/money";
 import {
-  DEFAULT_CUSTOM_CHART_PERIOD, canUseCustomChartMetric, customChartComparison, customChartGroup,
+  DEFAULT_CUSTOM_CHART_PERIOD, canUseCustomChartMetric, customChartComparison, customChartGroup, isCustomComparisonYear,
   type CustomChartPeriod, type CustomChartQueryConfig, type ReportsCashflowResponse, type ReportsCustomResponse, type ReportsNetWorthResponse,
 } from "@shared/reports";
 import { ValidationError } from "../../core/errors";
@@ -11,19 +11,23 @@ import { addCalendarMonths } from "../../services/goal/goalCalendarDays";
 import { householdToday, HouseholdCalendarUnavailable } from "../../services/householdCalendarToday";
 import { moneyFromDto, percentOf } from "./moneyUtils";
 import { monthOf, monthsBetween } from "./netWorthGaps";
-import type { SpendingReportRepository } from "./SpendingReportRepository";
 import type { CashflowReportRepository } from "./CashflowReportRepository";
 import type { NetWorthReportRepository } from "./NetWorthReportRepository";
 import type Decimal from "decimal.js";
-import { chartAmount, chartPercent, chartPoints, chartTotals, type ChartRow } from "./customChartMoney";
+import { chartAmount, chartPercent, chartPoints, projectChartAmounts, type ChartRow } from "./customChartMoney";
+import {
+  cashflowComparisonValue, customChartComparisonFromPair, customChartNetWorth, customComparisonRanges,
+  groupedComparisonValue, netWorthComparisonValue, readCustomCashflowPair, readCustomGroupedPair, type CustomChartSpendingReader,
+} from "./customChartComparison";
 
 const MAX_CHART_GROUPS = 25;
 
 export type AnalyticsForecastContext = {
   getHouseholdCurrency: (householdId: string) => Promise<string>;
-  spending: Pick<SpendingReportRepository, "getSpendingBreakdown">;
+  getHouseholdToday?: (householdId: string) => Promise<string>;
+  spending: CustomChartSpendingReader;
   cashflow: Pick<CashflowReportRepository, "getCashflow">;
-  netWorth: Pick<NetWorthReportRepository, "getNetWorth">;
+  netWorth: Pick<NetWorthReportRepository, "getNetWorth"> & Partial<Pick<NetWorthReportRepository, "getNetWorthComparison">>;
 };
 
 /** How far into its month a date falls, up to 1 on the last day. */
@@ -212,6 +216,10 @@ export async function executeCustomChart(
 ): Promise<ReportsCustomResponse> {
   const { config, from, to, scope = "household", userId } = body;
   if (!canUseCustomChartMetric(config.primaryMetric)) throw new ValidationError("Unsupported custom chart metric");
+  const compare = config.showComparison === true;
+  if (compare && !isCustomComparisonYear(from, to)) {
+    throw new ValidationError("Last year comparison requires a full calendar year");
+  }
   const groupBy = customChartGroup(config.primaryMetric, config.groupBy);
   if (config.groupBy && config.groupBy !== "none" && !groupBy) {
     throw new ValidationError("Only income and expenses can be grouped");
@@ -219,7 +227,9 @@ export async function executeCustomChart(
   const secondaryMetric = customChartComparison(config.primaryMetric, groupBy, config.secondaryMetric);
   const period = config.period ?? DEFAULT_CUSTOM_CHART_PERIOD;
   const currency = await ctx.getHouseholdCurrency(householdId);
-  // Every value is summed in Money; one in another currency is a missing rate.
+  const readToday = ctx.getHouseholdToday ?? ((id: string) => householdToday(db, id));
+  const reader = { scope: scope as "household" | "mine", userId };
+  // A value in another currency is a missing rate.
   const amount = (value?: MoneyDto | null) => chartAmount(value, currency);
 
   // Validate time window (max 36 months)
@@ -235,18 +245,14 @@ export async function executeCustomChart(
   let rows: ChartRow[] = [];
   let breakdownTotal: Decimal | undefined;
   let savingsRateTotal: number | undefined;
+  let comparison: ReportsCustomResponse["comparison"];
 
   if (groupBy) {
-    const type = config.primaryMetric === "income" ? "income" : "expense";
-
-    const breakdown = await ctx.spending.getSpendingBreakdown(householdId, {
-      from,
-      to,
-      groupBy,
-      type,
-      scope: scope as "household" | "mine",
-      userId,
-    });
+    const type: "income" | "expense" = config.primaryMetric === "income" ? "income" : "expense";
+    const query = { from, to, groupBy, type, ...reader };
+    const pair = compare ? await readCustomGroupedPair(householdId, query, ctx.spending, readToday) : undefined;
+    const breakdown = pair ? pair.current : await ctx.spending.getSpendingBreakdown(householdId, query);
+    if (pair) comparison = customChartComparisonFromPair(pair, config.primaryMetric, currency, groupedComparisonValue);
 
     // Max 25 buckets
     rows = breakdown.items.slice(0, MAX_CHART_GROUPS).map((item) => ({
@@ -259,35 +265,50 @@ export async function executeCustomChart(
     let seriesData: ChartRow[] = [];
 
     if (config.primaryMetric === "netWorth") {
-      const result = await ctx.netWorth.getNetWorth(householdId, {
-        from,
-        to,
-        interval: "month",
-        scope: scope as "household" | "mine",
-        userId,
-      });
-      // Net worth is a balance. The source is ordered by date, so keep the
-      // last observation in each period and skip periods without an observation.
+      const today = compare ? await readToday(householdId) : await ctx.getHouseholdToday?.(householdId);
+      const through = today && today < to ? today : to;
+      const query = { from, to: through < from ? to : through, interval: "month" as const, ...reader };
+      const ranges = compare && today ? customComparisonRanges({ from, to }, today) : null;
+      const paired = ranges && ctx.netWorth.getNetWorthComparison
+        ? await ctx.netWorth.getNetWorthComparison(householdId, query, ranges.previous)
+        : null;
+      const result = paired?.current ?? await ctx.netWorth.getNetWorth(householdId, query);
+      const { metadata: netWorth, history } = customChartNetWorth(result, { from, to: through }, currency);
       const balances = new Map<string, ChartRow>();
-      for (const point of result.series[0]?.data ?? []) {
-        const label = chartPeriodLabel(point.x, period, point.x);
-        const key = period === "monthly" ? point.x.slice(0, 7) : label;
-        balances.set(key, { label, primary: amount(point.y) });
+      for (const { x, primary } of history) {
+        const label = chartPeriodLabel(x, period, x);
+        const key = period === "monthly" ? monthOf(x) : label;
+        balances.set(key, { label, primary });
       }
-      seriesData = [...balances.values()];
+      if (compare) {
+        const previous = ranges && paired?.previous
+          ? customChartNetWorth(paired.previous, ranges.previous, currency).metadata : null;
+        comparison = customChartComparisonFromPair({ ranges, current: netWorth, previous }, config.primaryMetric, currency, netWorthComparisonValue);
+      }
+      const recorded = [...balances.values()];
+      const latest = recorded.at(-1);
+      return {
+        config: { ...config, secondaryMetric },
+        netWorth,
+        ...(compare ? { comparison } : {}),
+        ...(latest
+          ? projectChartAmounts(recorded, { hasSecondary: false, total: latest.primary, currency })
+          : { data: [], totals: { primary: 0 } }),
+      };
     } else {
-      const cashflowData = await ctx.cashflow.getCashflow(householdId, {
-        from,
-        to,
-        interval: "month",
-        scope: scope as "household" | "mine",
-        userId,
-      });
+      const query = { from, to, interval: "month" as const, ...reader };
+      const pair = compare ? await readCustomCashflowPair(householdId, query,
+        (range, snapshot) => ctx.cashflow.getCashflow(householdId, { ...query, ...range }, snapshot)) : undefined;
+      const cashflowData = pair ? pair.current : await ctx.cashflow.getCashflow(householdId, query);
+      if (pair) comparison = customChartComparisonFromPair(pair, config.primaryMetric, currency, cashflowComparisonValue);
       if (config.primaryMetric === "savingsRate") {
         savingsRateTotal = cashflowData.totals.savingsRate;
       }
 
-      seriesData = bucketChartCashflow(cashflowData.series, period, currency).map((s) => {
+      const { series } = cashflowData;
+      // Cashflow orders started months first, including the current partial month.
+      const elapsedMonths = cashflowData.range?.elapsedPeriods ?? series.length;
+      seriesData = bucketChartCashflow(series.slice(0, elapsedMonths), period, currency).map((s) => {
         let primary: Decimal;
         switch (config.primaryMetric) {
           case "income":
@@ -330,9 +351,11 @@ export async function executeCustomChart(
   return {
     chartId: config.name ? undefined : undefined,
     config: { ...config, secondaryMetric },
-    data: chartPoints(rows),
-    totals: savingsRateTotal === undefined
-      ? chartTotals(rows, !!secondaryMetric, breakdownTotal)
-      : { primary: savingsRateTotal },
+    ...(compare ? { comparison } : {}),
+    ...(savingsRateTotal === undefined
+      ? projectChartAmounts(rows, {
+        hasSecondary: !!secondaryMetric, total: breakdownTotal, currency: config.primaryMetric === "savingsRate" ? undefined : currency,
+      })
+      : { data: chartPoints(rows), totals: { primary: savingsRateTotal } }),
   };
 }

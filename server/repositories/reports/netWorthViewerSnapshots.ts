@@ -11,7 +11,7 @@
  * a hidden amount be derived by subtraction. A capture that cannot be proven
  * account by account (investments, unproven FX, omitted accounts) is withheld.
  */
-import { and, eq, gte, inArray, lte, type SQL, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, lte, or, type SQL, sql } from "drizzle-orm";
 import { accounts, householdMembers, netWorthSnapshots } from "@shared/schema";
 import { db } from "../../db";
 import type { TransactionType } from "../../utils/withTransaction";
@@ -22,6 +22,7 @@ import { ForbiddenError } from "../../core/errors";
 import { Money } from "../../core/money";
 import { decodeCapturedWorth } from "../CapturedWorthProof";
 import { moneyFromValue } from "./moneyUtils";
+import type { DateRangeFilter } from "./types";
 
 export interface ViewerSnapshot {
   date: string;
@@ -51,9 +52,11 @@ async function hasHiddenAccount(tx: TransactionType, actor: HouseholdContext): P
   return Boolean(hidden);
 }
 
-/** Reads the captures in range and the reader's current access in one read-only snapshot. */
-export function readViewerSnapshots(householdId: string, userId: string, range: { from: string; to: string },
-  fxRateExpr: SQL): Promise<ViewerSnapshot[]> {
+const inRange = ({ from, to }: DateRangeFilter) => and(gte(netWorthSnapshots.date, from), lte(netWorthSnapshots.date, to));
+
+/** Reads the requested captures and the reader's current access in one read-only snapshot. */
+export function readViewerSnapshots(householdId: string, userId: string, range: DateRangeFilter,
+  fxRateExpr: SQL, previousRange?: DateRangeFilter): Promise<ViewerSnapshot[]> {
   return db.transaction(async (tx) => {
     const [member] = await tx.select({ role: householdMembers.role }).from(householdMembers)
       .where(and(eq(householdMembers.householdId, householdId), eq(householdMembers.userId, userId))).limit(1);
@@ -67,8 +70,8 @@ export function readViewerSnapshots(householdId: string, userId: string, range: 
       accountBalances: netWorthSnapshots.accountBalances, provenance: netWorthSnapshots.provenance,
       fxRate: sql<string | number | null>`${fxRateExpr}`,
     }).from(netWorthSnapshots)
-      .where(and(eq(netWorthSnapshots.householdId, householdId), gte(netWorthSnapshots.date, range.from),
-        lte(netWorthSnapshots.date, range.to)))
+      .where(and(eq(netWorthSnapshots.householdId, householdId),
+        previousRange ? or(inRange(range), inRange(previousRange)) : inRange(range)))
       .orderBy(netWorthSnapshots.date);
     if (!rows.length) return [];
 

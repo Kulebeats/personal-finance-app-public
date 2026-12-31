@@ -36,9 +36,9 @@ function report(income: string, expenses: string, netSavings: string, saved = "0
 }
 
 const confirmed = report("125.25", "100.00", "25.25");
-const comparison = (incomeChangePct: number): ReportsAnnualResponse["comparison"] => ({
-  incomeChangePct, expensesChangePct: 0, savingsContributionsChangePct: 0,
-  netSavingsChangePct: 0, debtPaidChangePct: 0, netWorthChangePct: 0,
+const comparison = (incomeChangePct: number, netSavingsChangePct = 0): ReportsAnnualResponse["comparison"] => ({
+  incomeChangePct, expensesChangePct: 0, savingsContributionsChangePct: 91,
+  netSavingsChangePct, debtPaidChangePct: 0, netWorthChangePct: 0,
   previousRange: { from: "2025-01-01", to: "2025-05-17" },
 });
 let client: QueryClient | undefined;
@@ -100,27 +100,47 @@ it("shows exact USD cents and the negative reported net in the viewer's EU forma
   annual.mockReturnValueOnce(pending.promise);
   show();
   expect(await screen.findByText("Loading annual data...")).toBeInTheDocument();
-  expect(screen.queryByText("Net Position")).not.toBeInTheDocument();
+  expect(screen.queryByText("Net Savings")).not.toBeInTheDocument();
   await act(async () => pending.resolve(response(report("90071992547409.93", "90071992547409.94", "-0.01", "0.05"))));
 
   expect(await screen.findByText("$90.071.992.547.409,93", { exact: true })).toBeInTheDocument();
   expect(metric("Income").getByText("$90.071.992.547.409,93", { exact: true })).toBeInTheDocument();
   expect(metric("Expenses").getByText("$90.071.992.547.409,94", { exact: true })).toBeInTheDocument();
-  expect(metric("Saved").getByText("$0,05", { exact: true })).toBeInTheDocument();
-  expect(metric("Net Position").getByText("-$0,01", { exact: true })).toBeInTheDocument();
+  expect(metric("Net Savings").getByText("-$0,01", { exact: true })).toBeInTheDocument();
+  expect(screen.getAllByText("-$0,01", { exact: true })).toHaveLength(1);
+  expect(screen.queryByText(/^(Saved|Net Position)$/)).not.toBeInTheDocument();
+  expect(screen.queryByText("$0,05", { exact: true })).not.toBeInTheDocument();
   expect(annual.mock.calls).toEqual([get]);
 });
 
 it("shows genuine zero totals as money rather than an unavailable report", async () => {
   const { annual, show } = setup();
-  annual.mockResolvedValueOnce(response(report("0.00", "0.00", "0.00")));
+  annual.mockResolvedValueOnce(response({
+    ...report("0.00", "0.00", "0.00", "14.25"),
+    comparison: { ...comparison(0), noBasis: ["netSavings"] },
+  }));
   show();
 
   await waitFor(() => expect(metric("Income").getByText("$0,00", { exact: true })).toBeInTheDocument());
   expect(metric("Expenses").getByText("$0,00", { exact: true })).toBeInTheDocument();
-  expect(metric("Saved").getByText("$0,00", { exact: true })).toBeInTheDocument();
-  expect(metric("Net Position").getByText(/^\+?\$0,00$/)).toBeInTheDocument();
+  expect(metric("Net Savings").getByText("+$0,00", { exact: true })).toBeInTheDocument();
+  expect(metric("Net Savings").queryByText(/%$/)).not.toBeInTheDocument();
+  expect(screen.queryByText("$14,25", { exact: true })).not.toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it.each([
+  ["missing", undefined],
+  ["invalid", money("0.001", "ZMW")],
+] as const)("renders the confirmed net savings when the legacy savings value is %s", async (_case, oldAmount) => {
+  const { annual, show } = setup();
+  annual.mockResolvedValueOnce(response({ ...confirmed, totals: { ...confirmed.totals, savingsContributions: oldAmount } }));
+  show();
+
+  expect(await screen.findByText("+$25,25", { exact: true })).toBeInTheDocument();
+  expect(metric("Net Savings").getByText("+$25,25", { exact: true })).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(annual.mock.calls).toEqual([get]);
 });
 
 it("waits for the first annual read offline and shows confirmed zero in the household's new year", async () => {
@@ -136,13 +156,13 @@ it("waits for the first annual read offline and shows confirmed zero in the hous
   await waitFor(() => expect(queryClient.getQueryState(newYearKey)?.fetchStatus).toBe("paused"));
   expect(screen.getByRole("status")).toHaveTextContent("Connect to the internet to load annual data.");
   expect(annual).not.toHaveBeenCalled();
-  expect(screen.queryByText("Net Position")).not.toBeInTheDocument();
+  expect(screen.queryByText("Net Savings")).not.toBeInTheDocument();
   expect(screen.queryByText("$0,00", { exact: true })).not.toBeInTheDocument();
 
   act(() => onlineManager.setOnline(true));
   expect(await screen.findByRole("heading", { name: "2027 Summary" })).toBeInTheDocument();
-  expect(screen.getAllByText("$0,00", { exact: true })).toHaveLength(3);
-  expect(metric("Net Position").getByText("+$0,00", { exact: true })).toBeInTheDocument();
+  expect(screen.getAllByText("$0,00", { exact: true })).toHaveLength(2);
+  expect(metric("Net Savings").getByText("+$0,00", { exact: true })).toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(annual.mock.calls).toEqual([["GET", "/api/reports/annual?year=2027&compareYear=2026&timezone=America%2FLos_Angeles"]]);
 });
@@ -160,7 +180,7 @@ it("labels a paused and then active refresh while retaining confirmed annual fig
   });
   expect(await screen.findByRole("status")).toHaveTextContent("Offline. Showing last saved annual data.");
   expect(queryClient.getQueryState(key)?.fetchStatus).toBe("paused");
-  expect(metric("Net Position").getByText("+$25,25", { exact: true })).toBeVisible();
+  expect(metric("Net Savings").getByText("+$25,25", { exact: true })).toBeVisible();
   expect(annual.mock.calls).toEqual([get]);
 
   act(() => onlineManager.setOnline(true));
@@ -179,21 +199,28 @@ it.each([
   { problem: "missing net savings", body: { ...confirmed, totals: { ...confirmed.totals, netSavings: undefined } } },
   { problem: "invalid amount", body: { ...confirmed, totals: { ...confirmed.totals, expenses: money("100x") } } },
   { problem: "mixed currencies", body: { ...confirmed, totals: {
-    ...confirmed.totals, savingsContributions: money("0.00", "ZMW"),
+    ...confirmed.totals, netSavings: money("25.25", "ZMW"),
   } } },
+  { problem: "invalid base currency", body: { ...confirmed, baseCurrency: "usd", totals: {
+    ...confirmed.totals, income: money("125.25", "usd"), expenses: money("100.00", "usd"), netSavings: money("25.25", "usd"),
+  } } },
+  ...(["income", "expenses", "netSavings"] as const).map((field) => ({
+    problem: `sub-cent ${field}`,
+    body: { ...confirmed, totals: { ...confirmed.totals, [field]: money("-0.001") } },
+  })),
 ])("withholds $problem and recovers with another annual GET", async ({ body }) => {
   const { annual, show, user } = setup();
   annual.mockResolvedValueOnce(response(body));
   show();
 
   expect(await screen.findByRole("alert")).toHaveTextContent("Unable to load annual summary");
-  expect(screen.queryByText("Net Position")).not.toBeInTheDocument();
+  expect(screen.queryByText("Net Savings")).not.toBeInTheDocument();
   expect(screen.queryByText("Income", { exact: true })).not.toBeInTheDocument();
   expect(screen.queryByText(/\$0[,.]00/)).not.toBeInTheDocument();
   await user.click(retry());
 
   expect(await screen.findByText("$125,25", { exact: true })).toBeInTheDocument();
-  expect(metric("Net Position").getByText("+$25,25", { exact: true })).toBeInTheDocument();
+  expect(metric("Net Savings").getByText("+$25,25", { exact: true })).toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(annual.mock.calls).toEqual([get, get]);
 });
@@ -208,19 +235,19 @@ it("hides cached totals on a failed refresh and replaces them after Retry", asyn
   expect(await screen.findByRole("alert")).toHaveTextContent("Unable to load annual summary");
   expect(queryClient.getQueryData(key)).toEqual(confirmed);
   expect(container).not.toHaveTextContent(diagnostic);
-  expect(container).not.toHaveTextContent(/\$125,25|\$25,25|Net Position/);
+  expect(container).not.toHaveTextContent(/\$125,25|\$25,25|Net Savings/);
 
   annual.mockResolvedValueOnce(response(report("142.67", "100.00", "42.67")));
   await user.click(retry());
   expect(await screen.findByText("$142,67", { exact: true })).toBeInTheDocument();
-  expect(metric("Net Position").getByText("+$42,67", { exact: true })).toBeInTheDocument();
+  expect(metric("Net Savings").getByText("+$42,67", { exact: true })).toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(annual.mock.calls).toEqual([get, get, get]);
 });
 
 it("keeps declined figures and comparisons hidden through paused, failed and successful same-year retries", async () => {
   const { annual, queryClient, show, user } = setup();
-  const warm = { ...confirmed, comparison: comparison(37.5) };
+  const warm = { ...confirmed, comparison: comparison(37.5, 12.5) };
   const firstRefresh = Promise.withResolvers<Response>();
   const failedRetry = Promise.withResolvers<Response>();
   const recovered = Promise.withResolvers<Response>();
@@ -229,10 +256,12 @@ it("keeps declined figures and comparisons hidden through paused, failed and suc
   const { container } = show();
   expect(await screen.findByText("$125,25", { exact: true })).toBeVisible();
   expect(screen.getByText("+38%", { exact: true })).toBeVisible();
+  expect(metric("Net Savings").getByText("+13%", { exact: true })).toBeVisible();
+  expect(screen.queryByText("+91%", { exact: true })).not.toBeInTheDocument();
   expect(screen.getByText(/^Changes compare with/)).toBeVisible();
 
   const expectWithheld = () => {
-    expect(container).not.toHaveTextContent(/\$125,25|\$25,25|Net Position|\+38%|Changes compare with/);
+    expect(container).not.toHaveTextContent(/\$125,25|\$25,25|Net Savings|\+38%|\+13%|Changes compare with/);
     expect(container).not.toHaveTextContent(diagnostic);
     expect(container).not.toHaveTextContent(privateDetail);
   };
@@ -272,7 +301,8 @@ it("keeps declined figures and comparisons hidden through paused, failed and suc
   expectWithheld();
   await act(async () => recovered.resolve(response({ ...report("142.67", "100.00", "42.67"), comparison: comparison(-15) })));
   expect(await screen.findByText("$142,67", { exact: true })).toBeInTheDocument();
-  expect(metric("Net Position").getByText("+$42,67", { exact: true })).toBeVisible();
+  expect(metric("Net Savings").getByText("+$42,67", { exact: true })).toBeVisible();
+  expect(metric("Net Savings").getByText("0%", { exact: true })).toBeVisible();
   expect(screen.getByText("-15%", { exact: true })).toBeVisible();
   expect(screen.queryByText("+38%", { exact: true })).not.toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();

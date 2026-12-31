@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import Decimal from "decimal.js";
@@ -68,6 +68,10 @@ function mount() {
   return { client, ...render(<QueryClientProvider client={client}><AnnualSummaryWidget /></QueryClientProvider>) };
 }
 
+async function incomeDetails() {
+  return (await screen.findByText("Total Income")).parentElement!;
+}
+
 afterEach(() => {
   cleanup();
   for (const client of clients.splice(0)) client.clear();
@@ -79,11 +83,12 @@ afterEach(() => {
 it("shows no change for a figure last year has nothing to compare with", async () => {
   const report = annual(4, [120, 360, 480, 240], 0);
   fetchReport.mockResolvedValueOnce(success({ ...report, comparison: {
-    ...report.comparison, expensesChangePct: -20, noBasis: ["income", "savingsContributions", "debtPaid", "netWorth"],
+    ...report.comparison, expensesChangePct: -20,
+    noBasis: ["income", "savingsContributions", "netSavings", "debtPaid", "netWorth"],
   } }));
 
   mount();
-  expect(await screen.findByRole("heading", { name: "ZMW 1200.00" })).toBeInTheDocument();
+  expect(within(await incomeDetails()).getByRole("heading", { name: "ZMW 1200.00" })).toBeInTheDocument();
   expect(screen.getAllByText(/%$/).map((badge) => badge.textContent)).toEqual(["-20.0%"]);
 });
 
@@ -101,17 +106,18 @@ it("withholds warm summary values, badges and sparklines through a same-key refu
   const { client, container } = mount();
   const user = userEvent.setup();
   const queryKey = reportKeys.annual({ year: 2026, compareYear: 2025, timezone: "Africa/Lusaka" });
-  expect(await screen.findByRole("heading", { name: "ZMW 1200.00" })).toBeInTheDocument();
+  const initialIncome = await incomeDetails();
+  expect(within(initialIncome).getByRole("heading", { name: "ZMW 1200.00" })).toBeInTheDocument();
   expect(screen.getByText("Avg ZMW 300.00 / mo")).toBeInTheDocument();
   expect(screen.getByText("+37.5%")).toBeInTheDocument();
-  const originalLine = container.querySelector("svg polyline");
+  const originalLine = initialIncome.querySelector("svg polyline");
   expect(originalLine).toBeInTheDocument();
   const originalPoints = originalLine?.getAttribute("points");
   expect(originalPoints).toBeTruthy();
 
   function expectWithheld() {
-    expect(screen.queryByRole("heading", { name: "ZMW 1200.00" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "ZMW 0.00" })).not.toBeInTheDocument();
+    expect(screen.queryAllByRole("heading", { name: "ZMW 1200.00" })).toHaveLength(0);
+    expect(screen.queryAllByRole("heading", { name: "ZMW 0.00" })).toHaveLength(0);
     expect(screen.queryByText("Avg ZMW 300.00 / mo")).not.toBeInTheDocument();
     expect(screen.queryAllByText(/^Avg ZMW/)).toHaveLength(0);
     expect(screen.queryByText("+37.5%")).not.toBeInTheDocument();
@@ -146,10 +152,11 @@ it("withholds warm summary values, badges and sparklines through a same-key refu
   await waitFor(() => expect(fetchReport).toHaveBeenCalledTimes(4));
   expectWithheld();
   await act(async () => recovered.resolve(success(latest)));
-  expect(await screen.findByRole("heading", { name: "ZMW 600.00" })).toBeInTheDocument();
+  const latestIncome = await incomeDetails();
+  expect(within(latestIncome).getByRole("heading", { name: "ZMW 600.00" })).toBeInTheDocument();
   expect(screen.getByText("Avg ZMW 120.00 / mo")).toBeInTheDocument();
   expect(screen.getByText("-15.0%")).toBeInTheDocument();
-  const recoveredLine = container.querySelector("svg polyline");
+  const recoveredLine = latestIncome.querySelector("svg polyline");
   expect(recoveredLine).toBeInTheDocument();
   expect(recoveredLine?.getAttribute("points")).not.toBe(originalPoints);
   expect(screen.queryByText("+37.5%")).not.toBeInTheDocument();
@@ -204,7 +211,7 @@ it("plots only contiguous verified net-worth changes, preserving a genuine zero"
     expect(y).toBeCloseTo(expected[index][1]);
   });
   expect(netWorth.parentElement!.querySelector("circle")).toBeNull();
-  const cashflow = screen.getByRole("heading", { name: "ZMW 1200.00" });
+  const cashflow = within(await incomeDetails()).getByRole("heading", { name: "ZMW 1200.00" });
   expect(cashflow.parentElement!.querySelectorAll("polyline")).toHaveLength(1);
   expect(screen.getByText("Avg ZMW 133.33 / mo")).toBeInTheDocument();
 });
@@ -234,7 +241,7 @@ it("keeps totals and cashflow when an older server sends no captured net-worth c
   const netWorth = await screen.findByRole("heading", { name: "ZMW 205.00" });
   expect(netWorth.parentElement!.querySelector("polyline, circle")).toBeNull();
   expect(screen.getByText("Latest value")).toBeInTheDocument();
-  const cashflow = screen.getByRole("heading", { name: "ZMW 1200.00" });
+  const cashflow = within(await incomeDetails()).getByRole("heading", { name: "ZMW 1200.00" });
   expect(cashflow.parentElement!.querySelectorAll("polyline")).toHaveLength(1);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
@@ -260,7 +267,7 @@ it("withholds the summary if a response omits the elapsed-month divisor", async 
   const { container } = mount();
 
   expect(await screen.findByRole("alert")).toHaveTextContent("Unable to load annual summary");
-  expect(screen.queryByRole("heading", { name: "ZMW 1200.00" })).not.toBeInTheDocument();
+  expect(screen.queryAllByRole("heading", { name: "ZMW 1200.00" })).toHaveLength(0);
   expect(screen.queryByText("Avg ZMW 100.00 / mo")).not.toBeInTheDocument();
   expect(container.querySelector("svg polyline")).toBeNull();
 });

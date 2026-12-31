@@ -104,7 +104,7 @@ it("displays all five exact ZMW totals and rounds half-cent monthly averages fro
   const expected = [
     ["Total Income", "K90,071,992,547,409.93", "Avg K45,035,996,273,704.97 / mo"],
     ["Total Expenses", "K81,111,111,111,111.91", "Avg K40,555,555,555,555.96 / mo"],
-    ["Savings", "K71,234,567,890,123.96", "79.1% savings rate"],
+    ["Net Savings", "K8,960,881,436,298.02", "9.9% net savings rate"],
     ["Debt Paid", "K77,333,333,333,333.91", "Avg K38,666,666,666,666.96 / mo"],
     ["Net Worth", "K95,678,901,234,567.96", "-K90,071,992,547,403.91 since 31 Jan 2026"],
   ] as const;
@@ -114,6 +114,55 @@ it("displays all five exact ZMW totals and rounds half-cent monthly averages fro
     expect(details.getByText(subtitle)).toBeVisible();
   }
   expect(screen.queryByRole("heading", { name: "K78,888,888,888,888.96" })).not.toBeInTheDocument();
+});
+
+it.each([
+  { kind: "unstarted year", elapsedMonths: 0, monthsInRange: 1 },
+  { kind: "conflicting divisors", elapsedMonths: 3, monthsInRange: 2 },
+  { kind: "invalid elapsed count", elapsedMonths: "2", monthsInRange: 2 },
+  { kind: "out-of-range count", elapsedMonths: 13, monthsInRange: 13 },
+  { kind: "missing legacy divisor", elapsedMonths: 2, monthsInRange: undefined },
+])("withholds monthly average subtitles for an $kind while retaining the reported totals", async ({ elapsedMonths, monthsInRange }) => {
+  const unstarted = elapsedMonths === 0;
+  const flowTotals = unstarted ? { income: zero, expenses: zero, debtPaid: zero, netSavings: zero } : totals;
+  const monthly = unstarted
+    ? annual.monthly.map(month => ({ ...month, income: zero, expenses: zero, debtPaid: zero, netSavings: zero }))
+    : annual.monthly;
+  await mount({ ...annual, elapsedMonths, monthsInRange, monthly, totals: { ...totals, ...flowTotals } });
+
+  for (const [title, amount] of [
+    ["Total Income", "K90,071,992,547,409.93"], ["Total Expenses", "K81,111,111,111,111.91"],
+    ["Debt Paid", "K77,333,333,333,333.91"],
+  ]) {
+    const details = await card(title);
+    expect(details.getByRole("heading", { name: unstarted ? "K0.00" : amount })).toBeVisible();
+    expect(details.getByText("Monthly average unavailable")).toBeVisible();
+    expect(details.queryByText(/^Avg /)).not.toBeInTheDocument();
+  }
+  if (unstarted) {
+    for (const title of ["Total Income", "Total Expenses", "Net Savings", "Debt Paid"]) {
+      expect(screen.getByText(title, { exact: true }).parentElement?.querySelector("polyline, circle")).toBeNull();
+    }
+  }
+});
+
+it("uses only chronological started months for all four flow sparklines and the monthly subtitles", async () => {
+  const monthly = annual.monthly.map((month, index) => {
+    const [income, expenses, netSavings, debtPaid] = [["30.00", "12.00", "18.00", "6.00"],
+      ["0.00", "0.00", "0.00", "0.00"], ["15.00", "6.00", "9.00", "3.00"]][index]
+      ?? ["0.00", "0.00", "0.00", "0.00"];
+    return { ...month, income: money(income), expenses: money(expenses), netSavings: money(netSavings), debtPaid: money(debtPaid) };
+  }).reverse();
+  await mount({ ...annual, elapsedMonths: 3, monthsInRange: 3, monthly, totals: { ...totals,
+    income: money("45.00"), expenses: money("18.00"), netSavings: money("27.00"), debtPaid: money("9.00") } });
+
+  for (const title of ["Total Income", "Total Expenses", "Net Savings", "Debt Paid"]) {
+    const label = await screen.findByText(title, { exact: true });
+    expect(label.parentElement?.querySelector("polyline")).toHaveAttribute("points", "0,0 40,24 80,12");
+  }
+  for (const [title, average] of [["Total Income", "15.00"], ["Total Expenses", "6.00"], ["Debt Paid", "3.00"]]) {
+    expect((await card(title)).getByText(`Avg K${average} / mo`)).toBeVisible();
+  }
 });
 
 it("keeps the exact legacy net-worth total when the report has no current-year history field", async () => {
@@ -135,11 +184,11 @@ it.each([
   expect(netWorth.queryByRole("heading", { name: "K0.00" })).not.toBeInTheDocument();
 });
 
-it("withholds invalid amounts and averages while still showing valid savings and recorded net worth", async () => {
+it("withholds invalid amounts and averages while still showing valid net savings and recorded net worth", async () => {
   await mount({
     ...annual,
     totals: { ...totals, income: undefined, expenses: money("missing"), debtPaid: money("12.50", "USD"),
-      netWorth: money("missing"), savingsRate: null },
+      netWorth: money("missing"), netSavingsRate: null },
     netWorthInYear: { ...recorded, change: { ...recorded.change, amount: money("34.25", "USD") } },
   });
   for (const title of ["Total Income", "Total Expenses", "Debt Paid"]) {
@@ -148,9 +197,9 @@ it("withholds invalid amounts and averages while still showing valid savings and
     expect(details.getByText("Monthly average unavailable")).toBeVisible();
     expect(details.queryByText(/^Avg /)).not.toBeInTheDocument();
   }
-  const savings = await card("Savings");
-  expect(savings.getByRole("heading", { name: "K71,234,567,890,123.96" })).toBeVisible();
-  expect(savings.getByText("Savings rate unavailable")).toBeVisible();
+  const savings = await card("Net Savings");
+  expect(savings.getByRole("heading", { name: "K8,960,881,436,298.02" })).toBeVisible();
+  expect(savings.getByText("Net savings rate unavailable")).toBeVisible();
   const netWorth = await card("Net Worth");
   expect(netWorth.getByRole("heading", { name: "K95,678,901,234,567.96" })).toBeVisible();
   expect(netWorth.getByText("As of 28 Feb 2026")).toBeVisible();
@@ -158,11 +207,33 @@ it("withholds invalid amounts and averages while still showing valid savings and
 });
 
 it.each([
-  ["missing report currency", { baseCurrency: undefined }],
-  ["invalid report currency", { baseCurrency: "not-a-currency" }],
-  ["missing totals", { totals: undefined }],
+  { kind: "missing", amount: undefined, rate: undefined, change: undefined },
+  { kind: "invalid", amount: money("12.50", "USD"), rate: "9.9", change: "10" },
+])("withholds $kind net savings fields even when legacy contributions are available", async ({ amount, rate, change }) => {
+  await mount({
+    ...annual,
+    totals: { ...totals, netSavings: amount, netSavingsRate: rate },
+    comparison: { netSavingsChangePct: change, savingsContributionsChangePct: 15 },
+    monthly: annual.monthly.map((month) => ({ ...month, netSavings: amount })),
+  });
+
+  const details = (await screen.findByText("Net Savings", { exact: true })).parentElement!;
+  const savings = within(details.parentElement!);
+  expect(savings.getByRole("heading", { name: "Not available" })).toBeVisible();
+  expect(savings.getByText("Net savings rate unavailable")).toBeVisible();
+  expect(savings.queryByText(/%$/)).not.toBeInTheDocument();
+  expect(savings.queryByText("K71,234,567,890,123.96")).not.toBeInTheDocument();
+  expect(details.querySelector("polyline, circle")).toBeNull();
+  expect((await card("Total Income")).getByRole("heading", { name: "K90,071,992,547,409.93" })).toBeVisible();
+});
+
+it.each([
+  ["missing report currency", { ...annual, baseCurrency: undefined }],
+  ["invalid report currency", { ...annual, baseCurrency: "not-a-currency" }],
+  ["missing totals", { ...annual, totals: undefined }],
+  ["a truthy primitive report", "unexpected annual response"],
 ] as const)("offers a fresh read for %s without publishing substitute amounts", async (_case, invalid) => {
-  const { annualReads, replaceReport } = await mount({ ...annual, ...invalid });
+  const { annualReads, replaceReport } = await mount(invalid);
   expect(await screen.findByRole("alert")).toHaveTextContent("Unable to load annual summary");
   expect(screen.queryByText("Total Income", { exact: true })).not.toBeInTheDocument();
   expect(screen.queryByText(/^(?:K|\$)/)).not.toBeInTheDocument();

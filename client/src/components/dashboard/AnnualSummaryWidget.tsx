@@ -1,3 +1,4 @@
+import { isCurrencyCode } from "@shared/denomination";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { TrendingUp, TrendingDown, Loader2 } from "lucide-react";
 import { useFormatters } from "@/contexts/SettingsContext";
@@ -10,7 +11,7 @@ import { WidgetErrorState } from "./WidgetErrorState";
 
 function isReportAmount(value: unknown, currency: string): value is { amount: `${number}`; currency: string } {
   return value != null && typeof value === "object" && "amount" in value && "currency" in value &&
-    typeof value.amount === "string" && /^-?\d+(\.\d+)?$/.test(value.amount) && value.currency === currency;
+    typeof value.amount === "string" && /^-?\d+(?:\.\d{1,2})?$/.test(value.amount) && value.currency === currency;
 }
 
 /**
@@ -30,7 +31,7 @@ export default function AnnualSummaryWidget() {
   const { data: annualData, isLoading, isPending, isPlaceholderData, isError, fetchStatus, error, refetch } = useReportsAnnual({
     year: currentYear,
     compareYear: currentYear - 1,
-  });
+  }, undefined, { retainConfirmedDuringRefresh: true });
 
   const paused = fetchStatus === "paused";
   const refreshing = fetchStatus === "fetching";
@@ -52,11 +53,10 @@ export default function AnnualSummaryWidget() {
   const totals = annualData?.totals;
   const income = totals?.income;
   const expenses = totals?.expenses;
-  const savingsContributions = totals?.savingsContributions;
   const netSavings = totals?.netSavings;
-  if (failed || typeof currency !== "string" || !currency || currency.trim() !== currency ||
+  if (failed || !isCurrencyCode(currency) ||
     !isReportAmount(income, currency) || !isReportAmount(expenses, currency) ||
-    !isReportAmount(savingsContributions, currency) || !isReportAmount(netSavings, currency)) {
+    !isReportAmount(netSavings, currency)) {
     const message = paused ? "Connect to the internet to retry annual data."
       : refreshing ? "Retrying annual data…" : userErrorMessage(error, "We couldn't fetch annual report data.");
     return (
@@ -102,11 +102,12 @@ export default function AnnualSummaryWidget() {
       icon: "↘",
     },
     {
-      label: "Saved",
-      value: savingsContributions,
-      change: annualChangePct(comparison, "savingsContributions"),
+      label: "Net Savings",
+      value: netSavings,
+      amountPrefix: netIsNegative ? "" : "+",
+      change: annualChangePct(comparison, "netSavings"),
       isPositiveGood: true,
-      colorClass: "text-[hsl(var(--widget-savings))]",
+      colorClass: netIsNegative ? "text-[hsl(var(--widget-expense))]" : "text-[hsl(var(--widget-income))]",
       bgClass: "bg-[hsl(var(--widget-savings-light))]",
       borderClass: "border-[hsl(var(--widget-savings)/0.2)]",
       icon: "◆",
@@ -178,6 +179,7 @@ export default function AnnualSummaryWidget() {
                       metric.colorClass
                     )}
                   >
+                    {metric.amountPrefix}
                     {formatCurrency(metric.value.amount, metric.value.currency)}
                   </span>
 
@@ -202,26 +204,6 @@ export default function AnnualSummaryWidget() {
             </div>
           );
         })}
-
-        {/* Net position indicator */}
-        <div className="mt-auto pt-3 border-t border-dashed border-[hsl(var(--widget-gold)/0.3)]">
-          <div className="flex items-center justify-between">
-            <span className="font-body text-[10px] uppercase tracking-[0.15em] text-muted-foreground">
-              Net Position
-            </span>
-            <span
-              className={cn(
-                "font-display text-lg font-semibold",
-                netIsNegative
-                  ? "text-[hsl(var(--widget-expense))]"
-                  : "text-[hsl(var(--widget-income))]"
-              )}
-            >
-              {netIsNegative ? "" : "+"}
-              {formatCurrency(netSavings.amount, netSavings.currency)}
-            </span>
-          </div>
-        </div>
       </CardContent>
     </Card>
   );

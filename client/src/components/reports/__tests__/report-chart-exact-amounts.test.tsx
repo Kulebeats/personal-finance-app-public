@@ -7,6 +7,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { Children, createContext, isValidElement, useContext, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReportsNetWorthResponse } from "@shared/reports";
 import { formatCurrency } from "@/lib/format";
 import {
   DebtToIncomeComparisonWidget,
@@ -123,7 +124,14 @@ describe("report chart amounts", () => {
   });
 
   it("shows a net worth point exactly in the report's currency", () => {
-    reports.netWorth = { series: [{ id: "net", data: [{ x: "2026-01", y: eur(`-${LARGE}`) }] }] };
+    const date = "2026-01-31";
+    const amount = eur(`-${LARGE}`);
+    reports.netWorth = {
+      range: { from: "2026-01-01", to: "2026-12-31", interval: "month", baseCurrency: "EUR" },
+      historyCoverage: "snapshots",
+      latest: { date, netWorth: amount, assets: eur("0.00"), liabilities: eur(LARGE) },
+      series: [{ id: "Net Worth", data: [{ x: date, y: amount }] }],
+    } satisfies ReportsNetWorthResponse;
     render(<NetWorthTrendWidget />);
     expect(tooltip()).toEqual([`Net Worth: -${LARGE_SHOWN}`]);
   });

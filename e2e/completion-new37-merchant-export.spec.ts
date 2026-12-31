@@ -293,6 +293,8 @@ testWithMutants("NEW-35 Merchant Spend tooltips keep each signed USD bucket's ex
   const tooltip = chart.locator(".recharts-tooltip-wrapper");
   await expect(dots).toHaveCount(TOOLTIP_BUCKETS.length);
   for (const [index, bucket] of TOOLTIP_BUCKETS.entries()) {
+    await chart.scrollIntoViewIfNeeded();
+    await expect(chart).toBeInViewport({ ratio: 1 });
     // The line's r=3 dots sit on the plot's horizontal edges. Hover just inside the plot.
     await dots.nth(index).hover({ position: { x: index === 0 ? 4 : 2, y: 2 } });
     await expect(tooltip).toBeVisible();

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import Decimal from "decimal.js";
 import AnnualSummaryWidget from "../AnnualSummaryWidget";
 import * as hooks from "@/hooks/use-reports";
@@ -74,7 +74,7 @@ describe("AnnualSummaryWidget", () => {
     // Check all 5 card titles are present
     expect(screen.getByText("Total Income")).toBeDefined();
     expect(screen.getByText("Total Expenses")).toBeDefined();
-    expect(screen.getByText("Savings")).toBeDefined();
+    expect(screen.getByText("Net Savings")).toBeDefined();
     expect(screen.getByText("Debt Paid")).toBeDefined();
     expect(screen.getByText("Net Worth")).toBeDefined();
   });
@@ -172,6 +172,43 @@ describe("AnnualSummaryWidget", () => {
     // Check for percentage display
     expect(screen.getByText("+10.5%")).toBeDefined();
     expect(screen.getByText("-5.2%")).toBeDefined();
+  });
+
+  it.each([
+    { basis: "an older comparison", noBasis: undefined, change: "-25.0%" },
+    { basis: "only savings contributions lack a baseline", noBasis: ["savingsContributions"], change: "-25.0%" },
+    { basis: "net savings lacks a baseline", noBasis: ["netSavings"], change: null },
+  ])("uses net savings for the figure, rate, trend and comparison when $basis", ({ noBasis, change }) => {
+    (hooks.useReportsAnnual as any).mockReturnValue({
+      data: {
+        year: 2026,
+        baseCurrency: "USD",
+        monthsInRange: 3,
+        totals: {
+          income: money(200), expenses: money(240),
+          netSavings: money(-40), netSavingsRate: -20,
+          savingsContributions: money(70), savingsRate: 35,
+        },
+        comparison: { netSavingsChangePct: -25, savingsContributionsChangePct: 45, noBasis },
+        monthly: [-30, 10, -20].map((amount, index) => ({
+          netSavings: money(amount), savingsContributions: money([45, 20, 5][index]),
+        })),
+      },
+      isLoading: false,
+    });
+
+    render(<AnnualSummaryWidget />);
+
+    const details = screen.getByText("Net Savings").parentElement!;
+    const card = within(details.parentElement!);
+    expect(card.getByRole("heading", { name: "$-40.00" })).toBeVisible();
+    expect(card.getByText("-20.0% net savings rate")).toBeVisible();
+    expect(details.querySelector("polyline")).toHaveAttribute("points", "0,24 40,0 80,18");
+    expect(card.queryByText("$70.00")).not.toBeInTheDocument();
+    expect(card.queryByText(/^35\.0%/)).not.toBeInTheDocument();
+    expect(card.queryByText("+45.0%")).not.toBeInTheDocument();
+    if (change) expect(card.getByText(change)).toBeVisible();
+    else expect(card.queryByText(/%$/)).not.toBeInTheDocument();
   });
 
   it("should render 5-column grid on large screens", () => {

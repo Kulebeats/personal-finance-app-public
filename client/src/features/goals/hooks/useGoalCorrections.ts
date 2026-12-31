@@ -7,7 +7,9 @@ import { goalKeys, type GoalContribution } from "@/hooks/useGoals";
 import { useToast } from "@/hooks/use-toast";
 import { apiCall, type ApiResponse } from "@/lib/api";
 import { userErrorMessage } from "@/lib/errorCopy";
+import { refreshGoalContributionReports } from "@/lib/goal-contribution-report-refresh";
 import { invalidateGoalsAfterWrite } from "@/lib/goal-detail-freshness";
+import { captureOperationLifetime } from "@/lib/operation-lifetime";
 import { normalizeGoal, normalizeGoalResult, type GoalWire } from "../goalMoney";
 
 export function useReverseContribution(goalId: string) {
@@ -22,7 +24,9 @@ export function useReverseContribution(goalId: string) {
       );
       return normalizeGoalResult(res.data);
     },
-    onSuccess: () => {
+    onMutate: captureOperationLifetime,
+    onSuccess: (result, _variables, operation) => {
+      refreshGoalContributionReports(queryClient, operation, result.goal.type === "save_up");
       void invalidateGoalsAfterWrite(queryClient, goalKeys.detail(goalId));
       queryClient.invalidateQueries({ queryKey: goalKeys.contributions(goalId) });
       queryClient.invalidateQueries({ queryKey: goalKeys.activityRoot(goalId) });

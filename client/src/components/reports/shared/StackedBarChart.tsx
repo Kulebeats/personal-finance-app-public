@@ -4,7 +4,8 @@
  * Used for part-to-whole comparisons showing how components sum to totals
  */
 
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid } from "recharts";
+import type { ComponentProps } from "react";
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, ReferenceLine } from "recharts";
 import {
   ChartContainer,
   ChartTooltip,
@@ -23,9 +24,14 @@ export interface StackedBarData {
 interface StackedBarChartProps {
   data: StackedBarData[];
   keys: string[];
+  seriesLabels?: Record<string, string>;
   colors?: string[];
   height?: number;
   layout?: "vertical" | "horizontal";
+  formatValue?: (value: number) => string;
+  tooltipFormatter?: ComponentProps<typeof ChartTooltipContent>["formatter"];
+  tooltipLabelFormatter?: ComponentProps<typeof ChartTooltipContent>["labelFormatter"];
+  referenceValue?: number;
   onClick?: (datum: StackedBarData, key: string) => void;
 }
 
@@ -43,15 +49,21 @@ const DEFAULT_COLORS = [
 export function StackedBarChart({
   data,
   keys,
+  seriesLabels,
   colors = DEFAULT_COLORS,
   height = 300,
   layout = "vertical",
+  formatValue,
+  tooltipFormatter,
+  tooltipLabelFormatter,
+  referenceValue,
   onClick,
 }: StackedBarChartProps) {
   const { formatCurrency } = useFormatters();
+  const formatAmount = formatValue ?? formatCurrency;
 
   const chartConfig = keys.reduce((acc, key, index) => {
-    acc[key] = { label: key, color: colors[index % colors.length] };
+    acc[key] = { label: seriesLabels?.[key] ?? key, color: colors[index % colors.length] };
     return acc;
   }, {} as ChartConfig);
 
@@ -82,7 +94,7 @@ export function StackedBarChart({
               type="number"
               tickLine={false}
               axisLine={false}
-              tickFormatter={(value) => formatCurrency(Number(value))}
+              tickFormatter={(value) => formatAmount(Number(value))}
             />
             <YAxis
               type="category"
@@ -104,11 +116,11 @@ export function StackedBarChart({
             <YAxis
               tickLine={false}
               axisLine={false}
-              tickFormatter={(value) => formatCurrency(Number(value))}
+              tickFormatter={(value) => formatAmount(Number(value))}
             />
           </>
         )}
-        <ChartTooltip content={<ChartTooltipContent />} />
+        <ChartTooltip content={<ChartTooltipContent formatter={tooltipFormatter} labelFormatter={tooltipLabelFormatter} />} />
         {keys.length > 1 && <ChartLegend content={<ChartLegendContent />} />}
         {keys.map((key, index) => (
           <Bar
@@ -120,6 +132,14 @@ export function StackedBarChart({
             onClick={handleBarClick(key)}
           />
         ))}
+        {referenceValue !== undefined && (
+          <ReferenceLine
+            {...(isHorizontal ? { x: referenceValue } : { y: referenceValue })}
+            ifOverflow="extendDomain"
+            stroke="currentColor"
+            strokeDasharray="6 4"
+          />
+        )}
       </BarChart>
     </ChartContainer>
   );

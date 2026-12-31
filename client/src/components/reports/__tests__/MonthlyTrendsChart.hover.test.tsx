@@ -30,6 +30,7 @@ it.each(["bar", "line", "area"] as const)("opens the hovered month's amounts on 
   fireEvent.mouseMove(plot, january);
 
   expect(container.querySelector(".recharts-tooltip-wrapper")).toHaveTextContent("Jan");
+  expect(screen.getByText("Net Savings", { exact: true })).toBeVisible();
   expect(screen.getByText("ZMW 10.01")).toBeVisible();
   expect(screen.getByText("ZMW 5.02")).toBeVisible();
   expect(screen.getByText("Amount unavailable")).toBeVisible();

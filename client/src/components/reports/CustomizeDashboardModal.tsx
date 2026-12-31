@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { reportPreferenceActionError } from "@/hooks/use-report-preference-action";
+import { HouseholdActionOfflineError } from "@/hooks/household-action-online";
 import { assertOperationLifetime, captureOperationLifetime } from "@/lib/operation-lifetime";
-import { identifyWidgetPreferences } from "@/lib/report-preference-response";
+import type { HttpError } from "@/lib/queryClient";
 import {
   Dialog,
   DialogContent,
@@ -17,18 +18,23 @@ import {
   useSensors,
   type DragEndEvent,
 } from "@dnd-kit/core";
-import { arrayMove, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
-
-import {
-  CORE_WIDGET_METADATA,
-  OPTIONAL_WIDGET_METADATA,
-} from "./widgetConstants";
+import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import {
   ReportWidgetPreferences,
   ReportWidgetPreferencesPatch,
   CustomChartConfig,
   WidgetPreference,
 } from "@shared/reports";
+import {
+  arrangeOptionalWidgetRows,
+  draggedWidgetOrder,
+  draftWidgetPreferences,
+  optionalWidgetOrderChanges,
+  optionalWidgetRows,
+  previewCoreWidgets,
+  registeredWidgetMetadata,
+  rememberUnconfirmedWidgetChanges,
+} from "./dashboardWidgetPreferences";
 import { CustomizeDashboardOptionalTab } from "./CustomizeDashboardOptionalTab";
 import { CustomizeDashboardCoreTab } from "./CustomizeDashboardCoreTab";
 import { CustomizeDashboardCustomTab } from "./CustomizeDashboardCustomTab";
@@ -57,8 +63,15 @@ export function CustomizeDashboardModal({
 }: CustomizeDashboardModalProps) {
   const [basePrefs, setBasePrefs] =
     useState<ReportWidgetPreferences>(preferences);
-  const [patch, setPatch] = useState<ReportWidgetPreferencesPatch>({});
-  const patchRef = useRef(patch);
+  const [draft, setDraft] = useState<{ fields: ReportWidgetPreferencesPatch; order: string[] }>({
+    fields: {}, order: [],
+  });
+  const draftRef = useRef(draft);
+  const unconfirmed = useRef<ReportWidgetPreferencesPatch>({});
+  const updateDraft = (next: typeof draft) => {
+    draftRef.current = next;
+    setDraft(next);
+  };
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
@@ -73,8 +86,10 @@ export function CustomizeDashboardModal({
 
   useEffect(() => {
     generation.current += 1;
-    patchRef.current = {};
-    setPatch({});
+    const empty = { fields: {}, order: [] };
+    draftRef.current = empty;
+    setDraft(empty);
+    unconfirmed.current = {};
     setSaveError(null);
     pending.current = false;
     setSaving(false);
@@ -83,29 +98,22 @@ export function CustomizeDashboardModal({
     return () => { generation.current += 1; };
   }, [open]);
 
-  // Defaults here are for presentation only. The request contains edited fields only.
-  const localPrefs = useMemo(() => {
-    const merged = { ...basePrefs };
-    for (const section of ["coreWidgets", "optionalWidgets"] as const) {
-      merged[section] = { ...basePrefs[section] };
-      const metadata = section === "coreWidgets" ? CORE_WIDGET_METADATA : OPTIONAL_WIDGET_METADATA;
-      for (const [id, changes] of Object.entries(patch[section] || {})) {
-        merged[section][id] = Object.assign({
-          id, enabled: true, order: metadata[id]?.defaultOrder ?? 0,
-        }, basePrefs[section][id], changes);
-      }
-    }
-    return merged;
-  }, [basePrefs, patch]);
+  const orderedOptional = arrangeOptionalWidgetRows(
+    optionalWidgetRows(basePrefs.optionalWidgets, draft.fields.optionalWidgets), draft.order,
+  );
+  const localPrefs = {
+    ...basePrefs,
+    coreWidgets: previewCoreWidgets(basePrefs.coreWidgets, draft.fields.coreWidgets),
+  };
 
-  const changeWidgets = (section: "coreWidgets" | "optionalWidgets", changes: Record<string, Partial<WidgetPreference>>) => {
-    if (resetting) return;
-    const next = { ...patchRef.current, [section]: { ...patchRef.current[section] } };
-    for (const [id, fields] of Object.entries(changes)) {
-      next[section]![id] = { ...next[section]![id], ...fields };
-    }
-    patchRef.current = next;
-    setPatch(next);
+  const toggleWidget = (section: "coreWidgets" | "optionalWidgets", id: string, enabled: boolean) => {
+    if (resetting || !registeredWidgetMetadata(section, id)) return;
+    const { fields, order } = draftRef.current;
+    const removingDraftOnly = section === "optionalWidgets" && !enabled && !Object.hasOwn(basePrefs.optionalWidgets, id);
+    updateDraft({
+      fields: { ...fields, [section]: { ...fields[section], [id]: { enabled } } },
+      order: removingDraftOnly ? order.filter((widgetId) => widgetId !== id) : order,
+    });
   };
 
   const sensors = useSensors(
@@ -115,69 +123,25 @@ export function CustomizeDashboardModal({
     })
   );
 
-  const getOrderedOptionalWidgets = () => {
-    const widgets = { ...localPrefs.optionalWidgets };
-
-    Object.keys(OPTIONAL_WIDGET_METADATA).forEach((key) => {
-      if (!widgets[key]) {
-        widgets[key] = {
-          id: key,
-          enabled: true,
-          order: OPTIONAL_WIDGET_METADATA[key].defaultOrder,
-        };
-      }
-    });
-
-    return identifyWidgetPreferences(widgets).sort((a, b) => a.order - b.order);
-  };
-
-  const orderedOptional = getOrderedOptionalWidgets();
-
-  const handleDragEnd = (event: DragEndEvent) => {
-    const { active, over } = event;
-
-    if (over && active.id !== over.id) {
-      const oldIndex = orderedOptional.findIndex((item) => item.id === active.id);
-      const newIndex = orderedOptional.findIndex((item) => item.id === over.id);
-      if (oldIndex < 0 || newIndex < 0) return;
-      const changes: Record<string, Partial<WidgetPreference>> = {};
-      arrayMove(orderedOptional, oldIndex, newIndex).forEach((item, index) => {
-        if (item.order !== index) changes[item.id] = { order: index };
-      });
-      changeWidgets("optionalWidgets", changes);
-    }
-  };
-
-  const toggleOptional = (id: string, enabled: boolean) => {
-    changeWidgets("optionalWidgets", { [id]: { enabled } });
-  };
-
-  const toggleCore = (id: string, enabled: boolean) => {
-    changeWidgets("coreWidgets", { [id]: { enabled } });
+  const handleDragEnd = ({ active, over }: DragEndEvent) => {
+    if (!over || resetting || active.id === over.id) return;
+    const { fields, order } = draftRef.current;
+    const rows = optionalWidgetRows(basePrefs.optionalWidgets, fields.optionalWidgets);
+    const reordered = draggedWidgetOrder(rows, order, active.id, over.id);
+    if (reordered) updateDraft({ fields, order: reordered });
   };
 
   const handleSave = async () => {
     if (pending.current) return;
     try { assertOperationLifetime(operation.current); } catch { return; }
-    const submittedDraft = patchRef.current;
-    const request: ReportWidgetPreferencesPatch = {};
-    for (const section of ["coreWidgets", "optionalWidgets"] as const) {
-      const changed: Record<string, Partial<WidgetPreference>> = {};
-      const metadata = section === "coreWidgets" ? CORE_WIDGET_METADATA : OPTIONAL_WIDGET_METADATA;
-      for (const [id, fields] of Object.entries(patchRef.current[section] || {})) {
-        const baseline = basePrefs[section][id] || { enabled: true, order: metadata[id]?.defaultOrder ?? 0 };
-        const differences = Object.fromEntries(Object.entries(fields).filter(([field, value]) => value !== baseline[field as keyof typeof baseline]));
-        if (Object.keys(differences).length) {
-          changed[id] = basePrefs[section][id] ? differences : {
-            enabled: true,
-            order: metadata[id]?.defaultOrder ?? 0,
-            chartType: section === "coreWidgets" ? "active" : "default",
-            ...differences,
-          };
-        }
-      }
-      if (Object.keys(changed).length) request[section] = changed;
+    const submitted = draftRef.current;
+    const optional = { ...submitted.fields.optionalWidgets };
+    const rows = optionalWidgetRows(basePrefs.optionalWidgets, optional);
+    for (const [id, fields] of Object.entries(optionalWidgetOrderChanges(rows, basePrefs.optionalWidgets, submitted.order))) {
+      optional[id] = { ...optional[id], ...fields };
     }
+    const edits = { ...submitted.fields, optionalWidgets: optional };
+    const request = draftWidgetPreferences(basePrefs, edits, unconfirmed.current);
     if (!Object.keys(request).length) { onOpenChange(false); return; }
     const started = generation.current;
     pending.current = true;
@@ -191,21 +155,30 @@ export function CustomizeDashboardModal({
       assertOperationLifetime(operation.current);
       const remaining: ReportWidgetPreferencesPatch = {};
       for (const section of ["coreWidgets", "optionalWidgets"] as const) {
-        for (const [id, fields] of Object.entries(patchRef.current[section] || {})) {
-          const unsaved = Object.fromEntries(Object.entries(fields).filter(([field, value]) => value !== submittedDraft[section]?.[id]?.[field as keyof WidgetPreference]));
+        for (const [id, fields] of Object.entries(draftRef.current.fields[section] ?? {})) {
+          const unsaved = Object.fromEntries(Object.entries(fields).filter(([field, value]) =>
+            value !== submitted.fields[section]?.[id]?.[field as keyof WidgetPreference]));
           if (Object.keys(unsaved).length) {
             remaining[section] ??= {};
             remaining[section]![id] = unsaved;
           }
         }
       }
+      const latestOrder = draftRef.current.order;
+      const sameOrder = latestOrder.length === submitted.order.length &&
+        latestOrder.every((id, index) => id === submitted.order[index]);
+      const remainingOrder = sameOrder ? [] : latestOrder;
       setBasePrefs(acknowledged);
-      patchRef.current = remaining;
-      setPatch(remaining);
-      if (!Object.keys(remaining).length) onOpenChange(false);
+      unconfirmed.current = {};
+      updateDraft({ fields: remaining, order: remainingOrder });
+      if (!Object.keys(remaining).length && !remainingOrder.length) onOpenChange(false);
     } catch (error) {
       if (started !== generation.current) return;
       try { assertOperationLifetime(operation.current); } catch { return; }
+      const status = error instanceof Error ? (error as HttpError).status : undefined;
+      if (!(error instanceof HouseholdActionOfflineError) && (status === undefined || status === 408 || status >= 500)) {
+        unconfirmed.current = rememberUnconfirmedWidgetChanges(unconfirmed.current, edits, request);
+      }
       setSaveError(reportPreferenceActionError(error, "save"));
     } finally {
       try { assertOperationLifetime(operation.current); } catch { return; }
@@ -259,7 +232,7 @@ export function CustomizeDashboardModal({
             >
               <CustomizeDashboardOptionalTab
                 orderedOptional={orderedOptional}
-                toggleOptional={toggleOptional}
+                toggleOptional={(id, enabled) => toggleWidget("optionalWidgets", id, enabled)}
                 handleDragEnd={handleDragEnd}
                 sensors={sensors}
               />
@@ -268,7 +241,7 @@ export function CustomizeDashboardModal({
             <TabsContent value="core" className="flex-1 overflow-hidden">
               <CustomizeDashboardCoreTab
                 localPrefs={localPrefs}
-                toggleCore={toggleCore}
+                toggleCore={(id, enabled) => toggleWidget("coreWidgets", id, enabled)}
               />
             </TabsContent>
 

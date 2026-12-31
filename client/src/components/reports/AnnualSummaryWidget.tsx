@@ -15,6 +15,7 @@ import { useFormatters } from "@/contexts/SettingsContext";
 import { userErrorMessage } from "@/lib/errorCopy";
 import { annualChangePct, annualNetWorthCard, comparedPeriodLabel, type AnnualReportMoney } from "@/lib/annualComparison";
 import { AnnualSummaryCard } from "./AnnualSummaryCard";
+import { readElapsedMonths, startedAnnualMonths } from "./startedAnnualMonths";
 import {
   INCOME_COLOR,
   EXPENSE_COLOR,
@@ -48,8 +49,10 @@ export default function AnnualSummaryWidget() {
     );
   }
 
+  const elapsedMonths = readElapsedMonths(data);
   if (error || !data?.totals || typeof data.totals !== "object" || Array.isArray(data.totals) ||
-      !isCurrencyCode(data.baseCurrency) || !Number.isSafeInteger(data.monthsInRange) || data.monthsInRange < 1) {
+      !isCurrencyCode(data.baseCurrency) || (elapsedMonths === undefined &&
+        (!Number.isSafeInteger(data.monthsInRange) || data.monthsInRange < 1))) {
     return (
       <WidgetErrorState
         title="Unable to load annual summary"
@@ -72,13 +75,16 @@ export default function AnnualSummaryWidget() {
   const totalsValue = {
     income: readMoney(totals.income),
     expenses: readMoney(totals.expenses),
-    savingsContributions: readMoney(totals.savingsContributions),
+    netSavings: readMoney(totals.netSavings),
     debtPaid: readMoney(totals.debtPaid),
   };
 
-  const divisor = String(monthsInRange);
+  const monthly = Array.isArray(data.monthly) ? data.monthly : [];
+  const flowMonths = startedAnnualMonths(monthly, year, elapsedMonths);
+  const divisor = elapsedMonths === undefined || (elapsedMonths === monthsInRange && flowMonths.complete)
+    ? String(monthsInRange) : null;
   const averageSubtitle = (value: AnnualReportMoney | null) => {
-    if (!value) return "Monthly average unavailable";
+    if (!value || divisor === null) return "Monthly average unavailable";
     // Keep enough digits in the division to round to cents only at the end.
     const Average = Decimal.clone({ precision: value.amount.length + divisor.length + 2 });
     const average = new Average(value.amount).dividedBy(divisor).toFixed(2, Decimal.ROUND_HALF_UP) as `${number}`;
@@ -91,14 +97,13 @@ export default function AnnualSummaryWidget() {
     const point = Number(amount.amount);
     return Number.isFinite(point) ? point : null;
   };
-  const monthly = Array.isArray(data.monthly) ? data.monthly : [];
   // An older server sends no captured change, so its months are gaps, never zeros.
   const netWorthChanges = new Map(monthly.map((month) => [month?.periodStart, month?.capturedNetWorthChange]));
   const sparklines = {
-    income: monthly.map((m) => coordinate(m?.income)),
-    expenses: monthly.map((m) => coordinate(m?.expenses)),
-    savings: monthly.map((m) => coordinate(m?.savingsContributions)),
-    debt: monthly.map((m) => coordinate(m?.debtPaid)),
+    income: flowMonths.rows.map((m) => coordinate(m?.income)),
+    expenses: flowMonths.rows.map((m) => coordinate(m?.expenses)),
+    netSavings: flowMonths.rows.map((m) => coordinate(m?.netSavings)),
+    debt: flowMonths.rows.map((m) => coordinate(m?.debtPaid)),
     netWorth: Array.from({ length: 12 }, (_, index) => {
       const periodStart = data.year + "-" + String(index + 1).padStart(2, "0") + "-01";
       return coordinate(netWorthChanges.get(periodStart));
@@ -126,13 +131,15 @@ export default function AnnualSummaryWidget() {
       sparklineData: sparklines.expenses,
     },
     {
-      title: "Savings",
-      value: totalsValue.savingsContributions,
-      subtitle: Number.isFinite(totals.savingsRate) ? `${totals.savingsRate.toFixed(1)}% savings rate` : "Savings rate unavailable",
-      changePct: annualChangePct(comparison, "savingsContributions"),
+      title: "Net Savings",
+      value: totalsValue.netSavings,
+      subtitle: Number.isFinite(totals.netSavingsRate)
+        ? `${totals.netSavingsRate.toFixed(1)}% net savings rate`
+        : "Net savings rate unavailable",
+      changePct: annualChangePct(comparison, "netSavings"),
       icon: <PiggyBank className="w-5 h-5 text-blue-500" />,
       accentColor: NET_WORTH_COLOR,
-      sparklineData: sparklines.savings,
+      sparklineData: sparklines.netSavings,
     },
     {
       title: "Debt Paid",

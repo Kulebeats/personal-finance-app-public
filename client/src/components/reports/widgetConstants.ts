@@ -34,7 +34,7 @@ export const OPTIONAL_WIDGET_METADATA: Record<string, WidgetMetadata> = {
   monthlyTrends: {
     id: "monthlyTrends",
     label: "Monthly Trends",
-    description: "Income, Expenses, and Savings over time",
+    description: "Income, expenses, and net savings over time",
     defaultOrder: 0,
   },
   cumulativeGrowth: {
@@ -52,7 +52,7 @@ export const OPTIONAL_WIDGET_METADATA: Record<string, WidgetMetadata> = {
   financialRatios: {
     id: "financialRatios",
     label: "Financial Ratios",
-    description: "Health metrics (DTI, Savings Rate)",
+    description: "Debt-to-income, emergency fund, liquidity, and burn rate",
     defaultOrder: 3,
   },
   forecast: {
@@ -87,14 +87,14 @@ export const OPTIONAL_WIDGET_METADATA: Record<string, WidgetMetadata> = {
   },
   savingsSubcategory: {
     id: "savingsSubcategory",
-    label: "Savings Breakdown",
-    description: "Detailed savings contributions",
+    label: "Savings Contributions",
+    description: "Contributions and corrections by savings goal",
     defaultOrder: 9,
   },
   debtSubcategory: {
     id: "debtSubcategory",
-    label: "Debt Details",
-    description: "Breakdown of debt payments",
+    label: "Debt Repayments",
+    description: "Payments by receiving liability account",
     defaultOrder: 10,
   },
   incomePerMonth: {
@@ -111,8 +111,8 @@ export const OPTIONAL_WIDGET_METADATA: Record<string, WidgetMetadata> = {
   },
   savingsPerMonth: {
     id: "savingsPerMonth",
-    label: "Savings per Month",
-    description: "Monthly savings contributions with average",
+    label: "Net Savings per Month",
+    description: "Monthly income minus expenses, with average",
     defaultOrder: 13,
   },
   debtPerMonth: {
@@ -141,8 +141,8 @@ export const OPTIONAL_WIDGET_METADATA: Record<string, WidgetMetadata> = {
   },
   incomeVsSavedComparison: {
     id: "incomeVsSavedComparison",
-    label: "Income vs Saved",
-    description: "Savings efficiency over time",
+    label: "Income vs Net Savings",
+    description: "Monthly income and net savings (income minus expenses)",
     defaultOrder: 18,
   },
   debtToIncomeComparison: {
@@ -154,7 +154,15 @@ export const OPTIONAL_WIDGET_METADATA: Record<string, WidgetMetadata> = {
   netWorthComparison: {
     id: "netWorthComparison",
     label: "Net Worth Trend",
-    description: "Assets vs Liabilities trend",
+    description: "Recorded net worth or a current valuation when history is unavailable",
     defaultOrder: 20,
   },
 };
+
+type OrderedWidget = { id: string; order: number };
+
+export function compareOptionalWidgetOrder(left: OrderedWidget, right: OrderedWidget): number {
+  const leftDefault = OPTIONAL_WIDGET_METADATA[left.id]?.defaultOrder ?? Number.MAX_SAFE_INTEGER;
+  const rightDefault = OPTIONAL_WIDGET_METADATA[right.id]?.defaultOrder ?? Number.MAX_SAFE_INTEGER;
+  return left.order - right.order || leftDefault - rightDefault;
+}

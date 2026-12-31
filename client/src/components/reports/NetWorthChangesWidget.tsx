@@ -19,14 +19,19 @@ import {
   XAxis,
   YAxis,
   CartesianGrid,
-  ResponsiveContainer,
   Cell,
 } from "recharts";
 import { TrendingUp, TrendingDown, Activity } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { toMoneyNumber } from "@/lib/money";
 import type { ReportsNetWorthChangesResponse } from "@shared/reports";
-import { formatNetWorthChange, netWorthChangeLabel } from "./netWorthChangePresentation";
+import {
+  formatNetWorthChange,
+  formatNetWorthChangeAxis,
+  isNegativeNetWorthChange,
+  netWorthChangeCoordinate,
+  netWorthChangeLabel,
+  readNetWorthChange,
+} from "./netWorthChangePresentation";
 
 // ============================================================================
 // CHART CONFIG
@@ -63,21 +68,24 @@ export function NetWorthChangesWidget({
 }) {
   const yearRange = useCurrentYearRange();
   const { data, isLoading, error } = useReportsNetWorthChanges(yearRange);
-  const formatCurrency = (amount: number) => formatNetWorthChange(amount, data?.range?.currency);
-
-  const chartData =
-    data?.periods.map((p) => ({
+  const currency = data?.range?.currency;
+  const periods = Array.isArray(data?.periods) ? data.periods : [];
+  const chartData = periods.map((p) => {
+    const money = readNetWorthChange(p.change, currency);
+    return {
       period: p.period,
       startPeriod: p.startPeriod,
       spansGap: p.spansGap ?? false,
       label: netWorthChangeLabel(p),
-      change: toMoneyNumber(p.change),
-      isPositive: toMoneyNumber(p.change) >= 0,
-    })) || [];
+      change: netWorthChangeCoordinate(money),
+      money,
+      isPositive: money !== null && !isNegativeNetWorthChange(money),
+    };
+  });
 
-  const totalChangeValue = toMoneyNumber(data?.totalChange ?? 0);
-  const avgMonthlyChangeValue = data?.avgMonthlyChange ? toMoneyNumber(data.avgMonthlyChange) : null;
-  const isPositiveOverall = data && totalChangeValue >= 0;
+  const totalChange = readNetWorthChange(data?.totalChange, currency);
+  const avgMonthlyChange = readNetWorthChange(data?.avgMonthlyChange, currency);
+  const totalIsNegative = totalChange !== null && isNegativeNetWorthChange(totalChange);
   const missingCount = data?.missingMonths?.length ?? 0;
 
   return (
@@ -98,28 +106,25 @@ export function NetWorthChangesWidget({
               <p className="text-xs text-muted-foreground">Total Change</p>
               <p
                 className={cn(
-                  "text-lg font-semibold flex items-center justify-center gap-1",
-                  isPositiveOverall ? "text-emerald-500" : "text-red-500"
+                  "text-lg font-semibold flex items-center justify-center gap-1 [overflow-wrap:anywhere]",
+                  totalChange && (totalIsNegative ? "text-red-500" : "text-emerald-500")
                 )}
               >
-                {isPositiveOverall ? (
-                  <TrendingUp className="h-4 w-4" />
-                ) : (
-                  <TrendingDown className="h-4 w-4" />
-                )}
-                {formatCurrency(totalChangeValue)}
+                {totalChange && (totalIsNegative
+                  ? <TrendingDown aria-hidden="true" className="h-4 w-4 shrink-0" />
+                  : <TrendingUp aria-hidden="true" className="h-4 w-4 shrink-0" />)}
+                {totalChange ? formatNetWorthChange(totalChange) : "Unavailable"}
               </p>
             </div>
             <div>
               <p className="text-xs text-muted-foreground">Avg/Month</p>
               <p
                 className={cn(
-                  "text-lg font-semibold",
-                  avgMonthlyChangeValue !== null && (avgMonthlyChangeValue >= 0 ? "text-emerald-500" : "text-red-500"),
+                  "text-lg font-semibold [overflow-wrap:anywhere]",
+                  avgMonthlyChange && (isNegativeNetWorthChange(avgMonthlyChange) ? "text-red-500" : "text-emerald-500"),
                 )}
               >
-                {avgMonthlyChangeValue === null ? "Unavailable" :
-                  `${avgMonthlyChangeValue >= 0 ? "+" : ""}${formatCurrency(avgMonthlyChangeValue)}`}
+                {avgMonthlyChange ? formatNetWorthChange(avgMonthlyChange, true) : "Unavailable"}
               </p>
             </div>
           </div>
@@ -135,16 +140,22 @@ export function NetWorthChangesWidget({
               <XAxis dataKey="label" tick={{ fontSize: 10 }} />
               <YAxis
                 tick={{ fontSize: 10 }}
-                tickFormatter={(v) => formatCurrency(v)}
+                tickFormatter={(value) => formatNetWorthChangeAxis(Number(value), currency)}
                 width={55}
               />
-              <ChartTooltip content={<ChartTooltipContent formatter={(value) => formatCurrency(Number(value))} />} />
+              <ChartTooltip
+                filterNull={false}
+                content={<ChartTooltipContent formatter={(_coordinate, _name, item) => {
+                  const point: (typeof chartData)[number] | undefined = item?.payload;
+                  return point?.money ? formatNetWorthChange(point.money) : "Amount unavailable";
+                }} />}
+              />
               <Bar dataKey="change" radius={[4, 4, 0, 0]}>
                 {chartData.map((entry, index) => (
                   <Cell
                     key={`cell-${index}`}
                     fill={
-                      entry.isPositive
+                      entry.change === null ? "transparent" : entry.isPositive
                         ? "hsl(var(--chart-1))"
                         : "hsl(var(--destructive))"
                     }

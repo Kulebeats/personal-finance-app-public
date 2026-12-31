@@ -66,7 +66,7 @@ export function MonthlyTrendsChart({ chartType, buckets, formatCurrency }: Month
   const Chart = isBar ? BarChart : isArea ? AreaChart : LineChart;
   const colorMode = isBar ? "bar" : "trend";
   const config: ChartConfig = Object.fromEntries(
-    SERIES_KEYS.map(key => [key, { label: key, color: SERIES[key][colorMode] }]),
+    SERIES_KEYS.map(key => [key, { label: key === "savings" ? "Net Savings" : key, color: SERIES[key][colorMode] }]),
   );
   const formatPeriod = (periodStart: string) => labels.get(periodStart) ?? periodStart;
 

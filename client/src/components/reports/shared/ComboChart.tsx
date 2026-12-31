@@ -29,6 +29,7 @@ export interface ComboChartData {
   label: string;
   primary: number;
   secondary?: number;
+  reportRowIndex?: number;
 }
 
 interface ComboBarDatum {
@@ -40,10 +41,16 @@ interface ComboChartProps {
   data: ComboChartData[];
   primaryKey?: string;
   secondaryKey?: string;
+  seriesLabels?: Record<string, string>;
   primaryColor?: string;
   secondaryColor?: string;
   height?: number;
   showAverage?: boolean;
+  /** A supplied average. Null means unavailable, and omission uses the legacy local average. */
+  averageValue?: number | null;
+  formatValue?: (value: number) => string;
+  tooltipFormatter?: React.ComponentProps<typeof ChartTooltipContent>["formatter"];
+  tooltipLabelFormatter?: React.ComponentProps<typeof ChartTooltipContent>["labelFormatter"];
   onClick?: (datum: ComboChartData) => void;
 }
 
@@ -51,25 +58,30 @@ export function ComboChart({
   data,
   primaryKey = "Primary",
   secondaryKey = "Secondary",
+  seriesLabels,
   primaryColor = PRIMARY_CHART_COLOR,
   secondaryColor = EXPENSE_COLOR,
   height = 300,
   showAverage = true,
+  averageValue,
+  formatValue,
+  tooltipFormatter,
+  tooltipLabelFormatter,
   onClick,
 }: ComboChartProps) {
   const { formatCurrency } = useFormatters();
+  const formatAmount = formatValue ?? formatCurrency;
 
-  // Calculate average for line overlay
-  const primaryAvg =
-    data.length > 0
-      ? data.reduce((sum, d) => sum + d.primary, 0) / data.length
-      : 0;
+  const primaryAvg = showAverage && averageValue === undefined
+    ? data.reduce((sum, d) => sum + d.primary, 0) / (data.length || 1)
+    : averageValue;
 
   // Transform data into recharts-friendly flat rows (already close to source shape)
   const barData: ComboBarDatum[] = data.map((d) => ({
     label: d.label,
     [primaryKey]: d.primary,
     ...(d.secondary !== undefined ? { [secondaryKey]: d.secondary } : {}),
+    ...(d.reportRowIndex !== undefined ? { reportRowIndex: d.reportRowIndex } : {}),
   }));
 
   // Determine if we have secondary data
@@ -78,7 +90,7 @@ export function ComboChart({
   const colors = [primaryColor, secondaryColor];
 
   const chartConfig: ChartConfig = keys.reduce((acc, key, i) => {
-    acc[key] = { label: key, color: colors[i % colors.length] };
+    acc[key] = { label: seriesLabels?.[key] ?? key, color: colors[i % colors.length] };
     return acc;
   }, {} as ChartConfig);
 
@@ -86,7 +98,7 @@ export function ComboChart({
     <div
       tabIndex={0}
       role="img"
-      aria-label={`Combo chart showing ${primaryKey} and ${secondaryKey}`}
+      aria-label={`Combo chart showing ${seriesLabels?.[primaryKey] ?? primaryKey} and ${seriesLabels?.[secondaryKey] ?? secondaryKey}`}
       className="outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 rounded-md"
     >
       <ChartContainer
@@ -115,11 +127,11 @@ export function ComboChart({
             height={50}
           />
           <YAxis
-            tickFormatter={(v) => formatCurrency(Number(v))}
+            tickFormatter={(v) => formatAmount(Number(v))}
             tickLine={false}
             axisLine={false}
           />
-          <ChartTooltip content={<ChartTooltipContent />} />
+          <ChartTooltip content={<ChartTooltipContent formatter={tooltipFormatter} labelFormatter={tooltipLabelFormatter} />} />
           {keys.length > 1 && (
             <ChartLegend content={<ChartLegendContent />} />
           )}
@@ -131,19 +143,20 @@ export function ComboChart({
               radius={4}
             />
           ))}
-          {showAverage && (
+          {showAverage && typeof primaryAvg === "number" && Number.isFinite(primaryAvg) && (
             <ReferenceLine
               y={primaryAvg}
+              ifOverflow={averageValue === undefined ? "discard" : "extendDomain"}
               stroke={primaryColor}
               strokeWidth={2}
               strokeDasharray="6 4"
               strokeOpacity={0.7}
-              label={{
-                value: `Avg: ${formatCurrency(primaryAvg)}`,
+              label={averageValue === undefined ? {
+                value: `Avg: ${formatAmount(primaryAvg)}`,
                 position: "insideTopRight",
                 fontSize: 10,
                 fill: primaryColor,
-              }}
+              } : undefined}
             />
           )}
         </ComposedChart>

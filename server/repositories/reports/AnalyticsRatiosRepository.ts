@@ -268,13 +268,16 @@ export async function getDebtAnalysis(
     userId,
   });
 
-  const paymentTrend = cashflowData.series.map((s) => ({
-    period: s.label,
-    amount: s.debt,
+  const elapsedMonths = cashflowData.range?.elapsedPeriods;
+  const paymentTrend = cashflowData.series.map(({ label, debt, periodStart }) => ({
+    period: label,
+    amount: debt,
+    ...(periodStart !== undefined && { periodStart }),
   }));
 
   return {
     range: { from, to, currency },
+    ...(elapsedMonths !== undefined && { elapsedMonths }),
     totalDebt: toMoneyValue(totalDebt),
     debtByType,
     paymentTrend,

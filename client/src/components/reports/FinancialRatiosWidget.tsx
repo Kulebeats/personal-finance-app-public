@@ -4,13 +4,15 @@
  * Displays DTI, Emergency Fund, Liquidity Ratio, and Burn Rate with status indicators
  */
 
-import React from "react";
+import { useId, type ElementType } from "react";
+import Decimal from "decimal.js";
+import { isCurrencyCode } from "@shared/denomination";
+import type { MoneyDto } from "@shared/money";
 import { WidgetCard, WidgetEmptyState } from "./shared/WidgetCard";
 import {
   useReportsFinancialRatios,
   useCurrentYearRange,
 } from "@/hooks/use-reports";
-import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
 import {
   TrendingUp,
@@ -23,35 +25,40 @@ import {
   Clock,
 } from "lucide-react";
 
-// ============================================================================
-// STATUS HELPERS
-// ============================================================================
+const ratioGrades = {
+  good: { Icon: CheckCircle2, label: "Good", color: "text-emerald-500" },
+  warning: { Icon: AlertTriangle, label: "Warning", color: "text-amber-500" },
+  bad: { Icon: TrendingDown, label: "Bad", color: "text-red-500" },
+};
 
-function getStatusColor(status: "good" | "warning" | "bad"): string {
-  switch (status) {
-    case "good":
-      return "text-emerald-500";
-    case "warning":
-      return "text-amber-500";
-    case "bad":
-      return "text-red-500";
-  }
+type RatioStatus = keyof typeof ratioGrades;
+type RatioMetric = { value: number; months?: number; status: RatioStatus };
+type RatioReading = { value: number | null; status?: RatioStatus };
+
+function isReportMoney(money: MoneyDto | undefined, currency: string): money is MoneyDto {
+  return !!money && money.currency === currency &&
+    typeof money.amount === "string" && /^-?\d+(?:\.\d{1,2})?$/.test(money.amount);
 }
 
-function getStatusIcon(status: "good" | "warning" | "bad") {
-  switch (status) {
-    case "good":
-      return CheckCircle2;
-    case "warning":
-      return AlertTriangle;
-    case "bad":
-      return TrendingDown;
-  }
-}
+function readRatio(
+  ratio: RatioMetric | undefined,
+  numerator: MoneyDto | undefined,
+  denominator: MoneyDto | undefined,
+  currency: unknown,
+  field: "value" | "months" = "value",
+): RatioReading {
+  const value = ratio?.[field];
+  if (
+    typeof value !== "number" || !Number.isFinite(value) || !Number.isFinite(ratio?.value) ||
+    !isCurrencyCode(currency) || !isReportMoney(numerator, currency) || !isReportMoney(denominator, currency) ||
+    !new Decimal(denominator.amount).gt(0)
+  ) return { value: null };
 
-// ============================================================================
-// RATIO CARD COMPONENT
-// ============================================================================
+  // Keep the server's metric because its MoneyDto inputs have already been rounded.
+  const status = ratio?.status;
+  const grade = status === "good" || status === "warning" || status === "bad" ? status : undefined;
+  return { value, status: grade };
+}
 
 function RatioCard({
   title,
@@ -60,33 +67,37 @@ function RatioCard({
   description,
   status,
   icon: Icon,
-}: {
+}: RatioReading & {
   title: string;
-  value: number;
   unit: string;
   description?: string;
-  status?: "good" | "warning" | "bad";
-  icon: React.ElementType;
+  icon: ElementType;
 }) {
-  const StatusIcon = status ? getStatusIcon(status) : null;
-  const statusColor = status ? getStatusColor(status) : "";
+  const titleId = useId();
+  const grade = value !== null && status ? ratioGrades[status] : undefined;
+  const displayedValue = value === null
+    ? "Unavailable"
+    : `${new Decimal(value).toFixed(1, Decimal.ROUND_HALF_UP)}${unit}`;
 
   return (
-    <div className="flex items-start gap-3 p-3 rounded-lg bg-muted/50">
-      <div className="p-2 rounded-lg bg-primary/10">
-        <Icon className="h-5 w-5 text-primary" />
+    <div role="group" aria-labelledby={titleId} className="flex items-start gap-3 p-3 rounded-lg bg-muted/50">
+      <div className="shrink-0 p-2 rounded-lg bg-primary/10">
+        <Icon className="h-5 w-5 text-primary" aria-hidden="true" />
       </div>
-      <div className="flex-1 min-w-0">
-        <div className="flex items-center justify-between">
-          <span className="text-xs text-muted-foreground">{title}</span>
-          {StatusIcon && <StatusIcon className={cn("h-4 w-4", statusColor)} />}
+      <div className="flex-1 min-w-0 [overflow-wrap:anywhere]">
+        <div className="flex items-center justify-between gap-2">
+          <span id={titleId} className="text-xs text-muted-foreground">{title}</span>
+          {grade && (
+            <span role="img" aria-label={grade.label} className="shrink-0">
+              <grade.Icon className={cn("h-4 w-4", grade.color)} aria-hidden="true" />
+            </span>
+          )}
         </div>
-        <p className={cn("text-lg font-semibold", statusColor)}>
-          {value.toFixed(1)}
-          {unit}
+        <p className={cn("text-lg font-semibold", grade?.color)}>
+          {displayedValue}
         </p>
         {description && (
-          <p className="text-xs text-muted-foreground truncate">
+          <p className="text-xs text-muted-foreground">
             {description}
           </p>
         )}
@@ -94,10 +105,6 @@ function RatioCard({
     </div>
   );
 }
-
-// ============================================================================
-// MAIN WIDGET
-// ============================================================================
 
 export function FinancialRatiosWidget({
   className,
@@ -108,6 +115,13 @@ export function FinancialRatiosWidget({
 }) {
   const yearRange = useCurrentYearRange();
   const { data, isLoading, error } = useReportsFinancialRatios(yearRange);
+  // The mock report uses a top-level base currency instead of a range.
+  const mockCurrency = data && typeof data === "object" && "baseCurrency" in data ? data.baseCurrency : undefined;
+  const currency = data?.range === undefined ? mockCurrency : data.range?.baseCurrency;
+  const dti = data?.ratios?.dti;
+  const emergencyFund = data?.ratios?.emergencyFund;
+  const liquidity = data?.ratios?.liquidityRatio;
+  const burnRate = data?.ratios?.burnRate;
 
   return (
     <WidgetCard
@@ -116,40 +130,36 @@ export function FinancialRatiosWidget({
       icon={<TrendingUp className="h-4 w-4 text-primary" />}
       isLoading={isLoading}
       error={error}
-      className={className}
+      className={cn("@container/financial-ratios", className)}
       onHide={onHide}
     >
       {data ? (
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 @sm/financial-ratios:grid-cols-2">
           <RatioCard
             title="Debt-to-Income"
-            value={data.ratios.dti.value}
+            {...readRatio(dti, dti?.monthlyDebt, dti?.monthlyIncome, currency)}
             unit="%"
-            status={data.ratios.dti.status}
             icon={DollarSign}
-            description="Monthly debt vs income"
+            description="Estimated using current liabilities divided by 12"
           />
           <RatioCard
             title="Emergency Fund"
-            value={data.ratios.emergencyFund.months}
+            {...readRatio(emergencyFund, emergencyFund?.liquidAssets, emergencyFund?.monthlyExpenses, currency, "months")}
             unit=" mo"
-            status={data.ratios.emergencyFund.status}
             icon={PiggyBank}
             description="Months of expenses covered"
           />
           <RatioCard
             title="Liquidity Ratio"
-            value={data.ratios.liquidityRatio.value}
+            {...readRatio(liquidity, liquidity?.liquidAssets, liquidity?.currentLiabilities, currency)}
             unit="x"
-            status={data.ratios.liquidityRatio.status}
             icon={Wallet}
             description="Liquid assets vs liabilities"
           />
           <RatioCard
             title="Burn Rate"
-            value={data.ratios.burnRate.months}
+            {...readRatio(burnRate, burnRate?.liquidAssets, burnRate?.monthlyExpenses, currency, "months")}
             unit=" mo"
-            status={data.ratios.burnRate.status}
             icon={Clock}
             description="Runway at current spending"
           />

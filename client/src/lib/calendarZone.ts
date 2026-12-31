@@ -23,7 +23,7 @@ import {
 let householdTimeZone: string | null = null;
 let displayTimeZone: string | null = null;
 const listeners = new Set<() => void>();
-const dayListeners = new Set<() => void>();
+const dayListeners = new Map<() => string, Set<() => void>>();
 const DAY_MS = 24 * 60 * 60 * 1000;
 let dayTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -113,36 +113,56 @@ function refreshCalendarDay(): void {
   clearTimeout(dayTimer);
   dayTimer = undefined;
   if (!dayListeners.size) return;
-  dayTimer = setTimeout(refreshCalendarDay, dayCheckDelay(Date.now(), getCalendarTimeZone()));
-  dayListeners.forEach(listener => listener());
+  const now = Date.now();
+  const zones = new Set(Array.from(dayListeners.keys(), readZone => readZone()));
+  const delay = Math.min(...Array.from(zones, zone => dayCheckDelay(now, zone)));
+  dayTimer = setTimeout(refreshCalendarDay, delay);
+  dayListeners.forEach(subscribers => subscribers.forEach(listener => listener()));
 }
 
 function onCalendarVisible(): void {
   if (document.visibilityState === "visible") refreshCalendarDay();
 }
 
-function subscribeCalendarDay(listener: () => void): () => void {
-  dayListeners.add(listener);
-  if (dayListeners.size === 1) {
+function subscribeCalendarDay(listener: () => void, readZone = getCalendarTimeZone): () => void {
+  const subscribers = dayListeners.get(readZone) ?? new Set<() => void>();
+  const firstForZone = subscribers.size === 0;
+  if (!dayListeners.size) {
     window.addEventListener("focus", refreshCalendarDay);
     window.addEventListener("pageshow", refreshCalendarDay);
     document.addEventListener("visibilitychange", onCalendarVisible);
+  }
+  subscribers.add(listener);
+  if (firstForZone) {
+    dayListeners.set(readZone, subscribers);
     refreshCalendarDay();
   }
   return () => {
-    dayListeners.delete(listener);
+    subscribers.delete(listener);
+    if (subscribers.size) return;
+    dayListeners.delete(readZone);
     if (!dayListeners.size) {
       window.removeEventListener("focus", refreshCalendarDay);
       window.removeEventListener("pageshow", refreshCalendarDay);
       document.removeEventListener("visibilitychange", onCalendarVisible);
-      refreshCalendarDay();
     }
+    refreshCalendarDay();
   };
 }
 
 /** Today's date ("YYYY-MM-DD") in the effective calendar zone, updated at rollover. */
 export function useCalendarDay(): string {
   return useSyncExternalStore(subscribeCalendarDay, calendarToday, calendarToday);
+}
+
+const subscribeHouseholdCalendarDay = (listener: () => void) => subscribeCalendarDay(listener, getHouseholdCalendarTimeZone);
+const subscribeNoCalendarDay = () => () => {};
+const getNoCalendarDay = () => undefined;
+
+/** Opt-in household day, updated at rollover using the server's UTC fallback for legacy households. */
+export function useHouseholdCalendarDay(enabled: boolean): string | undefined {
+  const snapshot = enabled ? householdCalendarToday : getNoCalendarDay;
+  return useSyncExternalStore(enabled ? subscribeHouseholdCalendarDay : subscribeNoCalendarDay, snapshot, snapshot);
 }
 
 /**
