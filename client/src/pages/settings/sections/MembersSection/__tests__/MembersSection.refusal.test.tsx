@@ -11,7 +11,7 @@ import { clearCsrfToken } from "@/lib/csrf";
 import MembersSection from "../index";
 
 const membersKey = ["householdMembers"];
-const owner = { id: "owner", email: "owner@example.test", displayName: "Signed owner" };
+const owner = { id: "11111111-1111-4111-8111-111111111111", email: "owner@example.test", displayName: "Signed owner" };
 const session = { state: "ready", subject: owner, household: { id: "household", role: "owner" } } satisfies SessionStatus;
 const previousPeer = {
   userId: "previous-peer", name: "Previous household member", email: "previous-peer@example.test",
@@ -20,7 +20,7 @@ const previousPeer = {
 const currentPeer = { userId: "current-peer", name: "Current household member", role: "member", joinedAt: null } satisfies HouseholdMemberDto;
 const ownerRow = { userId: owner.id, name: owner.displayName, email: owner.email, role: "owner", joinedAt: null } satisfies HouseholdMemberDto;
 const sharedView = {
-  id: "shared-view", name: "Recovery view", filter: {}, restricted: false, version: 1,
+  id: "22222222-2222-4222-8222-222222222222", name: "Recovery view", filter: {}, restricted: false, version: 1,
   createdBy: owner.id, createdAt: "2026-12-20T00:00:00Z", updatedAt: "2026-12-20T00:00:00Z",
 };
 const success = (data: unknown) => Response.json({ success: true, data });
