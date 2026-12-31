@@ -138,7 +138,8 @@ export const updateAccountSchema = accountBaseSchema
   .extend({
     isArchived: z.boolean().optional(),
     displayOrder: z.coerce.number().int().optional(),
-    updatedAt: z.coerce.date().optional(),
+    // The version as it was read, kept as text because a Date would drop its microseconds.
+    updatedAt: z.string().datetime().optional(),
   })
   .transform((data) => {
     const { apr, ...rest } = data;

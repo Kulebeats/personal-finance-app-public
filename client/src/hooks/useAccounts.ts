@@ -166,7 +166,7 @@ export function useUpdateAccount() {
       if (error.status === 409) {
         toast({
           title: "Conflict",
-          description: "Account was modified by another user. Please refresh.",
+          description: "The account changed elsewhere, or it can't take this edit.",
           variant: "destructive",
         });
       } else {

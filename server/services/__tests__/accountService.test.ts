@@ -24,6 +24,7 @@ vi.mock("../../repositories/AccountRepository", () => ({
   accountRepository: {
     findByHouseholdWithVisibility: vi.fn(),
     findByIdWithVisibility: vi.fn(),
+    findVersionedWithVisibility: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
     softDelete: vi.fn(),
@@ -159,7 +160,7 @@ describe("AccountService", () => {
       const { accountRepository } =
         await import("../../repositories/AccountRepository");
 
-      (accountRepository.findByIdWithVisibility as any).mockResolvedValue(
+      (accountRepository.findVersionedWithVisibility as any).mockResolvedValue(
         undefined,
       );
 
@@ -178,7 +179,7 @@ describe("AccountService", () => {
         await import("../../repositories/AccountRepository");
 
       const mockAccount = { id: "acc-1", name: "Account 1", type: "checking" };
-      (accountRepository.findByIdWithVisibility as any).mockResolvedValue(
+      (accountRepository.findVersionedWithVisibility as any).mockResolvedValue(
         mockAccount,
       );
 
@@ -339,7 +340,7 @@ describe("AccountService", () => {
           { name: "New Name" },
           testHouseholdId,
           testUserId,
-          new Date("2024-01-01"),
+          "2024-01-01T00:00:00.000Z",
         ),
       ).rejects.toThrow("Account was modified by another user");
     });

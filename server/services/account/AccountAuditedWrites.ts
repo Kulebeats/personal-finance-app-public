@@ -64,7 +64,7 @@ export class AccountAuditedWriteService extends AccountImportService {
   }
 
   async updateAccountAudited(id: string, data: Partial<Account>, householdId: string, userId: string,
-    expectedUpdatedAt?: Date, ipAddress?: string): Promise<Account> {
+    expectedUpdatedAt?: string, ipAddress?: string): Promise<Account> {
     return withTransaction(async (tx) => {
       // Household -> members -> account, the order the other writers use. The
       // audit insert key-shares the household, and member removal locks it FOR

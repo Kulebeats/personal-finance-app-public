@@ -1,4 +1,4 @@
-import { eq, and, or, isNull } from "drizzle-orm";
+import { eq, and, or, isNull, sql } from "drizzle-orm";
 import { db } from "../db";
 import {
   accounts,
@@ -16,6 +16,9 @@ import { changesAccountCustody, lockAccountCustody } from "./AccountCustodyGuard
 import { accountSnapshotRepository } from "./AccountSnapshotRepository";
 import * as readQueries from "./AccountReadQueries";
 import type { NetWorthBalanceRow } from "./AccountReadQueries";
+
+/** An account whose `updatedAt` is the row's exact version, for a caller that will send it back with an edit. */
+export type VersionedAccount = Omit<Account, "updatedAt"> & { updatedAt: string | null };
 
 /**
  * AccountRepository
@@ -149,6 +152,24 @@ export class AccountRepository {
   }
 
   /**
+   * The same read, with the exact row version. Postgres keeps microseconds and a
+   * JS Date only milliseconds, so a version that went through a Date never
+   * equals a row stamped by the column default, and its first edit was refused.
+   */
+  async findVersionedWithVisibility(id: string, householdId: string, userId: string): Promise<VersionedAccount | undefined> {
+    const [row] = await db
+      .select({
+        account: accounts,
+        version: sql<string | null>`to_char(${accounts.updatedAt}, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+      })
+      .from(accounts)
+      .where(and(eq(accounts.id, id), eq(accounts.householdId, householdId), isNull(accounts.deletedAt)))
+      .limit(1);
+    if (!row || (row.account.isPrivate && row.account.ownerUserId !== userId)) return undefined;
+    return { ...row.account, updatedAt: row.version };
+  }
+
+  /**
    * Create a new account
    */
   async create(data: InsertAccount, tx?: TransactionType): Promise<Account> {
@@ -168,7 +189,7 @@ export class AccountRepository {
     id: string,
     householdId: string,
     data: Partial<Account>,
-    expectedUpdatedAt?: Date,
+    expectedUpdatedAt?: string,
     ownershipCheck?: { userId: string },
     tx?: TransactionType,
   ): Promise<{ account?: Account; conflict: boolean; unauthorized?: boolean }> {
@@ -187,7 +208,8 @@ export class AccountRepository {
 
     // Optimistic concurrency: check updated_at if provided
     if (expectedUpdatedAt) {
-      conditions.push(eq(accounts.updatedAt, expectedUpdatedAt));
+      // UTC like the column, and never through a Date (see findVersionedWithVisibility).
+      conditions.push(sql`${accounts.updatedAt} = ${expectedUpdatedAt}::timestamp`);
     }
 
     // TODO-026: TOCTOU fix - add ownership check in WHERE clause
