@@ -1,23 +1,13 @@
 import type { Dispatch, SetStateAction } from "react";
 
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import type { PayoffScenario } from "@/hooks/useGoals";
 
 import { DebtStrategyComparison } from "../DebtStrategyComparison";
 import { GoalDetailsSection } from "../GoalDetailsSection";
-import { GoalProgressChart } from "../GoalProgressChart";
-import type { ScenarioKey } from "../GoalDetailTypes";
+import { PayoffPlanner } from "./PayoffPlanner";
 import type { DebtStrategies } from "./useDebtStrategies";
 import type { GoalDetailData } from "./useGoalDetailData";
+import type { PayoffPlans } from "./usePayoffPlans";
 
 export interface GoalOverviewTabProps {
   goal: NonNullable<GoalDetailData["goal"]>;
@@ -29,19 +19,7 @@ export interface GoalOverviewTabProps {
   targetAmount: number;
   remainingAmount: number;
   usesHoldings: boolean;
-  scenarioDescriptions: Record<ScenarioKey, string>;
-  scenarioKey: ScenarioKey;
-  setScenarioKey: Dispatch<SetStateAction<ScenarioKey>>;
-  payoffScenarios: GoalDetailData["payoffScenarios"];
-  availableScenarioKeys: ScenarioKey[];
-  scenarioLabels: Record<ScenarioKey, string>;
-  scenarioData: PayoffScenario | null;
-  customPayment: string;
-  setCustomPayment: Dispatch<SetStateAction<string>>;
-  customOneTime: string;
-  setCustomOneTime: Dispatch<SetStateAction<string>>;
-  handleCustomPayoff: () => void;
-  calculatePayoff: GoalDetailData["calculatePayoff"];
+  payoffPlans: PayoffPlans;
   debtStrategies: DebtStrategies;
   contributionEnabled: boolean;
   hasAutoSyncAssignments: boolean;
@@ -59,19 +37,7 @@ export function GoalOverviewTab({
   targetAmount,
   remainingAmount,
   usesHoldings,
-  scenarioDescriptions,
-  scenarioKey,
-  setScenarioKey,
-  payoffScenarios,
-  availableScenarioKeys,
-  scenarioLabels,
-  scenarioData,
-  customPayment,
-  setCustomPayment,
-  customOneTime,
-  setCustomOneTime,
-  handleCustomPayoff,
-  calculatePayoff,
+  payoffPlans,
   debtStrategies,
   contributionEnabled,
   hasAutoSyncAssignments,
@@ -92,89 +58,7 @@ export function GoalOverviewTab({
     >
       {goal.type === "pay_down" ? (
         <div className="mt-4 space-y-4">
-          <div className="border rounded-lg p-4 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="text-sm font-medium">Payoff scenarios</div>
-                <div className="text-xs text-muted-foreground">
-                  {scenarioDescriptions[scenarioKey]}
-                </div>
-              </div>
-              <Select
-                value={scenarioKey}
-                onValueChange={(value) =>
-                  setScenarioKey(value as ScenarioKey)
-                }
-                disabled={payoffScenarios.isLoading}
-              >
-                <SelectTrigger aria-label="Payoff scenario" className="w-[180px]">
-                  <SelectValue placeholder="Select scenario" />
-                </SelectTrigger>
-                <SelectContent>
-                  {availableScenarioKeys.map((key) => (
-                    <SelectItem key={key} value={key}>
-                      {scenarioLabels[key]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            {payoffScenarios.isLoading ? (
-              <div className="text-sm text-muted-foreground">
-                Loading payoff scenarios...
-              </div>
-            ) : (
-              <GoalProgressChart
-                scenarioData={scenarioData}
-                scenarioKey={scenarioKey}
-                formatCurrency={formatCurrency}
-              />
-            )}
-
-            <div className="border-t pt-3 space-y-2">
-              <div className="text-sm font-medium">Custom payoff</div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <Label htmlFor="custom-monthly">Monthly payment</Label>
-                  <Input
-                    id="custom-monthly"
-                    type="number"
-                    inputMode="decimal"
-                    value={customPayment}
-                    onChange={(event) =>
-                      setCustomPayment(event.target.value)
-                    }
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="custom-onetime">One-time payment</Label>
-                  <Input
-                    id="custom-onetime"
-                    type="number"
-                    inputMode="decimal"
-                    value={customOneTime}
-                    onChange={(event) =>
-                      setCustomOneTime(event.target.value)
-                    }
-                  />
-                </div>
-              </div>
-              <Button
-                size="sm"
-                onClick={handleCustomPayoff}
-                disabled={calculatePayoff.isPending}
-              >
-                Calculate
-              </Button>
-              {calculatePayoff.data ? (
-                <div className="text-xs text-muted-foreground">
-                  Payoff date: {calculatePayoff.data.payoffDate ?? "N/A"} |{" "}
-                  Interest: {calculatePayoff.data.payoffDate ? formatCurrency(calculatePayoff.data.totalInterest) : "N/A"}
-                </div>
-              ) : null}
-            </div>
-          </div>
+          <PayoffPlanner plans={payoffPlans} formatCurrency={formatCurrency} />
 
           <DebtStrategyComparison strategies={debtStrategies} formatCurrency={formatCurrency} />
         </div>

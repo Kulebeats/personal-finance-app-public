@@ -1,10 +1,8 @@
 import type { Dispatch, SetStateAction } from "react";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { PayoffScenario } from "@/hooks/useGoals";
 import type { MoneyDto } from "@/lib/api";
 
-import type { ScenarioKey } from "./GoalDetailTypes";
 import type { DebtStrategies } from "./detail/useDebtStrategies";
 import {
   GoalOverviewTab,
@@ -14,6 +12,7 @@ import {
   GoalTransactionsTab,
 } from "./detail";
 import type { GoalDetailData } from "./detail/useGoalDetailData";
+import type { PayoffPlans } from "./detail/usePayoffPlans";
 import { GoalDependentRead } from "./detail/GoalDependentRead";
 
 type GoalDetailTabsProps = {
@@ -29,19 +28,7 @@ type GoalDetailTabsProps = {
   targetAmount: number;
   remainingAmount: number;
   usesHoldings: boolean;
-  scenarioDescriptions: Record<ScenarioKey, string>;
-  scenarioKey: ScenarioKey;
-  setScenarioKey: Dispatch<SetStateAction<ScenarioKey>>;
-  payoffScenarios: GoalDetailData["payoffScenarios"];
-  availableScenarioKeys: ScenarioKey[];
-  scenarioLabels: Record<ScenarioKey, string>;
-  scenarioData: PayoffScenario | null;
-  customPayment: string;
-  setCustomPayment: Dispatch<SetStateAction<string>>;
-  customOneTime: string;
-  setCustomOneTime: Dispatch<SetStateAction<string>>;
-  handleCustomPayoff: () => void;
-  calculatePayoff: GoalDetailData["calculatePayoff"];
+  payoffPlans: PayoffPlans;
   debtStrategies: DebtStrategies;
   contributionEnabled: boolean;
   hasAutoSyncAssignments: boolean;
@@ -94,19 +81,7 @@ export function GoalDetailTabs({
   targetAmount,
   remainingAmount,
   usesHoldings,
-  scenarioDescriptions,
-  scenarioKey,
-  setScenarioKey,
-  payoffScenarios,
-  availableScenarioKeys,
-  scenarioLabels,
-  scenarioData,
-  customPayment,
-  setCustomPayment,
-  customOneTime,
-  setCustomOneTime,
-  handleCustomPayoff,
-  calculatePayoff,
+  payoffPlans,
   debtStrategies,
   contributionEnabled,
   hasAutoSyncAssignments,
@@ -189,19 +164,7 @@ export function GoalDetailTabs({
           targetAmount={targetAmount}
           remainingAmount={remainingAmount}
           usesHoldings={!!usesHoldings}
-          scenarioDescriptions={scenarioDescriptions}
-          scenarioKey={scenarioKey}
-          setScenarioKey={setScenarioKey}
-          payoffScenarios={payoffScenarios}
-          availableScenarioKeys={availableScenarioKeys}
-          scenarioLabels={scenarioLabels}
-          scenarioData={scenarioData}
-          customPayment={customPayment}
-          setCustomPayment={setCustomPayment}
-          customOneTime={customOneTime}
-          setCustomOneTime={setCustomOneTime}
-          handleCustomPayoff={handleCustomPayoff}
-          calculatePayoff={calculatePayoff}
+          payoffPlans={payoffPlans}
           debtStrategies={debtStrategies}
           contributionEnabled={contributionEnabled}
           hasAutoSyncAssignments={hasAutoSyncAssignments}

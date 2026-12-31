@@ -83,7 +83,7 @@ function GoalDetailDialog({
   closeAction,
 }: GoalDetailDialogProps) {
   const { formatCurrency } = useFormatters();
-  const state = useGoalDetailState(data);
+  const state = useGoalDetailState(goalId, data);
   // Every amount in this dialog is in the goal's own currency.
   const formatGoalCurrency = (amount: number, currency = data.goal?.currency) => formatCurrency(amount, currency);
   // The tabs unmount while a saved change is read back; keep the member's place.
@@ -166,19 +166,7 @@ function GoalDetailDialog({
             targetAmount={data.targetAmount}
             remainingAmount={data.remainingAmount}
             usesHoldings={!!data.usesHoldings}
-            scenarioDescriptions={data.scenarioDescriptions}
-            scenarioKey={state.scenarioKey}
-            setScenarioKey={state.setScenarioKey}
-            payoffScenarios={data.payoffScenarios}
-            availableScenarioKeys={data.availableScenarioKeys}
-            scenarioLabels={data.scenarioLabels}
-            scenarioData={state.scenarioData}
-            customPayment={state.customPayment}
-            setCustomPayment={state.setCustomPayment}
-            customOneTime={state.customOneTime}
-            setCustomOneTime={state.setCustomOneTime}
-            handleCustomPayoff={state.handleCustomPayoff}
-            calculatePayoff={data.calculatePayoff}
+            payoffPlans={state.payoffPlans}
             debtStrategies={state.debtStrategies}
             contributionEnabled={data.contributionEnabled}
             hasAutoSyncAssignments={data.hasAutoSyncAssignments}

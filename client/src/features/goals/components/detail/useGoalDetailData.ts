@@ -11,13 +11,9 @@ import {
   useGoalActivity,
   useGoalTransactions,
   useAssignAccount,
-  usePayoffScenarios,
-  useCalculatePayoff,
   useUnlinkTransaction,
-  type PayoffScenario,
 } from "@/hooks/useGoals";
 import { parseMoney } from "@/lib/utils";
-import type { ScenarioKey } from "../GoalDetailTypes";
 import { useGoalDetailRead } from "./useGoalDetailRead";
 
 const debtListFilters = { type: "pay_down" as const, includeArchived: false, includeCompleted: true };
@@ -85,13 +81,6 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
   const assignAccount = useAssignAccount(goalId);
   const unlinkTransaction = useUnlinkTransaction(goalId);
 
-  // Scenarios
-  const isPayDownGoal = goal?.type === "pay_down";
-  const payoffScenarios = usePayoffScenarios(
-    open && isPayDownGoal ? goalId : ""
-  );
-  const calculatePayoff = useCalculatePayoff(goalId);
-
   // Derived values
   const goalCurrency = goal?.currency ?? "ZMW";
   const usesHoldings =
@@ -126,36 +115,6 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     (assignment) =>
       assignment.assignmentType === "full_balance" && assignment.autoUpdate
   );
-
-  // Scenario keys
-  const availableScenarioKeys = useMemo<ScenarioKey[]>(() => {
-    const keys: ScenarioKey[] = [
-      "minimum",
-      "current",
-      "accelerated",
-      "aggressive",
-    ];
-    if (payoffScenarios.data?.custom || calculatePayoff.data) {
-      keys.push("custom");
-    }
-    return keys;
-  }, [payoffScenarios.data, calculatePayoff.data]);
-
-  const scenarioLabels: Record<ScenarioKey, string> = {
-    minimum: "Minimum",
-    current: "Current",
-    accelerated: "Accelerated",
-    aggressive: "Aggressive",
-    custom: "Custom",
-  };
-
-  const scenarioDescriptions: Record<ScenarioKey, string> = {
-    minimum: "Minimum payment only",
-    current: "Your current monthly payment",
-    accelerated: "1.5x minimum payment",
-    aggressive: "2x minimum payment",
-    custom: "Custom payment scenario",
-  };
 
   // Permission flags
   const contributionEnabled =
@@ -231,7 +190,6 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     },
     debtAccountId,
     paymentTransactions,
-    isPayDownGoal,
 
     // Amount calculations
     targetAmount,
@@ -258,13 +216,6 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     // Transaction linking
     linkedTransactionIds,
 
-    // Scenarios
-    payoffScenarios,
-    calculatePayoff,
-    availableScenarioKeys,
-    scenarioLabels,
-    scenarioDescriptions,
-
     // Mutations
     assignAccount,
     unlinkTransaction,
@@ -272,16 +223,3 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
 }
 
 export type GoalDetailData = ReturnType<typeof useGoalDetailData>;
-
-export function getScenarioData(
-  scenarioKey: ScenarioKey,
-  payoffScenarios: ReturnType<typeof usePayoffScenarios>,
-  calculatePayoff: ReturnType<typeof useCalculatePayoff>
-): PayoffScenario | null {
-  if (scenarioKey === "custom") {
-    return calculatePayoff.data ?? payoffScenarios.data?.custom ?? null;
-  }
-  return payoffScenarios.data
-    ? payoffScenarios.data[scenarioKey] ?? null
-    : null;
-}

@@ -1,15 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import { parseMoney } from "@/lib/utils";
 
-import type { ScenarioKey } from "../GoalDetailTypes";
 import { useDebtStrategies } from "./useDebtStrategies";
-import { getScenarioData, useGoalDetailData } from "./useGoalDetailData";
+import type { useGoalDetailData } from "./useGoalDetailData";
+import { usePayoffPlans } from "./usePayoffPlans";
 
 function parseAmount(value?: string | number | null) {
   return parseMoney(value);
 }
 
 export function useGoalDetailState(
+  goalId: string,
   data: ReturnType<typeof useGoalDetailData>
 ) {
   const [assignmentType, setAssignmentType] = useState<
@@ -18,17 +19,8 @@ export function useGoalDetailState(
   const [assignmentAccountId, setAssignmentAccountId] = useState("");
   const [partialAmount, setPartialAmount] = useState("");
 
-  const [customPayment, setCustomPayment] = useState("");
-  const [customOneTime, setCustomOneTime] = useState("");
-  const [scenarioKey, setScenarioKey] = useState<ScenarioKey>("current");
-
+  const payoffPlans = usePayoffPlans(goalId, data.goal);
   const debtStrategies = useDebtStrategies(data.goal, data.payDownGoals, data.payDownGoalsRead);
-
-  const scenarioData = useMemo(
-    () =>
-      getScenarioData(scenarioKey, data.payoffScenarios, data.calculatePayoff),
-    [scenarioKey, data.payoffScenarios, data.calculatePayoff]
-  );
 
   const canAssign =
     data.dependentReads.assignments.status === "ready" &&
@@ -54,35 +46,6 @@ export function useGoalDetailState(
     setPartialAmount("");
   };
 
-  const handleCustomPayoff = () => {
-    const monthlyPayment = parseAmount(customPayment);
-    if (!Number.isFinite(monthlyPayment) || monthlyPayment <= 0) return;
-
-    data.calculatePayoff.mutate(
-      {
-        monthlyPayment,
-        oneTimePayment: customOneTime
-          ? parseAmount(customOneTime)
-          : undefined,
-      },
-      {
-        onSuccess: () => {
-          setScenarioKey("custom");
-        },
-      }
-    );
-  };
-
-  useEffect(() => {
-    if (scenarioKey === "custom") {
-      const hasCustom =
-        !!data.calculatePayoff.data || !!data.payoffScenarios.data?.custom;
-      if (!hasCustom) {
-        setScenarioKey("current");
-      }
-    }
-  }, [data.calculatePayoff.data, data.payoffScenarios.data, scenarioKey]);
-
   return {
     assignmentType,
     setAssignmentType,
@@ -90,16 +53,9 @@ export function useGoalDetailState(
     setAssignmentAccountId,
     partialAmount,
     setPartialAmount,
-    customPayment,
-    setCustomPayment,
-    customOneTime,
-    setCustomOneTime,
-    scenarioKey,
-    setScenarioKey,
-    scenarioData,
     canAssign,
     handleAssign,
-    handleCustomPayoff,
+    payoffPlans,
     debtStrategies,
   };
 }
