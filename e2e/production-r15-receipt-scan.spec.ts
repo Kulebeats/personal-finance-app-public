@@ -65,6 +65,8 @@ testWithMutants("a receipt is scanned in the browser under the deployed security
     }
     await expectNoCspViolations(page, "/receipts");
   } finally {
+    // Pages first: with one still open, the first request to finish lets go of every other one mid-answer.
+    for (const page of context.pages()) await page.close();
     await context.unrouteAll({ behavior: "wait" });
     await context.close();
   }
