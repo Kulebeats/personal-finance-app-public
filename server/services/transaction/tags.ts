@@ -51,12 +51,16 @@ export async function addTagsToTransaction(
   tagIds: string[],
   householdId: string,
   userId: string,
-  ipAddress?: string
+  ipAddress?: string,
+  batchSize?: number,
 ): Promise<void> {
   const membership = await householdRepository.findMember(householdId, userId);
   if (!membership || !can(membership.role, "financial.write")) throw new ForbiddenError("Financial write access required");
   // The shared writer rechecks membership and visibility under locks, and commits
   // links, exact counter deltas and audit together. Never bypass its conflict path.
-  await tagWriteRepository.write({ householdId, userId, role: membership.role },
-    { operation: "add", transactionId, tagIds }, ipAddress);
+  await tagWriteRepository.write(
+    { householdId, userId, role: membership.role },
+    { operation: "add", transactionId, tagIds, ...(batchSize === undefined ? {} : { batchSize }) },
+    ipAddress,
+  );
 }

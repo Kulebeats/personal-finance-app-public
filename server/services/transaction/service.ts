@@ -455,9 +455,10 @@ export class TransactionService {
     tagIds: string[],
     householdId: string,
     userId: string,
-    ipAddress?: string
+    ipAddress?: string,
+    batchSize?: number,
   ): Promise<void> {
-    return doAddTagsToTransaction(transactionId, tagIds, householdId, userId, ipAddress);
+    return doAddTagsToTransaction(transactionId, tagIds, householdId, userId, ipAddress, batchSize);
   }
 }
 

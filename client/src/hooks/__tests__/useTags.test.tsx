@@ -6,6 +6,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { clearCsrfToken } from "@/lib/csrf";
+import { useTransactionsQuery } from "@/features/transactions/hooks/useTransactionsQuery";
+import { transactionKeys, useInfiniteTransactions, useTransactions, useTransactionSummary } from "../useTransactions";
 import {
   tagKeys,
   useTags,
@@ -349,7 +351,7 @@ describe("useTags hooks", () => {
   describe("useDeleteTag", () => {
     it("deletes a tag with optimistic update", async () => {
       const mockFetch = endpointFetch;
-      mockFetch.mockResolvedValue(mockFetchResponse({ success: true }));
+      mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
 
       const { wrapper, queryClient } = createWrapper();
       // Pre-populate the cache
@@ -397,6 +399,165 @@ describe("useTags hooks", () => {
         variant: "destructive",
       });
     });
+  });
+
+  it.each([
+    ["delete", false],
+    ["delete", true],
+    ["unlink", true],
+    ["replace", true],
+    ["add", false],
+    ["merge", false],
+  ] as const)("refreshes tag-dependent transaction reads after %s settles (lost reply: %s)", async (action, lostReply) => {
+    const oldRead = Promise.withResolvers<Response>();
+    const coldEditor = action === "delete" || action === "merge";
+    const oldEditorRead = coldEditor ? Promise.withResolvers<Response>() : undefined;
+    const { wrapper, queryClient } = createWrapper();
+    const start = "2026-01-01", end = "2026-01-31";
+    const summaryKey = transactionKeys.summary(start, end);
+    const emptyFilterSummaryKey = transactionKeys.summary(start, end, { tagIds: [] });
+    const detailKey = transactionKeys.detail(transactionId);
+    const otherTagKey = tagKeys.transactionTags("44444444-4444-4444-8444-444444444444");
+    const sourceTag = { id: "33333333-3333-3333-3333-333333333333", name: "Source tag" };
+    const addedTag = { id: "55555555-5555-4555-8555-555555555555", name: "Added tag" };
+    const initialEditorTags = [mockTag, sourceTag];
+    queryClient.setQueryData(summaryKey, { transactionCount: 1 });
+    queryClient.setQueryData(emptyFilterSummaryKey, { transactionCount: 1 });
+    queryClient.setQueryData(detailKey, { id: transactionId });
+    queryClient.setQueryData(otherTagKey, initialEditorTags);
+
+    const list = (tagCount: number) => mockFetchResponse({
+      success: true, data: [{ id: transactionId, tagCount }],
+      pagination: { limit: 50, offset: 0, count: 1, totalCount: 1, total: 1, page: 1, pageSize: 1, hasNext: false, hasPrev: false },
+    });
+    const lateResponse = list(2);
+    const lateBody = vi.spyOn(lateResponse, "json");
+    const reads: string[] = [];
+    const writes: string[] = [];
+    const unlinkPath = `/api/tags/transaction/${transactionId}/${tagId}`;
+    const transactionTagsPath = `/api/tags/transaction/${transactionId}`;
+    const write = {
+      delete: { request: `DELETE /api/tags/${tagId}`, tags: [sourceTag] },
+      unlink: { request: `DELETE ${unlinkPath}`, tags: [sourceTag] },
+      replace: { request: `PUT ${transactionTagsPath}`, tags: [] },
+      add: { request: `POST ${transactionTagsPath}`, tags: [...initialEditorTags, addedTag] },
+      merge: { request: "POST /api/tags/merge", tags: [mockTag] },
+    }[action];
+    const summaryTag = action === "add" ? addedTag.id : tagId;
+    const initialSummaryCount = initialEditorTags.some(tag => tag.id === summaryTag) ? 1 : 0;
+    const newSummaryCount = write.tags.some(tag => tag.id === summaryTag) ? 1 : 0;
+    const summary = (transactionCount: number) => {
+      const income = { amount: transactionCount ? "42.50" : "0.00", currency: "ZMW" };
+      return mockFetchResponse({ success: true, data: {
+        transactionCount, totalIncome: income, totalExpenses: { amount: "0.00", currency: "ZMW" }, netFlow: income,
+      } });
+    };
+    let changed = false;
+    endpointFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://localhost");
+      const method = init?.method ?? "GET";
+      if (url.pathname === "/api/transactions" && method === "GET") {
+        const search = url.searchParams.get("search");
+        if (search !== "warm" && search !== "infinite" && search !== "legacy") throw new Error("Unexpected transaction list filters");
+        reads.push(search);
+        return search === "infinite" && !changed ? oldRead.promise : list(changed ? write.tags.length : initialEditorTags.length);
+      }
+      if (url.pathname === "/api/transactions/summary" && method === "GET") {
+        expect(url.searchParams.get("tags")).toBe(summaryTag);
+        reads.push("summary");
+        return summary(changed ? newSummaryCount : initialSummaryCount);
+      }
+      if (url.pathname === transactionTagsPath && method === "GET") {
+        reads.push("editor");
+        if (oldEditorRead && !changed) return oldEditorRead.promise;
+        return mockFetchResponse({ success: true, data: changed ? write.tags : initialEditorTags });
+      }
+      const request = `${method} ${url.pathname}`;
+      if (request !== write.request) throw new Error(`Unexpected tag request ${request}`);
+      writes.push(request);
+      changed = true;
+      if (lostReply) throw new TypeError("Tag write acknowledgement lost");
+      if (action === "delete") return new Response(null, { status: 204 });
+      const data = action === "merge"
+        ? { targetTag: mockTag, mergedTagIds: [sourceTag.id], mergedTagNames: [sourceTag.name] }
+        : write.tags;
+      return mockFetchResponse({ success: true, data });
+    });
+
+    const { result } = renderHook(() => ({
+      regular: useTransactions({ search: "warm" }),
+      infinite: useInfiniteTransactions({ search: "infinite" }),
+      legacy: useTransactionsQuery({ filters: { search: "legacy" } }),
+      summary: useTransactionSummary(start, end, { tagIds: [summaryTag] }),
+      editor: useTransactionTags(transactionId),
+      removeTag: useDeleteTag(),
+      unlink: useRemoveTagFromTransaction(),
+      replace: useSetTransactionTags(),
+      add: useAddTagsToTransaction(),
+      merge: useMergeTags(),
+    }), { wrapper });
+    await waitFor(() => {
+      expect(reads).toContain("infinite");
+      expect(reads).toContain("editor");
+      expect(result.current.regular.data?.transactions[0].tagCount).toBe(2);
+      expect(result.current.legacy.data?.pages[0].transactions[0].tagCount).toBe(2);
+      expect(result.current.summary.data?.transactionCount).toBe(initialSummaryCount);
+      expect(result.current.summary.data?.totalIncome.amount).toBe(initialSummaryCount ? "42.50" : "0.00");
+      expect(result.current.editor.data).toEqual(coldEditor ? undefined : initialEditorTags);
+    });
+    expect(result.current.infinite.data).toBeUndefined();
+    if (coldEditor) {
+      expect(queryClient.getQueryState(tagKeys.transactionTags(transactionId))).toMatchObject({
+        status: "pending", fetchStatus: "fetching",
+      });
+    }
+
+    await act(async () => {
+      const submit = {
+        delete: () => result.current.removeTag.mutateAsync(tagId),
+        unlink: () => result.current.unlink.mutateAsync({ transactionId, tagId }),
+        replace: () => result.current.replace.mutateAsync({ transactionId, tagIds: [] }),
+        add: () => result.current.add.mutateAsync({ transactionId, tagIds: [addedTag.id] }),
+        merge: () => result.current.merge.mutateAsync({ sourceTagIds: [sourceTag.id], targetTagId: tagId }),
+      }[action];
+      const mutation = submit();
+      if (lostReply) await expect(mutation).rejects.toThrow("Tag write acknowledgement lost");
+      else await mutation;
+    });
+    await waitFor(() => {
+      expect(result.current.regular.data?.transactions[0].tagCount).toBe(write.tags.length);
+      expect(result.current.infinite.data?.pages[0].transactions[0].tagCount).toBe(write.tags.length);
+      expect(result.current.legacy.data?.pages[0].transactions[0].tagCount).toBe(write.tags.length);
+      expect(result.current.summary.data?.transactionCount).toBe(newSummaryCount);
+      expect(result.current.summary.data?.totalIncome.amount).toBe(newSummaryCount ? "42.50" : "0.00");
+      expect(result.current.editor.data).toEqual(write.tags);
+    });
+    expect(reads.filter(search => search === "warm")).toHaveLength(2);
+    expect(reads.filter(search => search === "infinite")).toHaveLength(2);
+    expect(reads.filter(search => search === "legacy")).toHaveLength(2);
+    expect(reads.filter(search => search === "summary")).toHaveLength(2);
+    expect(reads.filter(search => search === "editor")).toHaveLength(2);
+    expect(writes).toEqual([write.request]);
+    const checksAllTransactions = action === "merge" || (action !== "delete" && !lostReply);
+    expect(queryClient.getQueryState(summaryKey)?.isInvalidated).toBe(checksAllTransactions);
+    expect(queryClient.getQueryState(emptyFilterSummaryKey)?.isInvalidated).toBe(checksAllTransactions);
+    expect(queryClient.getQueryState(detailKey)?.isInvalidated).toBe(checksAllTransactions);
+    expect(queryClient.getQueryState(otherTagKey)?.isInvalidated).toBe(coldEditor);
+
+    oldRead.resolve(lateResponse);
+    await waitFor(() => expect(lateBody).toHaveBeenCalledOnce());
+    await act(async () => { await lateBody.mock.results[0].value; });
+    expect(result.current.infinite.data?.pages[0].transactions[0].tagCount).toBe(write.tags.length);
+
+    if (oldEditorRead) {
+      const staleEditorResponse = mockFetchResponse({ success: true, data: initialEditorTags });
+      const staleEditorBody = vi.spyOn(staleEditorResponse, "json");
+      oldEditorRead.resolve(staleEditorResponse);
+      await waitFor(() => expect(staleEditorBody).toHaveBeenCalledOnce());
+      await act(async () => { await staleEditorBody.mock.results[0].value; });
+      expect(result.current.editor.data).toEqual(write.tags);
+      expect(reads.filter(search => search === "editor")).toHaveLength(2);
+    }
   });
 
   // ===========================================================================

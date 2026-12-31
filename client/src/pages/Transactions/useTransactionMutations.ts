@@ -4,10 +4,10 @@
  * Handles bulk operations and mutation logic for transactions page.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { transactionsApi } from "@/lib/api";
 import { refreshTransactionAffectedReads } from "@/lib/linked-goal-refresh";
-import { captureOperationLifetime } from "@/lib/operation-lifetime";
+import { captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import { toast } from "sonner";
 
 const BULK_DELETE_UNCONFIRMED = "Could not verify the result of the deletion requests";
@@ -17,6 +17,14 @@ function announceBulkResult(changed: number, submitted: number, done: string, fa
   if (changed === 0) toast.error(failed);
   else if (changed < submitted) toast.warning(`${changed} of ${submitted} transactions ${done}. Check the others and try again.`);
   else toast.success(`${changed} ${changed === 1 ? "transaction" : "transactions"} ${done}`);
+}
+
+async function refreshBulkTagReads(queryClient: QueryClient, operation: OperationLifetime | null | undefined) {
+  const isCurrent = () => captureOperationLifetime() === operation && operation?.active !== false;
+  if (!isCurrent()) return;
+  // The editor replaces all tags, so even its first read needs to be after this write.
+  await queryClient.cancelQueries({ queryKey: ["tags", "transaction"] });
+  if (isCurrent()) void queryClient.invalidateQueries({ queryKey: ["tags"] });
 }
 
 export function useTransactionBulkMutations(
@@ -100,8 +108,7 @@ export function useTransactionBulkMutations(
     },
     onError: () => toast.error("Failed to add tags"),
     onSettled: (_data, _error, _variables, operation) => {
-      // Each transaction's own tags are cached apart; its edit form replaces them all, so an old list would drop the new tag.
-      void queryClient.invalidateQueries({ queryKey: ["tags"] });
+      void refreshBulkTagReads(queryClient, operation);
       void refreshTransactionAffectedReads(queryClient, operation);
     },
   });

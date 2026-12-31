@@ -160,7 +160,8 @@ export async function bulkAddTags(req: Request, res: Response): Promise<void> {
   if (!Array.isArray(tagIds) || tagIds.length === 0) {
     throw new ValidationError("tagIds must be a non-empty array");
   }
-  if (transactionIds.length > 100) {
+  const batchSize = transactionIds.length;
+  if (batchSize > 100) {
     throw new ValidationError(
       "Cannot update more than 100 transactions at once",
     );
@@ -171,7 +172,7 @@ export async function bulkAddTags(req: Request, res: Response): Promise<void> {
   // PERF: Parallel execution with Promise.allSettled (fixes N+1)
   const tagResults = await Promise.allSettled(
     transactionIds.map((id: string) =>
-      transactionService.addTagsToTransaction(id, tagIds, householdId, userId, ipAddress)
+      transactionService.addTagsToTransaction(id, tagIds, householdId, userId, ipAddress, batchSize)
     )
   );
 
@@ -190,8 +191,8 @@ export async function bulkAddTags(req: Request, res: Response): Promise<void> {
   const successCount = results.filter((r) => r.success).length;
   res.json({
     success: true,
-    data: { results, successCount, totalCount: transactionIds.length },
-    message: `${successCount} of ${transactionIds.length} transactions tagged`,
+    data: { results, successCount, totalCount: batchSize },
+    message: `${successCount} of ${batchSize} transactions tagged`,
   });
 }
 
