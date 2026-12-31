@@ -95,12 +95,12 @@ testWithMutants("an owner saves a shared view that persists and applies to Trans
   await dialog.getByLabel("Search text", { exact: true }).fill(SEARCH);
   const saved = await submitForData<{ id: string; name: unknown }>(page, CREATE_VIEW,
     () => dialog.getByRole("button", { name: "Save view", exact: true }).click());
-  await expect(dialog).toBeHidden();
   // The stored name, before the list and Apply checks below, which a wrong name would also fail.
   await readBack(CREATE_VIEW, VIEW_NAME, {
     created: async () => responseValue(saved.name, "name"),
     db: () => storedValue("SELECT name AS value FROM household_saved_views WHERE id=$1 AND household_id=$2", [saved.id, fixture.householdId]),
   });
+  await expect(dialog).toBeHidden();
 
   const list = page.getByRole("list", { name: "Shared views" });
   await expect(list.getByText("AH13 groceries", { exact: true })).toBeVisible();

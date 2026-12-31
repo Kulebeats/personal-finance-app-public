@@ -48,7 +48,7 @@ export default function Transactions() {
   // filters.startDate/endDate instead of separate local state (previously that local state
   // was never synced with filters, so a date range picked here never round-tripped).
   // R11: the saved default preset is applied on load and by reset.
-  const { filters, setFilters, resetFilters, applyFilters, activeFilterCount } = useTransactionFiltersWithPresets();
+  const { filters, setFilters, resetFilters, applyFilters, activeFilterCount, onSearchEdit } = useTransactionFiltersWithPresets();
   const urlSearch = useSearch();
 
   // UI state
@@ -205,6 +205,7 @@ export default function Transactions() {
       <TransferAccountNamesProvider isEnabled={transactions.some((transaction) => transaction.type === "transfer")}>
       <div className="flex flex-col h-full">
         <TransactionsHeader filters={filters} setFilters={setFilters} resetFilters={resetFilters} applyFilters={applyFilters} activeFilterCount={activeFilterCount}
+          onSearchEdit={onSearchEdit}
           dateRangeValue={dateRangeValue} setDateRangeValue={setDateRangeValue} groupByDate={groupByDate} setGroupByDate={setGroupByDate}
           isSelecting={selection.isSelecting} onToggleSelecting={selection.toggleSelecting}
           summaryCollapsed={summaryCollapsed} setSummaryCollapsed={setSummaryCollapsed} onImport={() => openWizard()} onExport={handleExportCSV} onAddTransaction={() => setShowAddModal(true)} />

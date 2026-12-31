@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 interface TransactionSearchProps {
   value: string;
   onChange: (value: string) => void;
+  onSearchEdit?: () => void;
   placeholder?: string;
   className?: string;
   debounceMs?: number;
@@ -20,6 +21,7 @@ interface TransactionSearchProps {
 export function TransactionSearch({
   value,
   onChange,
+  onSearchEdit,
   placeholder = "Search transactions...",
   className,
   debounceMs = 300,
@@ -53,7 +55,10 @@ export function TransactionSearch({
       <Input
         type="text"
         value={localValue}
-        onChange={(e) => setLocalValue(e.target.value)}
+        onChange={(event) => {
+          onSearchEdit?.();
+          setLocalValue(event.currentTarget.value);
+        }}
         placeholder={placeholder}
         aria-label="Search transactions"
         className="pl-9 pr-8 max-md:pr-12 h-9 max-md:h-11"

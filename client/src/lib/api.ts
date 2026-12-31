@@ -322,6 +322,7 @@ export interface Transaction {
   categoryName?: string | null;
   accountName?: string | null;
   currency?: string | null;
+  tagCount?: number; // Present on transaction list rows.
   // Split transaction data (when transaction has splits)
   splits?: Array<{
     id: string;

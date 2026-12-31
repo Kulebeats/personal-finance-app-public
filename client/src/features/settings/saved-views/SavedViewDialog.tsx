@@ -21,6 +21,8 @@ interface SavedViewDialogProps {
   categories: SavedViewOption[];
   error: string | null;
   isSaving: boolean;
+  saveBlockedReason: string | null;
+  onRetryRead?: () => void;
   onSave: (name: string, filter: SavedViewFilter) => void;
 }
 
@@ -77,14 +79,16 @@ function Text({ id, label, value, onChange, type = "text" }: {
   );
 }
 
-export function SavedViewDialog({ onClose, view, accounts, categories, error, isSaving, onSave }: SavedViewDialogProps) {
+export function SavedViewDialog({
+  onClose, view, accounts, categories, error, isSaving, saveBlockedReason, onRetryRead, onSave,
+}: SavedViewDialogProps) {
   const [draft, setDraft] = useState<Draft>(() => toDraft(view));
   const set = (field: keyof Draft) => (value: string) => setDraft((current) => ({ ...current, [field]: value }));
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const name = draft.name.trim();
-    if (!name || isSaving) return;
+    if (!name || isSaving || saveBlockedReason) return;
     onSave(name, toFilter(draft, view?.filter));
   };
 
@@ -117,9 +121,13 @@ export function SavedViewDialog({ onClose, view, accounts, categories, error, is
             <Text id="view-amount-max" label="Maximum amount" value={draft.amountMax} onChange={set("amountMax")} />
           </div>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          {saveBlockedReason && <p role="status" className="text-sm text-muted-foreground">{saveBlockedReason}</p>}
+          {onRetryRead && <Button type="button" variant="outline" onClick={onRetryRead}>Retry loading shared views</Button>}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
-            <Button type="submit" disabled={isSaving || !draft.name.trim()}>{isSaving ? "Saving…" : "Save view"}</Button>
+            <Button type="submit" disabled={isSaving || !!saveBlockedReason || !draft.name.trim()}>
+              {isSaving ? "Saving…" : "Save view"}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

@@ -18,6 +18,7 @@ import { DateRangePopover } from "@/components/transactions/DateRangePopover";
 interface TransactionsHeaderProps {
   filters: TransactionFilters;
   setFilters: (filters: Partial<TransactionFilters>) => void;
+  onSearchEdit: () => void;
   resetFilters: () => void;
   /** Replace every filter with a saved preset's filters. */
   applyFilters: (filters: TransactionFilters) => void;
@@ -38,6 +39,7 @@ interface TransactionsHeaderProps {
 export function TransactionsHeader({
   filters,
   setFilters,
+  onSearchEdit,
   resetFilters,
   applyFilters,
   activeFilterCount,
@@ -61,6 +63,7 @@ export function TransactionsHeader({
         <TransactionSearch
           value={filters.search}
           onChange={(search) => setFilters({ search })}
+          onSearchEdit={onSearchEdit}
           className="w-full sm:w-auto sm:max-w-[240px]"
         />
         <DateRangePopover value={dateRangeValue} onChange={setDateRangeValue} />

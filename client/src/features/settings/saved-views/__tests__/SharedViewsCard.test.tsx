@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SavedViewResponse } from "@shared/saved-views";
+import type { CreateSavedViewInput, SavedViewResponse } from "@shared/saved-views";
 import { SharedViewsCard } from "../SharedViewsCard";
 import { SAVED_VIEWS_PATH, savedViewsKey } from "../useSavedViews";
 
@@ -10,8 +10,14 @@ const PRIVATE = "22222222-2222-4222-8222-222222222222";
 const CATEGORY = "33333333-3333-4333-8333-333333333333";
 
 const mocks = vi.hoisted(() => ({ api: vi.fn(), navigate: vi.fn() }));
-vi.mock("@/lib/queryClient", async (original) => ({
-  ...(await original<typeof import("@/lib/queryClient")>()), apiRequest: mocks.api,
+vi.mock("@/lib/csrf", () => ({
+  getCsrfToken: async () => "test-csrf",
+  clearCsrfToken: vi.fn(),
+}));
+vi.mock("@/lib/protected-fetch", () => ({
+  protectedFetch: (path: string, { method, body }: RequestInit) => typeof body === "string"
+    ? mocks.api(method, path, JSON.parse(body))
+    : mocks.api(method, path),
 }));
 vi.mock("wouter", async (original) => ({
   ...(await original<typeof import("wouter")>()), useLocation: () => ["/settings/members", mocks.navigate],
@@ -86,8 +92,12 @@ beforeEach(() => {
   mocks.navigate.mockReset();
   mocks.api.mockReset();
   views = [view({}), view({ id: "55555555-5555-4555-8555-555555555555", name: "Hidden account view", restricted: true, filter: {} })];
-  mocks.api.mockImplementation(async (method: string) => (method === "GET" ? json(views) : method === "DELETE"
-    ? new Response(null, { status: 204 }) : json(view({ name: "Saved" }), method === "POST" ? 201 : 200)));
+  mocks.api.mockImplementation(async (method: string, _path: string, input?: CreateSavedViewInput) => {
+    if (method === "GET") return json(views);
+    if (method === "DELETE") return new Response(null, { status: 204 });
+    if (method !== "POST" || !input) throw new Error(`Unexpected ${method} in saved-view fixture`);
+    return json(view({ ...input, id: "66666666-6666-4666-8666-666666666666", version: 1 }), 201);
+  });
 });
 afterEach(cleanup);
 

@@ -64,6 +64,7 @@ export {
 // Extended transaction type with denormalized names
 export interface TransactionWithNames extends Transaction {
   summaryRate?: string | null;
+  tagCount?: number;
   splits?: Pick<TransactionSplit, "id" | "amount" | "categoryId" | "merchantId" | "notes" | "displayOrder">[];
   merchantName?: string | null;
   merchantLogoUrl?: string | null;

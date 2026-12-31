@@ -5,7 +5,7 @@
  * Displays amount, merchant, category, date with actions.
  */
 
-import { memo } from "react";
+import { memo, useId } from "react";
 import { cn } from "@/lib/utils";
 import { formatCurrency } from "@/lib/money";
 import { format, parseISO } from "date-fns";
@@ -29,6 +29,11 @@ export const TransactionRow = memo(function TransactionRow({
   onClick,
   showCheckbox = false,
 }: TransactionRowProps) {
+  const tagCountId = useId();
+  const tagCount = transaction.tagCount === undefined && Array.isArray(transaction.tags)
+    ? transaction.tags.length
+    : transaction.tagCount;
+  const hasTags = typeof tagCount === "number" && Number.isSafeInteger(tagCount) && tagCount > 0;
   // Use type field to determine income/expense, not sign inference (T-02 fix)
   const isIncome = transaction.type === "income";
   const displayName = transaction.merchantName || transaction.name || "Unknown";
@@ -40,6 +45,7 @@ export const TransactionRow = memo(function TransactionRow({
       role="button"
       tabIndex={0}
       aria-label={`View ${displayName}, ${transferLabel ? `${transferLabel}, ` : ""}${formatCurrency(transaction.amount)}`}
+      aria-describedby={hasTags ? tagCountId : undefined}
       className={cn(
         "flex items-center gap-3 px-4 py-3 hover:bg-muted/50 cursor-pointer border-b border-border/30 transition-colors",
         isSelected && "bg-primary/5",
@@ -92,13 +98,14 @@ export const TransactionRow = memo(function TransactionRow({
         </div>
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span>{displayCategory}</span>
-          {transaction.tags && transaction.tags.length > 0 && (
+          {hasTags && (
             <>
               <span aria-hidden="true">|</span>
-              <div className="flex items-center gap-1">
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-1.5">
                 <Tag className="h-3 w-3" aria-hidden="true" />
-                <span>{transaction.tags.length}</span>
-              </div>
+                <span aria-hidden="true">{tagCount}</span>
+                <span id={tagCountId} className="sr-only">{tagCount} {tagCount === 1 ? "tag" : "tags"}</span>
+              </span>
             </>
           )}
         </div>

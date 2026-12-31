@@ -2,15 +2,17 @@
  * Transactions filters with the saved default preset (R11 / ORG-010).
  *
  * Wraps the URL-backed filters (R8). When the page opens with no filter in the
- * URL, the user's default "transactions" preset is applied once. A deep link
- * that carries filters always wins. Reset returns to the default preset, or to
- * no filters when there is none (a deleted default is refetched as null).
+ * URL, the user's default "transactions" preset is applied once. A filtered
+ * deep link or an explicit all-transactions shared view wins. Reset returns to
+ * the default preset, or to no filters when there is none (a deleted default is refetched as null).
  */
 import { useCallback, useEffect, useRef } from "react";
 import { toast } from "sonner";
+import { useSearch } from "wouter";
 import { isHouseholdActionOnline } from "@/hooks/household-action-online";
 import { defaultFilters, type TransactionFilters } from "../types";
 import { presetToTransactionFilters } from "../filterPresetFilters";
+import { isExplicitAllTransactionsView } from "../transactionFilterParams";
 import { useDefaultFilterPreset } from "./useFilterPresets";
 import { useTransactionFilters } from "./useTransactionFilters";
 
@@ -18,9 +20,21 @@ export const TRANSACTIONS_PRESET_CONTEXT = "transactions";
 
 export function useTransactionFiltersWithPresets() {
   const base = useTransactionFilters();
-  const { setFilters, resetFilters, hasActiveFilters } = base;
+  const { setFilters: setUrlFilters, resetFilters, hasActiveFilters } = base;
+  const explicitAllView = isExplicitAllTransactionsView(useSearch());
   const { getConfirmedDefault, isSuccess, retryDefault } = useDefaultFilterPreset(TRANSACTIONS_PRESET_CONTEXT);
-  const hasCheckedDefault = useRef(false);
+  const initialDefaultHandled = useRef(false);
+
+  const onSearchEdit = useCallback(() => {
+    // Protect the search draft before its debounced URL update.
+    initialDefaultHandled.current = true;
+  }, []);
+
+  const setFilters = useCallback((updates: Partial<TransactionFilters>) => {
+    // A deliberate change can serialize to a bare URL while the default is still loading.
+    initialDefaultHandled.current = true;
+    setUrlFilters(updates);
+  }, [setUrlFilters]);
 
   // Replace every filter (a merge would keep fields the preset leaves unset).
   const applyFilters = useCallback(
@@ -29,14 +43,14 @@ export function useTransactionFiltersWithPresets() {
   );
 
   useEffect(() => {
-    if (hasCheckedDefault.current || !isSuccess) return;
+    if (initialDefaultHandled.current || !isSuccess) return;
     const defaultPreset = getConfirmedDefault();
     if (defaultPreset === undefined) return;
-    hasCheckedDefault.current = true;
-    if (defaultPreset && !hasActiveFilters) {
+    initialDefaultHandled.current = true;
+    if (defaultPreset && !hasActiveFilters && !explicitAllView) {
       applyFilters(presetToTransactionFilters(defaultPreset.filters));
     }
-  }, [isSuccess, getConfirmedDefault, hasActiveFilters, applyFilters]);
+  }, [isSuccess, getConfirmedDefault, hasActiveFilters, explicitAllView, applyFilters]);
 
   const resetToDefault = useCallback(() => {
     const defaultPreset = getConfirmedDefault();
@@ -54,5 +68,5 @@ export function useTransactionFiltersWithPresets() {
     else applyFilters(presetToTransactionFilters(defaultPreset.filters));
   }, [getConfirmedDefault, retryDefault, applyFilters, resetFilters]);
 
-  return { ...base, applyFilters, resetFilters: resetToDefault };
+  return { ...base, setFilters, applyFilters, resetFilters: resetToDefault, onSearchEdit };
 }

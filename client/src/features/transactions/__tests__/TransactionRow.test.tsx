@@ -112,6 +112,48 @@ describe("TransactionRow", () => {
       );
       expect(screen.getByText("2")).toBeInTheDocument();
     });
+
+    it("shows the server's count and describes it without changing the row name or fetching tags", () => {
+      const fetchTags = vi.fn();
+      vi.stubGlobal("fetch", fetchTags);
+      try {
+        const { rerender } = render(<TransactionRow {...defaultProps} />);
+        const rowName = /^View Test Merchant, /;
+        const before = screen.getByRole("button", { name: rowName }).getAttribute("aria-label");
+        rerender(<TransactionRow {...defaultProps} transaction={createMockTransaction({ tagCount: 1 })} />);
+        const row = screen.getByRole("button", { name: rowName });
+        expect(row).toHaveAccessibleName(before ?? "");
+        expect(row).toHaveAccessibleDescription("1 tag");
+        expect(screen.getByText("1")).toBeVisible();
+        expect(fetchTags).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("keeps the legacy count only when the list count is absent, including when the list supplies zero", () => {
+      const tags = ["vacation", "food"];
+      const { rerender } = render(<TransactionRow {...defaultProps} transaction={createMockTransaction({ tags })} />);
+      expect(screen.getByRole("button")).toHaveAccessibleDescription("2 tags");
+      rerender(<TransactionRow {...defaultProps} transaction={createMockTransaction({ tags, tagCount: 3 })} />);
+      expect(screen.getByRole("button")).toHaveAccessibleDescription("3 tags");
+      expect(screen.getByText("3")).toBeVisible();
+      rerender(<TransactionRow {...defaultProps} transaction={createMockTransaction({ tags, tagCount: 0 })} />);
+      expect(screen.getByRole("button")).not.toHaveAccessibleDescription();
+      expect(screen.queryByText("2")).not.toBeInTheDocument();
+      expect(screen.queryByText("3")).not.toBeInTheDocument();
+      expect(screen.queryByText("0")).not.toBeInTheDocument();
+    });
+
+    it.each([-1, 1.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1, null, "2"])(
+      "does not render an invalid tagCount received on the wire (%s)", invalid => {
+        const transaction = createMockTransaction({ tags: ["legacy"], tagCount: invalid as number });
+        render(<TransactionRow {...defaultProps} transaction={transaction} />);
+        expect(screen.getByRole("button")).not.toHaveAccessibleDescription();
+        expect(screen.queryByText("1")).not.toBeInTheDocument();
+        expect(screen.queryByText(String(invalid))).not.toBeInTheDocument();
+      },
+    );
   });
 
   describe("Review Status", () => {
