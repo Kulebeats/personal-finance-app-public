@@ -4,7 +4,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import * as schema from "@shared/schema";
 import { HttpError } from "../../core/errors";
-import { UTC_SESSION_OPTION } from "../../db";
+import { SESSION_OPTIONS } from "../../db";
 import { assertProtectedTestProcess, resolveDatabaseConnection } from "../../dbSsl";
 import { logger } from "../../utils/logger";
 import { withTransaction, type TransactionRunner } from "../../utils/withTransaction";
@@ -40,7 +40,7 @@ function dedicatedImportPool(): Pool {
   if (!importPool) {
     importPool = new Pool({
       ...resolveDatabaseConnection(),
-      options: [process.env.PGOPTIONS, UTC_SESSION_OPTION].filter(Boolean).join(" "),
+      options: [process.env.PGOPTIONS, SESSION_OPTIONS].filter(Boolean).join(" "),
       application_name: "capital-import-admission",
       max: 4, idleTimeoutMillis: 30_000, connectionTimeoutMillis: LOCK_TIMEOUT_MS,
     });
