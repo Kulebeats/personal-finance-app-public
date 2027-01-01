@@ -115,19 +115,18 @@ export class CompositeReportRepository extends BaseReportRepository {
       }, { isolationLevel: "repeatable read", accessMode: "read only" });
     const toMoneyValue = (value: Money) => toMoneyDtoSafe(value, baseCurrency);
     // Captures are dated in UTC, so one can be a day ahead of the household: it is not in this report yet.
-    const readNetWorth = async (range: { from: string; to: string }) => {
-      const report = await this.netWorth.getNetWorth(householdId, { ...range, interval: "month", scope, userId });
-      if (report.range.baseCurrency !== baseCurrency) {
-        throw new ConflictError("The household currency changed while this report was being prepared. Try again.");
-      }
-      return report;
-    };
+    const netWorthRange = { from, to: through };
+    const netWorthQuery = { ...netWorthRange, interval: "month" as const, scope, userId };
+    const { current: netWorthData, previous: previousNetWorth } = previousRange
+      ? await this.netWorth.getNetWorthComparison(householdId, netWorthQuery, previousRange)
+      : { current: await this.netWorth.getNetWorth(householdId, netWorthQuery), previous: null };
+    if (netWorthData.range.baseCurrency !== baseCurrency || (previousNetWorth && previousNetWorth.range.baseCurrency !== baseCurrency)) {
+      throw new ConflictError("The household currency changed while this report was being prepared. Try again.");
+    }
     // Cashflow counts started household months, including months with no activity.
     // Keep the annual report's minimum divisor for a wholly future year.
-    const monthsInRange = Math.max(1, cashflowData.range.elapsedPeriods ?? 0);
-
-    // Get net worth for beginning and end of year
-    const netWorthData = await readNetWorth({ from, to: through });
+    const elapsedMonths = cashflowData.range?.elapsedPeriods;
+    const monthsInRange = Math.max(1, elapsedMonths ?? 0);
 
     const netWorthSeries = netWorthData.series[0]?.data || [];
     const beginningNetWorth = netWorthSeries[0]?.y
@@ -257,19 +256,19 @@ export class CompositeReportRepository extends BaseReportRepository {
 
     let comparison: ReportsAnnualResponse["comparison"];
     if (previousRange && previousCashflow) {
-      const previousNetWorth = await readNetWorth(previousRange);
       const previousIncome = moneyFromDto(previousCashflow.totals.income, baseCurrency);
       const previousExpenses = moneyFromDto(previousCashflow.totals.expenses, baseCurrency);
       comparison = compareAnnualFigures({
         income: incomeTotal, expenses: expensesTotal, savingsContributions: savingsTotal,
         netSavings: netSavingsTotal, debtPaid: debtTotal,
-        netWorth: netWorthInPeriod(netWorthData, { from, to: through }, baseCurrency),
+        netWorth: netWorthData.historyCoverage === "current_only" ? null : netWorthInPeriod(netWorthData, netWorthRange, baseCurrency),
       }, {
         income: previousIncome, expenses: previousExpenses,
         savingsContributions: moneyFromDto(previousCashflow.totals.savings, baseCurrency),
         netSavings: previousIncome.subtract(previousExpenses),
         debtPaid: moneyFromDto(previousCashflow.totals.debt, baseCurrency),
-        netWorth: netWorthInPeriod(previousNetWorth, previousRange, baseCurrency),
+        netWorth: previousNetWorth && previousNetWorth.historyCoverage !== "current_only"
+          ? netWorthInPeriod(previousNetWorth, previousRange, baseCurrency) : null,
       }, previousRange);
     }
 
@@ -278,8 +277,9 @@ export class CompositeReportRepository extends BaseReportRepository {
       compareYear,
       baseCurrency,
       monthsInRange,
+      ...(elapsedMonths !== undefined && { elapsedMonths }),
       totals,
-      netWorthInYear: annualNetWorth(netWorthData, { from, to: through }, baseCurrency),
+      netWorthInYear: annualNetWorth(netWorthData, netWorthRange, baseCurrency),
       monthly,
       cumulativeSeries,
       comparison,

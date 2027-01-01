@@ -6,7 +6,7 @@ import * as z from "zod";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
+  DialogDescription, DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
@@ -30,13 +30,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useCreateGrzBond } from "@/hooks/useGrzSecurities";
-import { useAccounts } from "@/hooks/useAccounts";
-import { useHouseholdCalendarToday } from "@/lib/calendarZone";
-import {
-  grzBondFormSchema,
-} from "./AddGrzBondModalData";
+import { householdCalendarToday, useHouseholdCalendarToday } from "@/lib/calendarZone";
+import { grzBondFormSchema } from "./AddGrzBondModalData";
 import { AddGrzBondModalFooter } from "./AddGrzBondModalFooter";
-
+import { GrzAccountReadStatus } from "./TBillSettlementAccountField";
+import { useGrzEntryAccounts, type GrzEntryDraft } from "./useGrzEntryAccounts";
 
 interface AddGrzBondModalProps {
   children?: React.ReactNode;
@@ -56,9 +54,8 @@ export function AddGrzBondModal({
   const open = isControlled ? controlledOpen : internalOpen;
   const setOpen = isControlled ? setControlledOpen : setInternalOpen;
 
-  const createBond = useCreateGrzBond();
-  const { data: accounts = [] } = useAccounts(undefined, open);
-  const custodyAccounts = accounts.filter(account => account.currency === "ZMW" && account.isAsset && !account.isArchived);
+  const custody = useGrzEntryAccounts(open, true, setOpen, onSuccess);
+  const createBond = useCreateGrzBond(input => custody.canSend(input.accountId ?? null));
 
   const today = useHouseholdCalendarToday(); // NEW-15: the server's day, UTC for a legacy household
   const form = useForm<z.infer<typeof grzBondFormSchema>>({
@@ -77,12 +74,16 @@ export function AddGrzBondModal({
   });
   useEffect(() => { // On open an untouched purchase date (and its default) moves to today, for a zone that arrived late.
     const defaults = form.formState.defaultValues;
-    if (open && form.getValues("purchaseDate") === defaults?.purchaseDate) { form.reset({ ...defaults, purchaseDate: today }, { keepValues: true }); form.setValue("purchaseDate", today); }
+    if (!open || custody.hasPending() || form.getValues("purchaseDate") !== defaults?.purchaseDate) return;
+    form.reset({ ...defaults, purchaseDate: today }, { keepValues: true });
+    form.setValue("purchaseDate", today);
   }, [open, today]);
 
-  async function onSubmit(values: z.infer<typeof grzBondFormSchema>) {
+  async function onSubmit(values: z.infer<typeof grzBondFormSchema>, draft: GrzEntryDraft) {
+    const { accountId, ...acquisition } = values;
+    const entry = custody.begin(accountId ?? null, draft);
+    if (!entry) return;
     try {
-      const { accountId, ...acquisition } = values;
       await createBond.mutateAsync({
         ...acquisition,
         ...(accountId ? { accountId } : {}),
@@ -92,16 +93,16 @@ export function AddGrzBondModal({
         status: "active",
       });
 
-      form.reset();
-      setOpen?.(false);
-      onSuccess?.();
-    } catch (error) {
-      console.error(error);
+      custody.acknowledge(entry, () => form.reset({ ...form.formState.defaultValues, purchaseDate: householdCalendarToday() }));
+    } catch {
+      // The creation hook reports the refusal or unconfirmed result.
+    } finally {
+      custody.finish(entry);
     }
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={custody.changeOpen}>
       <DialogTrigger asChild>{children}</DialogTrigger>
       <DialogContent className="sm:max-w-[425px] max-h-[90vh] overflow-y-auto">
         <DialogHeader>
@@ -110,7 +111,10 @@ export function AddGrzBondModal({
         </DialogHeader>
 
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4">
+          <form className="space-y-4" onSubmit={event => {
+            const draft = custody.captureDraft(form.getValues);
+            return form.handleSubmit(values => onSubmit(values, draft))(event);
+          }}>
             <FormField
               control={form.control}
               name="bondName"
@@ -128,14 +132,19 @@ export function AddGrzBondModal({
             <FormField control={form.control} name="accountId" render={({ field }) => (
               <FormItem>
                 <FormLabel>Custody account (optional)</FormLabel>
-                <Select value={field.value ?? "none"} onValueChange={value => field.onChange(value === "none" ? null : value)}>
-                  <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
+                <Select value={custody.choice.lost ? "" : custody.choice.id ?? "none"} onValueChange={value => {
+                  const id = value === "none" ? null : value;
+                  if (custody.select(id)) field.onChange(id);
+                }}>
+                  <FormControl><SelectTrigger><SelectValue placeholder="Choose custody or no custody" /></SelectTrigger></FormControl>
                   <SelectContent>
                     <SelectItem value="none">No custody account</SelectItem>
-                    {custodyAccounts.map(account => <SelectItem key={account.id} value={account.id}>{account.name} (ZMW)</SelectItem>)}
+                    {custody.accounts.map(account => <SelectItem key={account.id} value={account.id}
+                      disabled={custody.phase !== "ready"}>{account.name} (ZMW)</SelectItem>)}
                   </SelectContent>
                 </Select>
                 <FormDescription>Links this existing holding to an account for valuation. Recording it does not deduct the purchase price.</FormDescription>
+                <GrzAccountReadStatus phase={custody.phase} online={custody.online} lost={custody.choice.lost} retry={custody.retry} />
                 <FormMessage />
               </FormItem>
             )} />
@@ -192,13 +201,7 @@ export function AddGrzBondModal({
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel>Face Value (ZMW)</FormLabel>
-                    <FormControl>
-                      <Input
-                        type="number"
-                        step="0.01"
-                        {...field}
-                      />
-                    </FormControl>
+                    <FormControl><Input type="number" step="0.01" {...field} /></FormControl>
                     <FormMessage />
                   </FormItem>
                 )}
@@ -226,12 +229,7 @@ export function AddGrzBondModal({
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel>Purchase Date</FormLabel>
-                    <FormControl>
-                      <Input
-                        type="date"
-                        {...field}
-                      />
-                    </FormControl>
+                    <FormControl><Input type="date" {...field} /></FormControl>
                     <FormMessage />
                   </FormItem>
                 )}
@@ -243,9 +241,7 @@ export function AddGrzBondModal({
                 render={({ field }) => (
                   <FormItem>
                     <FormLabel>Maturity Date</FormLabel>
-                    <FormControl>
-                      <Input type="date" {...field} />
-                    </FormControl>
+                    <FormControl><Input type="date" {...field} /></FormControl>
                     <FormMessage />
                   </FormItem>
                 )}
@@ -287,10 +283,10 @@ export function AddGrzBondModal({
               )}
             />
 
-            <AddGrzBondModalFooter
-              isPending={createBond.isPending}
-              onCancel={() => setOpen?.(false)}
-            />
+            {custody.blocked && !createBond.isPending ? <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => custody.changeOpen(false)}>Cancel</Button>
+              <Button type="submit" disabled className="bg-orange-600 text-white">Add Bond</Button>
+            </DialogFooter> : <AddGrzBondModalFooter isPending={createBond.isPending} onCancel={() => custody.changeOpen(false)} />}
           </form>
         </Form>
       </DialogContent>

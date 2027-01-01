@@ -199,7 +199,7 @@ export function BudgetSettingsModal({
                 type="button"
                 onClick={() => setIsClearConfirmOpen(true)}
                 disabled={isClearing}
-                className="text-xs font-medium px-3 py-1.5 bg-card dark:bg-card border border-border rounded hover:bg-muted transition-colors disabled:opacity-60"
+                className="text-xs font-medium px-3 py-1.5 max-md:min-h-11 bg-card dark:bg-card border border-border rounded hover:bg-muted transition-colors disabled:opacity-60"
               >
                 {isClearing ? "Clearing..." : "Clear all"}
               </button>
@@ -231,7 +231,7 @@ export function BudgetSettingsModal({
                     onClose();
                   }
                 }}
-                className="text-xs font-medium px-3 py-1.5 bg-card dark:bg-card border border-border rounded hover:bg-muted transition-colors"
+                className="text-xs font-medium px-3 py-1.5 max-md:min-h-11 bg-card dark:bg-card border border-border rounded hover:bg-muted transition-colors"
               >
                 Start setup
               </button>

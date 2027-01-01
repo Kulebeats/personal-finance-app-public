@@ -1,5 +1,5 @@
 // CustomChartWidget: line and area rendering.
-import { LineChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid } from "recharts";
+import { LineChart, Line, AreaChart, Area, XAxis, YAxis, CartesianGrid, ReferenceLine } from "recharts";
 import {
   ChartContainer,
   ChartTooltip,
@@ -9,6 +9,7 @@ import {
   type ChartConfig,
 } from "@/components/ui/chart";
 import type { ReportsCustomResponse } from "@shared/reports";
+import type { ChartTooltipFormatter } from "../../customChartMoney";
 import type { ChartType } from "../../shared/ChartTypeSwitcher";
 import { CHART_COLORS } from "./chartColors";
 
@@ -18,54 +19,51 @@ interface Props {
   primaryMetric: string;
   secondaryMetric: string | undefined;
   formatValue: (value: number) => string;
+  tooltipFormatter?: ChartTooltipFormatter;
+  referenceValue?: number;
 }
 
-export function CustomLineAreaChart({ chartData, activeChartType, primaryMetric, secondaryMetric, formatValue }: Props) {
-  // Transform for line chart
-  const series = [
-    {
-      id: primaryMetric,
-      color: CHART_COLORS[0],
-      data: chartData.map((d) => ({ x: d.label, y: d.primary })),
-    },
-  ];
+export function CustomLineAreaChart({ chartData, activeChartType, primaryMetric, secondaryMetric, formatValue, tooltipFormatter, referenceValue }: Props) {
+  const series = [{ key: "primary", label: primaryMetric, color: CHART_COLORS[0] }];
   if (secondaryMetric) {
-    series.push({
-      id: secondaryMetric,
-      color: CHART_COLORS[1],
-      data: chartData.map((d) => ({ x: d.label, y: d.secondary || 0 })),
-    });
+    series.push({ key: "secondary", label: secondaryMetric, color: CHART_COLORS[1] });
   }
 
-  const lineConfig = series.reduce((acc, s) => {
-    acc[s.id] = { label: s.id, color: s.color };
-    return acc;
-  }, {} as ChartConfig);
-
-  // Pivot series-shaped nivo data to flat rows for recharts
-  const xs = Array.from(
-    new Set(series.flatMap((s) => s.data.map((p) => String(p.x))))
+  const lineConfig: ChartConfig = Object.fromEntries(
+    series.map(({ key, label, color }) => [key, { label, color }]),
   );
-  const rows = xs.map((x) => {
-    const row: Record<string, string | number> = { x };
-    for (const s of series) {
-      row[s.id] = s.data.find((p) => String(p.x) === x)?.y ?? 0;
-    }
-    return row;
-  });
+  const tooltip = (
+    <ChartTooltip
+      content={
+        <ChartTooltipContent
+          labelFormatter={(_label, payload) => payload[0]?.payload?.label}
+          formatter={tooltipFormatter ?? ((value, _name, item) => {
+            const metric = series.find(({ key }) => key === item.dataKey)?.label;
+            return metric && typeof value === "number" && Number.isFinite(value)
+              ? `${metric}: ${formatValue(value)}`
+              : null;
+          })}
+        />
+      }
+    />
+  );
 
   const isArea = activeChartType === "area";
+  const referenceLine = referenceValue === undefined ? null : (
+    <ReferenceLine y={referenceValue} ifOverflow="extendDomain" stroke="currentColor" strokeDasharray="6 4" />
+  );
 
   return (
     <ChartContainer config={lineConfig} className="w-full h-full">
       {isArea ? (
         <AreaChart
-          data={rows}
+          data={chartData}
           margin={{ top: 10, right: 20, bottom: 40, left: 60 }}
         >
           <CartesianGrid vertical={false} />
           <XAxis
-            dataKey="x"
+            dataKey="label"
+            allowDuplicatedCategory
             tickLine={false}
             axisLine={false}
             angle={-45}
@@ -77,20 +75,14 @@ export function CustomLineAreaChart({ chartData, activeChartType, primaryMetric,
             axisLine={false}
             tickFormatter={(value) => formatValue(Number(value))}
           />
-          <ChartTooltip
-            content={
-              <ChartTooltipContent
-                formatter={(value) => formatValue(Number(value))}
-              />
-            }
-          />
+          {tooltip}
           {series.length > 1 && (
             <ChartLegend content={<ChartLegendContent />} />
           )}
           {series.map((s) => (
             <Area
-              key={s.id}
-              dataKey={s.id}
+              key={s.key}
+              dataKey={s.key}
               stroke={s.color}
               fill={s.color}
               fillOpacity={0.1}
@@ -98,15 +90,17 @@ export function CustomLineAreaChart({ chartData, activeChartType, primaryMetric,
               dot={false}
             />
           ))}
+          {referenceLine}
         </AreaChart>
       ) : (
         <LineChart
-          data={rows}
+          data={chartData}
           margin={{ top: 10, right: 20, bottom: 40, left: 60 }}
         >
           <CartesianGrid vertical={false} />
           <XAxis
-            dataKey="x"
+            dataKey="label"
+            allowDuplicatedCategory
             tickLine={false}
             axisLine={false}
             angle={-45}
@@ -118,25 +112,20 @@ export function CustomLineAreaChart({ chartData, activeChartType, primaryMetric,
             axisLine={false}
             tickFormatter={(value) => formatValue(Number(value))}
           />
-          <ChartTooltip
-            content={
-              <ChartTooltipContent
-                formatter={(value) => formatValue(Number(value))}
-              />
-            }
-          />
+          {tooltip}
           {series.length > 1 && (
             <ChartLegend content={<ChartLegendContent />} />
           )}
           {series.map((s) => (
             <Line
-              key={s.id}
-              dataKey={s.id}
+              key={s.key}
+              dataKey={s.key}
               stroke={s.color}
               strokeWidth={2}
               dot={{ r: 4 }}
             />
           ))}
+          {referenceLine}
         </LineChart>
       )}
     </ChartContainer>

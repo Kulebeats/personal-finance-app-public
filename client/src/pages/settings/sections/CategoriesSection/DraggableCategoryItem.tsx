@@ -1,4 +1,4 @@
-import React, { useCallback } from "react";
+import React from "react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { GripVertical, Pencil } from "lucide-react";
@@ -9,20 +9,12 @@ interface DraggableCategoryItemProps {
   category: Category;
   onEdit: (category: Category) => void;
   isArchived: boolean;
-  onMoveUp?: () => void;
-  onMoveDown?: () => void;
-  isFirst?: boolean;
-  isLast?: boolean;
 }
 
 export const DraggableCategoryItem: React.FC<DraggableCategoryItemProps> = ({
   category,
   onEdit,
   isArchived,
-  onMoveUp,
-  onMoveDown,
-  isFirst = false,
-  isLast = false,
 }) => {
   const {
     attributes,
@@ -41,31 +33,6 @@ export const DraggableCategoryItem: React.FC<DraggableCategoryItemProps> = ({
     opacity: isDragging ? 0.5 : isArchived ? 0.6 : 1,
   };
 
-  // Keyboard handler for drag handle - supports arrow keys for reordering
-  const handleDragHandleKeyDown = useCallback(
-    (event: React.KeyboardEvent) => {
-      switch (event.key) {
-        case "ArrowUp":
-          if (!isFirst && onMoveUp) {
-            event.preventDefault();
-            onMoveUp();
-          }
-          break;
-        case "ArrowDown":
-          if (!isLast && onMoveDown) {
-            event.preventDefault();
-            onMoveDown();
-          }
-          break;
-        case " ":
-        case "Enter":
-          // Allow dnd-kit to handle space/enter for drag activation
-          break;
-      }
-    },
-    [isFirst, isLast, onMoveUp, onMoveDown]
-  );
-
   return (
     <div
       ref={setNodeRef}
@@ -77,9 +44,8 @@ export const DraggableCategoryItem: React.FC<DraggableCategoryItemProps> = ({
     >
       <button
         type="button"
-        className="cursor-grab active:cursor-grabbing p-1 text-muted-foreground/50 hover:text-foreground/80 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 rounded"
-        aria-label={`Reorder ${category.name}. Use arrow keys to move, or drag to reorder.`}
-        onKeyDown={handleDragHandleKeyDown}
+        className="cursor-grab active:cursor-grabbing touch-none max-md:flex max-md:size-11 max-md:shrink-0 max-md:items-center max-md:justify-center p-1 text-muted-foreground/50 hover:text-foreground/80 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-1 rounded"
+        aria-label={`Reorder ${category.name}`}
         {...listeners}
         {...attributes}
       >
@@ -134,7 +100,7 @@ export const DraggableCategoryItem: React.FC<DraggableCategoryItemProps> = ({
       <button
         type="button"
         onClick={() => onEdit(category)}
-        className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-2 text-muted-foreground hover:text-primary transition-all rounded-full hover:bg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        className="opacity-0 max-md:flex max-md:size-11 max-md:items-center max-md:justify-center max-md:opacity-100 group-hover:opacity-100 focus:opacity-100 p-2 text-muted-foreground hover:text-primary transition-all rounded-full hover:bg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
         aria-label={`Edit ${category.name} category`}
       >
         <Pencil className="h-3.5 w-3.5" aria-hidden="true" />

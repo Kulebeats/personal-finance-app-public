@@ -8,11 +8,18 @@ import { withTransaction, type TransactionType } from "../utils/withTransaction"
 import { lockTagNames, normalizeTagName } from "../modules/tags/tags.name-guard";
 import { z } from "zod";
 
-type Operation = "add" | "set" | "remove";
-type Command = { operation: Operation; transactionId: string; tagIds: string[] };
-const commandSchema = z.object({
-  operation: z.enum(["add", "set", "remove"]), transactionId: z.string().uuid(), tagIds: z.array(z.string().uuid()),
-}).strict();
+const tagTargetSchema = z.object({
+  transactionId: z.string().uuid(),
+  tagIds: z.array(z.string().uuid()),
+});
+const commandSchema = z.discriminatedUnion("operation", [
+  tagTargetSchema.extend({
+    operation: z.literal("add"),
+    batchSize: z.number().int().min(1).max(100).optional(),
+  }).strict(),
+  tagTargetSchema.extend({ operation: z.enum(["set", "remove"]) }).strict(),
+]);
+type Command = z.infer<typeof commandSchema>;
 const actorSchema = z.object({ householdId: z.string().uuid(), userId: z.string().uuid(), role: z.unknown() });
 const conflict = () => new ConflictError("Tag state requires reconciliation");
 
@@ -127,8 +134,13 @@ class TagWriteRepository {
       await businessAuditService.log({
         tx, householdId: auditHouseholdId, userId: actor.userId, entityType: "transaction", entityId: command.transactionId,
         action: command.operation === "add" ? "LINK" : command.operation === "remove" ? "UNLINK" : "UPDATE",
-        details: { operation: command.operation === "add" ? "add_tags" : command.operation === "remove" ? "remove_tag" : "set_tags",
-          addedTagIds: added.map((row) => row.tagId), removedTagIds: removed.map((row) => row.tagId) }, ipAddress,
+        details: {
+          operation: command.operation === "add" ? "add_tags" : command.operation === "remove" ? "remove_tag" : "set_tags",
+          addedTagIds: added.map((row) => row.tagId),
+          removedTagIds: removed.map((row) => row.tagId),
+          ...(command.operation === "add" && command.batchSize !== undefined ? { batchSize: command.batchSize } : {}),
+        },
+        ipAddress,
       });
       // A commit result, not raw Tag rows/global counters. Public hydration
       // remains the controller's existing actor-visible postcommit projection.

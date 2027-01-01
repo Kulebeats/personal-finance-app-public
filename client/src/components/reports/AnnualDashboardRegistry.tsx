@@ -74,6 +74,8 @@ export interface BaseWidgetProps {
 
 export type WidgetComponent = React.FC<BaseWidgetProps>;
 
+type OptionalWidgetProps = BaseWidgetProps & { showSavingsBreakdown?: boolean };
+
 // ============================================================================
 // SUBCATEGORY WIDGET WRAPPERS
 // ============================================================================
@@ -101,7 +103,7 @@ export const CORE_WIDGETS: Record<string, WidgetComponent> = {
   fixedVariableExpenses: ExpenseClassificationWidget,
 };
 
-export const OPTIONAL_WIDGETS: Record<string, WidgetComponent> = {
+export const OPTIONAL_WIDGETS: Record<string, React.FC<OptionalWidgetProps>> = {
   monthlyTrends: MonthlyTrendsWidget,
   cumulativeGrowth: CumulativeGrowthWidget,
   categoryBreakdown: CategoryBreakdownWidget,

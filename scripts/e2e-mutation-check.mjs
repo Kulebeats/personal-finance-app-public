@@ -104,11 +104,38 @@ const SPECS = [
   { spec: 'e2e/completion-j07-organisation.spec.ts', config: COMPLETION, mutants: [
     m('a merchant merge is undone after an edit, and an archived merchant is restored', 'merchant-merge', 'POST', /^\/api\/merchants\/[0-9a-f-]+\/merge$/, 'targetMerchantId'),
     m('a rule is previewed without changes, then applied only to the past transactions it matches', 'rule-apply-to-past', 'POST', '/api/rules', 'actions.0.value')] },
+  { spec: 'e2e/completion-j07-merchant-assets.spec.ts', config: COMPLETION, mutants: [
+    m('a merchant gets an alias and a logo that later saves keep, and loses them only when asked', 'merchant-alias', 'POST', /^\/api\/merchants\/[0-9a-f-]+\/aliases$/, 'aliasName'),
+    m('Add Merchant retries a failed logo upload on the saved merchant', 'merchant-create-notes', 'POST', '/api/merchants', 'notes')] },
+  { spec: 'e2e/completion-j07-categories.spec.ts', config: COMPLETION, mutants: [
+    m('a category group and category are created, renamed, archived and restored in Settings', 'category-group', 'POST', '/api/categories/groups', 'name'),
+    m('a category group and category are created, renamed, archived and restored in Settings', 'category', 'POST', '/api/categories', 'name'),
+    m('a category group and category are created, renamed, archived and restored in Settings', 'category-rename', 'PUT', /^\/api\/categories\/[0-9a-f-]+$/, 'name')] },
+  { spec: 'e2e/completion-j07-reorder.spec.ts', config: COMPLETION, mutants: [
+    m('a category moved with the keyboard keeps its new place, and a hidden archived one keeps its own', 'category-order', 'PUT', '/api/categories/reorder', 'categoryIds.0')] },
+  { spec: 'e2e/completion-transactions-bulk.spec.ts', config: COMPLETION, mutants: [
+    m('transactions picked by hand are categorized, tagged, reviewed and deleted together', 'bulk-category', 'PUT', '/api/transactions/bulk-category', 'categoryId'),
+    m('transactions picked by hand are categorized, tagged, reviewed and deleted together', 'bulk-tags', 'PUT', '/api/transactions/bulk-tags', 'tagIds.0'),
+    m('transactions picked by hand are categorized, tagged, reviewed and deleted together', 'bulk-review', 'PUT', '/api/transactions/bulk-review', 'reviewed'),
+    m('transactions picked by hand are categorized, tagged, reviewed and deleted together', 'bulk-delete', 'DELETE', '/api/transactions/bulk', 'transactionIds.0')] },
+  { spec: 'e2e/completion-fin06-refunds.spec.ts', config: COMPLETION, mutants: [
+    m('a refund is linked to the expense it pays back, which lowers that month\'s budget spend, then unlinked', 'refund-link',
+      'PUT', /^\/api\/transactions\/[0-9a-f-]+\/refund-of$/, 'originalTransactionId')] },
+  { spec: 'e2e/completion-recurring-detect.spec.ts', config: COMPLETION, mutants: [
+    m('a payment found in the history becomes one rule on the chosen account, and is not offered again', 'recurring-confirm', 'POST', '/api/recurring/confirm', 'accountId')] },
+  { spec: 'e2e/completion-j10-recurring-edit.spec.ts', config: COMPLETION, mutants: [
+    m('a monthly bill moves to a new day, amount and end date, and stays on that day until it ends', 'recurring-edit', 'PUT', /^\/api\/recurring\/[0-9a-f-]+$/, 'amount.amount')] },
+  { spec: 'e2e/completion-j08-budget-move.spec.ts', config: COMPLETION, mutants: [
+    m('an overspent budget is topped up from another for one month, and all limits are cleared on request', 'budget-move', 'POST', '/api/budgets/move', 'amount')] },
   { spec: 'e2e/completion-j08-budget-rollover.spec.ts', config: COMPLETION, mutants: [
     m('last month\'s unspent budget is carried once, after both rollover switches are on', 'budget-rollover-switch', 'PUT', /^\/api\/budgets\/[0-9a-f-]+$/, 'rolloverEnabled'),
     m('last month\'s unspent budget is carried once, after both rollover switches are on', 'household-rollover-switch', 'PUT', '/api/settings/preferences', 'autoRolloverBudget')] },
+  { spec: 'e2e/completion-j09-goal-account-contribution.spec.ts', config: COMPLETION, mutants: [
+    m('a goal is paid from an account, and going past its target needs a yes', 'goal-account-contribution', 'POST', /^\/api\/goals\/[0-9a-f-]+\/contributions\/from-account$/, 'amount')] },
   { spec: 'e2e/completion-j09-goal-lifecycle.spec.ts', config: COMPLETION, mutants: [
     m('a goal contribution is reversed and the goal is completed, reopened, archived and restored', 'goal-contribution', 'POST', /^\/api\/goals\/[0-9a-f-]+\/contribute$/, 'amount')] },
+  { spec: 'e2e/completion-j09-debt-payoff.spec.ts', config: COMPLETION, mutants: [
+    m('a debt\'s payoff plan follows its new terms, and two debts are compared both ways', 'debt-goal-edit', 'PUT', /^\/api\/goals\/[0-9a-f-]+$/, 'monthlyPayment.amount')] },
   { spec: 'e2e/completion-fin17-summary-refresh.spec.ts', config: COMPLETION, mutants: [
     m('the transaction summary refreshes after a transaction is added', 'transaction', 'POST', TRANSACTIONS, 'amount')] },
   { spec: 'e2e/completion-new28-transaction-owner.spec.ts', config: COMPLETION, mutants: [
@@ -117,6 +144,9 @@ const SPECS = [
     m('a transaction keeps an edited note and a file that opens, downloads and is deleted', 'transaction-note', 'PUT', /^\/api\/transactions\/[0-9a-f-]+$/, 'notes')] },
   { spec: 'e2e/completion-new37-dashboard-transaction.spec.ts', config: COMPLETION, mutants: [
     m('a dashboard transaction opens as saved, then is changed and deleted', 'dashboard-transaction-edit', 'PUT', /^\/api\/transactions\/[0-9a-f-]+$/, 'amount')] },
+  { spec: 'e2e/completion-new37-dashboard-layout.spec.ts', config: COMPLETION, mutants: [
+    m('a signed-in user hides a dashboard widget and keeps the layout after reload @phone', 'dashboard-budget-summary',
+      'PUT', '/api/settings/display', 'dashboardWidgets.widgets.1.enabled', 'dashboardWidgets.widgets.1.id')] },
   { spec: 'e2e/completion-r02.spec.ts', config: COMPLETION, mutants: [
     m('verified household-free entry creates a household before financial mounting', 'household', 'POST', '/api/household', 'name')] },
   { spec: 'e2e/completion-r02-defaults.spec.ts', config: COMPLETION, mutants: [
@@ -134,10 +164,20 @@ const SPECS = [
   { spec: 'e2e/completion-r05-household-general.spec.ts', config: COMPLETION, mutants: [
     m('a household owner renames it without changing the currency or fiscal year', 'household-rename',
       'PUT', '/api/household/general', 'name')] },
+  { spec: 'e2e/completion-j05-balance-history-import.spec.ts', config: COMPLETION, mutants: [
+    m('a balance history file is imported to the cent, and its download can be imported again', 'balance-history-import', 'POST', /^\/api\/accounts\/[0-9a-f-]+\/balance-history\/import$/, 'data.1.amount')] },
+  { spec: 'e2e/completion-j04-account-edit.spec.ts', config: COMPLETION, mutants: [
+    m('an account is edited, refused when it changed elsewhere, and deleted from its own page', 'account-edit', 'PUT', /^\/api\/accounts\/[0-9a-f-]+$/, 'name')] },
   { spec: 'e2e/completion-r08-reconcile-balance.spec.ts', config: COMPLETION, mutants: [
     m('account detail previews a card statement and posts one reviewed correction', 'card', 'POST', ACCOUNTS, 'initialBalance')] },
   { spec: 'e2e/completion-qa01-receipts.spec.ts', config: COMPLETION, mutants: [
     m('a scanned receipt is corrected and saved once as an expense on the chosen account @phone', 'receipt-expense', 'POST', /^\/api\/receipts\/[0-9a-f-]+\/create-transaction$/, 'amount', 'accountId')] },
+  { spec: 'e2e/completion-j13-receipt-match.spec.ts', config: COMPLETION, mutants: [
+    m('an owner links an uploaded receipt to a chosen existing purchase and reads it back after reload', 'receipt-match',
+      'POST', /^\/api\/receipts\/[0-9a-f-]+\/match$/, 'transactionId')] },
+  { spec: 'e2e/completion-j13-receipt-lifecycle.spec.ts', config: COMPLETION, mutants: [
+    m('an owner scans a receipt, retries matching and deletes the receipt and its files', 'receipt-lifecycle-ocr',
+      'POST', /^\/api\/receipts\/[0-9a-f-]+\/ocr-results$/, 'amount')] },
   { spec: 'e2e/completion-r08-split-save.spec.ts', config: COMPLETION, mutants: [
     m('split save retains the recorded cash balance impact after reopen and reload', 'cash expense', 'POST', TRANSACTIONS, 'amount', 'accountId'),
     m('split save retains the recorded credit balance impact after reopen and reload', 'credit expense', 'POST', TRANSACTIONS, 'amount', 'accountId')] },
@@ -178,6 +218,9 @@ const SPECS = [
     m('books fee-inclusive fractional trades from the holding dialog and reads back the FIFO gain', 'buy', 'POST', '/api/investments/transactions', 'transactionDate')] },
   { spec: 'e2e/completion-r13-opening-retry.spec.ts', config: COMPLETION, mutants: [
     m('recovers a committed opening through the other page control after losing its acknowledgement', 'custody-account', 'POST', ACCOUNTS, 'initialBalance')] },
+  { spec: 'e2e/completion-r16-quiet-hours.spec.ts', config: COMPLETION, mutants: [
+    m('a signed-in user reviews and saves overnight quiet hours once', 'quiet-hours-enabled',
+      'PUT', '/api/notifications/quiet-hours', 'enabled')] },
   { spec: 'e2e/production-csrf.spec.ts', config: PRODUCTION, mutants: [
     m('a write from a second browser context without the session\'s CSRF token is refused', 'account', 'POST', ACCOUNTS, 'initialBalance'),
     m('e-mail verification works from a fresh browser that never held the registering session', 'register', 'POST', '/api/auth/register', 'fullName')] },
@@ -251,10 +294,11 @@ const NOT_MUTATED = {
     writes: [LOGIN_FORM] },
   'e2e/completion-r01.spec.ts': { reason: 'its device writes are a step-up password, refused if changed, and a revoke DELETE with no body; direct API writes use ledgerRequest and mounted writes use the protected browser ledger',
     writes: [LOGIN_FORM, STEP_UP, w('DELETE', /^\/api\/settings\/security\/sessions\/[^/]+$/, {})] },
-  'e2e/completion-r04-recurring-lifecycle.spec.ts': { reason: 'pause sends no body; skip sends only occurrenceDate, which is never stored (a changed date is a no-op or a 409)', writes: [
+  'e2e/completion-r04-recurring-lifecycle.spec.ts': { reason: 'pause and resume send no body; skip sends only occurrenceDate, which is never stored (a changed date is a no-op or a 409)', writes: [
     LOGIN_FORM,
     w('POST', /^\/api\/recurring\/[^/]+\/skip$/, { occurrenceDate: 'names the occurrence skipped and is never stored; a changed date is a no-op or a 409' }),
     w('POST', /^\/api\/recurring\/[^/]+\/pause$/, {}),
+    w('POST', /^\/api\/recurring\/[^/]+\/resume$/, {}),
   ] },
   'e2e/completion-r04-recurring-upcoming.spec.ts': { reason: 'read-only; the rules are seeded in the database', writes: [LOGIN_FORM] },
   'e2e/completion-r18-controls.spec.ts': { reason: 'control inventory: its checks open and close controls; the only saves are the Reports onboarding, the Accounts owner filter it switches and resets, and Logout',

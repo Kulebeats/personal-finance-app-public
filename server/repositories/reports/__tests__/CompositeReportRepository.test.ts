@@ -16,6 +16,7 @@ import { CompositeReportRepository } from "../CompositeReportRepository";
 import { SpendingReportRepository } from "../SpendingReportRepository";
 import { CashflowReportRepository } from "../CashflowReportRepository";
 import { NetWorthReportRepository } from "../NetWorthReportRepository";
+import type { ReportsNetWorthResponse } from "@shared/reports";
 
 const money = (value: number, currency: string = "USD") => ({
   amount: value.toFixed(2),
@@ -89,6 +90,7 @@ describe("CompositeReportRepository", () => {
       } as any);
 
       // Mock net worth
+      const readPair = vi.spyOn(mockNetWorth, "getNetWorthComparison");
       vi.spyOn(mockNetWorth, "getNetWorth").mockResolvedValue({
         range: { baseCurrency: "USD" },
         series: [
@@ -132,8 +134,10 @@ describe("CompositeReportRepository", () => {
       expect(result.totals.income).toEqual(money(10500));
       expect(result.totals.expenses).toEqual(money(6200));
       expect(result.monthly).toHaveLength(2);
+      expect(result).not.toHaveProperty("elapsedMonths");
       expect(mockCashflow.getCashflow).toHaveBeenCalled();
       expect(mockNetWorth.getNetWorth).toHaveBeenCalled();
+      expect(readPair).not.toHaveBeenCalled();
     });
 
     it.each(["UTC", "America/Los_Angeles"])("uses 12 months for a completed year on a %s host", async (hostZone) => {
@@ -162,6 +166,7 @@ describe("CompositeReportRepository", () => {
         expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe(hostZone);
         const result = await repository.getAnnualReport("household-1", { year: 2025 });
         expect(result.monthsInRange).toBe(12);
+        expect(result.elapsedMonths).toBe(12);
         expect(result.totals.totalNetWorthChange).toEqual(change);
         expect(result.totals.avgMonthlyNetWorthChange).toEqual(money(100, "ZMW"));
       } finally {
@@ -170,7 +175,9 @@ describe("CompositeReportRepository", () => {
       }
     });
 
-    it("calculates year-over-year comparison", async () => {
+    it.each([
+      "undated", "zero current", "zero prior", "missing prior", "live prior", "live current", "current currency", "prior currency",
+    ] as const)("compares annual figures with %s net worth evidence", async scenario => {
       vi.spyOn(repository, "getHouseholdCurrency" as any).mockResolvedValue(
         "USD"
       );
@@ -185,6 +192,8 @@ describe("CompositeReportRepository", () => {
           },
           series: [
             {
+              periodStart: "2024-01-01",
+              periodEnd: "2024-01-01",
               label: "Jan",
               income: money(6000),
               expenses: money(3500),
@@ -200,16 +209,18 @@ describe("CompositeReportRepository", () => {
             savings: money(2500),
             savingsRate: 42,
           },
-        } as any)
+        })
         .mockResolvedValueOnce({
           range: {
-            from: "2023-01-01",
-            to: "2023-12-31",
+            from: "2022-01-01",
+            to: "2022-12-31",
             interval: "month",
             baseCurrency: "USD",
           },
           series: [
             {
+              periodStart: "2022-01-01",
+              periodEnd: "2022-01-01",
               label: "Jan",
               income: money(5000),
               expenses: money(3000),
@@ -225,13 +236,25 @@ describe("CompositeReportRepository", () => {
             savings: money(2000),
             savingsRate: 40,
           },
-        } as any);
+        });
 
-      vi.spyOn(mockNetWorth, "getNetWorth").mockResolvedValue({
-        range: { baseCurrency: "USD" },
-        series: [{ id: "Net Worth", data: [{ x: "Jan", y: money(50000) }] }],
-        latest: { assets: money(50000), liabilities: money(0), netWorth: money(50000) },
-      } as any);
+      const worth = (year: number, value: number, coverage: ReportsNetWorthResponse["historyCoverage"],
+        baseCurrency: string): ReportsNetWorthResponse => {
+        const date = scenario === "undated" ? "Jan" : `${year}-12-31`;
+        return {
+          range: { from: `${year}-01-01`, to: `${year}-12-31`, interval: "month", baseCurrency },
+          historyCoverage: coverage,
+          series: [{ id: "Net Worth", data: [{ x: date, y: money(value, baseCurrency) }] }],
+          latest: { date, assets: money(value, baseCurrency), liabilities: money(0, baseCurrency), netWorth: money(value, baseCurrency) },
+        };
+      };
+      const single = vi.spyOn(mockNetWorth, "getNetWorth");
+      const pair = vi.spyOn(mockNetWorth, "getNetWorthComparison").mockResolvedValue({
+        current: worth(2024, scenario === "zero current" ? 0 : 50000,
+          scenario === "live current" ? "current_only" : "snapshots", scenario === "current currency" ? "EUR" : "USD"),
+        previous: scenario === "missing prior" ? null : worth(2022, scenario === "zero prior" ? 0 : 50000,
+          scenario === "live prior" ? "current_only" : "snapshots", scenario === "prior currency" ? "EUR" : "USD"),
+      });
 
       vi.spyOn(mockSpending, "getSpendingBreakdown").mockResolvedValue({
         range: { from: "2024-01-01", to: "2024-12-31", baseCurrency: "USD" },
@@ -240,14 +263,25 @@ describe("CompositeReportRepository", () => {
         items: [],
       } as any);
 
-      const result = await repository.getAnnualReport("household-1", {
+      const report = repository.getAnnualReport("household-1", {
         year: 2024,
-        compareYear: 2023,
+        compareYear: 2022,
+        userId: "reader",
       });
 
+      if (scenario === "current currency" || scenario === "prior currency") {
+        await expect(report).rejects.toMatchObject({ code: "CONFLICT" });
+        return;
+      }
+      const result = await report;
+      expect(single).not.toHaveBeenCalled();
+      expect(pair).toHaveBeenCalledExactlyOnceWith("household-1",
+        { from: "2024-01-01", to: "2024-12-31", interval: "month", scope: "household", userId: "reader" },
+        { from: "2022-01-01", to: "2022-12-31" });
       expect(result.comparison).toBeDefined();
       expect(result.comparison?.incomeChangePct).toBe(20); // (6000-5000)/5000 = 20%
-      expect(result.comparison?.noBasis).toEqual(["debtPaid", "netWorth"]); // nothing paid last year; undated net worth
+      expect(result.comparison?.netWorthChangePct).toBe(scenario === "zero current" ? -100 : 0);
+      expect(result.comparison?.noBasis).toEqual(scenario === "zero current" ? ["debtPaid"] : ["debtPaid", "netWorth"]);
     });
   });
 

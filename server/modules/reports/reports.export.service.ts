@@ -1,8 +1,10 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { db } from "../../db";
 import { dataExports } from "@shared/schema";
+import { isCurrencyCode } from "@shared/denomination";
 import { exportService } from "../../services/ExportService";
-import { csvMoney, type CsvDecimal } from "../../core/csv";
+import { CsvNumeric, csvMoney, type CsvDecimal } from "../../core/csv";
+import { AccountFinancialDataUnavailable } from "../../repositories/AccountReadAudience";
 import {
   cashflowReportRepository,
   cashflowBudgetComparisonRepository,
@@ -52,6 +54,19 @@ type CashflowExportPoint = ReportsCashflowResponse["series"][number] & {
     level?: number;
   };
 };
+
+type NetWorthColumn = "netWorth" | "assets" | "liabilities";
+const netWorthColumns = new Map<string, NetWorthColumn>([
+  ["Net Worth", "netWorth"], ["Assets", "assets"], ["Liabilities", "liabilities"],
+]);
+
+function netWorthCsvMoney(value: MoneyDto | null | undefined, currency: string): CsvDecimal {
+  const amount = value?.amount;
+  if (value?.currency !== currency || typeof amount !== "string" || amount.trim() !== amount || !CsvNumeric.isNumeric(amount)) {
+    throw new AccountFinancialDataUnavailable();
+  }
+  return csvMoney({ amount, currency });
+}
 
 const toIsoDate = (value?: Date | string | null) => {
   if (!value) return null;
@@ -374,37 +389,36 @@ export class ReportsExportService {
           },
         );
 
-        const rowsByDate = new Map<
-          string,
-          {
-            date: string;
-            netWorth?: CsvDecimal;
-            assets?: CsvDecimal;
-            liabilities?: CsvDecimal;
-            currency: string;
-          }
-        >();
+        const currency = netWorth.range?.baseCurrency;
+        if (netWorth.incomplete === true || netWorth.omittedValuations?.length ||
+          !isCurrencyCode(currency) || currency.length !== 3 || !Array.isArray(netWorth.series)) {
+          throw new AccountFinancialDataUnavailable();
+        }
+
+        const required = new Set<NetWorthColumn>(netWorth.historyCoverage === "snapshots"
+          ? ["netWorth", "assets", "liabilities"] : ["netWorth"]);
+        type NetWorthRow = { date: string; currency: string } & Partial<Record<NetWorthColumn, CsvDecimal>>;
+        const rowsByDate = new Map<string, NetWorthRow>();
 
         for (const series of netWorth.series) {
+          const column = netWorthColumns.get(series?.id ?? "");
+          if (!column) continue;
+          if (!Array.isArray(series.data)) throw new AccountFinancialDataUnavailable();
+          required.add(column);
           for (const point of series.data) {
-            const existing = rowsByDate.get(point.x) || {
-              date: point.x,
-              currency: netWorth.range.baseCurrency,
-            };
-            if (series.id === "Net Worth") {
-              existing.netWorth = csvMoney(point.y);
-            } else if (series.id === "Assets") {
-              existing.assets = csvMoney(point.y);
-            } else if (series.id === "Liabilities") {
-              existing.liabilities = csvMoney(point.y);
-            }
-            rowsByDate.set(point.x, existing);
+            if (typeof point?.x !== "string" || !point.x) throw new AccountFinancialDataUnavailable();
+            const row: NetWorthRow = rowsByDate.get(point.x) ?? { date: point.x, currency };
+            row[column] = netWorthCsvMoney(point.y, currency);
+            rowsByDate.set(point.x, row);
           }
         }
 
-        const rows = Array.from(rowsByDate.values()).sort((a, b) =>
-          a.date.localeCompare(b.date),
-        );
+        const rows = Array.from(rowsByDate.values());
+        const requiredColumns = [...required];
+        if (!rows.length || rows.some(row => requiredColumns.some(column => row[column] === undefined))) {
+          throw new AccountFinancialDataUnavailable();
+        }
+        rows.sort((a, b) => a.date.localeCompare(b.date));
 
         return {
           rows,

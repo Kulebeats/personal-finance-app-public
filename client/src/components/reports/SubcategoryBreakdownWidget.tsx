@@ -3,16 +3,16 @@ import { PieChart, Pie, Cell } from "recharts";
 import {
   TrendingUp,
   TrendingDown,
-  Target,
-  CreditCard,
-  ChevronRight,
 } from "lucide-react";
 import {
   useReportsSubcategoryBreakdown,
   useCurrentYearRange,
 } from "@/hooks/use-reports";
 import { useCategories } from "@/hooks/use-settings";
-import { formatCurrency, toMoneyNumber } from "@/lib/money";
+import { WidgetErrorState } from "@/components/dashboard/WidgetErrorState";
+import { userErrorMessage } from "@/lib/errorCopy";
+import { formatBreakdownMoney, readBreakdownMoney } from "./breakdownMoney";
+import { TargetActivityBreakdown, type TargetActivityMetric } from "./TargetActivityBreakdown";
 import { WidgetCard, ChartType } from "./shared/WidgetCard";
 import {
   ChartContainer,
@@ -28,17 +28,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { cn } from "@/lib/utils";
 
-// ============================================================================
-// TYPES
-// ============================================================================
-
-export type SubcategoryMetric =
-  | "income"
-  | "expense"
-  | "savingsContributions"
-  | "debt";
+type CategoryMetric = "income" | "expense";
+export type SubcategoryMetric = CategoryMetric | TargetActivityMetric;
 
 interface SubcategoryBreakdownWidgetProps {
   onHide?: () => void;
@@ -50,11 +42,18 @@ interface SubcategoryBreakdownWidgetProps {
   groupId?: string; // Pre-filtered group ID
 }
 
-// ============================================================================
-// COMPONENT
-// ============================================================================
+const invalidBreakdown = new Error("Invalid breakdown response");
 
 export function SubcategoryBreakdownWidget({
+  metric, defaultChartType, groupId, ...display
+}: SubcategoryBreakdownWidgetProps) {
+  if (metric === "savingsContributions" || metric === "debt") {
+    return <TargetActivityBreakdown {...display} metric={metric} />;
+  }
+  return <CategorySubcategoryBreakdown {...display} metric={metric} groupId={groupId} defaultChartType={defaultChartType} />;
+}
+
+function CategorySubcategoryBreakdown({
   onHide,
   className,
   metric,
@@ -62,7 +61,7 @@ export function SubcategoryBreakdownWidget({
   title: propTitle,
   description: propDescription,
   groupId: propGroupId,
-}: SubcategoryBreakdownWidgetProps) {
+}: Omit<SubcategoryBreakdownWidgetProps, "metric"> & { metric: CategoryMetric }) {
   const [chartType, setChartType] = useState<ChartType>(defaultChartType);
   const [selectedGroupId, setSelectedGroupId] = useState<string | undefined>(
     propGroupId
@@ -71,12 +70,7 @@ export function SubcategoryBreakdownWidget({
 
   // Fetch Category Groups (for the selector)
   const { data: categoriesData } = useCategories({
-    type:
-      metric === "income"
-        ? "income"
-        : metric === "expense"
-        ? "expenses"
-        : undefined,
+    type: metric === "income" ? "income" : "expenses",
   });
 
   const categoryGroups = useMemo(() => {
@@ -84,26 +78,34 @@ export function SubcategoryBreakdownWidget({
     return categoriesData.groups.filter((g) => !g.isArchived);
   }, [categoriesData]);
 
-  // Fetch Subcategory Breakdown
-  const { data: breakdownData, isLoading } = useReportsSubcategoryBreakdown({
+  const { data, isLoading, isFetching, isPaused, error, refetch } = useReportsSubcategoryBreakdown({
     from,
     to,
     type: metric,
     groupId: selectedGroupId,
   });
+  const loading = isLoading || isFetching || isPaused;
+  const breakdownError = error ?? (!loading && !Array.isArray(data?.items) ? invalidBreakdown : null);
+  const breakdownData = loading || breakdownError ? undefined : data;
 
-  // Transform for Nivo Pie/Donut
   const pieData = useMemo(() => {
     if (!breakdownData?.items) return [];
-    return breakdownData.items.map((item) => ({
-      id: item.id,
-      label: item.label,
-      value: toMoneyNumber(item.value),
-      color: item.color || `hsl(${Math.random() * 360}, 70%, 50%)`,
-    }));
+    return breakdownData.items.map((item) => {
+      const money = readBreakdownMoney(item.value, breakdownData.range?.currency);
+      const coordinate = money ? Number(money.amount) : NaN;
+      return {
+        id: item.id,
+        label: item.label,
+        money,
+        value: Number.isFinite(coordinate) ? coordinate : null,
+        percent: item.percent,
+        color: item.color || `hsl(${Math.random() * 360}, 70%, 50%)`,
+      };
+    });
   }, [breakdownData]);
 
-  // Chart config derived from pie slices
+  const showPie = chartType === "donut" || chartType === "pie";
+  const hasMissingGeometry = pieData.some((item) => item.value === null);
   const chartConfig = useMemo(
     () =>
       pieData.reduce((acc, item) => {
@@ -128,18 +130,6 @@ export function SubcategoryBreakdownWidget({
           desc: propDescription || "Detailed spending by subcategory",
           icon: <TrendingDown className="h-5 w-5 text-rose-500" />,
         };
-      case "savingsContributions":
-        return {
-          title: propTitle || "Savings Contributions",
-          desc: propDescription || "Breakdown of savings target contributions",
-          icon: <Target className="h-5 w-5 text-blue-500" />,
-        };
-      case "debt":
-        return {
-          title: propTitle || "Debt Breakdown",
-          desc: propDescription || "Breakdown of debt payments and balances",
-          icon: <CreditCard className="h-5 w-5 text-amber-500" />,
-        };
     }
   };
 
@@ -152,7 +142,7 @@ export function SubcategoryBreakdownWidget({
       icon={metadata.icon}
       onHide={onHide}
       className={className}
-      isLoading={isLoading}
+      isLoading={loading && !isPaused}
       chartType={chartType}
       availableChartTypes={["progressBars", "donut"]}
       onChartTypeChange={setChartType}
@@ -181,14 +171,24 @@ export function SubcategoryBreakdownWidget({
       }
     >
       <div className="min-h-[300px] flex flex-col justify-center">
-        {!isLoading &&
-        (!breakdownData?.items || breakdownData.items.length === 0) ? (
+        {isPaused ? (
+          <p role="status" className="text-center text-sm text-muted-foreground">Waiting for a connection to load this report.</p>
+        ) : breakdownError ? (
+          <WidgetErrorState
+            title="Unable to load breakdown"
+            message={userErrorMessage(breakdownError, "The report could not be loaded. Try again.")}
+            onRetry={() => void refetch()}
+            className="border-none shadow-none"
+          />
+        ) : !breakdownData?.items.length ? (
           <div className="flex flex-col items-center justify-center text-muted-foreground py-12">
             <p className="text-sm">
               No data for this period. Try a different group or date range.
             </p>
           </div>
-        ) : chartType === "donut" || chartType === "pie" ? (
+        ) : showPie && hasMissingGeometry ? (
+          <p className="text-center text-sm text-muted-foreground">Amount unavailable</p>
+        ) : showPie ? (
           <ChartContainer
             config={chartConfig}
             className="mx-auto w-full"
@@ -212,7 +212,8 @@ export function SubcategoryBreakdownWidget({
                 content={
                   <ChartTooltipContent
                     nameKey="id"
-                    formatter={(value) => formatCurrency(Number(value), breakdownData?.range.currency ?? "")}
+                    labelKey="id"
+                    formatter={(_value, _name, item) => formatBreakdownMoney(item.payload?.money)}
                   />
                 }
               />
@@ -220,7 +221,7 @@ export function SubcategoryBreakdownWidget({
           </ChartContainer>
         ) : (
           <div className="space-y-4 py-2">
-            {breakdownData?.items.map((item) => (
+            {pieData.map((item) => (
               <div key={item.id} className="space-y-1">
                 <div className="flex items-center justify-between text-xs">
                   <div className="flex items-center gap-2">
@@ -231,17 +232,21 @@ export function SubcategoryBreakdownWidget({
                     <span className="font-medium">{item.label}</span>
                   </div>
                   <div className="flex items-center gap-2 font-mono">
-                    <span>{formatCurrency(item.value)}</span>
-                    <span className="text-muted-foreground">
-                      ({item.percent.toFixed(1)}%)
-                    </span>
+                    <span className="[overflow-wrap:anywhere]">{formatBreakdownMoney(item.money)}</span>
+                    {item.money && (
+                      <span className="text-muted-foreground">
+                        ({item.percent.toFixed(1)}%)
+                      </span>
+                    )}
                   </div>
                 </div>
-                <Progress
-                  value={item.percent}
-                  className="h-1.5"
-                  indicatorStyle={{ backgroundColor: item.color }}
-                />
+                {item.money && (
+                  <Progress
+                    value={item.percent}
+                    className="h-1.5"
+                    indicatorStyle={{ backgroundColor: item.color }}
+                  />
+                )}
               </div>
             ))}
           </div>

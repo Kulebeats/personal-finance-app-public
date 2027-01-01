@@ -1,5 +1,6 @@
-import { useEffect, useId, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { onlineManager, useQueryClient } from "@tanstack/react-query";
+import Decimal from "decimal.js";
 import {
   indexNotificationPreferences,
   notificationPreferencesKey,
@@ -8,6 +9,7 @@ import {
   useNotificationPreferences,
   useUpdateNotificationPreferences,
   type NotificationPreference,
+  type UpdateNotificationPreferencesData,
 } from "@/hooks/use-settings";
 import { SettingsCard } from "@/features/settings/components/SettingsCard";
 import { Button } from "@/components/ui/button";
@@ -18,6 +20,8 @@ import { captureOperationLifetime } from "@/lib/operation-lifetime";
 
 type Draft = Partial<Pick<NotificationPreference, "inAppEnabled" | "emailEnabled" | "pushEnabled" | "thresholdAmount">>;
 type Drafts = Record<string, Draft>;
+type DraftField = keyof Draft;
+type SubmittedPreferences = UpdateNotificationPreferencesData["preferences"];
 
 const defaultPreference: Required<Draft> = {
   inAppEnabled: true,
@@ -28,6 +32,30 @@ const defaultPreference: Required<Draft> = {
 const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
 const readOnline = () => onlineManager.isOnline();
 
+function samePreferenceValue(value: Draft[DraftField], baseline: Draft[DraftField]) {
+  if (value === baseline) return true;
+  if (typeof value !== "string" || typeof baseline !== "string") return false;
+  try {
+    const amount = new Decimal(value);
+    return amount.isFinite() && amount.equals(baseline);
+  } catch {
+    return false;
+  }
+}
+
+function clearConfirmedDrafts(drafts: Drafts, confirmed: SubmittedPreferences) {
+  const remaining = { ...drafts };
+  for (const { notificationType, ...saved } of confirmed) {
+    const fields = { ...remaining[notificationType] };
+    for (const field of Object.keys(saved) as DraftField[]) {
+      if (samePreferenceValue(fields[field], saved[field])) delete fields[field];
+    }
+    if (Object.keys(fields).length) remaining[notificationType] = fields;
+    else delete remaining[notificationType];
+  }
+  return remaining;
+}
+
 export function NotificationsForm() {
   const { data: preferences, isSuccess, isError, fetchStatus, refetch } = useNotificationPreferences();
   const updatePreferences = useUpdateNotificationPreferences();
@@ -35,6 +63,11 @@ export function NotificationsForm() {
   const online = useSyncExternalStore(subscribeOnline, readOnline, readOnline);
   const saveStatusId = useId();
   const [drafts, setDrafts] = useState<Drafts>({});
+  const [thresholdInput, setThresholdInput] = useState<{ notificationType: string; value: string } | null>(null);
+  const [readback, setReadback] = useState<{ rows: NotificationPreference[]; version: number } | null>(null);
+  const pendingSave = useRef<SubmittedPreferences | null>(null);
+  const readVersion = useRef(0);
+  const uncertainWrites = useRef(new Map<string, Map<DraftField, number>>());
   const [waitingForRefresh, setWaitingForRefresh] = useState(
     () => notificationPreferencesNeedFullRead(client),
   );
@@ -44,42 +77,81 @@ export function NotificationsForm() {
     sync();
     return unsubscribe;
   }, [client]);
+  useEffect(() => client.getQueryCache().subscribe(event => {
+    if (event.type !== "updated" || event.query.queryKey.length !== 1 ||
+        event.query.queryKey[0] !== notificationPreferencesKey[0]) return;
+    if (event.action.type === "fetch") {
+      readVersion.current += 1;
+      return;
+    }
+    if (event.action.type !== "success" || event.action.manual || !uncertainWrites.current.size) return;
+    const rows = client.getQueryData<NotificationPreference[]>(notificationPreferencesKey);
+    if (rows) setReadback({ rows, version: readVersion.current });
+  }), [client]);
+  useLayoutEffect(() => {
+    // Keep the write uncertain until the editor uses the read as its baseline.
+    if (!readback || readback.rows !== preferences) return;
+    const byType = indexNotificationPreferences(readback.rows);
+    if (!byType) return;
+
+    const confirmed: SubmittedPreferences = [];
+    for (const [notificationType, fields] of uncertainWrites.current) {
+      const baseline = byType.get(notificationType);
+      const observed = Object.fromEntries(Array.from(fields).flatMap(([field, failedDuringRead]) => {
+        if (failedDuringRead >= readback.version) return [];
+        fields.delete(field);
+        return [[field, baseline?.[field] ?? defaultPreference[field]]];
+      })) as Draft;
+      if (Object.keys(observed).length) confirmed.push({ notificationType, ...observed });
+      if (!fields.size) uncertainWrites.current.delete(notificationType);
+    }
+    if (confirmed.length) setDrafts(current => clearConfirmedDrafts(current, confirmed));
+  }, [preferences, readback]);
 
   const saveStatus = !online
     ? "You’re offline. Reconnect to save notification preferences."
     : fetchStatus === "paused" || waitingForRefresh ? "Waiting for notification preferences to refresh before saving." : null;
   const byType = indexNotificationPreferences(preferences);
 
-  const handleToggle = (
-    notificationType: string,
-    channel: "inAppEnabled" | "emailEnabled" | "pushEnabled",
-    value: boolean
-  ) => {
-    setDrafts(prev => ({
-      ...prev,
-      [notificationType]: { ...prev[notificationType], [channel]: value },
-    }));
+  function editField<Field extends DraftField>(notificationType: string, field: Field, value: Required<Draft>[Field]) {
+    const baseline = byType?.get(notificationType)?.[field] ?? defaultPreference[field];
+    const submitted = pendingSave.current?.find(row => row.notificationType === notificationType);
+    const uncertain = uncertainWrites.current.get(notificationType)?.has(field);
+    // A newer edit may need to compensate for a submitted write with an unknown outcome.
+    const reverted = submitted?.[field] === undefined && !uncertain && samePreferenceValue(value, baseline);
+    setDrafts(current => {
+      const fields = { ...current[notificationType], [field]: value };
+      if (reverted) delete fields[field];
+      const next = { ...current };
+      if (Object.keys(fields).length) next[notificationType] = fields;
+      else delete next[notificationType];
+      return next;
+    });
+    return reverted;
+  }
+
+  const handleToggle = (notificationType: string, channel: Exclude<DraftField, "thresholdAmount">, value: boolean) => {
+    editField(notificationType, channel, value);
   };
 
   const handleThresholdChange = (notificationType: string, value: string) => {
-    setDrafts(prev => ({
-      ...prev,
-      [notificationType]: { ...prev[notificationType], thresholdAmount: value === "" ? null : value },
-    }));
+    const reverted = editField(notificationType, "thresholdAmount", value === "" ? null : value);
+    // Keep equivalent text while editing so the decimal input can be typed naturally.
+    setThresholdInput(reverted && value !== "" ? { notificationType, value } : null);
   };
 
   const handleSave = async () => {
-    if (!readOnline() || updatePreferences.isPending || notificationPreferencesNeedFullRead(client)) return;
+    if (!readOnline() || pendingSave.current || updatePreferences.isPending || notificationPreferencesNeedFullRead(client)) return;
     const latest = client.getQueryState<NotificationPreference[]>(notificationPreferencesKey);
     if (latest?.status !== "success" || latest.fetchStatus === "paused") return;
     const latestByType = latest.data === preferences ? byType : indexNotificationPreferences(latest.data);
     if (!latestByType) return;
 
     const changed = Object.entries(drafts).flatMap(([notificationType, draft]) => {
-      const baseline = latestByType.get(notificationType) ?? defaultPreference;
+      const baseline = latestByType.get(notificationType);
       const fields = Object.fromEntries(
-        (Object.keys(draft) as Array<keyof Draft>)
-          .filter(field => draft[field] !== baseline[field])
+        (Object.keys(draft) as DraftField[])
+          .filter(field => !samePreferenceValue(draft[field], baseline?.[field] ?? defaultPreference[field]))
           .map(field => [field, draft[field]]),
       ) as Draft;
       return Object.keys(fields).length ? [{ notificationType, ...fields }] : [];
@@ -87,26 +159,27 @@ export function NotificationsForm() {
     if (!changed.length) return;
 
     const operation = captureOperationLifetime();
+    pendingSave.current = changed;
+    for (const { notificationType, ...submitted } of changed) {
+      const uncertain = uncertainWrites.current.get(notificationType);
+      if (!uncertain) continue;
+      for (const field of Object.keys(submitted) as DraftField[]) uncertain.delete(field);
+      if (!uncertain.size) uncertainWrites.current.delete(notificationType);
+    }
     try {
       await updatePreferences.mutateAsync({ preferences: changed });
       if (captureOperationLifetime() !== operation) return;
-      setDrafts(current => {
-        const remaining: Drafts = {};
-        for (const [notificationType, draft] of Object.entries(current)) {
-          const saved = changed.find(pref => pref.notificationType === notificationType);
-          const fields = { ...draft };
-          if (saved) {
-            for (const field of Object.keys(saved) as Array<keyof Draft | "notificationType">) {
-              if (field === "notificationType") continue;
-              if (fields[field] === saved[field]) delete fields[field];
-            }
-          }
-          if (Object.keys(fields).length) remaining[notificationType] = fields;
-        }
-        return remaining;
-      });
+      setDrafts(current => clearConfirmedDrafts(current, changed));
     } catch {
-      // The query client reports the failure. Keep the draft for retry.
+      if (captureOperationLifetime() !== operation) return;
+      // Only a complete read started after the failure can settle an uncertain write.
+      for (const { notificationType, ...submitted } of changed) {
+        const uncertain = uncertainWrites.current.get(notificationType) ?? new Map<DraftField, number>();
+        for (const field of Object.keys(submitted) as DraftField[]) uncertain.set(field, readVersion.current);
+        uncertainWrites.current.set(notificationType, uncertain);
+      }
+    } finally {
+      pendingSave.current = null;
     }
   };
 
@@ -147,22 +220,29 @@ export function NotificationsForm() {
       title="Notification Preferences"
       description="Choose how you want to be notified"
     >
-      <div className="space-y-6">
+      <div className="space-y-6" onBlur={() => setThresholdInput(null)}>
         {NOTIFICATION_CATEGORIES.map((category) => (
           <div key={category.category} className="space-y-4">
             <h3 className="text-sm font-semibold text-muted-foreground uppercase">
               {category.category}
             </h3>
             <div className="space-y-3">
-              {category.notifications.map((notification) => (
-                <NotificationToggle
-                  key={notification.type}
-                  notification={notification}
-                  preference={{ ...byType.get(notification.type), ...drafts[notification.type], notificationType: notification.type }}
-                  onToggle={handleToggle}
-                  onThresholdChange={handleThresholdChange}
-                />
-              ))}
+              {category.notifications.map((notification) => {
+                const confirmed = byType.get(notification.type);
+                const input = thresholdInput?.notificationType === notification.type &&
+                  samePreferenceValue(thresholdInput.value, confirmed?.thresholdAmount ?? null)
+                  ? { thresholdAmount: thresholdInput.value }
+                  : undefined;
+                return (
+                  <NotificationToggle
+                    key={notification.type}
+                    notification={notification}
+                    preference={{ ...confirmed, ...input, ...drafts[notification.type], notificationType: notification.type }}
+                    onToggle={handleToggle}
+                    onThresholdChange={handleThresholdChange}
+                  />
+                );
+              })}
             </div>
           </div>
         ))}

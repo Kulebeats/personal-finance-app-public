@@ -48,9 +48,10 @@ export function useDisplayEditor() {
 
   useEffect(() => {
     if (!settings || (sameActor && applied?.settings === settings)) return;
-    reset(displayEditorSchema.parse(settings), { keepDirtyValues: sameActor && Object.keys(dirtyFields).length > 0 });
+    // Same-actor refreshes keep fields registered so a choice before the next render still reaches the form.
+    reset(displayEditorSchema.parse(settings), { keepDirtyValues: sameActor });
     setApplied({ settings, operation });
-  }, [applied, dirtyFields, operation, reset, sameActor, settings]);
+  }, [applied, operation, reset, sameActor, settings]);
 
   const mutation = useHouseholdActionMutation<EditorSettings, DisplaySave>({
     mutationKey: saveKey,

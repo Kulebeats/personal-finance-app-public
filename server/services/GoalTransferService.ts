@@ -30,7 +30,14 @@ import { businessAuditService } from "./BusinessAuditService";
 /** Whether `viewer` can see all of this goal's progress; a missing goal is hidden. */
 function goalProgressVisibleTo(viewer: HouseholdContext, goalId: AnyPgColumn) {
   return sql<boolean>`coalesce((select ${visibleGoalProgressSources(viewer)} from ${goals}
-    where ${goals.id} = ${goalId}), false)`;
+    where ${goals.id} = ${goalId} and ${goals.householdId} = ${goalTransfers.householdId}), false)`;
+}
+
+function transferGoalCurrency(goalId: AnyPgColumn) {
+  const lookup = sql`select ${goals.currency} from ${goals}
+    where ${goals.id} = ${goalId} and ${goals.householdId} = ${goalTransfers.householdId}`;
+  // Preserve the correlated column qualifiers in Drizzle's single-table projection.
+  return sql<string | null>`(${lookup})`;
 }
 
 /**
@@ -43,6 +50,8 @@ function viewerTransferColumns(viewer: HouseholdContext) {
     ...getTableColumns(goalTransfers),
     amountVisible: sql<boolean>`(${goalProgressVisibleTo(viewer, goalTransfers.fromGoalId)}
       and ${goalProgressVisibleTo(viewer, goalTransfers.toGoalId)})`,
+    fromGoalCurrency: transferGoalCurrency(goalTransfers.fromGoalId),
+    toGoalCurrency: transferGoalCurrency(goalTransfers.toGoalId),
   };
 }
 

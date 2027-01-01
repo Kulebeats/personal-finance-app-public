@@ -29,6 +29,7 @@ type GoalTransferFormProps = {
   mode: TransferMode;
   onModeChange: (value: TransferMode) => void;
   goals: Goal[];
+  /** Those that can pay a contribution. */
   accounts: Array<{ id: string; name: string; type: string }>;
   availableTargets: Goal[];
   fromId: string;
@@ -103,17 +104,11 @@ export function GoalTransferForm({
                 <SelectValue placeholder="Select source account" />
               </SelectTrigger>
               <SelectContent>
-                {accounts
-                  .filter((account) =>
-                    ["checking", "savings", "cash"].includes(
-                      account.type.toLowerCase()
-                    )
-                  )
-                  .map((account) => (
-                    <SelectItem key={account.id} value={account.id}>
-                      {account.name} ({monthLabel})
-                    </SelectItem>
-                  ))}
+                {accounts.map((account) => (
+                  <SelectItem key={account.id} value={account.id}>
+                    {account.name} ({monthLabel})
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>
@@ -135,7 +130,7 @@ export function GoalTransferForm({
           </Select>
         </div>
 
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid gap-4 sm:grid-cols-2">
           <div className="grid gap-2">
             <Label htmlFor="transfer-amount">Amount</Label>
             <Input

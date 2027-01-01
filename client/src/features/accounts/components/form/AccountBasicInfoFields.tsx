@@ -30,6 +30,7 @@ const accountTypes = [
 ];
 
 export interface AccountBasicInfoFieldsProps {
+  disabled: boolean;
   name: string;
   onNameChange: (value: string) => void;
   type: Account["type"];
@@ -45,6 +46,7 @@ export interface AccountBasicInfoFieldsProps {
 }
 
 export function AccountBasicInfoFields({
+  disabled,
   name,
   onNameChange,
   type,
@@ -72,7 +74,7 @@ export function AccountBasicInfoFields({
 
       <div className="space-y-2">
         <Label htmlFor="type">Account Type</Label>
-        <Select value={type} onValueChange={(value) => onTypeChange(value as Account["type"])}>
+        <Select disabled={disabled} value={type} onValueChange={(value) => onTypeChange(value as Account["type"])}>
           <SelectTrigger aria-label="Account Type">
             <SelectValue placeholder="Select type" />
           </SelectTrigger>

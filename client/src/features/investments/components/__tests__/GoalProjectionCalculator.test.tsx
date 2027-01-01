@@ -38,11 +38,16 @@ const createWrapper = () => {
   };
 };
 
+/** An older server's reply: no figures before inflation. */
+const olderReply = { projectedAmount: 2718.28, totalContributed: 2200, requiredMonthlyContribution: null };
+
 describe("GoalProjectionCalculator", () => {
   const calls: RecordedCall[] = [];
+  let reply: Record<string, unknown> = olderReply;
 
   beforeEach(() => {
     calls.length = 0;
+    reply = olderReply;
     clearCsrfToken();
     vi.stubGlobal(
       "fetch",
@@ -59,11 +64,7 @@ describe("GoalProjectionCalculator", () => {
         calls.push({ url, init });
         return jsonResponse({
           success: true,
-          data: {
-            projectedAmount: 2718.28,
-            totalContributed: 2200,
-            requiredMonthlyContribution: null,
-          },
+          data: reply,
         });
       }),
     );
@@ -110,7 +111,9 @@ describe("GoalProjectionCalculator", () => {
     render(<GoalProjectionCalculator />, { wrapper: createWrapper() });
     await user.click(screen.getByRole("button", { name: /calculate projection/i }));
     expect(await screen.findByText("Projected Value in 5 Years")).toBeInTheDocument();
-    expect(screen.getByText("K518.28")).toBeInTheDocument();
+    // At 5% inflation the older reply cannot say what the growth was.
+    expect(screen.getByText("Unavailable")).toBeInTheDocument();
+    expect(screen.queryByText("K518.28")).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("spinbutton", { name: "Time Horizon (Years)" }), { target: { value: "20" } });
     expect(screen.getByText("Projected Value in 5 Years")).toBeInTheDocument();
@@ -118,5 +121,15 @@ describe("GoalProjectionCalculator", () => {
     await user.click(screen.getByRole("button", { name: /calculate projection/i }));
     expect(await screen.findByText("Projected Value in 20 Years")).toBeInTheDocument();
     expect(JSON.parse(String(calls[1].init?.body))).toMatchObject({ years: 20 });
+  });
+
+  it("shows the server's growth before inflation, never a loss made by inflation (NEW-35)", async () => {
+    reply = { projectedAmount: 1090.91, nominalAmount: 1200, totalContributed: 1200, totalInterest: 0, requiredMonthlyContribution: null };
+    render(<GoalProjectionCalculator />, { wrapper: createWrapper() });
+    await userEvent.setup().click(screen.getByRole("button", { name: /calculate projection/i }));
+
+    expect(await screen.findByText("K1,090.91")).toBeInTheDocument();
+    expect(screen.getByText("K1,200.00 before inflation")).toBeInTheDocument();
+    expect(screen.getByText("Investment Growth (before inflation)").nextElementSibling).toHaveTextContent(/^K0\.00$/);
   });
 });

@@ -39,13 +39,18 @@ import { useDialogOpener } from "./useDialogOpener";
 import { useCommitOutcome } from "./useCommitOutcome";
 
 const NO_UNAVAILABLE_BUDGETS: ReadonlyArray<UnavailableBudget> = [];
+const SETTINGS_RETRY_MESSAGE = "Your budget settings could not be confirmed. Try again after they load.";
 const PROGRESS_RETRY_MESSAGE = "Budget progress could not be confirmed. Try again after it loads.";
 const CHANGED_BUDGET_MESSAGE = "The budget changed. Reopen the editor to review the current amount.";
 
 interface MoveMoneyState {
   authority: EditAuthority;
   defaultApplyScope: ApplyScope;
+  /** The budget system and flex budget it was opened on; the draft ends when either changes. */
+  sourceRule: string;
+  /** Empty until the user picks a source for an overspent budget. */
   fromBudgetId: string;
+  toBudgetId: string;
   amount: string;
   year: number;
   month: number;
@@ -95,7 +100,7 @@ interface MoveMoneyPayload {
 interface UseBudgetModalsOptions {
   selectedYear: number;
   selectedMonth: number;
-  moveMoneyOptions: Array<{ id: string }>;
+  moveMoneyOptions: Array<{ id: string; isFlexBucket?: boolean }>;
   /** Budgets for the selected period. */
   budgets?: ReadonlyArray<BudgetDenomination & { categoryId?: string | null; householdId?: string }>;
   householdId?: string;
@@ -107,6 +112,10 @@ interface UseBudgetModalsOptions {
   readUnavailableBudgets?: (year: number, month: number) => ReadonlyArray<UnavailableBudget> | undefined;
   canCommitProgress?: () => boolean;
   recognitionDay?: string;
+  /** The household's budget system once its settings are read; money is not moved on a guess. */
+  confirmedBudgetSystem?: "flex" | "category";
+  /** Whether those settings still stand at the moment of a click. */
+  canMoveOnSettings?: () => boolean;
   restoreItemBudget?: (item: BudgetCategory, value: number) => void;
   createBudget: ReturnType<typeof useCreateBudget>;
   updateBudget: ReturnType<typeof useUpdateBudget>;
@@ -126,6 +135,8 @@ export function useBudgetModals({
   readUnavailableBudgets,
   canCommitProgress,
   recognitionDay,
+  confirmedBudgetSystem,
+  canMoveOnSettings,
   restoreItemBudget,
   createBudget,
   updateBudget,
@@ -168,7 +179,9 @@ export function useBudgetModals({
   }, [budgetDraft, budgetEdit, forecastDraft, forecastEdit, currentEditState, settleCommit]);
   useLayoutEffect(() => () => settleCommit(false), [settleCommit]);
   const [moveMoneyDraft, setMoveMoneyDraft] = useState<MoveMoneyState | null>(null);
-  const moveMoneyState = canEdit && moveMoneyDraft?.authority === authority &&
+  const flexSourceId = confirmedBudgetSystem === "flex" ? moveMoneyOptions.find(option => option.isFlexBucket)?.id : undefined;
+  const sourceRule = confirmedBudgetSystem && `${confirmedBudgetSystem}:${flexSourceId ?? ""}`;
+  const moveMoneyState = canEdit && moveMoneyDraft?.authority === authority && moveMoneyDraft.sourceRule === sourceRule &&
     moveMoneyDraft.year === selectedYear && moveMoneyDraft.month === selectedMonth
     ? moveMoneyDraft
     : null;
@@ -222,18 +235,27 @@ export function useBudgetModals({
 
   const handleMoveMoney = (item: BudgetCategory) => {
     if (!canEdit || !isLiveOperation(operation)) return;
-    const fromBudgetId = moveMoneyOptions[0]?.id;
-    if (!fromBudgetId || canCommitProgress?.() === false) {
+    if (!sourceRule || canMoveOnSettings?.() === false) {
+      toast({ title: "Money not moved", description: SETTINGS_RETRY_MESSAGE, variant: "destructive" });
+      return;
+    }
+    const hasOptions = moveMoneyOptions.length > 0;
+    if (!hasOptions || canCommitProgress?.() === false) {
       toast({
         title: "Money not moved",
-        description: fromBudgetId ? PROGRESS_RETRY_MESSAGE : "No budgets are available to move.",
+        description: hasOptions ? PROGRESS_RETRY_MESSAGE : "No budgets are available to move.",
         variant: "destructive",
       });
       return;
     }
-    const amount =
-      item.remaining !== null && item.remaining < 0 ? Math.abs(item.remaining).toFixed(2) : "";
-    setMoveMoneyDraft({ authority, defaultApplyScope, fromBudgetId, amount, year: selectedYear, month: selectedMonth });
+    const isOverspent = item.remaining !== null && item.remaining < 0;
+    const amount = isOverspent && item.remaining !== null ? Math.abs(item.remaining).toFixed(2) : "";
+    // Money leaves the budget that was clicked, unless it is overspent: then it needs the money.
+    // On the flex system money always leaves the flex budget.
+    const clickedId = moveMoneyOptions.find(option => option.id === item.budgetId)?.id ?? "";
+    const fromBudgetId = flexSourceId ?? (isOverspent ? "" : clickedId);
+    const toBudgetId = clickedId === fromBudgetId ? "" : clickedId;
+    setMoveMoneyDraft({ authority, defaultApplyScope, sourceRule, fromBudgetId, toBudgetId, amount, year: selectedYear, month: selectedMonth });
   };
 
   const handleCommitItemBudget = (
@@ -510,6 +532,10 @@ export function useBudgetModals({
     (payload: MoveMoneyPayload) => {
       // The form's options and amounts came from its opening period.
       if (!moveMoneyState || activeMove.current !== moveMoneyState || !isLiveOperation(moveMoneyState.authority.operation)) return;
+      if (canMoveOnSettings?.() === false) {
+        toast({ title: "Money not moved", description: SETTINGS_RETRY_MESSAGE, variant: "destructive" });
+        return;
+      }
       const targetsAvailable = [payload.fromBudgetId, payload.toBudgetId]
         .every(id => moveMoneyOptions.some(option => option.id === id));
       if (canCommitProgress?.() === false || !targetsAvailable) {
@@ -533,7 +559,7 @@ export function useBudgetModals({
         { onSuccess: () => setMoveMoneyDraft(current => current === moveMoneyState ? null : current) }
       );
     },
-    [moveBudgetAmount, moveMoneyState, writeCurrency, canCommitProgress, moveMoneyOptions, toast]
+    [moveBudgetAmount, moveMoneyState, writeCurrency, canCommitProgress, canMoveOnSettings, moveMoneyOptions, toast]
   );
 
   return {

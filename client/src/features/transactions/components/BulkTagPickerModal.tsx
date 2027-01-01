@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -34,6 +34,13 @@ export function BulkTagPickerModal({
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set());
   const [newTagName, setNewTagName] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+
+  useEffect(() => {
+    if (open) return;
+    setSelectedTags(new Set());
+    setNewTagName("");
+    setSearchQuery("");
+  }, [open]);
 
   const filteredTags = tags.filter((tag) =>
     tag.name.toLowerCase().includes(searchQuery.toLowerCase()),

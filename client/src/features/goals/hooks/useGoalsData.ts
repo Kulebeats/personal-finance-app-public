@@ -5,6 +5,7 @@ import {
   type Goal,
   type GoalsSummaryResponse,
 } from "@/hooks/useGoals";
+import { isGoalListRefused } from "@/hooks/goal-list-refusals";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ApiError } from "@/lib/api";
 import { useId, useMemo, useState } from "react";
@@ -62,14 +63,16 @@ export function useGoalListSummary(list: ReturnType<typeof useGoals>) {
   // on this key can make it visible again.
   const refused = !!entry && refusedAt !== undefined && entry.state.dataUpdateCount <= refusedAt;
   const data = list.isSuccess && !refused ? summary.data : undefined;
-  const checking = !data && (!list.isSuccess || summary.isPending || summary.fetchStatus !== "idle");
+  // While the list itself cannot be read, its total cannot be checked either.
+  const listFailed = list.isError && list.fetchStatus === "idle";
+  const checking = !data && !listFailed && (!list.isSuccess || summary.isPending || summary.fetchStatus !== "idle");
 
   return {
     data,
     checking,
-    failed: list.isSuccess && summary.fetchStatus === "idle" && (summary.isError || refused),
+    failed: listFailed || (list.isSuccess && summary.fetchStatus === "idle" && (summary.isError || refused)),
     retry: () => {
-      if (list.isSuccess) void summary.refetch({ cancelRefetch: false });
+      void (list.isSuccess ? summary : list).refetch({ cancelRefetch: false });
     },
   };
 }
@@ -77,6 +80,7 @@ export function useGoalListSummary(list: ReturnType<typeof useGoals>) {
 export function useGoalsData() {
   const list = useGoals(goalListParams);
   const { data: goals, isLoading, error, refetch } = list;
+  const accessRefused = isGoalListRefused(useQueryClient(), goalKeys.list(goalListParams));
 
   const { saveUpGoals, payDownGoals, goalsOnTrack } = useMemo(() => {
     const list = goals ?? [];
@@ -102,6 +106,8 @@ export function useGoalsData() {
     list,
     isLoading,
     error,
+    /** The last goals read are still shown; the newest refresh failed. */
+    isStale: !!error && !!goals && !accessRefused,
     refetch,
     saveUpGoals,
     payDownGoals,

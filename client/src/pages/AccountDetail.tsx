@@ -159,6 +159,7 @@ export default function AccountDetail() {
         account={account}
         open={editModalOpen}
         onOpenChange={setEditModalOpen}
+        onDeleted={() => navigate("/accounts", { replace: true })}
       />
 
       <ImportTransactionsModal

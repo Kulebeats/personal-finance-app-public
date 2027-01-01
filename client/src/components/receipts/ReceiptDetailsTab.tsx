@@ -12,7 +12,8 @@ import {
   SelectValue,
 } from "../ui/select";
 import { ReceiptReviewForm } from "./ReceiptReviewForm";
-import { OcrExtractedData } from "@shared/schema";
+import type { OcrExtractedData } from "@shared/schema";
+import { ReceiptReadFeedback, type ReceiptReadState } from "./receiptDetailReads";
 
 type ReceiptDetailsTabProps = {
   receipt: {
@@ -22,26 +23,34 @@ type ReceiptDetailsTabProps = {
     ocrProcessedAt?: string | Date | null;
   };
   accounts: Array<{ id: string; name: string; currency: string }>;
-  accountsLoading: boolean;
+  accountsState: ReceiptReadState;
+  canSelectAccount: boolean;
+  onRetryAccounts: () => void;
+  canScan: boolean;
   selectedAccountId: string;
   accountCurrency?: string;
   receiptCurrency?: string;
   onReviewDirtyChange: (dirty: boolean) => void;
   onAccountChange: (accountId: string) => void;
   onRunOcr: () => void;
+  retryMatching?: { enabled: boolean; pending: boolean; run: () => void };
   onCreateTransaction: (data: OcrExtractedData) => void;
 };
 
 export function ReceiptDetailsTab({
   receipt,
   accounts,
-  accountsLoading,
+  accountsState,
+  canSelectAccount,
+  onRetryAccounts,
+  canScan,
   selectedAccountId,
   accountCurrency,
   receiptCurrency,
   onAccountChange,
   onReviewDirtyChange,
   onRunOcr,
+  retryMatching,
   onCreateTransaction,
 }: ReceiptDetailsTabProps) {
   return (
@@ -53,12 +62,10 @@ export function ReceiptDetailsTab({
         <div className="mb-5">
           <Label className="text-xs text-muted-foreground">Account</Label>
           <div className="mt-2">
-            {accountsLoading ? (
-              <div className="text-sm text-muted-foreground">
-                Loading accounts...
-              </div>
+            {accountsState !== "ready" ? (
+              <ReceiptReadFeedback resource="accounts" state={accountsState} onRetry={onRetryAccounts} />
             ) : accounts.length > 0 ? (
-              <Select value={selectedAccountId} onValueChange={onAccountChange}>
+              <Select value={selectedAccountId} onValueChange={onAccountChange} disabled={!canSelectAccount}>
                 <SelectTrigger aria-label="Account">
                   <SelectValue placeholder="Select an account" />
                 </SelectTrigger>
@@ -94,7 +101,7 @@ export function ReceiptDetailsTab({
               Run OCR scanning to extract merchant, date, and amount information
               from this receipt.
             </p>
-            <Button variant="outline" size="sm" className="mt-4" onClick={onRunOcr}>
+            <Button variant="outline" size="sm" className="mt-4" onClick={onRunOcr} disabled={!canScan}>
               Run OCR Scan
             </Button>
           </div>
@@ -104,6 +111,12 @@ export function ReceiptDetailsTab({
             onDirtyChange={onReviewDirtyChange}
             onSubmit={onCreateTransaction}
           />
+        )}
+        {retryMatching && (
+          <Button type="button" variant="outline" size="sm" className="mt-4" onClick={retryMatching.run}
+            disabled={!retryMatching.enabled} aria-busy={retryMatching.pending}>
+            Retry matching
+          </Button>
         )}
       </div>
 

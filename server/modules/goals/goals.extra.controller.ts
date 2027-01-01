@@ -289,6 +289,7 @@ export async function calculateDebtStrategy(
   }
 
   const result = await goalService.calculateDebtStrategy(
+    req.householdContext!.householdId,
     parseResult.data.method,
     parseResult.data.debts
   );

@@ -116,7 +116,7 @@ export interface GoalsSummaryData {
     total: number;
     totalDebt: MoneyDto;
     totalPaid: MoneyDto;
-    projectedInterest: MoneyDto;
+    projectedInterest: MoneyDto | null;
     onTrack: number;
     behind: number;
     excludedCount?: number;

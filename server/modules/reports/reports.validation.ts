@@ -14,6 +14,7 @@ import {
   CUSTOM_CHART_PRIMARY_METRICS,
   CUSTOM_CHART_SECONDARY_METRICS,
   canGroupCustomChartMetric,
+  isCustomComparisonYear,
 } from "@shared/reports";
 import { strictBooleanSchema } from "../../core/validation/query-boolean";
 
@@ -320,6 +321,7 @@ const customChartInput = z.object({
   groupBy: z.enum([...CUSTOM_CHART_GROUPS, "none"]).optional(),
   period: customChartPeriodSchema.optional(),
   aggregation: customChartAggregationSchema.or(customChartPeriodSchema).optional(),
+  showComparison: z.boolean().optional(),
   from: dateStringSchema,
   to: dateStringSchema,
   scope: scopeSchema.optional(),
@@ -335,13 +337,18 @@ const normalizeCustomChartInput = <T extends z.infer<typeof customChartInput>>({
 const checkCustomChartGrouping = ({ groupBy, primaryMetric }: z.infer<typeof customChartInput>) =>
   !groupBy || groupBy === "none" || canGroupCustomChartMetric(primaryMetric);
 const customChartGroupingIssue = { path: ["groupBy"], message: "Only income and expenses can be grouped" };
+const checkCustomComparisonYear = ({ showComparison, from, to }: z.infer<typeof customChartInput>) =>
+  showComparison !== true || isCustomComparisonYear(from, to);
+const customComparisonYearIssue = { path: ["showComparison"], message: "Last year comparison requires a full calendar year" };
 
 export const reportsCustomBodySchema = customChartInput
-  .refine(checkCustomChartGrouping, customChartGroupingIssue).transform(normalizeCustomChartInput);
+  .refine(checkCustomChartGrouping, customChartGroupingIssue)
+  .refine(checkCustomComparisonYear, customComparisonYearIssue).transform(normalizeCustomChartInput);
 
 export const reportsCustomQuerySchema = applyDateRange(
-  baseReportQuerySchema.merge(customChartInput)
-    .refine(checkCustomChartGrouping, customChartGroupingIssue).transform(normalizeCustomChartInput)
+  baseReportQuerySchema.merge(customChartInput.extend({ showComparison: booleanStringSchema.optional() }))
+    .refine(checkCustomChartGrouping, customChartGroupingIssue)
+    .refine(checkCustomComparisonYear, customComparisonYearIssue).transform(normalizeCustomChartInput)
 );
 
 // ============================================================================

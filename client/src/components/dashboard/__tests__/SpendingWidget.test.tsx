@@ -1,6 +1,7 @@
 import { render, screen, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReportsSpendingBreakdownResponse } from "@shared/reports";
 import SpendingWidget from "../SpendingWidget";
 
 // Mock the hooks
@@ -18,15 +19,29 @@ vi.mock("@/hooks/use-reports", () => ({
   })),
 }));
 
-vi.mock("@/contexts/SettingsContext", () => ({
-  useFormatters: () => ({
-    formatCurrency: (val: number) => `$${val.toLocaleString()}`,
-  }),
-}));
+vi.mock("@/contexts/SettingsContext", async () => {
+  const { formatCurrency } = await import("@/lib/format");
+  return { useFormatters: () => ({ formatCurrency: (amount: number | `${number}`, currency = "ZMW") =>
+    formatCurrency(amount, currency, "US") }) };
+});
 
 // Get the mocked hook for manipulation in tests
 import { useReportsSpendingBreakdown } from "@/hooks/use-reports";
 const mockedUseReportsSpendingBreakdown = vi.mocked(useReportsSpendingBreakdown);
+
+function mockBreakdown(total: string, rows: { label: string; amount: string; percent: number; color?: string }[]) {
+  const usd = (amount: string) => ({ amount, currency: "USD" });
+  const data: ReportsSpendingBreakdownResponse = {
+    range: { from: "2026-01-01", to: "2026-01-31", baseCurrency: "USD" },
+    groupBy: "categoryGroup",
+    total: usd(total),
+    items: rows.map(({ label, amount, percent, color }) => ({ id: label, entityId: label, entityType: "categoryGroup",
+      label, value: usd(amount), percent, color })),
+  };
+  mockedUseReportsSpendingBreakdown.mockReturnValue({
+    data, isLoading: false, error: null, refetch: mockRefetch,
+  } as unknown as ReturnType<typeof useReportsSpendingBreakdown>);
+}
 
 const createWrapper = () => {
   const queryClient = new QueryClient({
@@ -80,23 +95,13 @@ describe("SpendingWidget", () => {
   });
 
   it("renders spending breakdown data correctly", () => {
-    const mockData = {
-      total: 2500,
-      items: [
-        { label: "Groceries", value: 800, color: "#3b82f6" },
-        { label: "Transportation", value: 500, color: "#10b981" },
-        { label: "Entertainment", value: 400, color: "#f59e0b" },
-        { label: "Utilities", value: 300, color: "#8b5cf6" },
-        { label: "Other", value: 500, color: "#64748b" },
-      ],
-    };
-
-    mockedUseReportsSpendingBreakdown.mockReturnValue({
-      data: mockData,
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsSpendingBreakdown>);
+    mockBreakdown("2500.00", [
+      { label: "Groceries", amount: "800.00", percent: 32, color: "#3b82f6" },
+      { label: "Transportation", amount: "500.00", percent: 20, color: "#10b981" },
+      { label: "Entertainment", amount: "400.00", percent: 16, color: "#f59e0b" },
+      { label: "Utilities", amount: "300.00", percent: 12, color: "#8b5cf6" },
+      { label: "Other", amount: "500.00", percent: 20, color: "#64748b" },
+    ]);
 
     render(<SpendingWidget />, { wrapper: createWrapper() });
 
@@ -104,7 +109,7 @@ describe("SpendingWidget", () => {
     expect(screen.getByText("Top Categories")).toBeInTheDocument();
 
     // Should display total spending
-    expect(screen.getByText("$2,500")).toBeInTheDocument();
+    expect(screen.getByText("$2,500.00")).toBeInTheDocument();
     expect(screen.getByText("Total")).toBeInTheDocument();
 
     // Should display top 3 categories in legend
@@ -113,45 +118,25 @@ describe("SpendingWidget", () => {
     expect(screen.getByText("Entertainment")).toBeInTheDocument();
 
     // Should display formatted amounts
-    expect(screen.getByText("$800")).toBeInTheDocument();
-    expect(screen.getByText("$500")).toBeInTheDocument();
-    expect(screen.getByText("$400")).toBeInTheDocument();
+    expect(screen.getByText("$800.00")).toBeInTheDocument();
+    expect(screen.getByText("$500.00")).toBeInTheDocument();
+    expect(screen.getByText("$400.00")).toBeInTheDocument();
   });
 
   it("handles empty data gracefully", () => {
-    const mockData = {
-      total: 0,
-      items: [],
-    };
-
-    mockedUseReportsSpendingBreakdown.mockReturnValue({
-      data: mockData,
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsSpendingBreakdown>);
+    mockBreakdown("0.00", []);
 
     render(<SpendingWidget />, { wrapper: createWrapper() });
 
     // Should display zero total
-    expect(screen.getByText("$0")).toBeInTheDocument();
+    expect(screen.getByText("$0.00")).toBeInTheDocument();
   });
 
   it("uses fallback colors when item color is not provided", () => {
-    const mockData = {
-      total: 1000,
-      items: [
-        { label: "Category A", value: 500 }, // No color provided
-        { label: "Category B", value: 500 }, // No color provided
-      ],
-    };
-
-    mockedUseReportsSpendingBreakdown.mockReturnValue({
-      data: mockData,
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsSpendingBreakdown>);
+    mockBreakdown("1000.00", [
+      { label: "Category A", amount: "500.00", percent: 50 },
+      { label: "Category B", amount: "500.00", percent: 50 },
+    ]);
 
     render(<SpendingWidget />, { wrapper: createWrapper() });
 

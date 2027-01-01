@@ -184,7 +184,7 @@ export default function Recurring() {
             upcomingBills={data.upcomingBills || []}
             upcomingStatus={data.upcomingStatus}
             onRetryUpcoming={data.retryUpcoming}
-            recurringCount={data.recurringData?.length || 0}
+            recurringCount={data.activeRecurringCount}
             onViewAll={() => data.setShowAllUpcoming(true)}
           />
         </div>
@@ -240,9 +240,10 @@ export default function Recurring() {
         isOpen={!!data.editItem}
         onClose={() => data.setEditItem(null)}
         form={data.editForm}
-        onFormChange={(u) => data.setEditForm({ ...data.editForm, ...u })}
+        onFormChange={(updates) => data.setEditForm(form => ({ ...form, ...updates }))}
         onSave={data.handleSaveEdit}
-        isSaving={data.updateRecurring.isPending}
+        isSaving={data.isSavingEdit}
+        saveBlocked={data.updateRecurring.isPending}
         currency={data.editItem?.amount.currency}
         verifiedCurrency={data.editItem?.verifiedCurrency}
       />

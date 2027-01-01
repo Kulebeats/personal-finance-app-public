@@ -1,18 +1,20 @@
 import { Card } from "@/components/ui/card";
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from "recharts";
+import type { MoneyDto } from "@shared/money";
+import { formatValuationMoney, type InvestmentCurrencyFormatter } from "../holding-valuation";
 
 interface AllocationItem {
   name: string;
   value: number;
-  amount: number;
+  amount: MoneyDto | number;
   color: string;
 }
 
 interface InvestmentAllocationProps {
   data: AllocationItem[];
-  totalValue: number;
+  totalValue: MoneyDto | number;
   displayCurrency: string;
-  formatCurrency: (amount: number, currency: string) => string;
+  formatCurrency: InvestmentCurrencyFormatter;
 }
 
 export function InvestmentAllocation({
@@ -48,7 +50,7 @@ export function InvestmentAllocation({
               Total Assets
             </span>
             <span className="text-2xl font-bold text-foreground">
-              {formatCurrency(totalValue, displayCurrency)}
+              {formatValuationMoney(totalValue, displayCurrency, formatCurrency)}
             </span>
           </div>
         </div>
@@ -74,7 +76,7 @@ export function InvestmentAllocation({
                 <div className="text-right">
                   <div className="font-bold">{item.value}%</div>
                   <div className="text-xs text-muted-foreground">
-                    {formatCurrency(item.amount, displayCurrency)}
+                    {formatValuationMoney(item.amount, displayCurrency, formatCurrency)}
                   </div>
                 </div>
               </div>

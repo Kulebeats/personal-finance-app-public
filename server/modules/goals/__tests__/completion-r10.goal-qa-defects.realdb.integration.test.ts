@@ -19,7 +19,7 @@ import request from "supertest";
 import { and, eq, inArray, like, notInArray } from "drizzle-orm";
 import type { ReportsGoalsProgressResponse } from "@shared/reports";
 import {
-  accounts, auditLogs, goals, householdMembers, households, notifications, transactions, users,
+  accounts, auditLogs, goals, goalTransfers, householdMembers, households, notifications, transactions, users,
 } from "@shared/schema";
 import { db, pool } from "../../../db";
 import { hashPassword } from "../../../auth";
@@ -930,4 +930,68 @@ describe("Goal report household month rollover", () => {
       }
     }
   });
+});
+
+describe("Native denomination in signed goal transfer reads", () => {
+  it("lists USD and ZMW transfers together in a ZMW household and preserves peer redaction", async () => {
+    const signed = (call: request.Test, member = alice) => call.set({
+      Cookie: member.cookie, "X-Capital-Subject": member.id, "X-Capital-Household": householdId,
+    });
+    const [household] = await db.select({ currency: households.currency }).from(households).where(eq(households.id, householdId));
+    expect(household).toEqual({ currency: "ZMW" });
+
+    async function createGoal(currency: "USD" | "ZMW", name: string) {
+      const targetAmount = { amount: "300.00", currency };
+      const response = await signed(request(app).post("/api/goals")).send({
+        name: `Synthetic transfer ${name}`, type: "save_up", goalType: "other", targetAmount,
+      }).expect(201);
+      expect(response.body.data).toMatchObject({ currency, targetAmount, currentAmount: { amount: "0.00", currency } });
+      return response.body.data.id as string;
+    }
+
+    const witnesses = [];
+    for (const amount of [{ amount: "19.37", currency: "USD" }, { amount: "41.28", currency: "ZMW" }] as const) {
+      const fromGoalId = await createGoal(amount.currency, `${amount.currency} sender`);
+      const toGoalId = await createGoal(amount.currency, `${amount.currency} recipient`);
+      const funding = { amount: "123.45", currency: amount.currency };
+      const contributed = await signed(request(app).post(`/api/goals/${fromGoalId}/contribute`)).send({ amount: funding }).expect(201);
+      expect(contributed.body.data.goal.currentAmount).toEqual(funding);
+      witnesses.push({ fromGoalId, toGoalId, amount, hidden: false });
+    }
+    const privateFrom = await createGoal("ZMW", "private source sender");
+    const privateTo = await createGoal("ZMW", "private source recipient");
+    const privateIncome = await makeTransaction(alice, "71.29", ids.privateCash);
+    await signed(link(alice, privateFrom, privateIncome)).expect(201);
+    witnesses.push({ fromGoalId: privateFrom, toGoalId: privateTo, amount: zmw("8.64"), hidden: true });
+
+    const posted = [];
+    for (const { fromGoalId, toGoalId, amount, hidden } of witnesses) {
+      const response = await signed(request(app).post("/api/goals/transfers")).send({ fromGoalId, toGoalId, amount }).expect(201);
+      const { id } = response.body.data.transfer as { id: string };
+      const expected = { id, householdId, fromGoalId, toGoalId, amount, reason: null, createdBy: alice.id, createdAt: expect.any(String) };
+      expect(response.body.data.transfer).toEqual(expected);
+
+      // Read the pair directly from Postgres, independently of the response ID and MoneyDto mapper.
+      const stored = await db.select({ id: goalTransfers.id, amount: goalTransfers.amount }).from(goalTransfers)
+        .where(and(eq(goalTransfers.householdId, householdId), eq(goalTransfers.fromGoalId, fromGoalId), eq(goalTransfers.toGoalId, toGoalId)));
+      expect(stored).toEqual([{ id, amount: amount.amount }]);
+      posted.push({ expected, hidden });
+    }
+
+    async function list(member: Member, path: string): Promise<Json[]> {
+      return (await signed(request(app).get(path), member).expect(200)).body.data as Json[];
+    }
+
+    for (const member of [alice, bob]) {
+      const all = await list(member, "/api/goals/transfers");
+      for (const { expected, hidden } of posted) {
+        // Exact equality also forbids leaking visibility, currency or projection fields outside amount.
+        const visibleRow = hidden && member === bob ? { ...expected, amount: null } : expected;
+        expect(all.filter(row => row.id === expected.id)).toEqual([visibleRow]);
+        for (const id of [expected.fromGoalId, expected.toGoalId]) {
+          expect(await list(member, `/api/goals/${id}/transfers`)).toEqual([visibleRow]);
+        }
+      }
+    }
+  }, 30_000);
 });

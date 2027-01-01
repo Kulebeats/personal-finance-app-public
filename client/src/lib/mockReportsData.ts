@@ -6,7 +6,11 @@
 
 import type { MoneyDto } from "@shared/money";
 import type { CalendarDateRange } from "@shared/household-calendar";
-import type { ReportsNetWorthChangesResponse } from "@shared/reports";
+import type {
+  ReportsAnnualResponse,
+  ReportsNetWorthChangesResponse,
+  ReportsSubcategoryBreakdownResponse,
+} from "@shared/reports";
 
 // ============================================================================
 // TOGGLE - Controlled via VITE_USE_MOCK_REPORTS_DATA
@@ -73,14 +77,19 @@ function rand(
 // MOCK ANNUAL DATA
 // ============================================================================
 
-export function getMockAnnualData(year: number): unknown {
+export function getMockAnnualData(year: number): ReportsAnnualResponse {
   const currency = "ZMW";
-  const monthlyData = MONTHS.map((month, idx) => {
+  const percentage = (savings: number, income: number) => income === 0
+    ? 0
+    : Math.sign(savings) * Math.round(Math.abs(savings) * 10_000 / income) / 100;
+  const monthlyData = MONTHS.map((_, idx) => {
     const income = rand(35000, 0.15);
-    const expenses = rand(22000, 0.2);
-    const savingsContributions = rand(8000, 0.25);
+    const expenses = rand(22000, 0.4);
+    // The demo lines are whole currency units before serialization. Like the
+    // annual cash-flow report, both savings fields exclude debt repayments.
+    const savings = income - expenses;
+    const savingsRate = percentage(savings, income);
     const debtPaid = rand(3000, 0.2);
-    const netSavings = income - expenses - debtPaid;
     const netWorthChange = rand(15000, 0.3);
 
     // Use ISO date format for compatibility with MonthlyTrendsWidget's parseLocalDate
@@ -91,23 +100,21 @@ export function getMockAnnualData(year: number): unknown {
       monthIndex: idx + 1,
       income,
       expenses,
-      savingsContributions,
-      netSavings,
-      savingsRate: (savingsContributions / income) * 100,
-      netSavingsRate: (netSavings / income) * 100,
+      savingsContributions: savings,
+      netSavings: savings,
+      savingsRate,
+      netSavingsRate: savingsRate,
       debtPaid,
       netWorthChange,
     };
   });
 
+  const savingsTotal = monthlyData.reduce((sum, m) => sum + m.savingsContributions, 0);
   const totals = {
     income: monthlyData.reduce((sum, m) => sum + m.income, 0),
     expenses: monthlyData.reduce((sum, m) => sum + m.expenses, 0),
-    savingsContributions: monthlyData.reduce(
-      (sum, m) => sum + m.savingsContributions,
-      0
-    ),
-    netSavings: monthlyData.reduce((sum, m) => sum + m.netSavings, 0),
+    savingsContributions: savingsTotal,
+    netSavings: savingsTotal,
     debtPaid: monthlyData.reduce((sum, m) => sum + m.debtPaid, 0),
     netWorth: 850000 + rand(50000, 0.3),
     savingsRate: 0,
@@ -119,8 +126,8 @@ export function getMockAnnualData(year: number): unknown {
     avgMonthlyNetWorthChange: 0,
   };
 
-  totals.savingsRate = (totals.savingsContributions / totals.income) * 100;
-  totals.netSavingsRate = (totals.netSavings / totals.income) * 100;
+  totals.savingsRate = percentage(totals.savingsContributions, totals.income);
+  totals.netSavingsRate = totals.savingsRate;
   totals.avgMonthlyNetWorthChange = totals.totalNetWorthChange / 12;
 
   const monthly = monthlyData.map((m) => ({
@@ -165,7 +172,7 @@ export function getMockAnnualData(year: number): unknown {
     cumulativeSeries: [
       {
         id: "Income",
-        data: monthlyData.reduce((acc: Array<{ x: string | number; y: ReturnType<typeof toMoneyDto> }>, m, i) => {
+        data: monthlyData.reduce((acc: Array<{ x: string; y: MoneyDto }>, m, i) => {
           const prev = i > 0 ? Number(acc[i - 1].y.amount) : 0;
           acc.push({
             x: m.month,
@@ -176,7 +183,7 @@ export function getMockAnnualData(year: number): unknown {
       },
       {
         id: "Expenses",
-        data: monthlyData.reduce((acc: Array<{ x: string | number; y: ReturnType<typeof toMoneyDto> }>, m, i) => {
+        data: monthlyData.reduce((acc: Array<{ x: string; y: MoneyDto }>, m, i) => {
           const prev = i > 0 ? Number(acc[i - 1].y.amount) : 0;
           acc.push({
             x: m.month,
@@ -187,7 +194,7 @@ export function getMockAnnualData(year: number): unknown {
       },
       {
         id: "SavingsContributions",
-        data: monthlyData.reduce((acc: Array<{ x: string | number; y: ReturnType<typeof toMoneyDto> }>, m, i) => {
+        data: monthlyData.reduce((acc: Array<{ x: string; y: MoneyDto }>, m, i) => {
           const prev = i > 0 ? Number(acc[i - 1].y.amount) : 0;
           acc.push({
             x: m.month,
@@ -599,9 +606,10 @@ export function getMockNetWorthChangesData({ from, to }: CalendarDateRange): Rep
 // MOCK DEBT ANALYSIS DATA
 // ============================================================================
 
-export function getMockDebtAnalysisData(): unknown {
+export function getMockDebtAnalysisData({ from, to }: CalendarDateRange): unknown {
   const currency = "ZMW";
   return {
+    range: { from, to, currency },
     baseCurrency: currency,
     totalDebt: toMoneyDto(150000, currency),
     debtPaydown: rand(36000, 0.2),
@@ -663,7 +671,18 @@ export default {
 // MOCK SUBCATEGORY BREAKDOWN DATA
 // ============================================================================
 
-export function getMockSubcategoryBreakdownData(type?: string): unknown {
+type MockSubcategoryBreakdownParams = CalendarDateRange & {
+  type?: ReportsSubcategoryBreakdownResponse["type"];
+};
+type MockSubcategoryBreakdown = ReportsSubcategoryBreakdownResponse & {
+  groupedBy?: "goal" | "liabilityAccount";
+};
+
+export function getMockSubcategoryBreakdownData({
+  from,
+  to,
+  type = "expense",
+}: MockSubcategoryBreakdownParams): MockSubcategoryBreakdown {
   const currency = "ZMW";
   const incomeCategories = [
     {
@@ -806,14 +825,17 @@ export function getMockSubcategoryBreakdownData(type?: string): unknown {
       items = expenseCategories;
   }
 
-  const total = items.reduce((sum, i) => sum + Number(i.value.amount), 0);
+  const total = items.reduce((sum, item) => sum + Number(item.value.amount), 0);
+  const groupedBy = type === "savingsContributions" ? "goal" : type === "debt" ? "liabilityAccount" : undefined;
 
   return {
-    baseCurrency: currency,
-    items: items.map((i) => ({
-      ...i,
-      percent: (Number(i.value.amount) / total) * 100,
-      entityId: i.id,
+    range: { from, to, currency },
+    type,
+    ...(groupedBy ? { groupedBy } : {}),
+    items: items.map((item) => ({
+      ...item,
+      percent: (Number(item.value.amount) / total) * 100,
+      parentCategory: { id: item.id, name: item.label },
     })),
     total: toMoneyDto(total, currency),
   };

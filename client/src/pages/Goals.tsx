@@ -40,8 +40,7 @@ function GoalsLoadingState() {
 }
 
 export default function Goals() {
-  const { isLoading, error, refetch, saveUpGoals, payDownGoals } =
-    useGoalsData();
+  const { isLoading, error, isStale, refetch } = useGoalsData();
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isTransferOpen, setIsTransferOpen] = useState(false);
   const [isAccountsOpen, setIsAccountsOpen] = useState(false);
@@ -61,7 +60,7 @@ export default function Goals() {
     setDetailGoalId(params.id ?? null);
   }, [params.id]);
 
-  if (error) {
+  if (error && !isStale) {
     // FIX P7b-2: was a bare error string with no retry, inconsistent with
     // sibling pages (Budget/Recurring/CashFlow). Reuse the same
     // WidgetErrorState component Reports.tsx now uses for its query-error
@@ -97,6 +96,15 @@ export default function Goals() {
             New Goal
           </Button>
         </div>
+
+        {isStale && (
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <p role="alert">Your goals could not be refreshed. These figures may be out of date.</p>
+            <Button type="button" variant="outline" size="sm" onClick={() => { void refetch(); }}>
+              Try again
+            </Button>
+          </div>
+        )}
 
         {isLoading ? (
           <GoalsLoadingState />

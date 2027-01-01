@@ -26,10 +26,16 @@ export interface FootedParts {
   parts: Money[];
 }
 
-/** Rounds `parts` to cents that add up to their precise sum rounded once. */
-export function footToTotal(parts: readonly Money[], currency: string): FootedParts {
-  const exact = parts.reduce((sum, part) => sum.add(part), Money.zero(currency));
-  const total = toCents(exact, currency);
+/** Rounds `parts` to cents using a supplied rounded total or their sum rounded once. */
+export function footToTotal(
+  parts: readonly Money[],
+  currency: string,
+  roundedTotal?: Money,
+): FootedParts {
+  const total = roundedTotal ?? toCents(
+    parts.reduce((sum, part) => sum.add(part), Money.zero(currency)),
+    currency,
+  );
   const floors = parts.map((part) => part.amount.toDecimalPlaces(2, Decimal.ROUND_FLOOR));
   const floorSum = floors.reduce((sum, floor) => sum.add(floor), new Decimal(0));
   const residueCents = total.amount.minus(floorSum).div(CENT).toNumber();

@@ -14,6 +14,7 @@ import type { Locator } from "@playwright/test";
 import { test, expect, type Page } from "./protected-test";
 import { createCompletionFixture, type CompletionFixture } from "../server/testing/fixtures/completion-fixtures";
 import { withFixtureClient } from "../server/testing/fixtures/fixture-context";
+import type { PensionContribution, PensionHolding } from "../shared/schema";
 import { signInAs } from "./utils/fixture-session";
 
 interface Seeded { fixture: CompletionFixture; securityName: string; holdingId: string }
@@ -129,4 +130,158 @@ test.describe("Investments with a holding", () => {
       await expect(page.getByRole("heading", { name: "No Holdings Yet" })).toHaveCount(0);
     }
   });
+});
+
+const PENSION_API = "/api/investments/pension";
+const currencySymbol = { ZMW: "K", USD: "$" };
+type PensionRow = Pick<PensionHolding, "id" | "accountId" | "providerName" | "pensionType" | "currentBalance"> & {
+  currency: keyof typeof currencySymbol;
+};
+type ContributionRow = Pick<PensionContribution, "id" | "pensionHoldingId" | "date" |
+  "employeeContribution" | "employerContribution" | "totalContribution">;
+
+async function householdWithPensions() {
+  const owner = await createCompletionFixture();
+  const peerId = randomUUID();
+  const peer = { ...owner, userId: peerId, email: `pension-peer-${peerId}@example.invalid` };
+  const sharedZmw = { id: randomUUID(), accountId: null, providerName: "Synthetic local pension",
+    pensionType: "social_security", currency: "ZMW", currentBalance: "410.25" } satisfies PensionRow;
+  const sharedUsd = { id: randomUUID(), accountId: randomUUID(), providerName: "Synthetic shared overseas pension",
+    pensionType: "employer", currency: "USD", currentBalance: "82.40" } satisfies PensionRow;
+  const privateUsd = { id: randomUUID(), accountId: randomUUID(), providerName: "Synthetic private overseas pension",
+    pensionType: "private", currency: "USD", currentBalance: "624.75" } satisfies PensionRow;
+  const sharedContribution = { id: randomUUID(), pensionHoldingId: sharedUsd.id, date: "2025-03-12",
+    employeeContribution: "11.35", employerContribution: "7.20", totalContribution: "18.55" } satisfies ContributionRow;
+  const privateContribution = { id: randomUUID(), pensionHoldingId: privateUsd.id, date: "2025-06-17",
+    employeeContribution: "54.25", employerContribution: "18.50", totalContribution: "72.75" } satisfies ContributionRow;
+
+  await withFixtureClient(async (client) => {
+    await client.query("BEGIN");
+    try {
+      await client.query(`INSERT INTO users (id, username, email, password_hash, timezone, email_verified)
+        SELECT $1, $2, $3, password_hash, timezone, true FROM users WHERE id = $4`,
+      [peer.userId, `pension-peer-${peer.userId}`, peer.email, owner.userId]);
+      await client.query("INSERT INTO household_members (household_id, user_id, role) VALUES ($1, $2, 'member')",
+        [owner.householdId, peer.userId]);
+      await client.query("INSERT INTO user_display_settings (user_id) VALUES ($1)", [peer.userId]);
+      await client.query(`INSERT INTO accounts (id, household_id, name, type, currency, is_private, owner_user_id)
+        VALUES ($1, $3, 'Synthetic shared pension custody', 'checking', 'USD', false, NULL),
+               ($2, $3, 'Synthetic private pension custody', 'checking', 'USD', true, $4)`,
+      [sharedUsd.accountId, privateUsd.accountId, owner.householdId, owner.userId]);
+      for (const row of [sharedZmw, sharedUsd, privateUsd]) {
+        await client.query(`INSERT INTO pension_holdings (id, household_id, account_id, provider_name, pension_type, current_balance)
+          VALUES ($1, $2, $3, $4, $5, $6)`,
+        [row.id, owner.householdId, row.accountId, row.providerName, row.pensionType, row.currentBalance]);
+      }
+      for (const row of [sharedContribution, privateContribution]) {
+        await client.query(`INSERT INTO pension_contributions
+          (id, pension_holding_id, date, employee_contribution, employer_contribution, total_contribution)
+          VALUES ($1, $2, $3, $4, $5, $6)`,
+        [row.id, row.pensionHoldingId, row.date, row.employeeContribution, row.employerContribution, row.totalContribution]);
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    }
+  });
+  return { owner, peer, sharedZmw, sharedUsd, privateUsd, sharedContribution, privateContribution };
+}
+
+function pensionScope({ userId, householdId }: CompletionFixture) {
+  return { "x-capital-subject": userId, "x-capital-household": householdId };
+}
+
+async function openPension(page: Page, viewer: CompletionFixture, visibleRows: PensionRow[], totals: string[]) {
+  await openInvestments(page, viewer);
+  const endpoint = new URL(PENSION_API, page.url()).href;
+  const [response] = await Promise.all([
+    page.waitForResponse((res) => res.url() === endpoint && res.request().method() === "GET"),
+    page.getByRole("tab", { name: "Pension", exact: true }).click(),
+  ]);
+  expect(response.status()).toBe(200);
+  expect(response.request().headers()).toMatchObject(pensionScope(viewer));
+  const body = await response.json();
+  expect(body).toMatchObject({ success: true, data: expect.arrayContaining(visibleRows.map((row) => expect.objectContaining(row))) });
+  expect(body.data).toHaveLength(visibleRows.length);
+
+  await expect(page.getByRole("tab", { name: "Pension", exact: true, selected: true })).toBeVisible();
+  const panel = page.getByRole("tabpanel", { name: "Pension", exact: true });
+  // Each card's content follows its title's header. Keep equal row and total amounts in their own cards.
+  const cardContent = (title: string) => panel.getByText(title, { exact: true }).locator("xpath=../following-sibling::div[1]");
+  const totalCard = cardContent("Total Pension Assets");
+  await expect(totalCard.locator(":scope > div")).toHaveCount(totals.length);
+  for (const amount of totals) await expect(totalCard.getByText(amount, { exact: true })).toBeVisible();
+  await expect(cardContent("Providers").getByText(String(visibleRows.length), { exact: true })).toBeVisible();
+
+  const list = cardContent("Your Pensions");
+  const buttonFor = (row: PensionRow) => list.getByRole("button").filter({
+    has: page.getByText(row.providerName, { exact: true }),
+  });
+  await expect(list.getByRole("button")).toHaveCount(visibleRows.length);
+  for (const row of visibleRows) {
+    await expect(buttonFor(row).getByText(`${currencySymbol[row.currency]}${row.currentBalance}`, { exact: true })).toBeVisible();
+  }
+  return { panel, buttonFor };
+}
+
+const contributionPath = (holdingId: string) => `${PENSION_API}/${holdingId}/contributions`;
+
+async function expectContribution(page: Page, viewer: CompletionFixture, view: Awaited<ReturnType<typeof openPension>>,
+  emptyHolding: PensionRow, target: PensionRow, contribution: ContributionRow) {
+  const { panel, buttonFor } = view;
+  // The server does not order holdings. Select the named empty holding before proving a keyboard change.
+  const startingButton = buttonFor(emptyHolding);
+  await startingButton.click();
+  await expect(startingButton).toHaveAttribute("aria-pressed", "true");
+  await expect(panel.getByText("No contribution history available", { exact: true })).toBeVisible();
+
+  const targetButton = buttonFor(target);
+  await expect(targetButton).toHaveAttribute("aria-pressed", "false");
+  await targetButton.focus();
+  await expect(targetButton).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(startingButton).toHaveAttribute("aria-pressed", "false");
+  await expect(targetButton).toHaveAttribute("aria-pressed", "true");
+  await expect(panel.getByText(`${target.providerName}, in ${target.currency}`, { exact: true })).toBeVisible();
+
+  const response = await page.request.get(contributionPath(target.id), { headers: pensionScope(viewer), maxRedirects: 0 });
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toMatchObject({ success: true, data: [contribution] });
+
+  const chart = panel.locator(".recharts-wrapper");
+  const bars = chart.locator(".recharts-bar-rectangle > .recharts-rectangle");
+  await expect(bars).toHaveCount(2);
+  await bars.first().hover();
+  const tooltip = chart.locator(".recharts-tooltip-wrapper");
+  await expect(tooltip.getByText(contribution.date, { exact: true })).toBeVisible();
+  for (const [label, amount] of [["Employee", contribution.employeeContribution], ["Employer", contribution.employerContribution]]) {
+    const value = tooltip.locator(".recharts-tooltip-item").filter({ has: page.getByText(label, { exact: true }) })
+      .locator(".recharts-tooltip-item-value");
+    await expect(value).toBeVisible();
+    await expect(value).toHaveText(`${currencySymbol[target.currency]}${amount}`);
+  }
+}
+
+test("Pension shows each member's native totals and reads the keyboard-selected contribution history", async ({ page, browser }) => {
+  test.setTimeout(120_000);
+  const { owner, peer, sharedZmw, sharedUsd, privateUsd, sharedContribution, privateContribution } = await householdWithPensions();
+  const ownerView = await openPension(page, owner, [sharedZmw, sharedUsd, privateUsd], ["K410.25", "$707.15"]);
+  await expectContribution(page, owner, ownerView, sharedZmw, privateUsd, privateContribution);
+
+  const peerContext = await browser.newContext({ baseURL: test.info().project.use.baseURL, viewport: page.viewportSize() });
+  try {
+    const peerPage = await peerContext.newPage();
+    const peerView = await openPension(peerPage, peer, [sharedZmw, sharedUsd], ["K410.25", "$82.40"]);
+    await expect(peerView.panel.getByText(privateUsd.providerName, { exact: true })).toHaveCount(0);
+    await expectContribution(peerPage, peer, peerView, sharedZmw, sharedUsd, sharedContribution);
+
+    const denied = await peerPage.request.get(contributionPath(privateUsd.id), { headers: pensionScope(peer), maxRedirects: 0 });
+    expect(denied.status()).toBe(404);
+    const body = await denied.json();
+    expect(body).toMatchObject({ success: false, error: { code: "NOT_FOUND" } });
+    expect(body).not.toHaveProperty("data");
+  } finally {
+    await peerContext.close();
+  }
 });

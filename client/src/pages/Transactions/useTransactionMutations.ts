@@ -4,14 +4,28 @@
  * Handles bulk operations and mutation logic for transactions page.
  */
 
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { transactionsApi } from "@/lib/api";
 import { refreshTransactionAffectedReads } from "@/lib/linked-goal-refresh";
-import { captureOperationLifetime } from "@/lib/operation-lifetime";
-import { invalidateReportsForChange } from "@/hooks/use-reports";
+import { captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import { toast } from "sonner";
 
 const BULK_DELETE_UNCONFIRMED = "Could not verify the result of the deletion requests";
+
+/** A row the server refused is never counted as done. */
+function announceBulkResult(changed: number, submitted: number, done: string, failed: string): void {
+  if (changed === 0) toast.error(failed);
+  else if (changed < submitted) toast.warning(`${changed} of ${submitted} transactions ${done}. Check the others and try again.`);
+  else toast.success(`${changed} ${changed === 1 ? "transaction" : "transactions"} ${done}`);
+}
+
+async function refreshBulkTagReads(queryClient: QueryClient, operation: OperationLifetime | null | undefined) {
+  const isCurrent = () => captureOperationLifetime() === operation && operation?.active !== false;
+  if (!isCurrent()) return;
+  // The editor replaces all tags, so even its first read needs to be after this write.
+  await queryClient.cancelQueries({ queryKey: ["tags", "transaction"] });
+  if (isCurrent()) void queryClient.invalidateQueries({ queryKey: ["tags"] });
+}
 
 export function useTransactionBulkMutations(
   clearSelection: () => void,
@@ -20,14 +34,17 @@ export function useTransactionBulkMutations(
   const queryClient = useQueryClient();
 
   const bulkReviewMutation = useMutation({
-    mutationFn: (ids: string[]) => transactionsApi.bulkReview(ids, true),
-    onSuccess: (data) => {
-      toast.success(`${data.successCount} transactions marked as reviewed`);
-      queryClient.invalidateQueries({ queryKey: ["transactions"] });
-      invalidateReportsForChange(queryClient, "transaction");
-      clearSelection();
+    mutationFn: (ids: string[]) =>
+      transactionsApi.bulkReview(ids, true),
+    onMutate: captureOperationLifetime,
+    onSuccess: ({ successCount }, ids) => {
+      announceBulkResult(successCount, ids.length, "marked as reviewed", "Failed to mark transactions as reviewed");
+      if (successCount > 0) clearSelection();
     },
     onError: () => toast.error("Failed to mark transactions as reviewed"),
+    onSettled: (_data, _error, _variables, operation) => {
+      void refreshTransactionAffectedReads(queryClient, operation);
+    },
   });
 
   const bulkDeleteMutation = useMutation({
@@ -70,25 +87,30 @@ export function useTransactionBulkMutations(
   const bulkCategorizeMutation = useMutation({
     mutationFn: ({ ids, categoryId }: { ids: string[]; categoryId: string }) =>
       transactionsApi.bulkUpdateCategory(ids, categoryId),
-    onSuccess: (data) => {
-      toast.success(`${data.successCount} transactions categorized`);
-      queryClient.invalidateQueries({ queryKey: ["transactions"] });
-      invalidateReportsForChange(queryClient, "transaction");
-      clearSelection();
+    onMutate: captureOperationLifetime,
+    onSuccess: ({ successCount }, { ids }) => {
+      announceBulkResult(successCount, ids.length, "categorized", "Failed to update categories");
+      if (successCount > 0) clearSelection();
     },
     onError: () => toast.error("Failed to update categories"),
+    onSettled: (_data, _error, _variables, operation) => {
+      void refreshTransactionAffectedReads(queryClient, operation);
+    },
   });
 
   const bulkTagMutation = useMutation({
     mutationFn: ({ ids, tagIds }: { ids: string[]; tagIds: string[] }) =>
       transactionsApi.bulkAddTags(ids, tagIds),
-    onSuccess: (data) => {
-      toast.success(`${data.successCount} transactions tagged`);
-      queryClient.invalidateQueries({ queryKey: ["transactions"] });
-      invalidateReportsForChange(queryClient, "transaction");
-      clearSelection();
+    onMutate: captureOperationLifetime,
+    onSuccess: ({ successCount }, { ids }) => {
+      announceBulkResult(successCount, ids.length, "tagged", "Failed to add tags");
+      if (successCount > 0) clearSelection();
     },
     onError: () => toast.error("Failed to add tags"),
+    onSettled: (_data, _error, _variables, operation) => {
+      void refreshBulkTagReads(queryClient, operation);
+      void refreshTransactionAffectedReads(queryClient, operation);
+    },
   });
 
   return {

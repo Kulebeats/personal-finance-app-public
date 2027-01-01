@@ -14,8 +14,11 @@ import { getVisibleRecurringRuleById, listVisibleRecurringRules } from "./Recurr
 import { withWritableRecurringRule } from "./withWritableRecurringRule";
 import { createSignedManualRule } from "./RecurringManualWriter";
 import { auditRecurringRule, type RecurringAuditRequest } from "./RecurringRuleAudit";
+import { firstOccurrenceOnOrAfter, rescheduledDays } from "./RecurringLifecycleRules";
+import { householdToday } from "../householdCalendarToday";
 
-const ruleAuditValues = ({ name, amount, frequency, isActive }: RecurringTransaction) => ({ name, amount, frequency, isActive });
+const ruleAuditValues = ({ name, amount, frequency, nextDueDate, endDate, isActive }: RecurringTransaction) =>
+  ({ name, amount, frequency, nextDueDate, endDate, isActive });
 import { getVerifiedRecurringRuleCurrency, invalidateRecurringDenomination, recordRecurringDenomination, recurringDefinitionToken, withRecurringDefinitionMetadata, type VisibleRecurringRule } from "./RecurringDenomination";
 
 import { RecurringLifecycleService } from "./RecurringLifecycleService";
@@ -251,7 +254,11 @@ export class RecurringBaseService extends RecurringLifecycleService {
         if (!merchant) throw new NotFoundError("Merchant not found");
       }
 
-      const rule = await recurringRepository.update(id, actor.householdId, data, tx);
+      const scheduled = { ...rescheduledDays(beforeRule, data), ...data };
+      // Resuming through an edit follows /resume: dates missed while paused are dropped, on the edited schedule.
+      const resumed = beforeRule.isPaused && data.isPaused === false
+        ? { nextDueDate: firstOccurrenceOnOrAfter({ ...beforeRule, ...scheduled }, await householdToday(tx, actor.householdId)) } : {};
+      const rule = await recurringRepository.update(id, actor.householdId, { ...scheduled, ...resumed }, tx);
       if (!rule) throw new NotFoundError("Recurring rule");
       await recurringRepository.logHistory({
         recurringTransactionId: rule.id,

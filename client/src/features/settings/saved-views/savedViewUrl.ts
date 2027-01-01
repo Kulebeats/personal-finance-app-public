@@ -4,8 +4,8 @@
  * list it shows comes from the visibility-enforced transaction API, so a view
  * can only narrow what the member already sees.
  */
-import type { SavedViewFilter } from "@shared/saved-views";
-import { buildTransactionsUrl } from "@/features/transactions/transactionFilterParams";
+import { savedViewFilterSchema, type SavedViewFilter } from "@shared/saved-views";
+import { ALL_VISIBLE_TRANSACTIONS_URL, buildTransactionsUrl } from "@/features/transactions/transactionFilterParams";
 import { parseMoneyInputNumber } from "@/lib/money";
 
 /** "YYYY-MM-DD" to local midnight, matching how the Transactions page parses its own URL. */
@@ -15,7 +15,10 @@ function localDate(value: string | undefined): Date | null {
   return new Date(year, month - 1, day);
 }
 
-export function savedViewUrl(filter: SavedViewFilter): string {
+export function savedViewUrl(savedFilter: SavedViewFilter): string {
+  const filter = savedViewFilterSchema.parse(savedFilter);
+  if (Object.values(filter).every((value) => value === undefined)) return ALL_VISIBLE_TRANSACTIONS_URL;
+
   return buildTransactionsUrl({
     search: filter.search ?? "",
     accountId: filter.accountId ?? null,

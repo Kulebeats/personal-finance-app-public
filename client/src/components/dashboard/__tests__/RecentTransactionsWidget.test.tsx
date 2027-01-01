@@ -11,9 +11,7 @@ vi.mock("@/contexts/SettingsContext", () => ({
   }),
 }));
 vi.mock("@/lib/calendarZone", () => ({
-  useCalendarTimeZone: () => "Africa/Lusaka",
-  calendarToday: () => "2026-01-02",
-  calendarDaysAgo: () => "2026-01-01",
+  useCalendarDay: () => "2026-01-02",
 }));
 
 const refetch = vi.fn();

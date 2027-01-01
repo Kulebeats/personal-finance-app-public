@@ -29,7 +29,9 @@ const mocks = vi.hoisted(() => ({
   display: { data: { timezone: "Africa/Lusaka" }, isLoading: false, isError: false } as {
     data: { timezone: string } | undefined; isLoading: boolean; isError: boolean;
   },
-  widgetSave: { saveStatus: "idle", saveError: null } as { saveStatus: string; saveError: string | null },
+  widgetSave: { saveStatus: "idle", saveError: null } as {
+    saveStatus: string; saveError: string | null; retrySaveDisabled?: boolean; waitingToRetrySave?: boolean;
+  },
   retrySave: vi.fn(),
   load: { loadError: null } as { loadError: string | null },
   retryLoad: vi.fn(),
@@ -286,10 +288,13 @@ describe("Dashboard", () => {
     expect(mocks.retryLoad).toHaveBeenCalledTimes(1);
   });
 
-  it("shows an unsaved failure with an actionable retry and only shows saved after acknowledgement", () => {
-    mocks.widgetSave = { saveStatus: "error", saveError: "Connection lost" };
+  it("shows an unconfirmed save with an actionable retry and only shows saved after acknowledgement", () => {
+    const uncertain = "We couldn’t confirm your dashboard changes. Choose Retry Save to try again.";
+    mocks.widgetSave = { saveStatus: "error", saveError: uncertain };
     const view = render(<Dashboard />);
-    expect(screen.getByRole("alert")).toHaveTextContent("Dashboard layout is not saved. Connection lost");
+    const feedback = screen.getByRole("alert");
+    expect(feedback).toHaveTextContent(uncertain);
+    expect(feedback).not.toHaveTextContent("Dashboard layout is not saved");
     fireEvent.click(screen.getByRole("button", { name: "Retry Save" }));
     expect(mocks.retrySave).toHaveBeenCalledTimes(1);
     mocks.widgetSave = { saveStatus: "saving", saveError: null };
@@ -299,6 +304,27 @@ describe("Dashboard", () => {
     mocks.widgetSave = { saveStatus: "saved", saveError: null };
     view.rerender(<Dashboard />);
     expect(screen.getByRole("status")).toHaveTextContent("Dashboard layout saved");
+  });
+
+  it("explains why Retry Save waits while an earlier dashboard save finishes", () => {
+    mocks.widgetSave = {
+      saveStatus: "error", saveError: "Reconnect, then choose Retry Save to save your dashboard changes.",
+      retrySaveDisabled: true, waitingToRetrySave: true,
+    };
+    const view = render(<Dashboard />);
+    const button = screen.getByRole("button", { name: "Retry Save" });
+    expect(button).toBeDisabled();
+    expect(screen.getByText("Waiting for the earlier dashboard save to finish.")).toHaveAttribute("role", "status");
+    fireEvent.click(button);
+    expect(mocks.retrySave).not.toHaveBeenCalled();
+
+    mocks.widgetSave = { ...mocks.widgetSave, retrySaveDisabled: false, waitingToRetrySave: false };
+    view.rerender(<Dashboard />);
+    expect(screen.queryByText("Waiting for the earlier dashboard save to finish.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Dashboard layout saved")).not.toBeInTheDocument();
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(mocks.retrySave).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the dashboard and says so when the recap fails, and can open it again", async () => {

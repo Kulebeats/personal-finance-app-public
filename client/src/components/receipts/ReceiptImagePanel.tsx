@@ -16,6 +16,7 @@ type ReceiptImagePanelProps = {
   };
   onRunOcr: () => void;
   isOcrProcessing: boolean;
+  canScan: boolean;
   ocrStatus?: string | null;
 };
 
@@ -23,6 +24,7 @@ export function ReceiptImagePanel({
   receipt,
   onRunOcr,
   isOcrProcessing,
+  canScan,
   ocrStatus,
 }: ReceiptImagePanelProps) {
   return (
@@ -43,7 +45,7 @@ export function ReceiptImagePanel({
           size="sm"
           variant="outline"
           onClick={onRunOcr}
-          disabled={isOcrProcessing}
+          disabled={!canScan || isOcrProcessing}
         >
           {isOcrProcessing ? (
             <>

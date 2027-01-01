@@ -1,65 +1,107 @@
-import { useState } from "react";
-import { format } from "date-fns";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { z } from "zod";
 import { Upload, Search, Loader2, Inbox } from "lucide-react";
 import Layout from "@/components/Layout";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { ReceiptScanModal } from "@/components/receipts/ReceiptScanModal";
 import { ReceiptDetailModal } from "@/components/receipts/ReceiptDetailModal";
-import { useReceipts } from "@/hooks/useReceipts";
-import { formatCurrency } from "@/lib/format";
-import { parseMoneyInputNumber } from "@/lib/money";
+import { receiptKeys, useReceipts } from "@/hooks/useReceipts";
+import { isHouseholdActionOnline, subscribeHouseholdConnectivity } from "@/hooks/household-action-online";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import type { HttpError } from "@/lib/queryClient";
+import { ReceiptCards, receiptCardSchema } from "./receipts/ReceiptCards";
+
+const PAGE_SIZE = 50;
+const FILTERS = [{ value: "all", label: "All" }, { value: "matched", label: "Matched" },
+  { value: "pending", label: "Pending" }] as const;
+type ReceiptFilter = (typeof FILTERS)[number]["value"];
+type ReceiptRequest = { status: ReceiptFilter; search: string; offset: number };
+type ReceiptSelection = { id: string; origin: "list" | "upload" };
+
+const pageSchema = z.object({
+  success: z.literal(true),
+  data: z.array(receiptCardSchema).max(PAGE_SIZE),
+  pagination: z.object({
+    total: z.number().int().nonnegative().safe(),
+    limit: z.literal(PAGE_SIZE),
+    offset: z.number().int().nonnegative().safe(),
+  }),
+});
+
+function listOptions({ status, search, offset }: ReceiptRequest) {
+  return { status, search: search || undefined, limit: PAGE_SIZE, offset: offset || undefined };
+}
+
+function readPage(value: unknown, offset: number) {
+  const parsed = pageSchema.safeParse(value);
+  if (!parsed.success || parsed.data.pagination.offset !== offset) return undefined;
+  const { data: rows, pagination } = parsed.data;
+  const expectedCount = Math.min(PAGE_SIZE, Math.max(0, pagination.total - offset));
+  if (rows.length !== expectedCount || new Set(rows.map(row => row.id)).size !== rows.length) return undefined;
+  return parsed.data;
+}
+
+function isTransientListError(error: HttpError | null): boolean {
+  const status = error?.status;
+  if (status === undefined) return error instanceof TypeError;
+  return status === 408 || status === 429 || (status >= 500 && status < 600);
+}
 
 export default function Receipts() {
+  const queryClient = useQueryClient();
   const [scanModalOpen, setScanModalOpen] = useState(false);
-  const [selectedReceipt, setSelectedReceipt] = useState<string | null>(null);
-  const [filter, setFilter] = useState<string>("all");
+  const [selectedReceipt, setSelectedReceipt] = useState<ReceiptSelection | null>(null);
+  const [filter, setFilter] = useState<ReceiptFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const debouncedSearch = useDebouncedValue(searchQuery, 300);
+  const search = searchQuery.trim();
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const waitingForSearch = search !== debouncedSearch;
+  const [request, setRequest] = useState<ReceiptRequest>({ status: "all", search: "", offset: 0 });
+  const selectRequest = useCallback((next: ReceiptRequest) => {
+    const destination = { queryKey: receiptKeys.list(JSON.stringify(listOptions(next))), exact: true };
+    // Cancel the destination's old read before the observer can join it. Keep navigation in the same turn.
+    void queryClient.cancelQueries(destination);
+    void queryClient.invalidateQueries({ ...destination, refetchType: "none" });
+    setRequest(next);
+  }, [queryClient]);
+  // Commit filters and their first page together. Pending search input never queries an old search at offset zero.
+  const filtersChanged = request.status !== filter || request.search !== debouncedSearch;
+  useEffect(() => {
+    if (!waitingForSearch && filtersChanged) selectRequest({ status: filter, search: debouncedSearch, offset: 0 });
+  }, [waitingForSearch, filtersChanged, selectRequest, filter, debouncedSearch]);
 
-  const { data: receiptsData, isLoading } = useReceipts({
-    status: filter,
-    search: debouncedSearch || undefined,
-    limit: 50,
-  });
+  const query = useReceipts(listOptions(request));
+  const online = useSyncExternalStore(subscribeHouseholdConnectivity, isHouseholdActionOnline, isHouseholdActionOnline);
+  const offline = !online || query.fetchStatus === "paused";
+  const cachedPage = query.isPlaceholderData ? undefined : readPage(query.data, request.offset);
+  const page = query.isSuccess ? cachedPage : undefined;
+  const moving = waitingForSearch || filtersChanged || query.isFetching || query.isPending || query.isPlaceholderData;
+  const recoveryOffset = !offline && !moving && page && request.offset > 0 && page.data.length === 0
+    ? Math.max(0, Math.floor((page.pagination.total - 1) / PAGE_SIZE) * PAGE_SIZE)
+    : null;
 
-  const getStatusBadge = (status: string, ocrStatus: string) => {
-    if (status === "matched") {
-      return (
-        <Badge
-          variant="secondary"
-          className="bg-blue-100 text-blue-800 hover:bg-blue-100 dark:bg-blue-900/30 dark:text-blue-300"
-        >
-          Matched
-        </Badge>
-      );
-    }
-    if (ocrStatus === "pending") {
-      return (
-        <Badge
-          variant="outline"
-          className="border-yellow-500 text-yellow-600 dark:text-yellow-400"
-        >
-          Scanning
-        </Badge>
-      );
-    }
-    if (ocrStatus === "completed") {
-      return (
-        <Badge
-          variant="secondary"
-          className="bg-green-100 text-green-800 hover:bg-green-100 dark:bg-green-900/30 dark:text-green-300"
-        >
-          Ready
-        </Badge>
-      );
-    }
-    return <Badge variant="outline">Pending</Badge>;
+  useEffect(() => {
+    if (recoveryOffset !== null) selectRequest({ ...request, offset: recoveryOffset });
+  }, [selectRequest, recoveryOffset, request]);
+
+  // A transient failure can keep an open draft backed by the previous confirmed page.
+  const detailPage = query.isError && isTransientListError(query.error) ? cachedPage : page;
+  const selectionVisible = selectedReceipt?.origin === "upload" || (!waitingForSearch && !filtersChanged &&
+    detailPage?.data.some(receipt => receipt.id === selectedReceipt?.id));
+  useEffect(() => {
+    if (selectedReceipt?.origin === "list" && !selectionVisible) setSelectedReceipt(null);
+  }, [selectedReceipt, selectionVisible]);
+
+  const clearListSelection = () => setSelectedReceipt(current => current?.origin === "list" ? null : current);
+  const goToPage = (offset: number) => {
+    clearListSelection();
+    selectRequest({ ...request, offset });
   };
+  const isUnfiltered = request.status === "all" && !request.search;
 
   return (
     <Layout>
@@ -88,37 +130,25 @@ export default function Receipts() {
               <Input
                 placeholder="Search receipts..."
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => { setSearchQuery(e.target.value); clearListSelection(); }}
+                maxLength={100}
                 className="max-w-xs border-0 shadow-none focus-visible:ring-0"
                 aria-label="Search receipts by merchant name or filename"
               />
             </div>
             <div className="flex items-center gap-2">
-              <Button
-                variant={filter === "all" ? "secondary" : "ghost"}
-                size="sm"
-                onClick={() => setFilter("all")}
-              >
-                All
-              </Button>
-              <Button
-                variant={filter === "matched" ? "secondary" : "ghost"}
-                size="sm"
-                onClick={() => setFilter("matched")}
-              >
-                Matched
-              </Button>
-              <Button
-                variant={filter === "pending" ? "secondary" : "ghost"}
-                size="sm"
-                onClick={() => setFilter("pending")}
-              >
-                Pending
-              </Button>
+              {FILTERS.map(({ value, label }) => (
+                <Button key={value} variant={filter === value ? "secondary" : "ghost"} size="sm"
+                  aria-pressed={filter === value} onClick={() => { setFilter(value); clearListSelection(); }}>
+                  {label}
+                </Button>
+              ))}
             </div>
           </CardHeader>
           <CardContent className="p-0">
-            {isLoading ? (
+            {offline ? (
+              <p className="p-6 text-muted-foreground" role="status">Connect to the internet to load receipts.</p>
+            ) : moving || recoveryOffset !== null ? (
               <div
                 className="flex items-center justify-center py-20"
                 role="status"
@@ -130,64 +160,34 @@ export default function Receipts() {
                 />
                 <span className="sr-only">Loading receipts...</span>
               </div>
-            ) : receiptsData?.data && receiptsData.data.length > 0 ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 p-6">
-                {receiptsData.data.map((receipt) => {
-                  const ocrData = receipt.ocrData ?? undefined;
-                  const merchantName =
-                    ocrData?.merchantName || "Unknown Merchant";
-                  const amount = ocrData?.amount;
-                  // A scan rarely says its currency; show no symbol, not a guessed one.
-                  const currency = ocrData?.currency ?? "";
-                  const amountValue = parseMoneyInputNumber(amount);
-                  const dateStr = format(
-                    new Date(receipt.createdAt),
-                    "MMM d, yyyy",
-                  );
-                  const formattedAmount = amountValue !== null
-                    ? formatCurrency(amountValue, currency)
-                    : "";
-
-                  return (
-                    <button
-                      key={receipt.id}
-                      type="button"
-                      onClick={() => setSelectedReceipt(receipt.id)}
-                      className="group relative border rounded-lg overflow-hidden cursor-pointer hover:border-primary/50 transition-all shadow-sm hover:shadow-md bg-card text-left w-full focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                      aria-label={`View receipt from ${merchantName}${formattedAmount ? `, ${formattedAmount}` : ""}, uploaded ${dateStr}`}
-                    >
-                      <div className="aspect-3/4 bg-muted relative overflow-hidden">
-                        <ProtectedImage
-                          src={receipt.thumbnailUrl ?? receipt.imageUrl}
-                          alt={`Receipt from ${merchantName}${formattedAmount ? ` for ${formattedAmount}` : ""}`}
-                          className="w-full h-full object-cover transition-transform group-hover:scale-105"
-                          loading="lazy"
-                        />
-                        <div className="absolute top-2 right-2">
-                          {getStatusBadge(
-                            receipt.matchStatus,
-                            receipt.ocrStatus,
-                          )}
-                        </div>
-                      </div>
-                      <div className="p-3">
-                        <div className="font-medium truncate">
-                          {merchantName}
-                        </div>
-                        <div className="flex justify-between items-center mt-1 text-sm text-muted-foreground">
-                          <span>{dateStr}</span>
-                          {formattedAmount && (
-                            <span className="font-semibold text-foreground">
-                              {formattedAmount}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
+            ) : !page ? (
+              <div className="space-y-3 p-6">
+                <p role="alert">Receipts could not be loaded.</p>
+                <Button variant="outline" onClick={() => {
+                  if (isHouseholdActionOnline()) void query.refetch({ cancelRefetch: false });
+                }}>
+                  Retry loading receipts
+                </Button>
               </div>
-            ) : (
+            ) : page.data.length > 0 ? (
+              <>
+                <ReceiptCards receipts={page.data} onSelect={id => setSelectedReceipt({ id, origin: "list" })} />
+                <nav aria-label="Receipt pages" className="flex flex-wrap items-center justify-between gap-3 border-t p-4">
+                  <p className="text-sm text-muted-foreground" aria-live="polite">
+                    Showing {request.offset + 1}–{request.offset + page.data.length} of {page.pagination.total} receipts
+                  </p>
+                  <div className="flex gap-2">
+                    <Button variant="outline" disabled={request.offset === 0} onClick={() => goToPage(request.offset - PAGE_SIZE)}>
+                      Previous
+                    </Button>
+                    <Button variant="outline" disabled={request.offset + PAGE_SIZE >= page.pagination.total}
+                      onClick={() => goToPage(request.offset + PAGE_SIZE)}>
+                      Next
+                    </Button>
+                  </div>
+                </nav>
+              </>
+            ) : isUnfiltered ? (
               <EmptyState
                 icon={Inbox}
                 title="No receipts found"
@@ -198,6 +198,8 @@ export default function Receipts() {
                 }}
                 testId="receipts-empty-state"
               />
+            ) : (
+              <p className="p-6 text-muted-foreground" role="status">No receipts match your search or filter.</p>
             )}
           </CardContent>
         </Card>
@@ -206,14 +208,13 @@ export default function Receipts() {
       <ReceiptScanModal
         open={scanModalOpen}
         onOpenChange={setScanModalOpen}
-        onUploadSuccess={(id) => setSelectedReceipt(id)}
+        onUploadSuccess={(id) => setSelectedReceipt({ id, origin: "upload" })}
       />
 
       <ReceiptDetailModal
-        receiptId={selectedReceipt}
+        receiptId={selectionVisible ? selectedReceipt?.id ?? null : null}
         onOpenChange={(open) => !open && setSelectedReceipt(null)}
       />
     </Layout>
   );
 }
-import { ProtectedImage } from "@/components/session/ProtectedImage";

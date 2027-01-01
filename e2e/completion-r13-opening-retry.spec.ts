@@ -76,7 +76,7 @@ testWithMutants("recovers a committed opening through the other page control aft
     await client.query("insert into securities(id,symbol,name,type,currency,current_price) values($1,$2,$3,'stock','ZMW',0.1)",
       [securityId, "O" + securityId.slice(0, 8), securityName]);
     // Synthetic rates only, inside the marked disposable target. No provider is contacted.
-    await client.query("insert into fx_rates(from_currency,to_currency,rate,date,source) values('ZMW','USD',0.05,current_date,'synthetic_browser_opening')");
+    await client.query("insert into fx_rates(from_currency,to_currency,rate,date,source) values('ZMW','USD',0.05,(now() at time zone 'UTC')::date,'synthetic_browser_opening')");
     await client.query(`insert into provider_fx_quotes(from_currency,to_currency,provider,quoted_at,effective_date,valid_through,rate)
       values('ZMW','USD','exchangerate_api',now(),(now() at time zone 'UTC')::date,(now() at time zone 'UTC')::date,0.05)`);
   });

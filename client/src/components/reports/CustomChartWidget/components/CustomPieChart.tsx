@@ -6,19 +6,21 @@ import {
   ChartTooltipContent,
   type ChartConfig,
 } from "@/components/ui/chart";
-import type { ReportsCustomResponse } from "@shared/reports";
+import type { ChartTooltipFormatter, CustomChartDatum } from "../../customChartMoney";
 import { CHART_COLORS } from "./chartColors";
 
 interface Props {
-  chartData: ReportsCustomResponse["data"];
+  chartData: CustomChartDatum[];
   formatValue: (value: number) => string;
+  tooltipFormatter?: ChartTooltipFormatter;
 }
 
-export function CustomPieChart({ chartData, formatValue }: Props) {
+export function CustomPieChart({ chartData, formatValue, tooltipFormatter }: Props) {
   const pieData = chartData.map((d, index) => ({
     id: d.label,
     label: d.label,
     value: d.primary,
+    reportRowIndex: d.reportRowIndex,
     color: CHART_COLORS[index % CHART_COLORS.length],
   }));
 
@@ -39,15 +41,16 @@ export function CustomPieChart({ chartData, formatValue }: Props) {
           paddingAngle={2}
           strokeWidth={2}
         >
-          {pieData.map((d) => (
-            <Cell key={d.id} fill={d.color} />
+          {pieData.map((d, index) => (
+            <Cell key={index} fill={d.color} />
           ))}
         </Pie>
         <ChartTooltip
           content={
             <ChartTooltipContent
               nameKey="id"
-              formatter={(value) => formatValue(Number(value))}
+              labelFormatter={(_label, payload) => payload[0]?.payload?.label}
+              formatter={tooltipFormatter ?? (value => formatValue(Number(value)))}
             />
           }
         />

@@ -82,12 +82,14 @@ describe("useInvestmentsData", () => {
       wrapper: TestWrapper,
     });
 
-    expect(result.current.allocationData).toHaveLength(2);
+    const allocation = result.current.allocationData;
+    if (allocation === null) throw new Error("Expected confirmed allocation data");
+    expect(allocation).toHaveLength(2);
     // Stocks: 1500 total (75%)
-    expect(result.current.allocationData[0].name).toBe("Stocks");
-    expect(result.current.allocationData[0].value).toBe(75);
+    expect(allocation[0].name).toBe("Stocks");
+    expect(allocation[0].value).toBe(75);
     // Bonds: 500 total (25%)
-    expect(result.current.allocationData[1].name).toBe("Bonds");
-    expect(result.current.allocationData[1].value).toBe(25);
+    expect(allocation[1].name).toBe("Bonds");
+    expect(allocation[1].value).toBe(25);
   });
 });

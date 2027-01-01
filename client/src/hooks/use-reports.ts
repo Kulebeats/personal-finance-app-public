@@ -15,7 +15,7 @@ import { captureOperationLifetime, type OperationLifetime } from "@/lib/operatio
  * - Prefetch utilities for faster dashboard loading
  */
 
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import {
   focusManager,
   onlineManager,
@@ -31,7 +31,7 @@ import {
   type QueryKey,
 } from "@tanstack/react-query";
 import { apiCall } from "@/lib/api";
-import { calendarMonthRange, calendarToday, getCalendarTimeZone, useCalendarTimeZone, useCalendarYearMonth } from "@/lib/calendarZone";
+import { calendarMonthRange, getCalendarTimeZone, useCalendarDay, useCalendarYearMonth, useHouseholdCalendarDay } from "@/lib/calendarZone";
 import { householdMonthRange } from "@shared/household-calendar";
 import { useSettings } from "@/contexts/SettingsContext";
 import type {
@@ -205,7 +205,11 @@ function subscribeReportRefresh(client: QueryClient, query: Query) {
   };
 }
 
-function useCurrentReportFields<TData>(queryKey: QueryKey, result: UseQueryResult<TData>) {
+function useCurrentReportFields<TData>(
+  queryKey: QueryKey,
+  result: UseQueryResult<TData>,
+  retainConfirmedDuringRefresh = false,
+) {
   const client = useQueryClient();
   const query = client.getQueryCache().find({ queryKey, exact: true });
   const enabled = result.isEnabled;
@@ -221,8 +225,10 @@ function useCurrentReportFields<TData>(queryKey: QueryKey, result: UseQueryResul
   }, [client, query, enabled]);
 
   const refreshing = enabled && result.fetchStatus !== "idle";
-  const current = enabled && result.isSuccess && !result.isPlaceholderData && !refreshing
+  const confirmed = enabled && result.isSuccess && !result.isPlaceholderData
     && !query?.state.isInvalidated;
+  const retainConfirmed = retainConfirmedDuringRefresh && confirmed && result.isFetchedAfterMount;
+  const current = confirmed && (!refreshing || retainConfirmed);
   return {
     client,
     query,
@@ -230,8 +236,41 @@ function useCurrentReportFields<TData>(queryKey: QueryKey, result: UseQueryResul
       data: current ? result.data : undefined,
       dataUpdatedAt: current ? result.dataUpdatedAt : 0,
       error: enabled && !refreshing ? result.error : null,
-      isLoading: refreshing || result.isLoading,
+      isLoading: (refreshing && !retainConfirmed) || result.isLoading,
     },
+  };
+}
+
+const reportInvalidations = new WeakSet<Query>();
+
+function useConfirmedReportRead<TData>(
+  queryKey: QueryKey,
+  result: UseQueryResult<TData>,
+  retainConfirmedDuringRefresh = false,
+) {
+  const { client, query, fields } = useCurrentReportFields(queryKey, result, retainConfirmedDuringRefresh);
+  const subscribeInvalidation = useCallback((notify: () => void) => client.getQueryCache().subscribe(event => {
+    if (!query || event.type !== "updated" || event.query !== query) return;
+    if (event.action.type === "invalidate" && query.state.fetchStatus !== "idle" && !reportInvalidations.has(query)) {
+      // Invalidation notifies before TanStack refetches. Cancel first so a cold read cannot be joined.
+      reportInvalidations.add(query);
+      try {
+        void query.cancel({ revert: true });
+        // Cancellation restores the pre-fetch state, including its invalidation flag.
+        query.invalidate();
+      } finally {
+        reportInvalidations.delete(query);
+      }
+    }
+    notify();
+  }), [client, query]);
+  const getInvalidation = () => !!query && (query.state.isInvalidated || reportInvalidations.has(query));
+  const invalidated = useSyncExternalStore(subscribeInvalidation, getInvalidation, getInvalidation);
+  return {
+    ...result,
+    ...fields,
+    data: invalidated ? undefined : fields.data,
+    dataUpdatedAt: invalidated ? 0 : fields.dataUpdatedAt,
   };
 }
 
@@ -296,8 +335,8 @@ export const reportKeys = {
     ["reports", "financial-ratios", params] as const,
 
   debt: (params: Record<string, any>) => ["reports", "debt", params] as const,
-  custom: (params: Record<string, any>) =>
-    ["reports", "custom", params] as const,
+  custom: ({ showComparison, ...params }: Record<string, any>) =>
+    ["reports", "custom", showComparison === true ? { ...params, showComparison } : params] as const,
 
   netWorthChanges: (params: ReportsNetWorthChangesParams) =>
     ["reports", "net-worth-changes", params] as const,
@@ -311,8 +350,9 @@ export const reportKeys = {
   subcategoryBreakdown: (params: ReportsSubcategoryBreakdownParams) =>
     ["reports", "subcategory-breakdown", params] as const,
 
-  forecast: (params: ReportsForecastParams) =>
-    ["reports", "forecast", params] as const,
+  /** `firstMonth` is the household month the forecast starts in; the server reads it from its own calendar. */
+  forecast: (params: ReportsForecastParams, firstMonth: string) =>
+    ["reports", "forecast", params, firstMonth] as const,
 };
 
 // ============================================================================
@@ -529,12 +569,16 @@ export type ReportsForecastParams = {
  */
 export function useReportsAnnual(
   params: ReportsAnnualParams,
-  options?: Omit<UseQueryOptions<ReportsAnnualResponse>, "queryKey" | "queryFn">
+  options?: Omit<UseQueryOptions<ReportsAnnualResponse>, "queryKey" | "queryFn">,
+  readPolicy?: { retainConfirmedDuringRefresh?: boolean },
 ) {
   const queryParams = useReportParams(params);
-  return useQuery({
-    queryKey: reportKeys.annual(queryParams),
-    queryFn: async () => {
+  const queryKey = reportKeys.annual(queryParams);
+  const result = useQuery<ReportsAnnualResponse>({
+    ...options,
+    ...visibilityReportOptions,
+    queryKey,
+    queryFn: async ({ signal }) => {
       // Check for mock data toggle
       const { USE_MOCK_DATA, getMockAnnualData } = await import(
         "@/lib/mockReportsData"
@@ -543,12 +587,12 @@ export function useReportsAnnual(
         return getMockAnnualData(params.year) as ReportsAnnualResponse;
       }
       return fetchJson<ReportsAnnualResponse>(
-        `/api/reports/annual${toQueryString(queryParams)}`
+        `/api/reports/annual${toQueryString(queryParams)}`, signal,
       );
     },
-    staleTime: REPORT_STALE_TIMES.annual,
-    ...options,
+    staleTime: 0,
   });
+  return useConfirmedReportRead(queryKey, result, readPolicy?.retainConfirmedDuringRefresh);
 }
 
 /**
@@ -1065,22 +1109,25 @@ export function useReportsDebt(
   options?: Omit<UseQueryOptions<ReportsDebtResponse>, "queryKey" | "queryFn">
 ) {
   const queryParams = useReportParams(params);
-  return useQuery({
-    queryKey: reportKeys.debt(queryParams),
-    queryFn: async () => {
+  const queryKey = reportKeys.debt(queryParams);
+  const result = useQuery<ReportsDebtResponse>({
+    ...options,
+    ...visibilityReportOptions,
+    queryKey,
+    queryFn: async ({ signal }) => {
       const { USE_MOCK_DATA, getMockDebtAnalysisData } = await import(
         "@/lib/mockReportsData"
       );
       if (USE_MOCK_DATA) {
-        return getMockDebtAnalysisData() as ReportsDebtResponse;
+        return getMockDebtAnalysisData(queryParams) as ReportsDebtResponse;
       }
       return fetchJson<ReportsDebtResponse>(
-        `/api/reports/debt${toQueryString(queryParams)}`
+        `/api/reports/debt${toQueryString(queryParams)}`, signal,
       );
     },
-    staleTime: REPORT_STALE_TIMES.netWorth,
-    ...options,
+    staleTime: 0,
   });
+  return useConfirmedReportRead(queryKey, result);
 }
 
 /**
@@ -1152,22 +1199,25 @@ export function useReportsGoalsProgress(
   >
 ) {
   const queryParams = useReportParams(params);
-  return useQuery({
-    queryKey: reportKeys.goalsProgress(queryParams),
-    queryFn: async () => {
+  const queryKey = reportKeys.goalsProgress(queryParams);
+  const result = useQuery<ReportsGoalsProgressResponse>({
+    ...options,
+    ...visibilityReportOptions,
+    queryKey,
+    queryFn: async ({ signal }) => {
       const { USE_MOCK_DATA, getMockGoalsProgressData } = await import(
         "@/lib/mockReportsData"
       );
       if (USE_MOCK_DATA) {
         return getMockGoalsProgressData() as ReportsGoalsProgressResponse;
       }
-      return fetchJson<ReportsGoalsProgressResponse>(
-        `/api/reports/goals/progress${toQueryString(queryParams)}`
-      );
+      const report = await fetchJson<ReportsGoalsProgressResponse>(`/api/reports/goals/progress${toQueryString(queryParams)}`, signal);
+      if (!Array.isArray(report?.goals)) throw new Error("Invalid goals progress response");
+      return report;
     },
-    staleTime: REPORT_STALE_TIMES.annual,
-    ...options,
+    staleTime: 0,
   });
+  return useConfirmedReportRead(queryKey, result);
 }
 
 /**
@@ -1181,24 +1231,25 @@ export function useReportsSubcategoryBreakdown(
   >
 ) {
   const queryParams = useReportParams(params);
-  return useQuery({
-    queryKey: reportKeys.subcategoryBreakdown(queryParams),
-    queryFn: async () => {
+  const queryKey = reportKeys.subcategoryBreakdown(queryParams);
+  const result = useQuery<ReportsSubcategoryBreakdownResponse>({
+    ...options,
+    ...visibilityReportOptions,
+    queryKey,
+    queryFn: async ({ signal }) => {
       const { USE_MOCK_DATA, getMockSubcategoryBreakdownData } = await import(
         "@/lib/mockReportsData"
       );
       if (USE_MOCK_DATA) {
-        return getMockSubcategoryBreakdownData(
-          params.type
-        ) as ReportsSubcategoryBreakdownResponse;
+        return getMockSubcategoryBreakdownData(params);
       }
       return fetchJson<ReportsSubcategoryBreakdownResponse>(
-        `/api/reports/spending/subcategory${toQueryString(queryParams)}`
+        `/api/reports/spending/subcategory${toQueryString(queryParams)}`, signal,
       );
     },
-    staleTime: REPORT_STALE_TIMES.spendingBreakdown,
-    ...options,
+    staleTime: 0,
   });
+  return useConfirmedReportRead(queryKey, result);
 }
 
 /**
@@ -1212,8 +1263,9 @@ export function useReportsForecast(
   >
 ) {
   const queryParams = useReportParams(params);
+  useCalendarYearMonth(); // An open forecast starts again when the household month turns.
   return useQuery({
-    queryKey: reportKeys.forecast(queryParams),
+    queryKey: reportKeys.forecast(queryParams, calendarMonthRange().from.slice(0, 7)),
     queryFn: async () => {
       const { USE_MOCK_DATA, getMockForecastData } = await import(
         "@/lib/mockReportsData"
@@ -1231,18 +1283,21 @@ export function useReportsForecast(
 }
 
 /**
- * Custom Chart Execution
- */
-/**
  * Get custom chart data
  */
 export function useReportsCustom(
   params: ReportsCustomParams,
   options?: Omit<UseQueryOptions<ReportsCustomResponse>, "queryKey" | "queryFn">
 ) {
-  return useQuery({
-    queryKey: reportKeys.custom(params),
-    queryFn: async () => {
+  // Today's comparison changes within the selected year even when the wire range stays fixed.
+  const today = useHouseholdCalendarDay(params.showComparison === true);
+  const queryKey = reportKeys.custom(today && params.from?.startsWith(today.slice(0, 5))
+    ? { ...params, comparisonDay: today } : params);
+  const result = useQuery<ReportsCustomResponse>({
+    ...options,
+    ...visibilityReportOptions,
+    queryKey,
+    queryFn: async ({ signal }) => {
       const queryParams = new URLSearchParams();
       if (params.chartType) queryParams.set("chartType", params.chartType);
       if (params.primaryMetric)
@@ -1256,18 +1311,28 @@ export function useReportsCustom(
       if (params.from) queryParams.set("from", params.from);
       if (params.to) queryParams.set("to", params.to);
       if (params.limit) queryParams.set("limit", String(params.limit));
+      if (params.showComparison === true) queryParams.set("showComparison", "true");
 
-      const res = await protectedFetch(`/api/reports/custom?${queryParams.toString()}`);
+      const res = await protectedFetch(`/api/reports/custom?${queryParams.toString()}`, { signal });
       await throwIfResNotOk(res);
 
       const json = (await res.json()) as ApiResponse<ReportsCustomResponse>;
-      if (!json.success)
-        throw new Error(json.error?.message || "Unknown error");
-      return json.data;
+      if (json?.success !== true) {
+        throw new Error(json?.error?.message || "Custom report request failed");
+      }
+      const report = json.data;
+      const points = report?.data;
+      if (!Array.isArray(points) || !points.every(point =>
+        point && typeof point.label === "string" && Number.isFinite(point.primary)
+        && (point.secondary === undefined ? !params.secondaryMetric : Number.isFinite(point.secondary)),
+      )) {
+        throw new Error("Invalid custom report series");
+      }
+      return report;
     },
-    staleTime: 60 * 60 * 1000,
-    ...options,
+    staleTime: 0,
   });
+  return useConfirmedReportRead(queryKey, result);
 }
 
 // ============================================================================
@@ -1334,11 +1399,9 @@ export function useLastNMonthsRange(months: number): {
   from: string;
   to: string;
 } {
-  useCalendarTimeZone(); // NEW-15: re-derive when the household zone arrives.
-  const now = new Date();
-  const to = calendarToday(now);
-  const { from } = calendarMonthRange(1 - months, now);
-
+  const to = useCalendarDay();
+  // Use the already selected calendar day for month arithmetic.
+  const { from } = householdMonthRange(new Date(`${to}T00:00:00Z`), "UTC", 1 - months);
   return { from, to };
 }
 
@@ -1481,7 +1544,6 @@ export function invalidateReportsForChange(
     transaction: [
       ...balanceReports,
       ["reports", "spending"],
-      ["reports", "annual"],
       ["reports", "sankey"],
       ["reports", "income"],
       ["reports", "savingsRate"],
@@ -1490,14 +1552,28 @@ export function invalidateReportsForChange(
     account: balanceReports,
     category: [
       ["reports", "spending"],
-      ["reports", "annual"],
       ["reports", "sankey"],
     ],
     budget: [], // Budgets don't affect reports currently
   };
+  const confirmedActivityReports = [["reports", "annual"], ["reports", "subcategory-breakdown"], ["reports", "custom"]];
+  const confirmedBalanceReports = [...confirmedActivityReports, ["reports", "debt"]];
+  const confirmedInvalidationMap = {
+    transaction: confirmedBalanceReports,
+    account: confirmedBalanceReports,
+    category: confirmedActivityReports,
+    budget: [],
+  };
 
-  const keysToInvalidate = invalidationMap[changeType];
-  for (const queryKey of keysToInvalidate) {
+  for (const queryKey of invalidationMap[changeType]) {
     queryClient.invalidateQueries({ queryKey });
+  }
+  for (const queryKey of confirmedInvalidationMap[changeType]) {
+    // A second invalidation may emit no event while the first replacement is still running.
+    void queryClient.cancelQueries({
+      queryKey,
+      predicate: query => query.state.isInvalidated && query.state.fetchStatus !== "idle",
+    });
+    void queryClient.invalidateQueries({ queryKey });
   }
 }

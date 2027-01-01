@@ -32,6 +32,10 @@ export default function CategoriesSection() {
     setGroupDialogOpen,
     editingCategory,
     editingGroup,
+    categoryIssue,
+    groupIssue,
+    isSavingCategory,
+    isSavingGroup,
 
     // Form state
     categoryForm,
@@ -153,6 +157,8 @@ export default function CategoriesSection() {
             onRestore={handleCategoryRestore}
             editingCategory={editingCategory}
             groups={groups}
+            issue={categoryIssue}
+            isSaving={isSavingCategory}
           />
 
           <GroupDialog
@@ -164,6 +170,8 @@ export default function CategoriesSection() {
             onDelete={handleDeleteGroup}
             onRestore={handleRestoreGroup}
             editingGroup={editingGroup}
+            issue={groupIssue}
+            isSaving={isSavingGroup}
           />
         </SettingsCard>
       </Suspense>

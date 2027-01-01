@@ -1,7 +1,7 @@
 import { toastActionError } from "@/lib/actionErrorToast";
 import { protectedFetch } from "@/lib/protected-fetch";
 import { useQuery, useMutation, useQueryClient, type MutateOptions, type QueryCache, type QueryClient } from "@tanstack/react-query";
-import { useCallback, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import { toast } from "sonner";
 import { announceRuleSave, type RuleApplyOutcome } from "@/lib/ruleApplyOutcome";
 import { invalidateReconciliationQueries } from "@/lib/invalidate-import-queries";
@@ -226,11 +226,12 @@ async function fetchDisplaySettings(): Promise<DisplaySettings> {
 
 async function updateDisplaySettings(
   data: UpdateDisplaySettingsData,
+  guard?: { operation: OperationLifetime | null; beforeSend: (phase: "send" | "refused") => void },
 ): Promise<DisplaySettings> {
-  const result = await apiCall<Envelope<{ settings: DisplaySettings }>>(
-    "/settings/display",
-    { method: "PUT", body: JSON.stringify(data) },
-  );
+  const options = { method: "PUT", body: JSON.stringify(data) };
+  const result = guard
+    ? await apiCall<Envelope<{ settings: DisplaySettings }>>("/settings/display", options, true, false, guard.operation, guard.beforeSend)
+    : await apiCall<Envelope<{ settings: DisplaySettings }>>("/settings/display", options);
   const settings = displaySettingsResponse(result);
   if (data.dashboardWidgets) {
     const stored = settings.dashboardWidgets;
@@ -365,9 +366,14 @@ function observeDisplayReads(cache: ReturnType<QueryClient["getQueryCache"]>) {
   });
 }
 
-export function useUpdateDisplaySettings() {
+export function useUpdateDisplaySettings(onLayoutDispatch?: (mayHaveSent: boolean) => void) {
   const queryClient = useQueryClient();
   const operation = useRef(captureOperationLifetime()).current;
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const cache = queryClient.getQueryCache();
   const key = displaySettingsKey;
   const cached = () => cache.find<DisplaySettings>({ queryKey: key, exact: true });
@@ -377,76 +383,120 @@ export function useUpdateDisplaySettings() {
     if (operation !== captureOperationLifetime() ||
       (operation?.expectations && stored && stored.userId !== operation.expectations.subject)) throw actorMismatch();
   };
+  const assertMountedLayout = () => {
+    if (!mounted.current) throw new StaleOperationError();
+  };
 
-  return useMutation({
-    onMutate: (patch: UpdateDisplaySettingsData) => {
-      const query = cached();
-      const before = query?.state.data;
-      assertOwner(before);
-      const userId = operation?.expectations?.subject ?? before?.userId;
-      if (patch.dashboardWidgets) observeDisplayReads(cache);
-      const layoutSave = query && patch.dashboardWidgets ? Symbol() : undefined;
-      if (query && layoutSave) latestDashboardSave.set(query, layoutSave);
-      return {
-        query, userId, layoutSave, dashboard: before?.dashboardWidgets,
-        layoutKey: layoutSave && dashboardLayoutKey(before?.dashboardWidgets),
-        read: query && latestDisplayRead.get(query),
-      };
-    },
-    mutationFn: (patch: UpdateDisplaySettingsData) => {
+  const onMutate = (patch: UpdateDisplaySettingsData) => {
+    const query = cached();
+    const before = query?.state.data;
+    assertOwner(before);
+    const userId = operation?.expectations?.subject ?? before?.userId;
+    if (patch.dashboardWidgets) observeDisplayReads(cache);
+    const layoutSave = query && patch.dashboardWidgets ? Symbol() : undefined;
+    if (query && layoutSave) latestDashboardSave.set(query, layoutSave);
+    return {
+      query, userId, layoutSave, dashboard: before?.dashboardWidgets,
+      layoutKey: layoutSave && dashboardLayoutKey(before?.dashboardWidgets),
+      read: query && latestDisplayRead.get(query),
+    };
+  };
+  type DisplaySave = ReturnType<typeof onMutate>;
+
+  const onSuccess = (data: DisplaySettings, patch: UpdateDisplaySettingsData, context: DisplaySave | undefined) => {
+    const query = cached();
+    const state = query?.state;
+    const current = state?.data;
+    assertOwner(current);
+    if (!context || (context.userId !== undefined && data.userId !== context.userId) ||
+      (current && current.userId !== data.userId)) {
+      throw actorMismatch();
+    }
+    const layoutOnly = patch.dashboardWidgets !== undefined &&
+      Object.entries(patch).every(([field, value]) => field === "dashboardWidgets" || value === undefined);
+    const layout = data.dashboardWidgets;
+    const read = query && latestDisplayRead.get(query);
+    const interveningRead = read && read !== context.read ? read : undefined;
+    if (interveningRead) {
+      if (interveningRead.userId !== data.userId) throw actorMismatch();
+      if (patch.dashboardWidgets && layout && interveningRead.layoutKey !== dashboardLayoutKey(layout)) {
+        if (state?.status === "success") void queryClient.refetchQueries({ queryKey: key, exact: true, type: "all" }, { cancelRefetch: false });
+        throw new Error("Dashboard layout could not be confirmed. Review the current layout before trying again.");
+      }
+    }
+
+    if (query && query === context.query && state?.status === "success" && !state.isInvalidated && current) {
+      let dashboardWidgets = current.dashboardWidgets;
+      // The layout version describes its format. Use submit order and the cached layout to detect newer edits.
+      if (context.layoutSave && latestDashboardSave.get(query) === context.layoutSave && layout &&
+        dashboardLayoutKey(current.dashboardWidgets) === context.layoutKey) {
+        dashboardWidgets = {
+          ...dashboardWidgets,
+          widgets: layout.widgets.map(({ id, label, enabled }) => ({ id, label, enabled })),
+          version: layout.version,
+        };
+      }
+      if (layoutOnly) {
+        if (dashboardWidgets !== current.dashboardWidgets) queryClient.setQueryData(key, { ...current, dashboardWidgets });
+      } else {
+        const preserveDashboard = patch.dashboardWidgets !== undefined ||
+          interveningRead !== undefined || current.dashboardWidgets !== context.dashboard;
+        queryClient.setQueryData(key, preserveDashboard ? { ...data, dashboardWidgets } : data);
+      }
+    } else if (!query && !context.query && !layoutOnly) {
+      // A standalone display writer can establish the cache for its own signed user.
+      queryClient.setQueryData(key, data);
+    }
+    if (!layoutOnly) toast.success("Display settings updated successfully");
+  };
+
+  const displayMutation = useMutation<DisplaySettings, Error, UpdateDisplaySettingsData, DisplaySave | undefined>({
+    onMutate,
+    mutationFn: patch => {
       assertOwner(cached()?.state.data);
       return updateDisplaySettings(patch);
     },
-    onSuccess: (data, patch, context) => {
-      const query = cached();
-      const state = query?.state;
-      const current = state?.data;
-      assertOwner(current);
-      if (!context || (context.userId !== undefined && data.userId !== context.userId) ||
-        (current && current.userId !== data.userId)) {
-        throw actorMismatch();
-      }
-      const layoutOnly = patch.dashboardWidgets !== undefined &&
-        Object.entries(patch).every(([field, value]) => field === "dashboardWidgets" || value === undefined);
-      const layout = data.dashboardWidgets;
-      const read = query && latestDisplayRead.get(query);
-      const interveningRead = read && read !== context.read ? read : undefined;
-      if (interveningRead) {
-        if (interveningRead.userId !== data.userId) throw actorMismatch();
-        if (patch.dashboardWidgets && layout && interveningRead.layoutKey !== dashboardLayoutKey(layout)) {
-          if (state?.status === "success") void queryClient.refetchQueries({ queryKey: key, exact: true, type: "all" }, { cancelRefetch: false });
-          throw new Error("Dashboard layout could not be confirmed. Review the current layout before trying again.");
-        }
-      }
-
-      if (query && query === context.query && state?.status === "success" && !state.isInvalidated && current) {
-        let dashboardWidgets = current.dashboardWidgets;
-        // The layout version describes its format. Use submit order and the cached layout to detect newer edits.
-        if (context.layoutSave && latestDashboardSave.get(query) === context.layoutSave && layout &&
-          dashboardLayoutKey(current.dashboardWidgets) === context.layoutKey) {
-          dashboardWidgets = {
-            ...dashboardWidgets,
-            widgets: layout.widgets.map(({ id, label, enabled }) => ({ id, label, enabled })),
-            version: layout.version,
-          };
-        }
-        if (layoutOnly) {
-          if (dashboardWidgets !== current.dashboardWidgets) queryClient.setQueryData(key, { ...current, dashboardWidgets });
-        } else {
-          const preserveDashboard = patch.dashboardWidgets !== undefined ||
-            interveningRead !== undefined || current.dashboardWidgets !== context.dashboard;
-          queryClient.setQueryData(key, preserveDashboard ? { ...data, dashboardWidgets } : data);
-        }
-      } else if (!query && !context.query && !layoutOnly) {
-        // A standalone display writer can establish the cache for its own signed user.
-        queryClient.setQueryData(key, data);
-      }
-      toast.success("Display settings updated successfully");
-    },
+    onSuccess,
     onError: (error: Error) => {
       toastActionError("Failed to update display settings", error);
     },
   });
+
+  const layoutMutation = useHouseholdActionMutation<DisplaySettings, UpdateDisplaySettingsData, DisplaySave>({
+    onMutate: patch => {
+      assertMountedLayout();
+      return onMutate(patch);
+    },
+    onSuccess,
+    meta: { suppressErrorToast: true },
+    mutationFn: (patch, admission) => {
+      const assertCanSend = () => {
+        assertMountedLayout();
+        admission.assertBeforeSend();
+        assertOwner(cached()?.state.data);
+      };
+      assertCanSend();
+      const beforeSend = (phase: "send" | "refused") => {
+        // The previous attempt was explicitly refused, even if its retry is no longer allowed.
+        if (phase === "refused") onLayoutDispatch?.(false);
+        assertCanSend();
+        if (phase === "send") onLayoutDispatch?.(true);
+      };
+      return updateDisplaySettings(patch, { operation, beforeSend });
+    },
+  });
+
+  const latestWasLayout = useRef(false);
+  const mutateAsync: typeof displayMutation.mutateAsync = (patch, options) => {
+    latestWasLayout.current = patch.dashboardWidgets !== undefined;
+    if (latestWasLayout.current) onLayoutDispatch?.(false);
+    const mutation = latestWasLayout.current ? layoutMutation : displayMutation;
+    return mutation.mutateAsync(patch, options);
+  };
+  const mutate: typeof displayMutation.mutate = (patch, options) => {
+    void mutateAsync(patch, options).catch(() => { /* The mutation result reports the error. */ });
+  };
+  return { ...(latestWasLayout.current ? layoutMutation : displayMutation), mutate, mutateAsync };
 }
 
 // Helper function to generate initials from name

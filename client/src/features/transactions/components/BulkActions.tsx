@@ -30,8 +30,8 @@ export function BulkActions({
   if (selectedCount === 0) return null;
 
   return (
-    <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50">
-      <div className="bg-background/95 backdrop-blur-sm border border-border rounded-lg shadow-lg px-4 py-2 flex items-center gap-2">
+    <div className="pointer-events-none fixed inset-x-2 bottom-6 z-50 flex justify-center">
+      <div role="toolbar" aria-label="Selected transactions" className="pointer-events-auto bg-background/95 backdrop-blur-sm border border-border rounded-lg shadow-lg px-4 py-2 flex flex-wrap items-center justify-center gap-2 max-md:gap-1 max-md:px-2">
         <span className="text-sm font-medium text-muted-foreground mr-2">
           {selectedCount} selected
         </span>
@@ -69,7 +69,7 @@ export function BulkActions({
           Review
         </Button>
 
-        <div className="w-px h-5 bg-border mx-1" />
+        <div className="w-px h-5 bg-border mx-1 max-md:hidden" />
 
         <Button
           variant="ghost"
@@ -82,7 +82,7 @@ export function BulkActions({
           Delete
         </Button>
 
-        <div className="w-px h-5 bg-border mx-1" />
+        <div className="w-px h-5 bg-border mx-1 max-md:hidden" />
 
         <Button
           variant="ghost"

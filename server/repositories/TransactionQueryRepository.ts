@@ -77,6 +77,7 @@ export class TransactionQueryRepository {
        */
       visibleToUserId?: string;
       includeSplits?: boolean;
+      includeTagCount?: boolean;
       summaryCurrency?: string;
     },
     tx?: TransactionType,
@@ -212,10 +213,19 @@ export class TransactionQueryRepository {
     // Read the displayed allocations with the parent's version and visibility in
     // one statement. Keep decimal amounts as strings through JSON decoding.
     const executor = tx ?? db;
+    const actor: HouseholdContext | undefined = options?.visibleToUserId
+      ? { householdId, userId: options.visibleToUserId, role: "member" } : undefined;
     const baseQuery = executor
       .select({ ...getTableColumns(transactions), ...cashDescription,
-        ...(options?.visibleToUserId
-          ? transferCounterpartFields({ householdId, userId: options.visibleToUserId, role: "member" }) : {}),
+        ...(actor ? transferCounterpartFields(actor) : {}),
+        ...(actor && options?.includeTagCount ? {
+          // Match tag detail hydration independently of the list's tag filter.
+          tagCount: sql<number>`(SELECT count(*)::int FROM "transaction_tags" AS tag_link
+            INNER JOIN "tags" AS linked_tag ON linked_tag.id = tag_link.tag_id
+            WHERE tag_link.transaction_id = "transactions"."id"
+              AND linked_tag.household_id = ${householdId}
+              AND ${visibleTransactionPredicate(actor)})`.mapWith(Number),
+        } : {}),
         ...(options?.summaryCurrency ? {
           summaryRate: sql<string | null>`CASE WHEN ${transactions.type} IN ('income', 'expense')
             AND ${transactions.isExcludedFromReports} IS NOT TRUE AND ${transactions.amount} <> 0
@@ -334,6 +344,7 @@ export class TransactionQueryRepository {
       // R-07: Allow pending preference to be passed through
       includePending?: boolean;
       includeSplits?: boolean;
+      includeTagCount?: boolean;
       summaryCurrency?: string;
     },
     tx?: TransactionType,

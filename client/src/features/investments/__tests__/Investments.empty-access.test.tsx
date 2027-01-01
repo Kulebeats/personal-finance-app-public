@@ -15,7 +15,10 @@ vi.mock("../hooks/useInvestmentsData", () => ({ useInvestmentsData: () => ({ dis
   totalValue: 0, totalGainLoss: 0, totalGainLossPercent: 0,
   formatCurrency: (value: number, currency = "USD") => `${currency} ${value.toFixed(2)}` }) }));
 vi.mock("@/hooks/useInvestments", () => ({ useHoldings: () => ({ isError: state.error, refetch: state.retry }) }));
-vi.mock("@/hooks/use-format", () => ({ useFormat: () => ({ formatCurrency: (value: number, currency = "USD") => `${currency} ${value.toFixed(2)}` }) }));
+vi.mock("@/hooks/use-format", () => ({ useFormat: () => ({
+  formatCurrency: (value: number | `${number}`, currency = "USD") =>
+    `${currency} ${typeof value === "number" ? value.toFixed(2) : value}`,
+}) }));
 vi.mock("@/hooks/useGrzSecurities", () => ({ useGrzBonds: () => ({ data: state.bonds, isLoading: false }), useGrzTBills: () => ({ data: state.bills, isLoading: false }),
   useGrzPolicy: () => ({ data: null }) }));
 vi.mock("../components/PortfolioSummary", () => ({ PortfolioSummary: () => <h1>Investments</h1> }));

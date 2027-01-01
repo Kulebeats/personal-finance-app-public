@@ -12,6 +12,8 @@ export const PROFILE_MIN_AGE_YEARS = 18;
 
 export const FIRST_NAME_REQUIRED_MESSAGE = "First name is required";
 export const LAST_NAME_REQUIRED_MESSAGE = "Last name is required";
+/** An empty name has its own message; this one refuses a name made only of spaces. */
+export const isNotOnlySpaces = (name: string) => name === "" || name.trim() !== "";
 export const SOCIAL_LINK_TOO_LONG_MESSAGE = `Link cannot exceed ${PROFILE_SOCIAL_LINK_MAX_LENGTH} characters`;
 export const SOCIAL_EMAIL_TOO_LONG_MESSAGE = `Email cannot exceed ${PROFILE_SOCIAL_EMAIL_MAX_LENGTH} characters`;
 export const BIRTHDAY_FUTURE_MESSAGE = "Birthday cannot be in the future";

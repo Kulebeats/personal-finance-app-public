@@ -1,8 +1,31 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { AnnualDashboard } from "../AnnualDashboard";
 import * as hooks from "@/hooks/use-report-widget-preferences";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReportWidgetPreferences, ReportsNetWorthResponse } from "@shared/reports";
+import { SettingsProvider } from "@/contexts/SettingsContext";
+import { setCalendarTimeZone } from "@/lib/calendarZone";
+
+vi.mock("@/hooks/use-settings", async importOriginal => ({
+  ...(await importOriginal<typeof import("@/hooks/use-settings")>()),
+  useDisplaySettings: () => ({
+    data: { currency: "USD", numberFormat: "US", timezone: "Africa/Lusaka", theme: "light" },
+    isLoading: false,
+  }),
+}));
+
+const netWorth: ReportsNetWorthResponse = {
+  range: { from: "2026-01-01", to: "2026-12-31", interval: "month", baseCurrency: "ZMW" },
+  historyCoverage: "current_only",
+  latest: {
+    date: "2026-06-30",
+    assets: { amount: "120.25", currency: "ZMW" },
+    liabilities: { amount: "20.00", currency: "ZMW" },
+    netWorth: { amount: "100.25", currency: "ZMW" },
+  },
+  series: [{ id: "Net Worth", data: [{ x: "2026-06-30", y: { amount: "100.25", currency: "ZMW" } }] }],
+};
 
 // Mock the hooks
 vi.mock("@/hooks/use-report-widget-preferences", () => ({
@@ -28,7 +51,7 @@ vi.mock("@/hooks/use-reports", () => ({
   })),
   useReportsDebt: vi.fn(() => ({ data: null, isLoading: false })),
   useReportsNetWorthChanges: vi.fn(() => ({ data: null, isLoading: false })),
-  useReportsNetWorth: vi.fn(() => ({ data: null, isLoading: false })),
+  useReportsNetWorth: vi.fn(() => ({ data: netWorth, isLoading: false })),
   useReportsFinancialRatios: vi.fn(() => ({ data: null, isLoading: false })),
 }));
 
@@ -93,16 +116,28 @@ const createTestQueryClient = () =>
 
 const TestWrapper = ({ children }: { children: React.ReactNode }) => (
   <QueryClientProvider client={createTestQueryClient()}>
-    {children}
+    <SettingsProvider>{children}</SettingsProvider>
   </QueryClientProvider>
 );
+
+const originalTheme = document.documentElement.className;
+afterEach(() => {
+  setCalendarTimeZone(null);
+  document.documentElement.className = originalTheme;
+});
+
+async function expectHealthyDefaultWidgets() {
+  const netWorth = within(await screen.findByRole("region", { name: "Net Worth Trend" }));
+  expect(await netWorth.findByText("K100.25")).toBeVisible();
+  expect(screen.queryByText("Failed to load widget")).not.toBeInTheDocument();
+}
 
 describe("AnnualDashboard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it("shows an actionable preference read failure and disables customization until the retry succeeds", () => {
+  it("shows an actionable preference read failure and disables customization until the retry succeeds", async () => {
     const refetch = vi.fn();
     vi.mocked(hooks.useReportWidgetPreferences).mockReturnValue({ data: undefined, isLoading: false, error: new Error("Preferences unavailable"), refetch } as unknown as ReturnType<typeof hooks.useReportWidgetPreferences>);
     const view = render(<TestWrapper><AnnualDashboard /></TestWrapper>);
@@ -116,6 +151,7 @@ describe("AnnualDashboard", () => {
     view.rerender(<TestWrapper><AnnualDashboard /></TestWrapper>);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Customize Layout" })).toBeEnabled();
+    await expectHealthyDefaultWidgets();
   });
 
   it("should render loading skeleton when loading", () => {
@@ -134,7 +170,7 @@ describe("AnnualDashboard", () => {
     ).toBeGreaterThan(0);
   });
 
-  it("should render core widgets when enabled", () => {
+  it("should render core widgets when enabled", async () => {
     (hooks.useReportWidgetPreferences as any).mockReturnValue({
       data: {
         coreWidgets: {
@@ -156,9 +192,33 @@ describe("AnnualDashboard", () => {
     expect(screen.getByTestId("summary-widget")).toBeDefined();
     expect(screen.getByTestId("goals-widget")).toBeDefined();
     expect(screen.getByTestId("expense-widget")).toBeDefined();
+    await expectHealthyDefaultWidgets();
   });
 
-  it("should not render hidden widgets", () => {
+  it("renders tied optional widgets in metadata order regardless of saved key order", async () => {
+    const preferences: ReportWidgetPreferences = {
+      coreWidgets: {},
+      optionalWidgets: {
+        forecast: { enabled: true, order: 1, chartType: "area" },
+        cumulativeGrowth: { enabled: true, order: 1, chartType: "default" },
+      },
+      customCharts: [],
+      hasCompletedWidgetSetup: true,
+    };
+    vi.mocked(hooks.useReportWidgetPreferences, { partial: true }).mockReturnValue({
+      data: preferences,
+      isLoading: false,
+    });
+
+    render(<TestWrapper><AnnualDashboard /></TestWrapper>);
+
+    const growth = await screen.findByText("Cumulative Growth", { exact: true });
+    const forecast = await screen.findByText("Forecast", { exact: true });
+    expect(growth.compareDocumentPosition(forecast) & Node.DOCUMENT_POSITION_FOLLOWING)
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it("should not render hidden widgets", async () => {
     (hooks.useReportWidgetPreferences as any).mockReturnValue({
       data: {
         coreWidgets: {
@@ -180,6 +240,7 @@ describe("AnnualDashboard", () => {
     expect(screen.getByTestId("summary-widget")).toBeDefined();
     expect(screen.queryByTestId("goals-widget")).toBeNull();
     expect(screen.getByTestId("expense-widget")).toBeDefined();
+    await expectHealthyDefaultWidgets();
   });
 
   it("should render empty state when all widgets disabled", () => {

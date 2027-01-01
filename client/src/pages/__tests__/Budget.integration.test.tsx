@@ -53,6 +53,7 @@ vi.mock("@/hooks/useBudgets", () => ({
   // are hoisted above other module-scope declarations.
   budgetKeys: {
     all: ["budgets"] as const,
+    settings: () => ["budgets", "settings"] as const,
     progress: (year: number, month: number) =>
       ["budgets", "progress", year, month] as const,
   },

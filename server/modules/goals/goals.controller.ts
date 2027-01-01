@@ -18,7 +18,6 @@ import {
 import { logger } from "../../utils/logger";
 import { success, created } from "../../core/http";
 import { ValidationError } from "../../core/errors";
-import { householdRepository } from "../../repositories/HouseholdRepository";
 import {
   createGoalSchema,
   updateSaveUpGoalSchema,
@@ -169,13 +168,7 @@ export async function getTransfers(req: Request, res: Response): Promise<void> {
   const { householdId } = req.householdContext!;
 
   const transfers = await goalTransferService.getTransfers(householdId, req.householdContext!);
-  const household = await householdRepository.findById(householdId);
-  const currency = household?.currency ?? "ZMW";
-
-  success(
-    res,
-    transfers.map((transfer) => mapViewerTransferMoney(transfer, currency))
-  );
+  success(res, transfers.map(mapViewerTransferMoney));
 }
 
 export async function getGoalTransfers(
@@ -190,13 +183,8 @@ export async function getGoalTransfers(
     householdId,
     req.householdContext!,
   );
-  const goal = await goalService.getGoalById(id, householdId);
-  const currency = goal.currency ?? "ZMW";
-
-  success(
-    res,
-    transfers.map((transfer) => mapViewerTransferMoney(transfer, currency))
-  );
+  await goalService.getGoalById(id, householdId);
+  success(res, transfers.map(mapViewerTransferMoney));
 }
 
 export async function createTransfer(

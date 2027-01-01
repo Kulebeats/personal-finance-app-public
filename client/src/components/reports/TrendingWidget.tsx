@@ -1,4 +1,6 @@
 import React, { useMemo } from "react";
+import Decimal from "decimal.js";
+import type { MoneyDto } from "@shared/money";
 import {
   BarChart,
   Bar,
@@ -28,27 +30,69 @@ export interface TrendingDataPoint {
   [key: string]: string | number;
 }
 
-interface TrendingWidgetProps {
+type ReportMoney = MoneyDto & { amount: `${number}` };
+
+export interface MonetaryTrendingDataPoint {
+  label: string;
+  value: number | null;
+  money: ReportMoney | null;
+  periodStart?: string;
+}
+
+type TrendPoint = TrendingDataPoint | MonetaryTrendingDataPoint;
+type TrendReference = { value: number; label: string; money?: ReportMoney };
+
+interface TrendingWidgetProps<Point extends TrendPoint> {
   title: string;
   description: string;
-  data: TrendingDataPoint[];
+  data: Point[];
   isLoading?: boolean;
   error?: Error | null;
-  color?: string | ((datum: TrendingDataPoint) => string);
+  color?: string | ((datum: Point) => string);
   avgColor?: string;
   icon?: React.ReactNode;
   onHide?: () => void;
   className?: string;
-  onBarClick?: (datum: TrendingDataPoint) => void;
-  average?: { value: number; label: string } | null;
+  onBarClick?: (datum: Point) => void;
+  average?: TrendReference | null;
   formatValue?: (value: number) => string;
+  formatMoneyValue?: (money: ReportMoney) => string;
+}
+
+function isMonetaryPoint(point: TrendPoint): point is MonetaryTrendingDataPoint {
+  return "money" in point && typeof point.money === "object";
+}
+
+function trendReference(data: TrendPoint[]): TrendReference | null {
+  if (!data.length) return null;
+  if (data.every((point): point is TrendingDataPoint => !isMonetaryPoint(point))) {
+    const sum = data.reduce((total, point) => total + point.value, 0);
+    return { value: sum / data.length, label: "Avg" };
+  }
+
+  const amounts: ReportMoney[] = [];
+  for (const point of data) {
+    if (!isMonetaryPoint(point) || !point.money || point.value === null ||
+        (amounts[0] && point.money.currency !== amounts[0].currency)) return null;
+    amounts.push(point.money);
+  }
+
+  const count = String(amounts.length);
+  const longestAmount = amounts.reduce((length, money) => Math.max(length, money.amount.length), 0);
+  // Allow for the sum and enough division digits to round once at the cent.
+  const Arithmetic = Decimal.clone({ precision: longestAmount + 2 * count.length + 2 });
+  const mean = amounts.reduce((total, money) => total.plus(money.amount), new Arithmetic(0)).dividedBy(count);
+  const value = mean.toNumber();
+  if (!Number.isFinite(value)) return null;
+  const amount = mean.toFixed(2, Decimal.ROUND_HALF_UP) as `${number}`;
+  return { value, label: "Avg", money: { amount, currency: amounts[0].currency } };
 }
 
 // ============================================================================
 // COMPONENT
 // ============================================================================
 
-export function TrendingWidget({
+export function TrendingWidget<Point extends TrendPoint>({
   title,
   description,
   data,
@@ -62,16 +106,16 @@ export function TrendingWidget({
   onBarClick,
   average,
   formatValue,
-}: TrendingWidgetProps) {
+  formatMoneyValue,
+}: TrendingWidgetProps<Point>) {
   const { formatCurrency } = useFormatters();
   const format = formatValue ?? formatCurrency;
-
-  const reference = useMemo(() => {
-    if (average !== undefined) return average;
-    if (!data.length) return null;
-    const sum = data.reduce((acc, curr) => acc + curr.value, 0);
-    return { value: sum / data.length, label: "Avg" };
-  }, [average, data]);
+  const formatMoney = formatMoneyValue ?? ((money: ReportMoney) => formatCurrency(money.amount, money.currency));
+  const monetary = data.some(isMonetaryPoint);
+  const reference = useMemo<TrendReference | null>(
+    () => average !== undefined ? average : trendReference(data),
+    [average, data],
+  );
 
   const isEmpty = !isLoading && data.length === 0;
 
@@ -82,11 +126,11 @@ export function TrendingWidget({
     },
   };
 
-  const getBarColor = (datum: TrendingDataPoint): string =>
+  const getBarColor = (datum: Point): string =>
     typeof color === "string" ? color : color(datum);
 
-  const handleBarClick = (barData: { payload?: TrendingDataPoint }): void => {
-    if (onBarClick && barData?.payload) {
+  const handleBarClick = (barData: { payload?: Point }): void => {
+    if (onBarClick && barData?.payload && barData.payload.value !== null) {
       onBarClick(barData.payload);
     }
   };
@@ -128,9 +172,16 @@ export function TrendingWidget({
                 }
               />
               <ChartTooltip
+                filterNull={!monetary}
                 content={
                   <ChartTooltipContent
-                    formatter={(v) => format(Number(v))}
+                    formatter={(coordinate, _name, item) => {
+                      if (!monetary) return format(Number(coordinate));
+                      const point: TrendPoint | undefined = item?.payload;
+                      return point && isMonetaryPoint(point) && point.money
+                        ? formatMoney(point.money)
+                        : "Amount unavailable";
+                    }}
                   />
                 }
               />
@@ -140,7 +191,9 @@ export function TrendingWidget({
                 strokeWidth={2}
                 strokeDasharray="4 4"
                 label={{
-                  value: `${reference.label}: ${format(reference.value)}`,
+                  value: `${reference.label}: ${reference.money
+                    ? formatMoney(reference.money)
+                    : format(reference.value)}`,
                   position: "insideTopRight",
                   fill: avgColor,
                   fontSize: 10,
@@ -153,8 +206,8 @@ export function TrendingWidget({
                 onClick={handleBarClick}
                 cursor={onBarClick ? "pointer" : undefined}
               >
-                {data.map((datum) => (
-                  <Cell key={datum.label} fill={getBarColor(datum)} />
+                {data.map((datum, index) => (
+                  <Cell key={`${datum.label}-${index}`} fill={getBarColor(datum)} />
                 ))}
               </Bar>
             </BarChart>

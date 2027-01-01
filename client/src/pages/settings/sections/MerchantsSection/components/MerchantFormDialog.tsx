@@ -35,6 +35,11 @@ export function MerchantFormDialog({ state }: MerchantFormDialogProps) {
         </DialogHeader>
 
         <MerchantFormFields state={state} updateForm={updateForm} />
+        {viewState.logoUploadFailed && (
+          <p role="status" className="text-sm text-destructive">
+            Merchant details were saved. The logo upload failed. Select Save to retry.
+          </p>
+        )}
         <MerchantDeleteSection state={state} />
 
         <DialogFooter className="flex justify-between sm:justify-between">
@@ -44,7 +49,7 @@ export function MerchantFormDialog({ state }: MerchantFormDialogProps) {
               variant="destructive"
               onClick={actions.handleDeleteMerchant}
               disabled={
-                mutations.deleteMerchant.isPending ||
+                derived.isSaving ||
                 mutations.mergeMerchants.isPending ||
                 (viewState.deleteAction === "merge" && !viewState.mergeTarget) ||
                 !viewState.deleteAcknowledged

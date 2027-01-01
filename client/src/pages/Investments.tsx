@@ -27,8 +27,8 @@ const INVESTMENT_TABS = ["holdings", "performance", "allocation", "grz", "fx-imp
 type InvestmentTab = (typeof INVESTMENT_TABS)[number];
 
 /** `?tab=tax` (etc.) opens that tab; anything else falls back to Holdings. */
-function initialTab(search: string): InvestmentTab {
-  const requested = new URLSearchParams(search).get("tab");
+function initialTab(search: URLSearchParams): InvestmentTab {
+  const requested = search.get("tab");
   return INVESTMENT_TABS.find(tab => tab === requested) ?? "holdings";
 }
 
@@ -42,7 +42,9 @@ export default function Investments() {
 
 function InvestmentsContent() {
   const openHolding = useOpenHolding();
-  const tab = initialTab(useSearch());
+  const search = new URLSearchParams(useSearch());
+  const tab = initialTab(search);
+  const openGrzGoals = tab === "grz" && search.get("section") === "goals";
   const {
     displayCurrency,
     setDisplayCurrency,
@@ -56,6 +58,9 @@ function InvestmentsContent() {
     holdings,
     portfolioSummary,
     performanceHistory,
+    performanceState,
+    performanceFetching,
+    retryPerformance,
     allocationData,
     totalValue,
     totalGainLoss,
@@ -96,7 +101,7 @@ function InvestmentsContent() {
         />}
 
         {/* Tabs */}
-        <Tabs key={tab} defaultValue={tab} className="w-full">
+        <Tabs key={openGrzGoals ? "grz-goals" : tab} defaultValue={tab} className="w-full">
           <TabsList data-primary-controls className="bg-muted/50 border border-border/50 p-1">
             <TabsTrigger
               value="holdings"
@@ -162,13 +167,11 @@ function InvestmentsContent() {
             </Card> : <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
               <HoldingsList
                 holdings={holdings}
-                displayCurrency={holdingsCurrency}
                 formatCurrency={formatCurrency}
               />
               <div className="space-y-6">
                 <TopMovers
                   holdings={holdings}
-                  displayCurrency={holdingsCurrency}
                   formatCurrency={formatCurrency}
                 />
               </div>
@@ -181,15 +184,16 @@ function InvestmentsContent() {
               data={performanceHistory}
               timeframe={timeframe}
               onTimeframeChange={setTimeframe}
-              displayCurrency={displayCurrency}
-              formatCurrency={formatCurrency}
-              totalGainLossPercent={totalGainLossPercent}
+              state={performanceState}
+              isFetching={performanceFetching}
+              onRetry={retryPerformance}
             />
           </TabsContent>
 
           {/* Allocation Tab */}
           <TabsContent value="allocation" className="mt-6">
-            {summaryState === "ready" && !holdingsLoading && !holdingsError && summaryCurrency === holdingsCurrency ? <InvestmentAllocation
+            {summaryState === "ready" && totalValue !== null && allocationData != null &&
+                !holdingsLoading && !holdingsError && summaryCurrency === holdingsCurrency ? <InvestmentAllocation
               data={allocationData}
               totalValue={totalValue}
               displayCurrency={holdingsCurrency}
@@ -201,7 +205,7 @@ function InvestmentsContent() {
 
           {/* GRZ Tab */}
           <TabsContent value="grz" className="mt-6">
-            <GRZSecurities />
+            <GRZSecurities initialSection={openGrzGoals ? "goals" : "bonds"} />
           </TabsContent>
           <TabsContent value="fx-impact" className="mt-6">
             <FXImpactPanel />

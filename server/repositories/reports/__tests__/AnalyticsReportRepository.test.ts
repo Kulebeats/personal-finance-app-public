@@ -164,6 +164,9 @@ describe("AnalyticsReportRepository", () => {
       expect(result.debtByType).toHaveLength(2);
       expect(result.topDebtAccounts.map((a) => a.name)).toEqual(["Car Loan", "Credit Card"]);
       expect(result.paymentTrend).toHaveLength(1);
+      expect(result).not.toHaveProperty("elapsedMonths");
+      expect(result.paymentTrend[0]).toEqual({ period: "Jan", amount: money(500) });
+      expect(result.paymentTrend[0]).not.toHaveProperty("periodStart");
     });
   });
 
@@ -264,9 +267,9 @@ describe("AnalyticsReportRepository", () => {
           {
             id: "Net Worth",
             data: [
-              { x: "Jan", y: money(50000) },
-              { x: "Feb", y: money(52000) },
-              { x: "Mar", y: money(54000) },
+              { x: "2026-01-31", y: money(50000) },
+              { x: "2026-02-28", y: money(52000) },
+              { x: "2026-03-31", y: money(54000) },
             ],
           },
         ],

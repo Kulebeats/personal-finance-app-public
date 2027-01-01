@@ -789,46 +789,42 @@ describe("Goals Integration Tests", () => {
       });
     });
 
+    const transferReads = [
+      { projection: { fromGoalCurrency: "USD", toGoalCurrency: "USD" }, amount: { amount: "500.00", currency: "USD" } },
+      { projection: { fromGoalCurrency: "USD" }, amount: null },
+      { projection: { fromGoalCurrency: null, toGoalCurrency: "USD" }, amount: null },
+      { projection: { fromGoalCurrency: "US", toGoalCurrency: "US" }, amount: null },
+      { projection: { fromGoalCurrency: "USD", toGoalCurrency: "ZMW" }, amount: null },
+      { projection: { fromGoalCurrency: "USD", toGoalCurrency: "USD", amountVisible: false }, amount: null },
+    ].map(({ projection, amount }, index) => {
+      const ids = { id: `transfer-${index + 1}`, fromGoalId: "goal-1", toGoalId: "goal-2" };
+      return {
+        stored: { ...ids, amount: "500.00", amountVisible: true, ...projection },
+        response: { ...ids, amount },
+      };
+    });
+
     describe("GET /api/goals/transfers - List Transfers", () => {
       it("should list transfers for household", async () => {
-        const mockTransfers = [
-          {
-            id: "transfer-1",
-            fromGoalId: "goal-1",
-            toGoalId: "goal-2",
-            amount: "500.00",
-            amountVisible: true,
-          },
-        ];
-
-        mockGoalTransferService.getTransfers.mockResolvedValue(mockTransfers);
+        mockGoalTransferService.getTransfers.mockResolvedValue(transferReads.map(row => row.stored));
 
         const res = await request(app).get("/api/goals/transfers").expect(200);
 
         expect(res.body.success).toBe(true);
         expect(Array.isArray(res.body.data)).toBe(true);
+        expect(res.body.data).toEqual(transferReads.map(row => row.response));
       });
     });
 
     describe("GET /api/goals/:id/transfers - List Goal Transfers", () => {
       it("should list transfers for specific goal", async () => {
-        const mockTransfers = [
-          {
-            id: "transfer-1",
-            fromGoalId: "goal-1",
-            toGoalId: "goal-2",
-            amount: "500.00",
-            amountVisible: true,
-          },
-        ];
-
         mockGoalService.getGoalById.mockResolvedValue({
           id: "goal-1",
           currency: "ZMW",
         });
 
         mockGoalTransferService.getTransfersForGoal.mockResolvedValue(
-          mockTransfers,
+          transferReads.map(row => row.stored),
         );
 
         const res = await request(app)
@@ -837,6 +833,7 @@ describe("Goals Integration Tests", () => {
 
         expect(res.body.success).toBe(true);
         expect(Array.isArray(res.body.data)).toBe(true);
+        expect(res.body.data).toEqual(transferReads.map(row => row.response));
       });
     });
   });

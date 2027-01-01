@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { renderHook, waitFor } from "@testing-library/react";
+import { render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
+import { useForm } from "react-hook-form";
+import { Form } from "@/components/ui/form";
+import { TransactionAccountCategoryFields } from "@/components/transactions/form/TransactionAccountCategoryFields";
+import type { TransactionFormValues } from "@/components/transactions/form/schema";
 import { useCategories } from "../useCategories";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -37,5 +42,66 @@ describe("category picker response mapping", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
     unmount();
     client.clear();
+  });
+
+  it("lets an expense select a category from either stored expense group type", async () => {
+    const groups = [
+      { id: "legacy", name: "Legacy housing", type: "expense" },
+      { id: "living", name: "Living expenses", type: "expenses" },
+      { id: "earnings", name: "Earnings", type: "income" },
+      { id: "moves", name: "Money moves", type: "transfers" },
+      { id: "other", name: "Other", type: "other" },
+    ].map(group => ({ ...group, householdId: "home" }));
+    const categories = [
+      { id: "rent", name: "Rent", groupId: "legacy" },
+      { id: "groceries", name: "Groceries", groupId: "living" },
+      { id: "salary", name: "Salary", groupId: "earnings" },
+      { id: "savings", name: "Savings move", groupId: "moves" },
+      { id: "misc", name: "Miscellaneous", groupId: "other" },
+      { id: "orphan", name: "Missing group", groupId: "absent" },
+    ].map(category => ({ ...category, householdId: "home" }));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ success: true, data: { categories, groups } })));
+
+    function Picker() {
+      const read = useCategories();
+      const form = useForm<TransactionFormValues>({ defaultValues: { type: "expense" } });
+      return (
+        <Form {...form}>
+          <TransactionAccountCategoryFields
+            form={form}
+            accounts={[]}
+            categories={read.data?.categories ?? []}
+            type="expense"
+            isTransferMode={false}
+            isEditMode={false}
+            isTransferTransaction={false}
+            fromAccountId=""
+            isLoading={{ accounts: false, categories: read.isLoading }}
+          />
+          <output aria-label="Selected category ID">{form.watch("categoryId")}</output>
+        </Form>
+      );
+    }
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const { unmount } = render(<QueryClientProvider client={client}><Picker /></QueryClientProvider>);
+    try {
+      const picker = () => screen.getByRole("combobox", { name: "Category" });
+      await waitFor(() => expect(picker()).toBeEnabled());
+      expect(picker()).toHaveTextContent("Select category");
+      const user = userEvent.setup();
+      await user.click(picker());
+
+      const listbox = within(await screen.findByRole("listbox"));
+      expect(listbox.getAllByRole("option").map(option => option.textContent)).toEqual([
+        "Uncategorized", "Rent", "Groceries",
+      ]);
+      await user.click(listbox.getByRole("option", { name: "Rent" }));
+      expect(picker()).toHaveTextContent("Rent");
+      expect(screen.getByLabelText("Selected category ID")).toHaveTextContent(/^rent$/);
+    } finally {
+      unmount();
+      client.clear();
+    }
   });
 });

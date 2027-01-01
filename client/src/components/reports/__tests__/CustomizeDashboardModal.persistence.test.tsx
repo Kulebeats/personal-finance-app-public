@@ -66,8 +66,8 @@ it("keeps edits made during a pending save open and sends their changed field on
 it("omits a reverted default field and closes after the remaining edits are acknowledged", async () => {
   const close = vi.fn(); const save = vi.fn().mockResolvedValue(preferences);
   render(<CustomizeDashboardModal {...baseProps} onOpenChange={close} onSave={save} />);
-  fireEvent.click(screen.getByText("cumulativeGrowth:true"));
   fireEvent.click(screen.getByText("cumulativeGrowth:false"));
+  fireEvent.click(screen.getByText("cumulativeGrowth:true"));
   fireEvent.click(screen.getByText("monthlyTrends:true"));
   await act(async () => { fireEvent.click(screen.getByText("Save Changes")); });
   expect(save).toHaveBeenCalledWith({ optionalWidgets: { monthlyTrends: { enabled: false } } });

@@ -11,7 +11,7 @@ import {
   CartesianGrid,
 } from "recharts";
 import { TrendingUp } from "lucide-react";
-import { WidgetCard, ChartType } from "./shared/WidgetCard";
+import { WidgetCard, type ChartType } from "./shared/WidgetCard";
 import {
   ChartContainer,
   ChartTooltip,
@@ -20,17 +20,18 @@ import {
   ChartLegendContent,
   type ChartConfig,
 } from "@/components/ui/chart";
-import { useFormatters } from "@/contexts/SettingsContext";
-
-// ============================================================================
-// TYPES
-// ============================================================================
+import type { MoneyDto } from "@shared/money";
+import { useReportMoney } from "./useReportMoney";
 
 export interface ComparisonDataPoint {
   label: string;
-  primary: number;
-  secondary: number;
-  [key: string]: string | number;
+  /** Chart coordinates. Null keeps the period without drawing a value. */
+  primary: number | null;
+  secondary?: number | null;
+  primaryMoney?: MoneyDto;
+  secondaryMoney?: MoneyDto;
+  primaryPercent?: string;
+  [key: string]: string | number | MoneyDto | null | undefined;
 }
 
 interface ComparisonWidgetProps {
@@ -38,7 +39,7 @@ interface ComparisonWidgetProps {
   description: string;
   data: ComparisonDataPoint[];
   primaryKey: string;
-  secondaryKey: string;
+  secondaryKey?: string;
   isLoading?: boolean;
   error?: Error | null;
   primaryColor?: string;
@@ -47,12 +48,14 @@ interface ComparisonWidgetProps {
   onHide?: () => void;
   className?: string;
   defaultChartType?: ChartType;
+  chartMode?: {
+    value: ChartType;
+    onChange: (type: ChartType) => void;
+  };
+  /** What the coordinates measure when a point carries no money. */
+  unit?: "number" | "percent";
   onBarClick?: (datum: ComparisonDataPoint) => void;
 }
-
-// ============================================================================
-// COMPONENT
-// ============================================================================
 
 export function ComparisonWidget({
   title,
@@ -68,17 +71,21 @@ export function ComparisonWidget({
   onHide,
   className,
   defaultChartType = "bar",
+  chartMode,
+  unit = "number",
   onBarClick,
 }: ComparisonWidgetProps) {
-  const { formatCurrency } = useFormatters();
-  const [chartType, setChartType] = React.useState<ChartType>(defaultChartType);
+  const formatMoney = useReportMoney();
+  const [localChartType, setLocalChartType] = React.useState<ChartType>(defaultChartType);
+  const chartType = chartMode?.value ?? localChartType;
 
   const isEmpty = !isLoading && data.length === 0;
+  const unavailablePeriods = data.filter(({ primary }) => primary === null).map(({ label }) => label);
 
   const chartConfig = useMemo<ChartConfig>(
     () => ({
       [primaryKey]: { label: primaryKey, color: primaryColor },
-      [secondaryKey]: { label: secondaryKey, color: secondaryColor },
+      ...(secondaryKey ? { [secondaryKey]: { label: secondaryKey, color: secondaryColor } } : {}),
     }),
     [primaryKey, secondaryKey, primaryColor, secondaryColor],
   );
@@ -88,7 +95,9 @@ export function ComparisonWidget({
       data.map((d) => ({
         label: d.label,
         [primaryKey]: d.primary,
-        [secondaryKey]: d.secondary,
+        primaryMoney: d.primaryMoney,
+        primaryPercent: d.primaryPercent,
+        ...(secondaryKey ? { [secondaryKey]: d.secondary ?? null, secondaryMoney: d.secondaryMoney } : {}),
       })),
     [data, primaryKey, secondaryKey],
   );
@@ -99,6 +108,30 @@ export function ComparisonWidget({
       if (original) onBarClick(original);
     }
   };
+
+  const formatTick = (value: number) =>
+    unit === "percent" ? `${value}%` : `${(value / 1000).toFixed(0)}k`;
+
+  const tooltip = (
+    <ChartTooltip
+      filterNull={false}
+      content={
+        <ChartTooltipContent
+          formatter={(value, name, item) => {
+            if (value == null) return `${name}: Unavailable`;
+            const isPrimary = item.dataKey === primaryKey;
+            const money: MoneyDto | undefined = isPrimary ? item.payload.primaryMoney : item.payload.secondaryMoney;
+            if (money) return `${name}: ${formatMoney(money)}`;
+            if (unit === "percent") {
+              const exact = isPrimary ? item.payload.primaryPercent : undefined;
+              return `${name}: ${exact ?? Number(value).toFixed(1)}%`;
+            }
+            return `${name}: ${Number(value).toLocaleString()}`;
+          }}
+        />
+      }
+    />
+  );
 
   const renderChart = () => {
     if (chartType === "bar") {
@@ -120,15 +153,9 @@ export function ComparisonWidget({
             <YAxis
               tickLine={false}
               axisLine={false}
-              tickFormatter={(value) => `${(Number(value) / 1000).toFixed(0)}k`}
+              tickFormatter={formatTick}
             />
-            <ChartTooltip
-              content={
-                <ChartTooltipContent
-                  formatter={(value) => formatCurrency(Number(value))}
-                />
-              }
-            />
+            {tooltip}
             <ChartLegend content={<ChartLegendContent />} />
             <Bar
               dataKey={primaryKey}
@@ -136,12 +163,9 @@ export function ComparisonWidget({
               radius={4}
               onClick={handleBarClick}
             />
-            <Bar
-              dataKey={secondaryKey}
-              fill={secondaryColor}
-              radius={4}
-              onClick={handleBarClick}
-            />
+            {secondaryKey && (
+              <Bar dataKey={secondaryKey} fill={secondaryColor} radius={4} onClick={handleBarClick} />
+            )}
           </BarChart>
         </ChartContainer>
       );
@@ -166,15 +190,9 @@ export function ComparisonWidget({
             <YAxis
               tickLine={false}
               axisLine={false}
-              tickFormatter={(value) => `${(Number(value) / 1000).toFixed(0)}k`}
+              tickFormatter={formatTick}
             />
-            <ChartTooltip
-              content={
-                <ChartTooltipContent
-                  formatter={(value) => formatCurrency(Number(value))}
-                />
-              }
-            />
+            {tooltip}
             <ChartLegend content={<ChartLegendContent />} />
             <Area
               dataKey={primaryKey}
@@ -183,15 +201,19 @@ export function ComparisonWidget({
               fillOpacity={0.15}
               strokeWidth={2}
               dot={{ r: 4 }}
+              connectNulls={false}
             />
-            <Area
-              dataKey={secondaryKey}
-              stroke={secondaryColor}
-              fill={secondaryColor}
-              fillOpacity={0.15}
-              strokeWidth={2}
-              dot={{ r: 4 }}
-            />
+            {secondaryKey && (
+              <Area
+                dataKey={secondaryKey}
+                stroke={secondaryColor}
+                fill={secondaryColor}
+                fillOpacity={0.15}
+                strokeWidth={2}
+                dot={{ r: 4 }}
+                connectNulls={false}
+              />
+            )}
           </AreaChart>
         </ChartContainer>
       );
@@ -215,28 +237,20 @@ export function ComparisonWidget({
           <YAxis
             tickLine={false}
             axisLine={false}
-            tickFormatter={(value) => `${(Number(value) / 1000).toFixed(0)}k`}
+            tickFormatter={formatTick}
           />
-          <ChartTooltip
-            content={
-              <ChartTooltipContent
-                formatter={(value) => formatCurrency(Number(value))}
-              />
-            }
-          />
+          {tooltip}
           <ChartLegend content={<ChartLegendContent />} />
           <Line
             dataKey={primaryKey}
             stroke={primaryColor}
             strokeWidth={2}
             dot={{ r: 4 }}
+            connectNulls={false}
           />
-          <Line
-            dataKey={secondaryKey}
-            stroke={secondaryColor}
-            strokeWidth={2}
-            dot={{ r: 4 }}
-          />
+          {secondaryKey && (
+            <Line dataKey={secondaryKey} stroke={secondaryColor} strokeWidth={2} dot={{ r: 4 }} connectNulls={false} />
+          )}
         </LineChart>
       </ChartContainer>
     );
@@ -253,7 +267,7 @@ export function ComparisonWidget({
       className={className}
       chartType={chartType}
       availableChartTypes={["bar", "line", "area"]}
-      onChartTypeChange={setChartType}
+      onChartTypeChange={chartMode?.onChange ?? setLocalChartType}
     >
       <div className="h-[280px] w-full">
         {isEmpty ? (
@@ -264,6 +278,9 @@ export function ComparisonWidget({
           renderChart()
         )}
       </div>
+      {unavailablePeriods.length > 0 && (
+        <p className="text-sm text-muted-foreground">Unavailable periods: {unavailablePeriods.join(", ")}.</p>
+      )}
     </WidgetCard>
   );
 }

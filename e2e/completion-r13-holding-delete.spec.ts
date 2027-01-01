@@ -76,7 +76,7 @@ async function startJourney(page: Page, label: string) {
     await client.query("insert into securities(id,symbol,name,type,currency,current_price) values($1,$2,$3,'stock','ZMW',1)",
       [securityId, symbol, securityName]);
     // Synthetic prerequisites inside the marked disposable target; no provider request.
-    await client.query("insert into fx_rates(from_currency,to_currency,rate,date,source) values('ZMW','USD',0.05,current_date,'synthetic_browser_holding_delete')");
+    await client.query("insert into fx_rates(from_currency,to_currency,rate,date,source) values('ZMW','USD',0.05,(now() at time zone 'UTC')::date,'synthetic_browser_holding_delete')");
     await client.query(`insert into provider_fx_quotes(from_currency,to_currency,provider,quoted_at,effective_date,valid_through,rate)
       values('ZMW','USD','exchangerate_api',now(),(now() at time zone 'UTC')::date,(now() at time zone 'UTC')::date,0.05)`);
   });

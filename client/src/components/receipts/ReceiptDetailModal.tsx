@@ -1,20 +1,19 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { format, subDays, addDays, isValid, parseISO } from "date-fns";
-import { Loader2 } from "lucide-react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { Dialog, DialogContent } from "../ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
-import { useDeleteReceipt, useMatchReceipt, useReceipt } from "../../hooks/useReceipts";
-import { useTransactions } from "../../hooks/useTransactions";
+import { useDeleteReceipt, useMatchReceipt, useRetryMatch } from "../../hooks/useReceipts";
+import { isHouseholdActionOnline, subscribeHouseholdConnectivity } from "@/hooks/household-action-online";
 import { toast } from "sonner";
 import type { OcrExtractedData } from "@shared/schema";
 import { captureOperationLifetime } from "@/lib/operation-lifetime";
 import { useUserPreferences } from "../../hooks/use-settings";
-import { useAccounts } from "@/hooks/useAccounts";
+import { ReceiptReadFeedback, useReceiptDetailReads } from "./receiptDetailReads";
 import { ReceiptDetailHeader } from "./ReceiptDetailHeader";
 import { ReceiptImagePanel } from "./ReceiptImagePanel";
 import { ReceiptDetailsTab } from "./ReceiptDetailsTab";
 import { ReceiptMatchTab } from "./ReceiptMatchTab";
+import { useReceiptMatchPicker } from "./useReceiptMatchPicker";
 import { ReceiptFooter } from "./ReceiptFooter";
 import { ReceiptDeleteDialog } from "./ReceiptDeleteDialog";
 import { useReceiptOcrScan } from "./useReceiptOcrScan";
@@ -32,27 +31,29 @@ export function ReceiptDetailModal({ receiptId, onOpenChange }: ReceiptDetailMod
 
 function ReceiptDetail({ receiptId, onOpenChange }: ReceiptDetailModalProps & { receiptId: string }) {
   const [activeTab, setActiveTab] = useState("details");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [selectedTransactionId, setSelectedTransactionId] = useState<string | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [reviewDirty, setReviewDirty] = useState(false);
   const [accountId, setAccountId] = useState("");
   const closed = useRef(false);
-  const receiptQuery = useReceipt(receiptId);
+  const writeInFlight = useRef(false);
+  const online = useSyncExternalStore(subscribeHouseholdConnectivity, isHouseholdActionOnline, isHouseholdActionOnline);
+  const { detail, accountRead } = useReceiptDetailReads(receiptId, online);
   const deleteReceipt = useDeleteReceipt();
   const matchReceipt = useMatchReceipt();
-  const accountsQuery = useAccounts();
+  const retryMatch = useRetryMatch();
   const preferencesQuery = useUserPreferences();
 
-  const receiptData = receiptQuery.data;
-  const receipt = !receiptQuery.isError && !receiptQuery.isPlaceholderData &&
-    receiptData?.success === true && receiptData.data?.id === receiptId ? receiptData.data : undefined;
+  const receipt = detail.retained;
   const draft = receipt?.ocrData;
   const receiptCurrency = draft?.currency?.trim().toUpperCase() || undefined;
   const alreadyLinked = receipt?.matchStatus === "matched" || !!receipt?.matchedTransactionId;
-
-  const accounts = accountsQuery.isError || accountsQuery.isPlaceholderData ? [] : accountsQuery.data ?? [];
-  const accountsLoading = accountsQuery.isLoading;
+  const canAct = detail.canWrite;
+  const canUseAccounts = canAct && accountRead.canWrite;
+  // A routine refetch can run after OCR storage succeeds. Keep the active scan context until a read is withdrawn.
+  const hasScanContext = detail.state === "ready" && accountRead.state === "ready";
+  const mayAct = () => !closed.current && !writeInFlight.current && detail.isCurrent();
+  const matchPicker = useReceiptMatchPicker(draft?.date, receiptCurrency, !!receipt, canAct && !alreadyLinked, online);
+  const accounts = accountRead.current ?? [];
   const defaultAccountId = accounts[0]?.id;
   const selectedAccount = accounts.find((account) => account.id === accountId);
   const selectedAccountId = selectedAccount?.id;
@@ -60,9 +61,9 @@ function ReceiptDetail({ receiptId, onOpenChange }: ReceiptDetailModalProps & { 
   const canPost = !!accountCurrency && (!receiptCurrency || receiptCurrency === accountCurrency);
 
   const userPrefs = preferencesQuery.isError || preferencesQuery.isPlaceholderData ? undefined : preferencesQuery.data;
-  const { runScan, cancelScan, isProcessing: isOcrProcessing, status: ocrStatus, createTransaction } = useReceiptOcrScan({
+  const { runScan, cancelScan, isProcessing: isOcrProcessing, status: ocrStatus, createTransaction, scanPending, hasScanPending } = useReceiptOcrScan({
     receiptId,
-    imageUrl: receipt?.imageUrl,
+    imageUrl: hasScanContext ? receipt?.imageUrl : undefined,
     alreadyLinked,
     selectedAccountId,
     accountCurrency,
@@ -72,14 +73,25 @@ function ReceiptDetail({ receiptId, onOpenChange }: ReceiptDetailModalProps & { 
     reviewDirty,
   });
 
+  const isWriting = deleteReceipt.isPending || matchReceipt.isPending || retryMatch.isPending || createTransaction.isPending;
+  const showRetryMatching = !alreadyLinked && receipt?.ocrStatus === "completed" && !!draft;
+  const canRetryMatching = canAct && showRetryMatching && !reviewDirty && !scanPending && !isWriting;
+  const canDelete = canAct && !alreadyLinked && !isWriting;
+  const canScan = canUseAccounts && !isWriting;
+  const finishWrite = () => { writeInFlight.current = false; };
+
   useLayoutEffect(() => {
     closed.current = false;
     return () => { closed.current = true; };
   }, []);
 
   useLayoutEffect(() => {
-    if (!accountId && defaultAccountId) setAccountId(defaultAccountId);
-  }, [accountId, defaultAccountId]);
+    if (canUseAccounts && !accountId && defaultAccountId) setAccountId(defaultAccountId);
+  }, [accountId, canUseAccounts, defaultAccountId]);
+  useLayoutEffect(() => {
+    if (!canDelete) setDeleteDialogOpen(false);
+    if (!receipt) setReviewDirty(false);
+  }, [canDelete, receipt]);
 
   const handleClose = (open: boolean) => {
     if (!open) {
@@ -89,63 +101,41 @@ function ReceiptDetail({ receiptId, onOpenChange }: ReceiptDetailModalProps & { 
     onOpenChange(open);
   };
 
-  const transactionDateRange = useMemo(() => {
-    const ocrDate = draft?.date ? parseISO(draft.date) : undefined;
-    const baseDate = ocrDate && isValid(ocrDate) ? ocrDate : new Date();
-    return {
-      startDate: format(subDays(baseDate, 14), "yyyy-MM-dd"),
-      endDate: format(addDays(baseDate, 14), "yyyy-MM-dd"),
-    };
-  }, [draft?.date]);
-
-  const transactionsQuery = useTransactions({
-    startDate: transactionDateRange.startDate,
-    endDate: transactionDateRange.endDate,
-    limit: 100,
-  });
-
-  const filteredTransactions = useMemo(() => {
-    if (transactionsQuery.isError || transactionsQuery.isPlaceholderData) return [];
-    const transactions = transactionsQuery.data?.transactions ?? [];
-    const query = searchQuery.trim().toLowerCase();
-    return transactions.filter((transaction) => typeof transaction.amount?.amount === "string" &&
-      !!transaction.amount.currency && (!query || transaction.name.toLowerCase().includes(query) ||
-        transaction.originalName?.toLowerCase().includes(query)));
-  }, [transactionsQuery.data, transactionsQuery.isError, transactionsQuery.isPlaceholderData, searchQuery]);
-
-  const selectedTransaction = !alreadyLinked && !transactionsQuery.isLoading
-    ? filteredTransactions.find((transaction) => transaction.id === selectedTransactionId &&
-        (!receiptCurrency || transaction.amount.currency === receiptCurrency))
-    : undefined;
-
-  useLayoutEffect(() => {
-    if (selectedTransactionId && !selectedTransaction) setSelectedTransactionId(null);
-  }, [selectedTransactionId, selectedTransaction]);
-
   const handleAccountChange = (id: string) => {
+    if (!accountRead.isCurrent()) return;
     cancelScan();
-    setSelectedTransactionId(null);
+    matchPicker.clearSelection();
     setAccountId(id);
   };
 
   const handleMatchTransaction = () => {
-    if (closed.current || !receipt || !selectedTransaction || matchReceipt.isPending || createTransaction.isPending) return;
+    if (!mayAct() || !matchPicker.selected || !matchPicker.isCurrent() || isWriting) return;
+    writeInFlight.current = true;
     cancelScan();
     const operation = captureOperationLifetime();
     matchReceipt.mutate(
-      { receiptId, transactionId: selectedTransaction.id },
-      { onSuccess: () => {
-        if (!closed.current && operation === captureOperationLifetime()) handleClose(false);
-      } },
+      { receiptId, transactionId: matchPicker.selected.id },
+      {
+        onSuccess: () => {
+          if (!closed.current && operation === captureOperationLifetime()) handleClose(false);
+        },
+        onSettled: finishWrite,
+      },
     );
   };
 
+  const handleRetryMatching = () => {
+    if (!mayAct() || !canRetryMatching || hasScanPending()) return;
+    writeInFlight.current = true;
+    retryMatch.mutate(receiptId, { onSettled: finishWrite });
+  };
+
   const handleRunOcr = () => {
-    if (!closed.current && !matchReceipt.isPending) runScan();
+    if (mayAct() && canScan && accountRead.isCurrent()) runScan();
   };
 
   const handleCreateTransaction = (data: OcrExtractedData) => {
-    if (closed.current || !receipt || alreadyLinked || createTransaction.isPending || matchReceipt.isPending) return;
+    if (!mayAct() || !accountRead.isCurrent() || alreadyLinked || isWriting) return;
     if (!selectedAccountId || !canPost) {
       toast.error("Select an account with the receipt currency before creating a transaction.");
       return;
@@ -154,6 +144,7 @@ function ReceiptDetail({ receiptId, onOpenChange }: ReceiptDetailModalProps & { 
       toast.error("Enter the total and the date before creating a transaction.");
       return;
     }
+    writeInFlight.current = true;
     cancelScan();
     createTransaction.mutate({
       receiptId,
@@ -165,11 +156,12 @@ function ReceiptDetail({ receiptId, onOpenChange }: ReceiptDetailModalProps & { 
         notes: "Created from receipt scan",
         receiptAction: "reviewed",
       },
-    });
+    }, { onSettled: finishWrite });
   };
 
   const handleDeleteConfirm = () => {
-    if (closed.current) return;
+    if (!mayAct() || !canDelete) return;
+    writeInFlight.current = true;
     cancelScan();
     const operation = captureOperationLifetime();
     deleteReceipt.mutate(receiptId, {
@@ -178,6 +170,7 @@ function ReceiptDetail({ receiptId, onOpenChange }: ReceiptDetailModalProps & { 
         setDeleteDialogOpen(false);
         handleClose(false);
       },
+      onSettled: finishWrite,
     });
   };
 
@@ -186,16 +179,8 @@ function ReceiptDetail({ receiptId, onOpenChange }: ReceiptDetailModalProps & { 
       <DialogContent aria-describedby={undefined} className="max-w-4xl h-[85vh] flex flex-col p-0 gap-0">
         <ReceiptDetailHeader receipt={receipt} />
 
-        {receiptQuery.isLoading ? (
-          <div
-            className="flex-1 flex items-center justify-center"
-            role="status"
-            aria-live="polite"
-          >
-            <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" aria-hidden="true" />
-            <span className="sr-only">Loading receipt details...</span>
-          </div>
-        ) : receipt ? (
+        <ReceiptReadFeedback resource="receipt details" state={detail.state} onRetry={detail.retry} />
+        {receipt && (
           // A phone scrolls the picture, form and footer together; wider screens
           // keep the footer in view and scroll the form alone.
           <div className="flex-1 min-h-0 overflow-y-auto md:overflow-hidden flex flex-col md:flex-row">
@@ -203,6 +188,7 @@ function ReceiptDetail({ receiptId, onOpenChange }: ReceiptDetailModalProps & { 
               receipt={receipt}
               onRunOcr={handleRunOcr}
               isOcrProcessing={isOcrProcessing}
+              canScan={canScan}
               ocrStatus={ocrStatus}
             />
 
@@ -228,13 +214,17 @@ function ReceiptDetail({ receiptId, onOpenChange }: ReceiptDetailModalProps & { 
                   <ReceiptDetailsTab
                     receipt={receipt}
                     accounts={accounts}
-                    accountsLoading={accountsLoading}
+                    accountsState={accountRead.state}
+                    canSelectAccount={accountRead.canWrite}
+                    onRetryAccounts={accountRead.retry}
+                    canScan={canScan}
                     selectedAccountId={selectedAccountId ?? ""}
                     accountCurrency={accountCurrency}
                     receiptCurrency={receiptCurrency}
                     onAccountChange={handleAccountChange}
                     onReviewDirtyChange={setReviewDirty}
                     onRunOcr={handleRunOcr}
+                    retryMatching={showRetryMatching ? { enabled: canRetryMatching, pending: retryMatch.isPending, run: handleRetryMatching } : undefined}
                     onCreateTransaction={handleCreateTransaction}
                   />
                 </TabsContent>
@@ -244,14 +234,8 @@ function ReceiptDetail({ receiptId, onOpenChange }: ReceiptDetailModalProps & { 
                   className="flex-1 p-6 overflow-hidden flex flex-col"
                 >
                   <ReceiptMatchTab
-                    searchQuery={searchQuery}
-                    onSearchQueryChange={setSearchQuery}
-                    transactionDateRange={transactionDateRange}
-                    transactionsLoading={transactionsQuery.isLoading}
-                    filteredTransactions={filteredTransactions}
-                    selectedTransactionId={selectedTransaction?.id ?? null}
-                    canMatch={!alreadyLinked && !createTransaction.isPending}
-                    onToggleTransaction={(id) => setSelectedTransactionId((current) => current === id ? null : id)}
+                    {...matchPicker.props}
+                    canMatch={canAct && !alreadyLinked && !isWriting}
                     onMatchTransaction={handleMatchTransaction}
                     isMatching={matchReceipt.isPending}
                     receiptAmount={receipt.ocrData?.amount}
@@ -263,21 +247,18 @@ function ReceiptDetail({ receiptId, onOpenChange }: ReceiptDetailModalProps & { 
               <ReceiptFooter
                 activeTab={activeTab}
                 receipt={receipt}
-                canPost={canPost && !alreadyLinked && !matchReceipt.isPending}
-                onDelete={() => setDeleteDialogOpen(true)}
+                canPost={canUseAccounts && canPost && !alreadyLinked && !isWriting}
+                canDelete={canDelete}
+                onDelete={() => { if (mayAct() && canDelete) setDeleteDialogOpen(true); }}
                 isCreatingTransaction={createTransaction.isPending}
               />
             </div>
-          </div>
-        ) : (
-          <div className="p-8 text-center text-muted-foreground">
-            Receipt not found
           </div>
         )}
       </DialogContent>
 
       <ReceiptDeleteDialog
-        open={deleteDialogOpen}
+        open={deleteDialogOpen && canDelete}
         onOpenChange={setDeleteDialogOpen}
         onConfirm={handleDeleteConfirm}
         isDeleting={deleteReceipt.isPending}

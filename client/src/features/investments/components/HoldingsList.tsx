@@ -7,14 +7,15 @@ import { differenceInDays } from "date-fns";
 import { RecordInvestmentTransactionModal } from "./RecordInvestmentTransactionModal";
 import type { Holding } from "@/hooks/useInvestments";
 import { UNIT_PRICE_DIGITS } from "@/lib/format";
-import { parseMoneyString, toMoneyNumber } from "@/lib/money";
+import { parseMoneyString } from "@/lib/money";
+import { holdingPrice, holdingReturnPercent, isValuationMoney, type InvestmentCurrencyFormatter } from "../holding-valuation";
 import { isZeroQuantityHolding, useHoldingRemoval } from "./DeleteHoldingDialog";
 import { HouseholdPriceAction } from "./HouseholdSecurityPriceDialog";
 
 interface HoldingsListProps {
   holdings: Holding[];
-  displayCurrency: string;
-  formatCurrency: (amount: number, currency: string, maximumFractionDigits?: number) => string;
+  displayCurrency?: string;
+  formatCurrency: InvestmentCurrencyFormatter;
 }
 
 /** Decimal places a stored share count can have. */
@@ -25,7 +26,6 @@ type SortDirection = "asc" | "desc";
 
 export function HoldingsList({
   holdings,
-  displayCurrency,
   formatCurrency,
 }: HoldingsListProps) {
   const [sortField, setSortField] = useState<SortField>("value");
@@ -42,30 +42,37 @@ export function HoldingsList({
   };
 
   const sortedHoldings = useMemo(() => {
-    return [...holdings].sort((a, b) => {
+    return holdings.map(holding => ({
+      holding,
+      price: holdingPrice(holding),
+      value: isValuationMoney(holding.currentValue) ? holding.currentValue : null,
+      returnPercent: holdingReturnPercent(holding),
+    })).sort((a, b) => {
       let comparison = 0;
 
       switch (sortField) {
         case "name":
-          const nameA = a.security?.symbol || "";
-          const nameB = b.security?.symbol || "";
+          const nameA = a.holding.security?.symbol || "";
+          const nameB = b.holding.security?.symbol || "";
           comparison = nameA.localeCompare(nameB);
           break;
         case "value":
-          comparison = parseMoneyString(a.currentValue?.amount).comparedTo(parseMoneyString(b.currentValue?.amount));
+          if (!a.value) return b.value ? 1 : 0;
+          if (!b.value) return -1;
+          comparison = parseMoneyString(a.value.amount).comparedTo(parseMoneyString(b.value.amount));
           break;
         case "quantity":
-          comparison = parseMoneyString(a.quantity).comparedTo(parseMoneyString(b.quantity));
+          comparison = parseMoneyString(a.holding.quantity).comparedTo(parseMoneyString(b.holding.quantity));
           break;
         case "price":
-          if (a.security?.currentPrice == null) return b.security?.currentPrice == null ? 0 : 1;
-          if (b.security?.currentPrice == null) return -1;
-          comparison = parseMoneyString(a.security.currentPrice).comparedTo(parseMoneyString(b.security.currentPrice));
+          if (!a.price) return b.price ? 1 : 0;
+          if (!b.price) return -1;
+          comparison = parseMoneyString(a.price.amount).comparedTo(parseMoneyString(b.price.amount));
           break;
         case "change":
-          if (a.gainLossPercent == null) return b.gainLossPercent == null ? 0 : 1;
-          if (b.gainLossPercent == null) return -1;
-          comparison = a.gainLossPercent - b.gainLossPercent;
+          if (a.returnPercent === null) return b.returnPercent === null ? 0 : 1;
+          if (b.returnPercent === null) return -1;
+          comparison = a.returnPercent - b.returnPercent;
           break;
       }
 
@@ -128,7 +135,7 @@ export function HoldingsList({
           </tr>
         </thead>
         <tbody className="divide-y divide-border/50">
-          {sortedHoldings.map((h) => (
+          {sortedHoldings.map(({ holding: h, price, value, returnPercent }) => (
             <tr
               key={h.id}
               className="hover:bg-muted/20 group cursor-pointer transition-colors"
@@ -159,12 +166,8 @@ export function HoldingsList({
                         <AlertTriangle className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400" />
                       </div>
                     )}
-                  {/* A stored price has at most 15 digits, so a number shows its four decimal places unchanged. */}
-                  {h.security?.currentPrice == null ? <span className="text-muted-foreground text-xs">No price</span> : formatCurrency(
-                    Number(h.security.currentPrice),
-                    h.security.currency ?? displayCurrency,
-                    UNIT_PRICE_DIGITS,
-                  )}
+                  {price ? formatCurrency(price.amount, price.currency, UNIT_PRICE_DIGITS)
+                    : <span className="text-muted-foreground text-xs">No price</span>}
                 </div>
                 {h.security?.valuationPrice && (
                   <div className="text-xs text-muted-foreground">
@@ -176,20 +179,20 @@ export function HoldingsList({
                 {new Intl.NumberFormat(undefined, { maximumFractionDigits: QUANTITY_DIGITS }).format(h.quantity as `${number}`)}
               </td>
               <td className="px-6 py-4 text-right font-medium tabular-nums">
-                {h.currentValue ? formatCurrency(toMoneyNumber(h.currentValue), h.currentValue.currency)
+                {value ? formatCurrency(value.amount, value.currency)
                   : <span className="text-muted-foreground text-xs">Unavailable</span>}
               </td>
               <td className="px-6 py-4 text-right font-medium tabular-nums">
-                {h.gainLossPercent == null ? <span className="text-muted-foreground text-xs">Unavailable</span> : <span
+                {returnPercent === null ? <span className="text-muted-foreground text-xs">Unavailable</span> : <span
                   className={cn(
                     "inline-flex px-2 py-0.5 rounded-full text-xs",
-                    h.gainLossPercent >= 0
+                    returnPercent >= 0
                       ? "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300"
                       : "bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300",
                   )}
                 >
-                  {h.gainLossPercent > 0 ? "+" : ""}
-                  {h.gainLossPercent.toFixed(1)}%
+                  {returnPercent > 0 ? "+" : ""}
+                  {returnPercent.toFixed(1)}%
                 </span>}
               </td>
               <td className="px-6 py-4 text-right">

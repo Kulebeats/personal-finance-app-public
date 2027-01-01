@@ -10,6 +10,10 @@ import { isPostgresError } from "../../utils/postgresError";
 import { recordRecurringDenomination, withRecurringDefinitionMetadata } from "./RecurringDenomination";
 import { auditRecurringRule, type RecurringAuditRequest } from "./RecurringRuleAudit";
 
+const monthBasedFrequencies = new Set<InsertRecurringTransaction["frequency"]>([
+  "monthly", "quarterly", "semi_annually", "annually", "yearly",
+]);
+
 /** A signed amount DTO is the denomination assertion; current account metadata only validates compatibility. */
 export async function createSignedManualRule(
   data: Omit<InsertRecurringTransaction, "householdId">, actor: HouseholdContext, currency: string,
@@ -17,6 +21,13 @@ export async function createSignedManualRule(
   audit?: RecurringAuditRequest,
 ) {
   if (currency !== "ZMW") throw new ValidationError("Recurring denomination is not supported. Enter a ZMW amount or wait for multi-currency recurring support.");
+  const usesDayOfMonth = monthBasedFrequencies.has(data.frequency) ||
+    (data.frequency === "custom" && (data.intervalUnit === "months" || data.intervalUnit === "years"));
+  // Keep the first due day's anchor when a later occurrence falls in a shorter month.
+  const dayOfMonth = data.dayOfMonth === undefined && usesDayOfMonth
+    ? new Date(data.nextDueDate).getUTCDate()
+    : data.dayOfMonth;
+
   for (let attempt = 1; ; attempt++) {
     try {
       return await db.transaction(async tx => {
@@ -37,7 +48,9 @@ export async function createSignedManualRule(
           const [merchant] = await tx.select({ id: merchants.id }).from(merchants).where(and(eq(merchants.id, data.merchantId), eq(merchants.householdId, actor.householdId))).for("share");
           if (!merchant) throw new NotFoundError("Merchant");
         }
-        const [rule] = await tx.insert(recurringTransactions).values({ ...data, householdId: actor.householdId, detectionMethod: "manual" }).returning();
+        const [rule] = await tx.insert(recurringTransactions).values({
+          ...data, dayOfMonth, householdId: actor.householdId, detectionMethod: "manual",
+        }).returning();
         await recurringRepository.logHistory({ recurringTransactionId: rule.id, action: "created", newState: rule, performedBy: actor.userId }, tx);
         await recordRecurringDenomination(tx, rule, currency, actor.userId, "manual_creation");
         if (audit) await auditRecurringRule(tx, "CREATE", rule.id, actor, audit, { newValue: { name: rule.name, amount: rule.amount } });

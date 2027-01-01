@@ -33,8 +33,12 @@ export interface GoalProjectionCalculatorInput {
 export interface GoalProjectionCalculatorResult {
   /** Inflation-adjusted (real) projected balance at the end of the horizon. */
   projectedAmount: number;
+  /** Projected balance at the end of the horizon, before inflation. */
+  nominalAmount: number;
   /** Sum of the starting balance plus every monthly contribution made. */
   totalContributed: number;
+  /** Growth earned, before inflation: `nominalAmount` less `totalContributed`. */
+  totalInterest: number;
   /**
    * Monthly contribution needed to reach `targetAmount` (nominal) by the
    * end of the horizon, given the projection's other inputs.
@@ -60,7 +64,9 @@ export function calculateGoalProjection(
 
   return {
     projectedAmount: scenario.realEndBalance,
+    nominalAmount: scenario.endBalance,
     totalContributed: scenario.totalContributed,
+    totalInterest: scenario.totalInterest,
     requiredMonthlyContribution:
       input.targetAmount === undefined
         ? null

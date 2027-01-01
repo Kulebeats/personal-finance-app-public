@@ -4,17 +4,19 @@
 // in a total nor in the by-type breakdown, and no two figures it is given
 // differ by the private amount. Real HTTP + Postgres + worker.
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import Decimal from "decimal.js";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db, pool } from "../../../db";
 import { accounts, fxRates, netWorthSnapshots, users } from "@shared/schema";
 import { getTestApp } from "../../../__tests__/fixtures";
 import { hashPassword } from "../../../auth";
 import { createFXRateRepository, createFXRateService, setGlobalFXService } from "../../../core/calculations";
 import { analyticsCache } from "../../../services/AnalyticsCache";
+import { calendarClock } from "../../../services/householdCalendarToday";
 import { snapshotWorker } from "../../../jobs/snapshotWorker";
+import * as viewerSnapshots from "../../../repositories/reports/netWorthViewerSnapshots";
 
 type Role = "owner" | "admin" | "member";
 const householdId = randomUUID(), sharedId = randomUUID(), privateId = randomUUID();
@@ -127,11 +129,112 @@ describe("A-47 net-worth history and breakdown follow current account visibility
     expect(breakdown(body)).toHaveLength(2);
   });
 
+  it.each(["GET", "POST"] as const)("%s custom net worth keeps each viewer's recorded balances inside the requested dates", async method => {
+    const readChart = async (role: Role, dates: typeof range) => {
+      const params = { ...dates, chartType: "line", primaryMetric: "netWorth", period: "monthly" };
+      const req = method === "GET"
+        ? request(app).get("/api/reports/custom").query(params)
+        : request(app).post("/api/reports/custom").send(params);
+      const { body } = await req.set(people.get(role)!.headers).expect(200);
+      expect(body.success).toBe(true);
+      return body.data;
+    };
+
+    const yearBeforeCaptures = Number(earlier.slice(0, 4)) - 1;
+    const priorYear = { from: `${yearBeforeCaptures}-01-01`, to: `${yearBeforeCaptures}-12-31` };
+    for (const [role, balance] of [["owner", 100], ["admin", 877]] as const) {
+      const recorded = await readChart(role, range);
+      expect(recorded.config).toMatchObject({ primaryMetric: "netWorth", period: "monthly" });
+      expect(recorded.data).toEqual([{ label: earlier, primary: balance }, { label: today, primary: balance }]);
+      expect(recorded.netWorth).toEqual({
+        status: "recorded", asOf: today, value: zmw(balance.toFixed(2)), change: { from: earlier, amount: zmw("0.00") },
+      });
+      expect(recorded.totals).toEqual({ primary: balance, average: balance });
+
+      const absent = await readChart(role, priorYear);
+      expect(absent.data).toEqual([]);
+      expect(absent.netWorth).toEqual({ status: "not_recorded", asOf: null, value: null, change: null });
+      expect(absent.totals).toEqual({ primary: 0 });
+      expect(amounts(absent)).toEqual([]);
+    }
+  }, 60_000);
+
   it("a member peer's own-scope report never carries the private savings", async () => {
     const body = await netWorth("member");
     expect(JSON.stringify(body)).not.toMatch(/"(777|877)\.00"/);
     expectNotDerivable(body, "777.00");
   });
+
+  it("uses one viewer snapshot for both comparison periods as a peer account becomes private", async () => {
+    const year = Number(today.slice(0, 4));
+    const priorDay = `${year - 1}-01-01`;
+    const priorId = randomUUID();
+    const header = people.get("owner")!.headers;
+    const params = { from: `${year}-01-01`, to: `${year}-12-31`, chartType: "line", primaryMetric: "netWorth", showComparison: "true" };
+    const [captured] = await db.select().from(netWorthSnapshots)
+      .where(and(eq(netWorthSnapshots.householdId, householdId), eq(netWorthSnapshots.date, today)));
+    const [startingAccount] = await db.select({ isPrivate: accounts.isPrivate }).from(accounts).where(eq(accounts.id, privateId));
+    expect(startingAccount.isPrivate).toBe(true);
+    const { id: _id, createdAt: _createdAt, ...copy } = captured;
+    const realRead = viewerSnapshots.readViewerSnapshots;
+    const read = vi.spyOn(viewerSnapshots, "readViewerSnapshots");
+    const clock = vi.spyOn(calendarClock, "now").mockReturnValue(new Date(`${today}T12:00:00Z`));
+    try {
+      await db.insert(netWorthSnapshots).values({ ...copy, id: priorId, date: priorDay,
+        provenance: { ...(captured.provenance as Record<string, unknown>), captureId: randomUUID(), date: priorDay } });
+      await db.update(accounts).set({ isPrivate: false }).where(eq(accounts.id, privateId));
+      const flipAfterRead = async (...args: Parameters<typeof realRead>) => {
+        const rows = await realRead(...args);
+        // Commit the visibility change after the first history read but before the chart is returned.
+        await db.update(accounts).set({ isPrivate: true }).where(eq(accounts.id, privateId));
+        return rows;
+      };
+      read.mockImplementationOnce(flipAfterRead);
+
+      const run = async (scope?: "mine") => (await request(app).get("/api/reports/custom").set(header)
+        .query(scope ? { ...params, scope } : params).expect(200)).body.data;
+      const before = await run();
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(before.comparison).toMatchObject({ current: { asOf: today, value: zmw("877.00") }, previous: { asOf: priorDay, value: zmw("877.00") } });
+      expect(before.totals.primary).toBe(877);
+
+      const after = await run();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(after.comparison).toMatchObject({ current: { asOf: today, value: zmw("100.00") }, previous: { asOf: priorDay, value: zmw("100.00") } });
+      expect(after.totals.primary).toBe(100);
+      expectNotDerivable(after, "777.00");
+
+      const currentOnly = await run("mine");
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(currentOnly.netWorth).toEqual({ status: "live", asOf: today, value: zmw("100.00"), change: null });
+      expect(currentOnly.comparison).toBeNull();
+      expect(currentOnly.data).toEqual([]);
+      expect(currentOnly.totals).toEqual({ primary: 0 });
+
+      await db.update(accounts).set({ isPrivate: false }).where(eq(accounts.id, privateId));
+      read.mockImplementationOnce(flipAfterRead);
+      const annual = async () => (await request(app).get("/api/reports/annual").set(header)
+        .query({ year, compareYear: year - 1, scope: "household" }).expect(200)).body.data;
+
+      const annualBefore = await annual();
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(annualBefore.netWorthInYear).toMatchObject({ status: "recorded", asOf: today, value: zmw("877.00") });
+      expect(annualBefore.comparison.netWorthChangePct).toBe(0);
+      expect(annualBefore.comparison.noBasis).not.toContain("netWorth");
+
+      const annualAfter = await annual();
+      expect(read).toHaveBeenCalledTimes(4);
+      expect(annualAfter.netWorthInYear).toMatchObject({ status: "recorded", asOf: today, value: zmw("100.00") });
+      expect(annualAfter.comparison.netWorthChangePct).toBe(0);
+      expect(annualAfter.comparison.noBasis).not.toContain("netWorth");
+      expectNotDerivable(annualAfter, "777.00");
+    } finally {
+      read.mockRestore();
+      clock.mockRestore();
+      await db.update(accounts).set({ isPrivate: startingAccount.isPrivate }).where(eq(accounts.id, privateId));
+      await db.delete(netWorthSnapshots).where(eq(netWorthSnapshots.id, priorId));
+    }
+  }, 60_000);
 
   it("after a later privacy change, the earlier history follows today's visibility", async () => {
     const before = await netWorthChanges("admin");

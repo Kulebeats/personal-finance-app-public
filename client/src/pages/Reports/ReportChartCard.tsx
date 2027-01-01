@@ -4,7 +4,9 @@ import { Loader2 } from "lucide-react";
 import { userErrorMessage } from "@/lib/errorCopy";
 import { cn } from "@/lib/utils";
 import { WidgetErrorState } from "@/components/dashboard/WidgetErrorState";
+import { useSettings } from "@/contexts/SettingsContext";
 import type { useDrillDown } from "@/hooks/use-drilldown";
+import { useReportsNetWorth } from "@/hooks/use-reports";
 import {
   SpendingSection,
   CashFlowDrilldownPanel,
@@ -36,6 +38,23 @@ interface ReportChartCardProps {
   drillDown: ReturnType<typeof useDrillDown>["drillDown"];
   activeTabError: TabStatus["activeTabError"];
   activeTabRefetch: TabStatus["activeTabRefetch"];
+}
+
+function ReportNetWorth({ dateRange, reportsData, activeTabRefetch }: Pick<
+  ReportChartCardProps, "dateRange" | "reportsData" | "activeTabRefetch"
+>) {
+  const range = { ...dateRange, interval: "month" } as const;
+  const { numberFormat } = useSettings();
+  // Observe the existing request status without enabling a second read.
+  const { fetchStatus } = useReportsNetWorth(range, { enabled: false });
+  return <NetWorthSection
+    report={reportsData.netWorthData}
+    range={range}
+    numberFormat={numberFormat}
+    isLoading={reportsData.isLoading.netWorth || fetchStatus === "fetching"}
+    isPaused={fetchStatus === "paused"}
+    onRetry={() => { void activeTabRefetch?.(); }}
+  />;
 }
 
 /** Chart card for the Reports tabs other than annual and merchants. */
@@ -126,11 +145,7 @@ export function ReportChartCard({
               />
             )}
             {activeTab === "net-worth" && (
-              <NetWorthSection
-                data={reportsData.netWorthLineData}
-                isLoading={reportsData.isLoading.netWorth}
-                currency={reportsData.currency}
-              />
+              <ReportNetWorth dateRange={dateRange} reportsData={reportsData} activeTabRefetch={activeTabRefetch} />
             )}
             {activeTab === "savings" && (
               <SavingsSection

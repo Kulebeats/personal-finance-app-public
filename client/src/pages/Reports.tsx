@@ -20,6 +20,7 @@ import { toast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { WidgetErrorState } from "@/components/dashboard/WidgetErrorState";
 import { userErrorMessage } from "@/lib/errorCopy";
+import { MerchantsFilters } from "@/features/reports/components/MerchantsFilters";
 
 // Feature module imports
 import {
@@ -34,6 +35,7 @@ import {
 import { useActiveReportTabStatus } from "./Reports/useActiveReportTabStatus";
 import { buildReportExportRequest } from "./Reports/buildReportExportRequest";
 import { ReportChartCard } from "./Reports/ReportChartCard";
+import { isCurrentExportOperation } from "@/features/reports/hooks/useReportExportHistory";
 
 export default function Reports() {
   // Core state
@@ -100,8 +102,9 @@ export default function Reports() {
   };
 
   const exportDisabled = activeTab === "merchants" && !merchantData.merchantBreakdownAvailable;
+  const merchantStatus = merchantData.merchantBreakdownStatus ?? "ready";
   const handleExport = async () => {
-    if (exportDisabled) return;
+    if (exportDisabled || (activeTab === "merchants" && merchantData.canExportCurrentView?.() === false)) return;
     const operation = captureOperationLifetime();
     const { reportType, payload } = buildReportExportRequest({
       activeTab,
@@ -116,10 +119,11 @@ export default function Reports() {
         format: "csv",
         ...payload,
       });
+      if (!isCurrentExportOperation(operation)) return;
+      void reportsData.refreshExportHistory(operation).catch(() => { /* The history card reports list failures. */ });
       await downloadProtectedResource(getReportsExportDownloadUrl(exportId), undefined, operation);
     } catch (error) {
-      // FIX UX-REPORTS-EXPORT-001: Add toast notification for export failures
-      console.error(error);
+      if (!isCurrentExportOperation(operation)) return;
       toast({
         title: "Export Failed",
         description: userErrorMessage(error, "The report could not be exported. Try again."),
@@ -167,8 +171,11 @@ export default function Reports() {
 
         {showExportHistory && (
           <ExportHistory
-            exports={reportsData.exportHistory?.exports ?? []}
+            exports={reportsData.exportHistory?.exports}
             isLoading={reportsData.isLoading.exportHistory}
+            isPaused={reportsData.exportHistoryPaused}
+            onRetry={reportsData.refetch.exportHistory}
+            canDownload={reportsData.canDownloadExport}
             onClose={() => setShowExportHistory(false)}
           />
         )}
@@ -188,8 +195,23 @@ export default function Reports() {
         {activeTab === "annual" ? (
           <AnnualDashboard aggregation={aggregation} />
         ) : activeTab === "merchants" ? (
-          <Card className="p-6 shadow-sm min-h-[600px] flex flex-col">
-            <MerchantsSection
+          <Card className="p-6 shadow-sm min-h-[600px] flex flex-col gap-6">
+            {/* One toolbar for every state: a second copy would close an open filter when the data arrives. */}
+            <MerchantsFilters filters={merchantData.filters} />
+            {merchantStatus === "error" ? (
+              <WidgetErrorState
+                title="Unable to load merchant spending"
+                message="Merchant spending could not be loaded for this range."
+                onRetry={merchantData.retryMerchantBreakdown}
+                className="border-none shadow-none"
+              />
+            ) : merchantStatus !== "ready" ? (
+              <p role="status" className="text-sm text-muted-foreground">
+                {merchantStatus === "paused"
+                  ? "Waiting for a connection to load merchant spending."
+                  : "Loading merchant spending…"}
+              </p>
+            ) : <MerchantsSection
               items={merchantData.items}
               categoryItems={merchantData.categoryItems}
               trendData={merchantData.trendData}
@@ -197,13 +219,15 @@ export default function Reports() {
               categoryTotal={merchantData.categoryTotal}
               selectedMerchantId={merchantData.selectedMerchantId}
               selectedMerchantLabel={merchantData.selectedMerchantLabel}
+              noMerchantSelected={merchantData.noMerchantSelected}
               onMerchantSelect={merchantData.onMerchantSelect}
               isLoading={merchantData.isLoading}
               isCategoryLoading={merchantData.isCategoryLoading}
               isTrendLoading={merchantData.isTrendLoading}
+              categoryRead={merchantData.categoryRead}
+              trendRead={merchantData.trendRead}
               currency={reportsData.currency}
-              filters={merchantData.filters}
-            />
+            />}
           </Card>
         ) : (
           <ReportChartCard

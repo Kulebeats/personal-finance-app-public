@@ -1,12 +1,22 @@
+import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
 import { useGoalsData } from "../hooks/useGoalsData";
 import { useGoals } from "@/hooks/useGoals";
 
 // Mock the hooks
-vi.mock("@/hooks/useGoals", () => ({
+vi.mock("@/hooks/useGoals", async (original) => ({
+  ...await original<typeof import("@/hooks/useGoals")>(),
   useGoals: vi.fn(),
 }));
+
+const renderGoalsData = () => {
+  const client = new QueryClient();
+  return renderHook(() => useGoalsData(), {
+    wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+};
 
 describe("useGoalsData", () => {
   it("returns filtered and sorted goals", () => {
@@ -23,7 +33,7 @@ describe("useGoalsData", () => {
       refetch: vi.fn(),
     });
 
-    const { result } = renderHook(() => useGoalsData());
+    const { result } = renderGoalsData();
 
     expect(result.current.isLoading).toBe(false);
     expect(result.current.saveUpGoals).toHaveLength(2);
@@ -44,7 +54,7 @@ describe("useGoalsData", () => {
       isLoading: true,
       error: null,
     });
-    const { result } = renderHook(() => useGoalsData());
+    const { result } = renderGoalsData();
     expect(result.current.isLoading).toBe(true);
     expect(result.current.saveUpGoals).toHaveLength(0);
   });

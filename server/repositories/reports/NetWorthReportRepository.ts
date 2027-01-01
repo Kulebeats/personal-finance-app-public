@@ -20,11 +20,11 @@ import type { ReportsNetWorthChangesResponse, ReportsNetWorthResponse } from "@s
 import { isCurrencyCode } from "@shared/denomination";
 import { Money, toMoneyDto } from "../../core/money";
 import type { ReportsNetWorthQuery } from "../../modules/reports/reports.validation";
-import type { QueryWithUser } from "./types";
+import type { DateRangeFilter, QueryWithUser } from "./types";
 import { ForbiddenError } from "../../core/errors";
 import { netWorthOf } from "../../core/money/wealth-totals";
 import { readNetWorthTotals } from "../AccountSummaryRead";
-import { readViewerSnapshots } from "./netWorthViewerSnapshots";
+import { readViewerSnapshots, type ViewerSnapshot } from "./netWorthViewerSnapshots";
 import { householdToday } from "../../services/householdCalendarToday";
 import { missingMonths, monthOf, monthsBetween } from "./netWorthGaps";
 import Decimal from "decimal.js";
@@ -54,77 +54,101 @@ export class NetWorthReportRepository extends BaseReportRepository {
   ): Promise<ReportsNetWorthResponse> {
     const { from, to, interval = "month", scope = "household", userId } = query;
     const currency = await this.getHouseholdCurrency(householdId);
-    const toMoneyValue = (value: Money | Decimal | number | string) =>
-      toMoneyDtoSafe(value, currency);
-
     if (!userId) throw new ForbiddenError("Net worth requires a signed-in reader");
 
     // A-47: stored history as this reader may see it today. Stored totals
     // only when no account is hidden from the reader; otherwise re-derived
     // per account (see netWorthViewerSnapshots).
     if (scope !== "mine") {
-      const snapshotCurrencyExpr = sql`COALESCE(${netWorthSnapshots.currency}, ${currency}::text)`;
-      const fxRateExpr = this.buildFxRateExpr(
-        snapshotCurrencyExpr,
-        currency,
-        sql`${netWorthSnapshots.date}`,
-        { householdId, nullOnMissing: true, asOf: true },
-      );
-      const snapshots = await readViewerSnapshots(householdId, userId, { from, to }, fxRateExpr);
-
-      if (snapshots.length > 0) {
-        const normalizedSnapshots = snapshots.map((snapshot) => {
-          const snapshotCurrency = this.getEffectiveCurrency(snapshot.currency, null, currency);
-          const fxRate = this.resolveSnapshotFxRate(snapshotCurrency, currency, snapshot.fxRate, snapshot.date);
-          const convert = (money: Money) =>
-            snapshotCurrency === currency
-              ? new Money(money.amount, currency)
-              : new Money(money.amount.times(fxRate), currency);
-          const byType = (totals: Record<string, Money> | null) =>
-            totals && Object.entries(totals).map(([type, value]) => ({ type, value: toMoneyValue(convert(value)) }));
-          return {
-            date: snapshot.date,
-            netWorth: convert(snapshot.netWorth),
-            assets: convert(snapshot.assets),
-            liabilities: convert(snapshot.liabilities),
-            assetsByType: byType(snapshot.assetsByType),
-            liabilitiesByType: byType(snapshot.liabilitiesByType),
-          };
-        });
-
-        const latest = normalizedSnapshots[normalizedSnapshots.length - 1];
-        const line = (id: string, color: string, pick: (s: (typeof normalizedSnapshots)[number]) => Money) => ({
-          id,
-          data: normalizedSnapshots.map((s) => ({ x: s.date, y: toMoneyValue(pick(s)) })),
-          color,
-        });
-
-        return {
-          range: {
-            from,
-            to,
-            interval: interval as "day" | "month",
-            baseCurrency: currency,
-          },
-          latest: {
-            date: latest.date,
-            netWorth: toMoneyValue(latest.netWorth),
-            assets: toMoneyValue(latest.assets),
-            liabilities: toMoneyValue(latest.liabilities),
-          },
-          series: [
-            line("Net Worth", "#8b5cf6", (s) => s.netWorth),
-            line("Assets", "#10b981", (s) => s.assets),
-            line("Liabilities", "#f43f5e", (s) => s.liabilities),
-          ],
-          breakdown: latest.assetsByType
-            ? { assetsByType: latest.assetsByType, liabilitiesByType: latest.liabilitiesByType ?? [] }
-            : undefined,
-          historyCoverage: "snapshots",
-        };
-      }
+      const snapshots = await this.readHistory(householdId, userId, currency, { from, to });
+      const recorded = this.recordedNetWorth(snapshots, { from, to, interval, baseCurrency: currency });
+      if (recorded) return recorded;
     }
 
+    return this.liveNetWorth(householdId, userId, { from, to, interval, baseCurrency: currency });
+  }
+
+  /** Both periods must be recorded under the same reader visibility snapshot to be comparable. */
+  async getNetWorthComparison(
+    householdId: string,
+    query: QueryWithUser<ReportsNetWorthQuery>,
+    previousRange: DateRangeFilter,
+  ): Promise<{ current: ReportsNetWorthResponse; previous: ReportsNetWorthResponse | null }> {
+    const { from, to, interval = "month", scope = "household", userId } = query;
+    const currency = await this.getHouseholdCurrency(householdId);
+    if (!userId) throw new ForbiddenError("Net worth requires a signed-in reader");
+    const range = { from, to, interval, baseCurrency: currency };
+    if (scope !== "mine") {
+      const snapshots = await this.readHistory(householdId, userId, currency, { from, to }, previousRange);
+      const inRange = ({ from, to }: DateRangeFilter) => snapshots.filter(({ date }) => date >= from && date <= to);
+      const current = this.recordedNetWorth(inRange(range), range);
+      if (current) {
+        const previous = this.recordedNetWorth(inRange(previousRange), { ...range, ...previousRange });
+        return { current, previous };
+      }
+    }
+    // The authorized live fallback has no comparison basis from the same visibility snapshot.
+    return { current: await this.liveNetWorth(householdId, userId, range), previous: null };
+  }
+
+  private readHistory(householdId: string, userId: string, currency: string, range: DateRangeFilter, previousRange?: DateRangeFilter) {
+    const snapshotCurrencyExpr = sql`COALESCE(${netWorthSnapshots.currency}, ${currency}::text)`;
+    const fxRateExpr = this.buildFxRateExpr(
+      snapshotCurrencyExpr, currency, sql`${netWorthSnapshots.date}`, { householdId, nullOnMissing: true, asOf: true },
+    );
+    return previousRange
+      ? readViewerSnapshots(householdId, userId, range, fxRateExpr, previousRange)
+      : readViewerSnapshots(householdId, userId, range, fxRateExpr);
+  }
+
+  private recordedNetWorth(snapshots: ViewerSnapshot[], range: ReportsNetWorthResponse["range"]): ReportsNetWorthResponse | null {
+    if (!snapshots.length) return null;
+    const currency = range.baseCurrency;
+    const toMoneyValue = (value: Money) => toMoneyDtoSafe(value, currency);
+    const normalizedSnapshots = snapshots.map((snapshot) => {
+      const snapshotCurrency = this.getEffectiveCurrency(snapshot.currency, null, currency);
+      const fxRate = this.resolveSnapshotFxRate(snapshotCurrency, currency, snapshot.fxRate, snapshot.date);
+      const convert = (money: Money) => snapshotCurrency === currency
+        ? new Money(money.amount, currency) : new Money(money.amount.times(fxRate), currency);
+      const byType = (totals: Record<string, Money> | null) =>
+        totals && Object.entries(totals).map(([type, value]) => ({ type, value: toMoneyValue(convert(value)) }));
+      return {
+        date: snapshot.date,
+        netWorth: convert(snapshot.netWorth),
+        assets: convert(snapshot.assets),
+        liabilities: convert(snapshot.liabilities),
+        assetsByType: byType(snapshot.assetsByType),
+        liabilitiesByType: byType(snapshot.liabilitiesByType),
+      };
+    });
+    const latest = normalizedSnapshots[normalizedSnapshots.length - 1];
+    const line = (id: string, color: string, pick: (s: (typeof normalizedSnapshots)[number]) => Money) => ({
+      id,
+      data: normalizedSnapshots.map((s) => ({ x: s.date, y: toMoneyValue(pick(s)) })),
+      color,
+    });
+    return {
+      range,
+      latest: {
+        date: latest.date,
+        netWorth: toMoneyValue(latest.netWorth),
+        assets: toMoneyValue(latest.assets),
+        liabilities: toMoneyValue(latest.liabilities),
+      },
+      series: [
+        line("Net Worth", "#8b5cf6", (s) => s.netWorth),
+        line("Assets", "#10b981", (s) => s.assets),
+        line("Liabilities", "#f43f5e", (s) => s.liabilities),
+      ],
+      breakdown: latest.assetsByType
+        ? { assetsByType: latest.assetsByType, liabilitiesByType: latest.liabilitiesByType ?? [] }
+        : undefined,
+      historyCoverage: "snapshots",
+    };
+  }
+
+  private async liveNetWorth(householdId: string, userId: string, range: ReportsNetWorthResponse["range"]): Promise<ReportsNetWorthResponse> {
+    const toMoneyValue = (value: Money) => toMoneyDtoSafe(value, range.baseCurrency);
     // Fallback (FIN-14): today's value from the account summary's valuation
     // (accounts, holdings, T-bills, pensions, bonds; liabilities as signed
     // debt). If those classes cannot be valued the account balances come back
@@ -137,12 +161,7 @@ export class NetWorthReportRepository extends BaseReportRepository {
     const today = totals.valuationDate;
 
     return {
-      range: {
-        from,
-        to,
-        interval: interval as "day" | "month",
-        baseCurrency: currency,
-      },
+      range,
       latest: {
         date: today,
         netWorth: toMoneyValue(netWorth),

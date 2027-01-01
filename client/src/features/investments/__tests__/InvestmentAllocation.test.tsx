@@ -26,7 +26,7 @@ vi.mock("recharts", () => {
 });
 
 describe("InvestmentAllocation", () => {
-  const mockFormatCurrency = (val: number, curr: string) => `${curr} ${val}`;
+  const mockFormatCurrency = (val: number | `${number}`, curr: string) => `${curr} ${val}`;
   const mockData = [
     { name: "Stocks", value: 60, amount: 6000, color: "#000" },
     { name: "Bonds", value: 40, amount: 4000, color: "#111" },

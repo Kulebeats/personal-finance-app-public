@@ -5,15 +5,17 @@
  * Uses the API client for server-backed data.
  */
 
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, type QueryClient, type QueryFilters } from "@tanstack/react-query";
 import {
   tagsApi,
+  type ApiError,
   type Tag,
   type CreateTagInput,
   type UpdateTagInput,
   type TransactionTagInfo,
 } from "../lib/api";
 import { useToast } from "@/hooks/use-toast";
+import { captureOperationLifetime } from "@/lib/operation-lifetime";
 
 // Query keys
 export const tagKeys = {
@@ -24,6 +26,44 @@ export const tagKeys = {
   transactionTags: (transactionId: string) =>
     [...tagKeys.all, "transaction", transactionId] as const,
 };
+
+const transactionReads = { queryKey: ["transactions"] };
+const tagAffectedTransactionReads: QueryFilters = {
+  ...transactionReads,
+  predicate: ({ queryKey: [, kind, , , filters] }) => {
+    if (kind === "summary") {
+      return !!filters && typeof filters === "object" && "tagIds" in filters &&
+        Array.isArray(filters.tagIds) && filters.tagIds.length > 0;
+    }
+    // The older useTransactionsQuery puts its filters directly after "transactions".
+    return kind === "list" || kind === "infinite" || (typeof kind === "object" && kind !== null);
+  },
+};
+
+async function refreshTagTransactionReads(queryClient: QueryClient, includeOtherReads = false, transactionId?: string) {
+  const operation = captureOperationLifetime();
+  const reads: QueryFilters[] = [includeOtherReads ? transactionReads : tagAffectedTransactionReads];
+  if (transactionId) reads.push({ queryKey: tagKeys.transactionTags(transactionId) });
+  // Refetching alone can join a request that started before a tag link changed.
+  await Promise.all(reads.map(read => queryClient.cancelQueries(read)));
+  if (captureOperationLifetime() === operation && operation?.active !== false) {
+    for (const read of reads) void queryClient.invalidateQueries(read);
+  }
+}
+
+function refreshTagLinkReads(queryClient: QueryClient, transactionId: string, error: ApiError | null) {
+  const status = error?.status;
+  const recheckLink = status === undefined || status === 408 || (status >= 500 && status < 600);
+  return refreshTagTransactionReads(queryClient, !error, recheckLink ? transactionId : undefined);
+}
+
+async function refreshTagsAfterRemoval(queryClient: QueryClient) {
+  const operation = captureOperationLifetime();
+  await queryClient.cancelQueries({ queryKey: [...tagKeys.all, "transaction"] });
+  if (captureOperationLifetime() === operation && operation?.active !== false) {
+    void queryClient.invalidateQueries({ queryKey: tagKeys.all });
+  }
+}
 
 /**
  * Hook to list all tags
@@ -172,7 +212,8 @@ export function useDeleteTag() {
       });
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: tagKeys.all });
+      void refreshTagsAfterRemoval(queryClient);
+      void refreshTagTransactionReads(queryClient);
     },
   });
 }
@@ -202,13 +243,10 @@ export function useAddTagsToTransaction() {
       transactionId: string;
       tagIds: string[];
     }) => tagsApi.addTagsToTransaction(transactionId, tagIds),
-    onSuccess: (_, { transactionId }) => {
-      queryClient.invalidateQueries({
-        queryKey: tagKeys.transactionTags(transactionId),
-      });
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: tagKeys.list() }); // Update usage counts
-      queryClient.invalidateQueries({ queryKey: ["transactions"] }); // Update transaction list
     },
+    onSettled: (_, error, { transactionId }) => refreshTagLinkReads(queryClient, transactionId, error),
   });
 }
 
@@ -226,13 +264,10 @@ export function useSetTransactionTags() {
       transactionId: string;
       tagIds: string[];
     }) => tagsApi.setTransactionTags(transactionId, tagIds),
-    onSuccess: (_, { transactionId }) => {
-      queryClient.invalidateQueries({
-        queryKey: tagKeys.transactionTags(transactionId),
-      });
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: tagKeys.list() }); // Update usage counts
-      queryClient.invalidateQueries({ queryKey: ["transactions"] }); // Update transaction list
     },
+    onSettled: (_, error, { transactionId }) => refreshTagLinkReads(queryClient, transactionId, error),
   });
 }
 
@@ -250,13 +285,10 @@ export function useRemoveTagFromTransaction() {
       transactionId: string;
       tagId: string;
     }) => tagsApi.removeTagFromTransaction(transactionId, tagId),
-    onSuccess: (_, { transactionId }) => {
-      queryClient.invalidateQueries({
-        queryKey: tagKeys.transactionTags(transactionId),
-      });
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: tagKeys.list() }); // Update usage counts
-      queryClient.invalidateQueries({ queryKey: ["transactions"] }); // Update transaction list
     },
+    onSettled: (_, error, { transactionId }) => refreshTagLinkReads(queryClient, transactionId, error),
   });
 }
 
@@ -310,8 +342,8 @@ export function useMergeTags() {
       });
     },
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: tagKeys.all });
-      queryClient.invalidateQueries({ queryKey: ["transactions"] });
+      void refreshTagsAfterRemoval(queryClient);
+      void refreshTagTransactionReads(queryClient, true);
     },
   });
 }

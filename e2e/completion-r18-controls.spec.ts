@@ -72,6 +72,12 @@ async function escapeFrom(page: Page, layer: Locator): Promise<void> {
   await expect.poll(() => layer.evaluate((element) => element.contains(document.activeElement)), {
     message: "the opened layer has taken focus",
   }).toBe(true);
+  // A modal Radix layer ignores Escape until the render after it takes focus. That render
+  // also sets its own pointer-events, while the page behind it has them off.
+  await expect.poll(() => layer.evaluate((element) => document.body.style.pointerEvents !== "none" ||
+    element.closest<HTMLElement>('[style*="pointer-events: auto"]') !== null), {
+    message: "the opened layer listens for Escape",
+  }).toBe(true);
   await page.keyboard.press("Escape");
 }
 
@@ -313,6 +319,7 @@ const PRIMARY_PAGES: PrimaryPage[] = [
       await expect(page.getByRole("tablist", { name: "Filter categories", exact: true })).toHaveCount(0);
     }),
     control("button", "Filter presets", expands),
+    control("button", "Select transactions", renames("Select transactions", "Done selecting transactions")),
     control("button", "Import", opensDialog("Import transactions")),
     control("button", "Add Transaction", opensDialog("Add Transaction")),
     control("button", "Group transactions by date", renames("Group transactions by date", "Switch to flat list view")),

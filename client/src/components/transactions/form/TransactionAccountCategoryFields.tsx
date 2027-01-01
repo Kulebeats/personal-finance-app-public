@@ -53,7 +53,7 @@ export function TransactionAccountCategoryFields({
   const filteredCategories = useMemo(() => {
     if (isTransferMode) return [];
     if (type === "expense") {
-      return categories.filter((c) => c.groupType === "expenses");
+      return categories.filter((c) => c.groupType === "expense" || c.groupType === "expenses");
     }
     if (type === "income") {
       return categories.filter((c) => c.groupType === "income");
@@ -165,7 +165,7 @@ export function TransactionAccountCategoryFields({
               <FormLabel>Category</FormLabel>
               <Select
                 onValueChange={field.onChange}
-                value={field.value}
+                value={field.value ?? ""}
                 disabled={isLoading.categories}
               >
                 <FormControl>

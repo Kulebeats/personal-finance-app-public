@@ -9,6 +9,7 @@ import {
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { PayoffScenario } from "@/hooks/useGoals";
+import { calendarDateAsLocalDate } from "@/lib/calendarZone";
 
 type ScenarioKey =
   | "minimum"
@@ -21,13 +22,6 @@ interface GoalProgressChartProps {
   scenarioData: PayoffScenario | null;
   scenarioKey: ScenarioKey;
   formatCurrency: (amount: number) => string;
-}
-
-function formatDate(value?: string | null) {
-  if (!value) return "";
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toLocaleDateString();
 }
 
 export function GoalProgressChart({
@@ -73,6 +67,10 @@ export function GoalProgressChart({
     return <div className="text-sm text-muted-foreground">No payoff data.</div>;
   }
 
+  // A plan that never clears the debt has no total.
+  const formatTotal = (amount: number | null) =>
+    amount === null || scenarioData.payoffDate === null ? "N/A" : formatCurrency(amount);
+
   return (
     <>
       <div className="grid gap-3 md:grid-cols-2">
@@ -87,7 +85,7 @@ export function GoalProgressChart({
             <div className="text-xs text-muted-foreground">Payoff date</div>
             <div className="text-sm font-semibold">
               {scenarioData.payoffDate
-                ? formatDate(scenarioData.payoffDate)
+                ? calendarDateAsLocalDate(scenarioData.payoffDate).toLocaleDateString()
                 : "N/A"}
             </div>
           </div>
@@ -104,13 +102,13 @@ export function GoalProgressChart({
           <div>
             <div className="text-xs text-muted-foreground">Total payment</div>
             <div className="text-sm font-semibold">
-              {formatCurrency(scenarioData.totalPayment)}
+              {formatTotal(scenarioData.totalPayment)}
             </div>
           </div>
           <div>
             <div className="text-xs text-muted-foreground">Total interest</div>
             <div className="text-sm font-semibold">
-              {formatCurrency(scenarioData.totalInterest)}
+              {formatTotal(scenarioData.totalInterest)}
             </div>
           </div>
           <div>
@@ -118,7 +116,7 @@ export function GoalProgressChart({
               Interest saved vs minimum
             </div>
             <div className="text-sm font-semibold">
-              {formatCurrency(scenarioData.interestSavedVsMinimum)}
+              {formatTotal(scenarioData.interestSavedVsMinimum)}
             </div>
           </div>
         </div>

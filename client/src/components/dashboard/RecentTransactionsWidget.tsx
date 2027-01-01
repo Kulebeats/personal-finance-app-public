@@ -19,8 +19,9 @@ import { Link } from "wouter";
 import { useTransactions } from "@/hooks/useTransactions";
 import { useFormatters } from "@/contexts/SettingsContext";
 import type { Transaction } from "@/lib/api";
-import { toMoneyNumber } from "@/lib/money";
-import { calendarDaysAgo, calendarToday, useCalendarTimeZone } from "@/lib/calendarZone";
+import { useCalendarDay } from "@/lib/calendarZone";
+import { shiftCalendarDate } from "@shared/household-calendar";
+import { dashboardTransferDirection, formatDashboardTransactionAmount } from "./dashboardTransactionDisplay";
 
 const categoryIcons: Record<string, LucideIcon> = {
   Groceries: ShoppingBag,
@@ -33,17 +34,18 @@ const categoryIcons: Record<string, LucideIcon> = {
 
 const RECENT_COUNT = 5;
 
-function recentDayLabel(date: string): string {
-  if (date === calendarToday()) return "Today";
-  if (date === calendarDaysAgo(1)) return "Yesterday";
+function recentDayLabel(date: string, today: string, yesterday: string): string {
+  if (date === today) return "Today";
+  if (date === yesterday) return "Yesterday";
   return transactionDay(date).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
 export default function RecentTransactionsWidget() {
-  useCalendarTimeZone(); // Re-derive "today" when the household zone arrives.
+  const today = useCalendarDay();
+  const yesterday = shiftCalendarDate(today, -1);
   const [selectedTransaction, setSelectedTransaction] = useState<Transaction | null>(null);
   const { data, isLoading: transactionsLoading, error, refetch } =
-    useTransactions({ endDate: calendarToday(), limit: RECENT_COUNT });
+    useTransactions({ endDate: today, limit: RECENT_COUNT });
   const { formatCurrency } = useFormatters();
   const transactions = data?.transactions ?? [];
 
@@ -66,8 +68,8 @@ export default function RecentTransactionsWidget() {
 
   return (
     <>
-      <Card className="col-span-2 shadow-sm border-border/50 bg-card hover:shadow-md transition-shadow duration-300">
-        <CardHeader className="flex flex-row items-center justify-between pb-4 border-b border-border/40">
+      <Card className="col-span-2 flex h-full min-h-0 flex-col shadow-sm border-border/50 bg-card hover:shadow-md transition-shadow duration-300">
+        <CardHeader className="flex shrink-0 flex-row items-center justify-between pb-4 border-b border-border/40">
           <CardTitle className="text-base font-semibold text-foreground">
             Recent Transactions
           </CardTitle>
@@ -77,7 +79,9 @@ export default function RecentTransactionsWidget() {
             </div>
           </Link>
         </CardHeader>
-        <CardContent className="p-0">
+        <CardContent className="min-h-0 flex-1 overflow-y-auto p-0" onPointerDown={event => {
+          if (event.pointerType === "touch") event.stopPropagation();
+        }}>
           {transactionsLoading ? (
             <div className="flex items-center justify-center h-[200px] text-muted-foreground">
               <Loader2 className="w-5 h-5 animate-spin" />
@@ -89,15 +93,16 @@ export default function RecentTransactionsWidget() {
           ) : (
             <div className="divide-y divide-border/40">
               {transactions.map((t, i) => {
-                const categoryName = t.categoryName || "Uncategorized";
+                const direction = dashboardTransferDirection(t);
+                const categoryName = direction ?? (t.categoryName || "Uncategorized");
                 const IconComponent = categoryIcons[categoryName] ?? categoryIcons.default;
-                const amount = toMoneyNumber(t.amount);
                 return (
                   <button
                     key={t.id}
                     type="button"
                     className={cn(
-                      "flex items-center justify-between px-4 h-[56px] w-full text-left",
+                      "flex min-h-14 items-center justify-between w-full py-2 text-left",
+                      direction ? "gap-2 px-3 sm:px-4" : "px-4",
                       "hover:bg-muted/50 transition-colors cursor-pointer group",
                       "focus:outline-none focus:ring-2 focus:ring-primary focus:ring-inset",
                       i % 2 === 0 ? "bg-transparent" : "bg-muted/10"
@@ -105,17 +110,18 @@ export default function RecentTransactionsWidget() {
                     onClick={() => setSelectedTransaction(t)}
                   >
                     {/* Left: Merchant + Date */}
-                    <div className="flex flex-col justify-center w-[35%]">
-                      <div className="font-medium text-foreground text-sm truncate">
+                    <div className={cn("flex flex-col justify-center", direction ? "min-w-0 flex-1" : "w-[35%]")}>
+                      <div className={cn("font-medium text-foreground text-sm", direction ? "[overflow-wrap:anywhere]" : "truncate")}>
                         {t.name}
                       </div>
+                      {direction && <div className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{direction}</div>}
                       <div className="text-xs text-muted-foreground">
-                        {recentDayLabel(t.date)}
+                        {recentDayLabel(t.date, today, yesterday)}
                       </div>
                     </div>
 
                     {/* Center: Category Icon + Name */}
-                    <div className="flex items-center justify-start gap-2 w-[35%]">
+                    {!direction && <div className="flex items-center justify-start gap-2 w-[35%]">
                       <div
                         className={cn(
                           "w-6 h-6 rounded-full flex items-center justify-center transition-colors shrink-0",
@@ -129,17 +135,17 @@ export default function RecentTransactionsWidget() {
                       <span className="text-sm text-muted-foreground truncate">
                         {categoryName}
                       </span>
-                    </div>
+                    </div>}
 
                     {/* Right: Amount */}
                     <div
                       className={cn(
-                        "font-bold text-base text-right w-[30%]",
+                        "min-w-0 font-bold text-base text-right [overflow-wrap:anywhere]",
+                        direction ? "max-w-[45%]" : "w-[30%]",
                         t.type === "income" ? "text-emerald-600 dark:text-emerald-400" : "text-foreground"
                       )}
                     >
-                      {t.type === "income" ? "+" : ""}
-                      {formatCurrency(t.type === "expense" ? -amount : amount, t.amount.currency)}
+                      {formatDashboardTransactionAmount(t, formatCurrency)}
                     </div>
                   </button>
                 );

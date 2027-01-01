@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -9,6 +10,21 @@ import { DisplayForm } from "../DisplayForm";
 import { displaySettingsKey } from "../display-editor-data";
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+
+let afterDisplayHydration: ((locale: string | null) => void) | undefined;
+
+vi.mock("../useDisplayEditor", async importOriginal => {
+  const actual = await importOriginal<typeof import("../useDisplayEditor")>();
+  return {
+    useDisplayEditor() {
+      const editor = actual.useDisplayEditor();
+      // The editor applies fresh settings in its preceding effect. Deliver the pending
+      // selection before the resulting controller render can register fields again.
+      useEffect(() => { afterDisplayHydration?.(editor.form.getValues("locale")); });
+      return editor;
+    },
+  };
+});
 
 const savedSettings = {
   userId: "owner", theme: "light", locale: "en-ZM", timezone: "Africa/Lusaka", numberFormat: "IN",
@@ -77,6 +93,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  afterDisplayHydration = undefined;
   cleanup();
   client?.clear();
   retireOperationLifetime();
@@ -198,6 +215,34 @@ it("waits through an initial offline pause and admits only a deliberate online e
   await waitFor(() => expect(toast.success).toHaveBeenCalledExactlyOnceWith("Display settings updated successfully"));
   expect(writes).toEqual([{ patch: { firstDayOfWeek: "Thursday" }, subject: "owner", csrf: "display-test-csrf" }]);
   expect(client.getQueryData(displaySettingsKey)).toEqual({ ...savedSettings, firstDayOfWeek: "Thursday" });
+  await waitFor(() => expect(saveButton()).toBeDisabled());
+});
+
+it("keeps the first choice delivered while a same-actor refresh is applying", async () => {
+  const { put, writes } = mount([settingsResponse(savedSettings)]);
+  const refreshed = { ...savedSettings, locale: "en-GB" };
+  const confirmed = { ...refreshed, theme: "dark" };
+  put.mockReturnValueOnce(settingsResponse(confirmed));
+
+  await userEvent.click(await screen.findByRole("combobox", { name: "Select theme preference" }));
+  const darkOption = await screen.findByRole("option", { name: "Dark" });
+  afterDisplayHydration = locale => {
+    if (locale !== refreshed.locale) return;
+    afterDisplayHydration = undefined;
+    fireEvent.keyDown(darkOption, { key: "Enter" });
+  };
+  act(() => { client.setQueryData(displaySettingsKey, refreshed); });
+
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "Select language and locale" })).toHaveTextContent("English (UK)"));
+  expect(afterDisplayHydration).toBeUndefined();
+  expect(theme()).toHaveTextContent("Dark");
+  expect(saveButton()).toBeEnabled();
+  expect(writes).toEqual([]);
+
+  fireEvent.click(saveButton());
+  await waitFor(() => expect(toast.success).toHaveBeenCalledExactlyOnceWith("Display settings updated successfully"));
+  expect(writes).toEqual([{ patch: { theme: "dark" }, subject: "owner", csrf: "display-test-csrf" }]);
+  expect(client.getQueryData(displaySettingsKey)).toEqual(confirmed);
   await waitFor(() => expect(saveButton()).toBeDisabled());
 });
 

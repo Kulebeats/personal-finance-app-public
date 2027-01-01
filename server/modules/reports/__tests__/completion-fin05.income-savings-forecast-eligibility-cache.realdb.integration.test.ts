@@ -67,7 +67,8 @@ function expectReports(
     Array.from({ length: periods }, () => ({ income: money(income), expenses: money(expense), savings: money(net), savingsRate })),
   );
   expect(reports.forecast.metric).toBe("income");
-  expect(reports.forecast.baseline).toEqual({ months: periods, average: income, trend: 0 });
+  // The forecast reads its own full months, not the reports' range.
+  expect(reports.forecast.baseline).toEqual({ months: baselineMonths, average: income, trend: 0 });
   expect(reports.forecast.projection.map(({ month, predicted }) => ({ month, predicted })))
     .toEqual([{ month: "2026-03", predicted: income }]);
 }
@@ -124,7 +125,7 @@ it("uses current custody for identical signed income, savings-rate and forecast 
     const withdrawnAccount = await insertAccount(owner);
     const householdZone = "America/Los_Angeles";
     await db.update(households).set({ timeZone: householdZone }).where(eq(households.id, owner.householdId));
-    // April 1 at 01:00 UTC is March 31 in the household. Four months back clamps to Nov 30.
+    // April 1 at 01:00 UTC is March 31 in the household. The four full months before March start in November.
     const range = { from: "2025-11-30", to: "2026-03-31" };
     const dates = [range.from, "2025-12-01", "2026-01-01", "2026-02-01", "2026-03-01"];
     await db.insert(transactions).values(dates.flatMap(date => {

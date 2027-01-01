@@ -6,7 +6,7 @@
  */
 
 export interface DataPoint {
-  x: number; // Time index (0, 1, 2, ... representing months)
+  x: number; // Time in months (0, 1, 2, ...); a balance taken mid-month falls between two
   y: number; // Value at that time
 }
 
@@ -20,9 +20,13 @@ export interface LinearRegressionResult {
 export interface ForecastPoint {
   month: string;
   predicted: number;
-  lowerBound: number;
-  upperBound: number;
+  /** Null when the history is too short to measure a spread. */
+  lowerBound: number | null;
+  upperBound: number | null;
 }
+
+/** Two points always fit a line exactly, so a spread needs a third. */
+const MIN_POINTS_FOR_BOUNDS = 3;
 
 /**
  * Performs simple linear regression on a set of data points
@@ -109,7 +113,8 @@ function projectionMonth(offset: number, householdDay?: string): string {
 
 /**
  * Generate forecast projections with confidence intervals.
- * The optional household day (YYYY-MM-DD) anchors the first calendar label.
+ * The optional day (YYYY-MM-DD) anchors the first calendar label, and firstX places
+ * that month; without it the forecast follows straight after evenly spaced history.
  * Income and expenses stop at zero; net worth and net savings can go below it.
  */
 export function generateForecast(
@@ -118,6 +123,7 @@ export function generateForecast(
   confidenceLevel: number = 0.95,
   householdDay?: string,
   canBeNegative: boolean = false,
+  firstX: number = historicalData.length,
 ): {
   baseline: { months: number; average: number; trend: number };
   projection: ForecastPoint[];
@@ -139,8 +145,15 @@ export function generateForecast(
   const ssX = historicalData.reduce((acc, p) => acc + (p.x - meanX) ** 2, 0);
 
   for (let i = 0; i < projectionMonths; i++) {
-    const x = n + i;
+    const x = firstX + i;
     const predicted = regression.intercept + regression.slope * x;
+
+    if (n < MIN_POINTS_FOR_BOUNDS) {
+      projection.push({
+        month: projectionMonth(i, householdDay), predicted: atLeastFloor(predicted), lowerBound: null, upperBound: null,
+      });
+      continue;
+    }
 
     // Calculate prediction interval width
     const distanceFromMean = (x - meanX) ** 2;

@@ -11,16 +11,12 @@ import {
   useGoalActivity,
   useGoalTransactions,
   useAssignAccount,
-  usePayoffScenarios,
-  useCalculatePayoff,
   useUnlinkTransaction,
-  useDebtStrategy,
-  type PayoffScenario,
 } from "@/hooks/useGoals";
 import { parseMoney } from "@/lib/utils";
-import { isGoalProgressHidden } from "../GoalProgressHidden";
-import type { ScenarioKey } from "../GoalDetailTypes";
 import { useGoalDetailRead } from "./useGoalDetailRead";
+
+const debtListFilters = { type: "pay_down" as const, includeArchived: false, includeCompleted: true };
 
 const activityOptions = { limit: 20 };
 
@@ -50,11 +46,12 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
   const linkedTransactionsQuery = useGoalTransactions(readGoalId);
 
   // Pay Down Data
-  const { data: payDownGoals = [] } = useGoals({
-    type: "pay_down",
-    includeArchived: false,
-    includeCompleted: true,
-  });
+  const payDownGoalsQuery = useGoals(debtListFilters);
+  const debtListRead = useGoalDetailRead(goalKeys.list(debtListFilters), payDownGoalsQuery, payDownGoalsQuery.data);
+  // The open goal can stay readable after its sibling debts stop being. Any failed
+  // list read withdraws them until a later one succeeds.
+  const showPayDownGoals = debtListRead.canShowRows && !payDownGoalsQuery.isError;
+  const payDownGoals = showPayDownGoals ? payDownGoalsQuery.data ?? [] : [];
 
   const { data: accounts = [] } = useAccounts({
     includeArchived: false,
@@ -84,14 +81,6 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
   const assignAccount = useAssignAccount(goalId);
   const unlinkTransaction = useUnlinkTransaction(goalId);
 
-  // Scenarios
-  const isPayDownGoal = goal?.type === "pay_down";
-  const payoffScenarios = usePayoffScenarios(
-    open && isPayDownGoal ? goalId : ""
-  );
-  const calculatePayoff = useCalculatePayoff(goalId);
-  const debtStrategy = useDebtStrategy();
-
   // Derived values
   const goalCurrency = goal?.currency ?? "ZMW";
   const usesHoldings =
@@ -103,12 +92,6 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     () => accounts.filter((account) => account.currency === goalCurrency),
     [accounts, goalCurrency]
   );
-
-  const payDownGoalMap = useMemo(() => {
-    const map = new Map<string, (typeof payDownGoals)[number]>();
-    payDownGoals.forEach((item) => map.set(item.id, item));
-    return map;
-  }, [payDownGoals]);
 
   // Amount calculations
   const targetAmount = goal ? parseAmount(goal.targetAmount) : 0;
@@ -132,54 +115,6 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     (assignment) =>
       assignment.assignmentType === "full_balance" && assignment.autoUpdate
   );
-
-  // Debt strategy inputs
-  const debtInputs = useMemo(
-    () =>
-      payDownGoals
-        // A withheld balance would enter the strategy as zero.
-        .filter((item) => item.interestRate && item.minimumPayment && !isGoalProgressHidden(item))
-        .map((item) => ({
-          id: item.id,
-          balance: Math.abs(parseAmount(item.currentAmount)),
-          rate: parseAmount(item.interestRate),
-          minPayment: parseAmount(item.minimumPayment),
-        }))
-        .filter((item) => item.balance > 0 && item.minPayment >= 0),
-    [payDownGoals]
-  );
-
-  const canRunStrategies = debtInputs.length >= 2;
-
-  // Scenario keys
-  const availableScenarioKeys = useMemo<ScenarioKey[]>(() => {
-    const keys: ScenarioKey[] = [
-      "minimum",
-      "current",
-      "accelerated",
-      "aggressive",
-    ];
-    if (payoffScenarios.data?.custom || calculatePayoff.data) {
-      keys.push("custom");
-    }
-    return keys;
-  }, [payoffScenarios.data, calculatePayoff.data]);
-
-  const scenarioLabels: Record<ScenarioKey, string> = {
-    minimum: "Minimum",
-    current: "Current",
-    accelerated: "Accelerated",
-    aggressive: "Aggressive",
-    custom: "Custom",
-  };
-
-  const scenarioDescriptions: Record<ScenarioKey, string> = {
-    minimum: "Minimum payment only",
-    current: "Your current monthly payment",
-    accelerated: "1.5x minimum payment",
-    aggressive: "2x minimum payment",
-    custom: "Custom payment scenario",
-  };
 
   // Permission flags
   const contributionEnabled =
@@ -248,12 +183,13 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
 
     // Pay down specific
     payDownGoals,
-    payDownGoalMap,
+    payDownGoalsRead: {
+      status: debtListRead.status,
+      retry: debtListRead.retry,
+      showRetainedRows: showPayDownGoals && debtListRead.showRetainedRows,
+    },
     debtAccountId,
     paymentTransactions,
-    debtInputs,
-    canRunStrategies,
-    isPayDownGoal,
 
     // Amount calculations
     targetAmount,
@@ -280,31 +216,10 @@ export function useGoalDetailData({ goalId, open }: UseGoalDetailDataProps) {
     // Transaction linking
     linkedTransactionIds,
 
-    // Scenarios
-    payoffScenarios,
-    calculatePayoff,
-    availableScenarioKeys,
-    scenarioLabels,
-    scenarioDescriptions,
-
     // Mutations
     assignAccount,
     unlinkTransaction,
-    debtStrategy,
   };
 }
 
 export type GoalDetailData = ReturnType<typeof useGoalDetailData>;
-
-export function getScenarioData(
-  scenarioKey: ScenarioKey,
-  payoffScenarios: ReturnType<typeof usePayoffScenarios>,
-  calculatePayoff: ReturnType<typeof useCalculatePayoff>
-): PayoffScenario | null {
-  if (scenarioKey === "custom") {
-    return calculatePayoff.data ?? payoffScenarios.data?.custom ?? null;
-  }
-  return payoffScenarios.data
-    ? payoffScenarios.data[scenarioKey] ?? null
-    : null;
-}

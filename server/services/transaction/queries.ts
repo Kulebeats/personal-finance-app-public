@@ -68,7 +68,7 @@ export async function getTransactions(
   return await transactionRepository.findByHouseholdWithVisibility(
     householdId,
     userId,
-    { ...toRepositoryOptions(options), includeSplits: true },
+    { ...toRepositoryOptions(options), includeSplits: true, includeTagCount: true },
   );
 }
 

@@ -120,14 +120,15 @@ export function RecurringPatternsModal({
               <p className="text-muted-foreground">Scanning transactions...</p>
             </div>
           ) : patterns.length > 0 ? (
-            <ScrollArea className="h-[400px] pr-4">
+            // Radix sizes the scrolled content as a table, which a long name would stretch past the window.
+            <ScrollArea className="h-[400px] pr-4 [&>[data-radix-scroll-area-viewport]>div]:!block">
               <div className="space-y-4">
                 {patterns.map(pattern => (
                   <div
                     key={keyFor(pattern)}
                     className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-4 border rounded-lg bg-card hover:bg-muted/20 transition-colors gap-4"
                   >
-                    <div className="flex-1 min-w-0">
+                    <div className="w-full flex-1 min-w-0">
                       <div className="flex items-center gap-2 mb-1">
                         <h4 className="font-semibold truncate">
                           {pattern.name}
@@ -143,7 +144,7 @@ export function RecurringPatternsModal({
                           {pattern.confidence}% Match
                         </span>
                       </div>
-                      <div className="text-sm text-muted-foreground flex gap-4">
+                      <div className="text-sm text-muted-foreground flex flex-wrap gap-x-4">
                         <span>{pattern.frequency}</span>
                         <span>•</span>
                         <span
@@ -162,7 +163,7 @@ export function RecurringPatternsModal({
                       {pattern.confirmationIssue ? <p role="status" className="text-sm text-destructive">{pattern.confirmationIssue}</p> : (
                         <label className="block text-sm mt-2">
                           Destination account for {pattern.name}
-                          <select aria-label={`Destination account for ${pattern.name}`} className="block w-full border rounded p-2 bg-background"
+                          <select aria-label={`Destination account for ${pattern.name}`} className="block w-full border rounded p-2 bg-background max-md:min-h-11"
                             value={destinations[keyFor(pattern)] ?? ""}
                             onChange={event => { const value = event.target.value; setPreview(previous => previous.identity === identity
                               ? { ...previous, destinations: { ...previous.destinations, [keyFor(pattern)]: value } } : previous); }}>

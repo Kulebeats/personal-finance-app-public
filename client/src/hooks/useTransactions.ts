@@ -7,6 +7,7 @@
 
 import { userErrorMessage } from "@/lib/errorCopy";
 import { refreshLinkedGoalReads, refreshTransactionAffectedReads } from "@/lib/linked-goal-refresh";
+import { inOrder } from "@/lib/in-order";
 import { captureOperationLifetime, type OperationLifetime } from "@/lib/operation-lifetime";
 import { useEffect } from "react";
 import {
@@ -29,6 +30,7 @@ import {
   type ListTransactionsParams,
   generateIdempotencyKey,
 } from "../lib/api";
+import { isSameMoney } from "@/lib/money";
 import { useToast } from "@/hooks/use-toast";
 import { accountKeys } from "./useAccounts";
 import { invalidateReportsForChange } from "./use-reports";
@@ -293,18 +295,25 @@ export function useUpdateTransaction() {
 
   return useMutation({
     mutationFn: async ({ id, data }: { id: string; data: UpdateTransactionInput }) => {
-      const updated = await transactionsApi.update(id, data);
-      if (updated?.id !== id) throw new Error("The saved transaction could not be confirmed.");
+      const operation = captureOperationLifetime();
+      const updated = await inOrder(id, async () => {
+        // An edit that waited behind another is not sent once its session or household has ended.
+        if (!isCurrentTransactionOperation(operation)) throw new Error("This change was not sent.");
+        return transactionsApi.update(id, data);
+      });
+      // A reply that contradicts the amount sent confirms nothing; the refresh on error reads what was saved.
+      if (updated?.id !== id || (data.amount && !isSameMoney(updated.amount, data.amount))) throw new Error("The saved transaction could not be confirmed.");
       return updated;
     },
     onMutate: captureOperationLifetime,
     retry: false,
     onSuccess: async (updatedTransaction, { data }, operation) => {
       if (!isCurrentTransactionOperation(operation)) return;
-      // A new posting date can reprice any linked goal even when its source amount stays the same.
+      // The server refolds linked goals when an edit changes the amount, type or date (GoalLinkSourceSync).
+      const affectsLinkedGoals = data.amount !== undefined || data.type !== undefined || data.date !== undefined;
       await Promise.all([
         queryClient.cancelQueries(transactionReads),
-        data.date === undefined ? undefined : refreshLinkedGoalReads(queryClient, operation),
+        affectsLinkedGoals ? refreshLinkedGoalReads(queryClient, operation) : undefined,
       ]);
       if (!isCurrentTransactionOperation(operation)) return;
       queryClient.setQueryData(

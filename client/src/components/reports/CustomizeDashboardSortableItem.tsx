@@ -9,6 +9,7 @@ type CustomizeDashboardSortableItemProps = {
   id: string;
   metadata: WidgetMetadata;
   enabled: boolean;
+  canReorder: boolean;
   onToggle: (checked: boolean) => void;
 };
 
@@ -16,6 +17,7 @@ export function CustomizeDashboardSortableItem({
   id,
   metadata,
   enabled,
+  canReorder,
   onToggle,
 }: CustomizeDashboardSortableItemProps) {
   const {
@@ -25,7 +27,7 @@ export function CustomizeDashboardSortableItem({
     transform,
     transition,
     isDragging,
-  } = useSortable({ id });
+  } = useSortable({ id, disabled: { draggable: !canReorder, droppable: !canReorder } });
 
   const style = {
     transform: CSS.Transform.toString(transform),
@@ -41,15 +43,17 @@ export function CustomizeDashboardSortableItem({
       className="flex items-center justify-between p-3 bg-card border rounded-md mb-2"
     >
       <div className="flex items-center gap-3">
-        <div
-          {...attributes}
-          {...listeners}
-          className="cursor-grab hover:text-primary outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 rounded"
-          role="button"
-          aria-label="Drag to reorder"
-        >
-          <GripVertical className="h-5 w-5 text-muted-foreground" />
-        </div>
+        {canReorder && (
+          <div
+            {...attributes}
+            {...listeners}
+            className="cursor-grab hover:text-primary outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 rounded"
+            role="button"
+            aria-label="Drag to reorder"
+          >
+            <GripVertical className="h-5 w-5 text-muted-foreground" />
+          </div>
+        )}
         <div>
           <p className="font-medium text-sm">{metadata.label}</p>
           <p className="text-xs text-muted-foreground">

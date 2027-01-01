@@ -184,7 +184,7 @@ export async function update(req: Request, res: Response): Promise<void> {
     updateData,
     householdId,
     userId,
-    updatedAt ? new Date(updatedAt) : undefined,
+    updatedAt,
     businessAuditService.getIpAddress(req),
   );
 

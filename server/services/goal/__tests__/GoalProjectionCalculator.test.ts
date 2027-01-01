@@ -47,6 +47,15 @@ describe("calculateGoalProjection", () => {
     expect(result.totalContributed).toBe(scenario.totalContributed);
   });
 
+  it.each([
+    [0, 10, { nominalAmount: 1200, projectedAmount: 1090.91, totalInterest: 0 }],
+    [12, 10, { nominalAmount: 1268.25, projectedAmount: 1152.95, totalInterest: 68.25 }],
+    [12, 0, { nominalAmount: 1268.25, projectedAmount: 1268.25, totalInterest: 68.25 }],
+  ])("reports growth before inflation at a %s%% return and %s%% inflation (NEW-35)", (returnRate, inflationRate, expected) => {
+    expect(calculateGoalProjection({ currentAmount: 0, monthlyContribution: 100, returnRate, inflationRate, years: 1 }))
+      .toMatchObject({ totalContributed: 1200, ...expected });
+  });
+
   it("computes a level contribution (0% growth) as a simple average shortfall", () => {
     // No growth: required contribution is just the shortfall spread evenly.
     const result = calculateGoalProjection({

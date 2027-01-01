@@ -15,7 +15,8 @@ vi.mock("@/hooks/use-format", () => ({ useFormat: () => ({ formatCurrency: (n: n
 vi.mock("@/hooks/useGrzSecurities", () => ({ grzKeys: { bonds: () => ["grz", "bonds"] },
   useMarkGrzPaymentPaid: () => ({ mutateAsync: calls.coupon }) }));
 vi.mock("@/hooks/useAccounts", () => ({ accountKeys: { all: ["accounts"] }, useAccounts: () => ({
-  data: [{ id: "cash", name: "Cash account", currency: "ZMW" }, { id: "usd", name: "USD cash", currency: "USD" }],
+  data: [{ id: "cash", name: "Cash account", currency: "ZMW", isAsset: true },
+    { id: "usd", name: "USD cash", currency: "USD", isAsset: true }],
 }) }));
 vi.mock("@/hooks/useTransactions", () => ({ transactionKeys: { all: ["transactions"] }, useTransactions: () => ({
   data: { transactions: [{ id: "30be70e2-7682-49c1-8bac-8de14aa06e84", name: "Custody bank receipt", date: "2026-02-04", accountId: "cash",

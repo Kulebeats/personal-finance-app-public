@@ -62,21 +62,23 @@ function remainingAndPercent(goal: Goal) {
 }
 
 /**
- * A debt goal's projected interest, in the goal's own currency.
- * debtPayoffCalculator.calculatePayoff takes numbers (legacy boundary).
+ * A debt goal's projected interest, in the goal's own currency; null when it cannot be known,
+ * because no rate or payment is recorded or the payment never clears the balance (NEW-35).
+ * debtPayoffCalculator.simulatePayoff takes numbers (legacy boundary).
  */
-function projectedInterestFor(goal: Goal): Money {
+function projectedInterestFor(goal: Goal): Money | null {
   const balance = new Money(goal.currentAmount).abs().toNumber();
   const apr = Number(goal.interestRate ?? 0); // Interest rate is a percentage, not currency
   const monthlyPaymentMoney = new Money(goal.monthlyPayment ?? 0);
-  if (!Number.isFinite(balance) || !Number.isFinite(apr) || monthlyPaymentMoney.isNegativeOrZero()) {
-    return Money.zero();
+  if (balance === 0) return Money.zero();
+  if (goal.interestRate === null || !Number.isFinite(balance) || !Number.isFinite(apr) || monthlyPaymentMoney.isNegativeOrZero()) {
+    return null;
   }
   const oneTimePayment = goal.oneTimePayment ? new Money(goal.oneTimePayment) : Money.zero();
-  const scenario = debtPayoffCalculator.calculatePayoff(
+  const scenario = debtPayoffCalculator.simulatePayoff(
     balance, apr, monthlyPaymentMoney.toNumber(), oneTimePayment.toNumber(),
   );
-  return new Money(scenario.totalInterest);
+  return scenario.monthsToPayoff === null ? null : new Money(scenario.totalInterest);
 }
 
 /** Days to the target date on the household's calendar, 0 once it has passed; null without a date or a supported zone (NEW-15). */
@@ -251,7 +253,12 @@ export class GoalQueryService extends GoalBaseService {
     const payDownTotalOriginal = totals.sum(payDownGoals, (g) =>
       new Money(g.originalBalance ? g.originalBalance : g.targetAmount));
     // Each goal's projected interest in its own currency, converted like the other totals.
-    const projectedInterestMoney = totals.sum(payDownGoals, projectedInterestFor);
+    // One unknown amount leaves no total to state: counting it as zero would understate the cost.
+    const interestByDebt = new Map(payDownGoals.map((g) => [g.id, projectedInterestFor(g)]));
+    const isInterestKnown = payDownGoals.every((g) => !totals.isConvertible(g) || interestByDebt.get(g.id));
+    const projectedInterest = isInterestKnown
+      ? dto(totals.sum(payDownGoals, (g) => interestByDebt.get(g.id) ?? Money.zero()))
+      : null;
 
     const recentActivity = await db
       .select({
@@ -296,7 +303,7 @@ export class GoalQueryService extends GoalBaseService {
           : Money.zero();
 
         // Convert to numbers at the boundary for debtPayoffCalculator (legacy API)
-        const scenario = debtPayoffCalculator.calculatePayoff(
+        const scenario = debtPayoffCalculator.simulatePayoff(
           balanceMoney.toNumber(),
           apr,
           monthlyPaymentMoney.toNumber(),
@@ -426,7 +433,7 @@ export class GoalQueryService extends GoalBaseService {
             ? Money.zero()
             : payDownTotalOriginal.subtract(payDownTotalDebt)
         ),
-        projectedInterest: dto(projectedInterestMoney),
+        projectedInterest,
         onTrack: payDownGoals.filter((g) => g.status === "on_track").length,
         behind: payDownGoals.filter((g) => g.status === "behind").length,
         excludedCount: totals.excludedCount(payDownGoals),

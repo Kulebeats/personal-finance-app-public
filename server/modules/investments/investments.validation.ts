@@ -1,5 +1,6 @@
 import { strictBooleanSchema } from "../../core/validation/query-boolean";
 import { z } from "zod";
+import { requiredName } from "../../core/validation/required-name";
 import Decimal from "decimal.js";
 import { Money } from "../../core/money";
 import { isInvestmentIncome } from "../../core/money/investment-income";
@@ -115,7 +116,7 @@ export const getSecurityPricesQuerySchema = z.object({
 
 export const createSecuritySchema = z.object({
   symbol: z.string().min(1).max(20),
-  name: z.string().min(1).max(255),
+  name: requiredName(255),
   type: z.enum(securityTypes),
   currency: z.string().length(3).default("ZMW"),
   exchange: z.enum(securityExchanges).optional().nullable(),

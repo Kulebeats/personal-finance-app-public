@@ -135,6 +135,18 @@ describe("merchant name/alias writers share one namespace (real Postgres)", () =
     });
   });
 
+  it("refuses a name of spaces on create and rename, and changes nothing", async () => {
+    const id = await insertMerchant("Synthetic Blank Rename");
+    const count = async () => (await pool.query("SELECT count(*)::int AS n FROM merchants WHERE household_id=$1", [fx.householdId])).rows[0].n;
+    const before = await count();
+
+    await request(fx.app).post("/api/merchants").set(fx.headers).send({ name: "   " }).expect(400);
+    await request(fx.app).put(`/api/merchants/${id}`).set(fx.headers).send({ name: "   " }).expect(400);
+
+    expect(await count()).toBe(before);
+    expect(await merchantsNamed("Synthetic Blank Rename")).toHaveLength(1);
+  });
+
   describe("rule add_merchant_alias", () => {
     it("does not give a merchant an alias another merchant already claims, and still adds a free one", async () => {
       const source = await insertMerchant("Synthetic Rule Source");

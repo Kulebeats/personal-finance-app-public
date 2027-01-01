@@ -1,4 +1,3 @@
-import { userErrorMessage } from "@/lib/errorCopy";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { format } from "date-fns";
 import { calendarDateAsLocalDate, useHouseholdDateDefault } from "@/lib/calendarZone";
@@ -17,13 +16,19 @@ import {
 } from "@/hooks/useGoals";
 import { useAccounts } from "@/hooks/useAccounts";
 import { useCategories } from "@/hooks/useCategories";
-import { useToast } from "@/hooks/use-toast";
 import { GoalTransferForm } from "./GoalTransferForm";
 import { OverfundConfirm, needsOverfundConfirm } from "./OverfundConfirm";
-import { isOverfundRefusal, useContributeFromAccount } from "../hooks/useContributeFromAccount";
+import { isOverfundRefusal } from "../hooks/useContributeFromAccount";
+import { useContributionAttempt } from "../hooks/useContributionAttempt";
 import { generateIdempotencyKey } from "@/lib/api";
 import { checkTransferAmount } from "./transferAmount";
-import { afterContributionFailure, contributionRequestFor, type SentContribution } from "./contributionRequest";
+import { contributionBudgetCategory } from "./contributionBudgetCategory";
+import { canPayContribution, contributionRequestFor } from "./contributionRequest";
+
+/** The rows, plus the one an unanswered send still names when a refetch has dropped it. */
+function withSent<T extends { id: string }>(rows: T[], sent: T | undefined): T[] {
+  return sent && !rows.some((row) => row.id === sent.id) ? [...rows, sent] : rows;
+}
 
 export function GoalTransferModal({
   open,
@@ -40,7 +45,6 @@ export function GoalTransferModal({
   const { data: accounts = [] } = useAccounts();
   const { data: categoriesData } = useCategories({ includeArchived: false });
   const transferMutation = useTransferBetweenGoals();
-  const { toast } = useToast();
 
   const [mode, setMode] = useState<"goal-to-goal" | "account-to-goal">(
     "goal-to-goal"
@@ -48,6 +52,8 @@ export function GoalTransferModal({
 
   // Form State
   const [fromId, setFromId] = useState(""); // Goal ID or Account ID
+  // The currency the account had when it was chosen: a typed amount is never read in another one.
+  const [fromCurrency, setFromCurrency] = useState<string>();
   const [toGoalId, setToGoalId] = useState("");
   const [amount, setAmount] = useState("");
   // NEW-15: the server's day, UTC for a legacy household; reset each time the dialog opens.
@@ -56,22 +62,24 @@ export function GoalTransferModal({
   const [isBudget, setIsBudget] = useState(false);
   const [reason, setReason] = useState("");
   const [confirmOverfund, setConfirmOverfund] = useState(false);
-  // The server refused with its over-fund 409: nothing was written, and a
-  // confirmation lets the same request go through (#245, Astra round 2).
-  const [serverAskedOverfund, setServerAskedOverfund] = useState(false);
-  const contributeFromAccount = useContributeFromAccount(toGoalId);
   // One key per contribution as entered: resending it unchanged replays, so a
   // double submit records one expense; any edit makes it a new contribution.
   const contributionKey = useMemo(
     () => generateIdempotencyKey(),
     [open, mode, fromId, toGoalId, amount, dateDefault.date, reason, isBudget]
   );
-  useEffect(() => setServerAskedOverfund(false), [contributionKey]);
-  const sentContribution = useRef<SentContribution | null>(null);
-  const fromAccount = useMemo(
-    () => accounts.find((account) => account.id === fromId),
-    [accounts, fromId]
-  );
+  // The draft the server refused with its over-fund 409: nothing was written, and a confirmation
+  // lets the same transfer go through (#245, Astra round 2). A contribution keeps its own.
+  const [refusedTransfer, setRefusedTransfer] = useState<string>();
+  const contribution = useContributionAttempt(toGoalId, contributionKey);
+  const { retry } = contribution;
+  const payingAccounts = useMemo(() => accounts.filter(canPayContribution), [accounts]);
+  const fromAccount = retry?.account ??
+    payingAccounts.find((account) => account.id === fromId && account.currency === fromCurrency);
+  const isAccountRetired = mode === "account-to-goal" && fromId !== "" && !fromAccount;
+  useEffect(() => {
+    if (isAccountRetired) setFromId("");
+  }, [isAccountRetired]);
 
   // Only a closed-to-open change resets the date: a refetch must not move a picked date (and so the key).
   const wasOpen = useRef(false);
@@ -116,109 +124,82 @@ export function GoalTransferModal({
     );
   }, [goals, fromGoal, mode]);
 
-  const budgetCategory = useMemo(() => {
-    if (!categoriesData) return null;
-    const groupById = new Map(
-      categoriesData.groups.map((group) => [group.id, group])
-    );
-    const savingsCategories = categoriesData.categories.filter((category) => {
-      if (!category.groupId || category.isArchived) return false;
-      const group = groupById.get(category.groupId);
-      if (!group || group.isArchived) return false;
-      if (group.type !== "expenses") return false;
-      const groupName = group.name.toLowerCase();
-      return groupName.includes("savings") || groupName.includes("investment");
-    });
+  const resolvedCategory = useMemo(() => contributionBudgetCategory(categoriesData), [categoriesData]);
+  const budgetCategory = retry ? retry.budgetCategory : resolvedCategory;
 
-    if (savingsCategories.length === 0) return null;
-    return (
-      savingsCategories.find((category) =>
-        category.name.toLowerCase().includes("goal")
-      ) ?? savingsCategories[0]
-    );
-  }, [categoriesData]);
-
-  const targetGoal = useMemo(
-    () => goals.find((goal) => goal.id === toGoalId),
-    [goals, toGoalId]
-  );
-  // A confirmation given for one goal never carries over to another.
-  useEffect(() => setConfirmOverfund(false), [toGoalId]);
+  const targetGoal = retry?.goal ?? goals.find((goal) => goal.id === toGoalId);
+  // A target the source cannot pay (another currency, or the source itself) is dropped, not left to send.
+  const isTargetAvailable = retry !== null || availableTargets.some((goal) => goal.id === toGoalId);
+  useEffect(() => {
+    if (toGoalId && !isTargetAvailable) setToGoalId("");
+  }, [toGoalId, isTargetAvailable]);
+  // A goal is never an account: each tab starts with its own source. Opened from a goal, that goal
+  // pays the others, or is the one an account pays into.
+  const changeMode = (next: typeof mode) => {
+    setMode(next);
+    setFromId(next === "goal-to-goal" ? sourceGoal?.id ?? "" : "");
+    if (sourceGoal) setToGoalId(next === "goal-to-goal" ? "" : sourceGoal.id);
+  };
+  // A yes is for one draft: another goal or amount asks again. A resend keeps its key, and its yes.
+  useEffect(() => setConfirmOverfund(false), [contributionKey]);
   // Both modes move money into the target, so both follow the over-fund rule (goals QA F5).
   // The amount is only comparable with the goal's balance in the goal's own currency;
   // across currencies the server's 409 is what asks.
   const comparable = mode === "goal-to-goal" || fromAccount?.currency === targetGoal?.currency;
-  const hintsOverfund = targetGoal?.progressAvailability === "unavailable" || comparable
-    ? needsOverfundConfirm(targetGoal, amount)
-    : false;
-  const asksOverfund = serverAskedOverfund || hintsOverfund;
+  // A retry asks only what its first send did, or what the server has asked since.
+  const hintsOverfund = (targetGoal?.progressAvailability === "unavailable" || comparable) && needsOverfundConfirm(targetGoal, amount);
+  const asksOverfund = retry ? retry.asksOverfund : refusedTransfer === contributionKey || hintsOverfund;
   const overfundConfirmed = asksOverfund && confirmOverfund ? true : undefined;
 
   // Sent exactly as typed: a JS number would round 2.675 to 2.67 (#245, Astra round 3).
   const amountCheck = checkTransferAmount(amount);
   const exactAmount = amountCheck.amount;
+  const sourceCurrency = mode === "goal-to-goal" ? fromGoal?.currency : fromAccount?.currency;
   const canSubmit =
-    fromId &&
-    toGoalId &&
+    sourceCurrency &&
+    isTargetAvailable &&
     exactAmount &&
-    fromId !== toGoalId &&
     (!asksOverfund || confirmOverfund) &&
-    (!isBudget || !!budgetCategory);
+    (mode === "goal-to-goal" || !isBudget || !!budgetCategory);
 
   const handleSubmit = async () => {
-    if (!canSubmit || !exactAmount) return;
+    if (!canSubmit || !exactAmount || !sourceCurrency || !targetGoal) return;
 
-    try {
-      if (mode === "goal-to-goal") {
+    if (mode === "goal-to-goal") {
+      try {
         await transferMutation.mutateAsync({
           fromGoalId: fromId,
           toGoalId,
-          amount: {
-            amount: exactAmount,
-            currency: fromGoal?.currency || "ZMW",
-          },
+          amount: { amount: exactAmount, currency: sourceCurrency },
           reason: reason || undefined,
           confirmOverfund: overfundConfirmed,
         });
-      } else {
-        // The expense and its link are one server write (#245, Astra round 2). A retry
-        // under the same key resends the first request; only the confirmation is fresh.
-        dateDefault.hold(); // sent with this key: a late zone must not move it
-        const sent = contributionRequestFor(sentContribution.current, contributionKey, () => ({
-          accountId: fromId,
-          amount: { amount: exactAmount, currency: fromAccount?.currency || "ZMW" },
-          date: dateDefault.date,
-          reason: reason || undefined,
-          categoryId: isBudget ? budgetCategory?.id : undefined,
-          idempotencyKey: contributionKey,
-        }));
-        sentContribution.current = sent;
-        await contributeFromAccount.mutateAsync({ ...sent.request, confirmOverfund: overfundConfirmed });
-
-        toast({
-          title: "Contribution added",
-          description: `Added ${exactAmount} to ${
-            targetGoal?.name ?? "goal"
-          }.`,
-        });
+      } catch (error) {
+        // The transfer's hook shows its own error.
+        if (isOverfundRefusal(error) && contribution.isCurrentDraft(contributionKey)) {
+          setRefusedTransfer(contributionKey);
+          setConfirmOverfund(false);
+        }
+        return;
       }
-      onClose();
-    } catch (error) {
-      sentContribution.current = afterContributionFailure(sentContribution.current, error);
-      // Nothing was written; the server asks for a confirmation the member can give.
-      if (isOverfundRefusal(error)) {
-        setServerAskedOverfund(true);
-        setConfirmOverfund(false);
-      }
-      // A transfer's hook shows its own error; the contribution's is shown here.
-      if (mode === "account-to-goal") {
-        toast({
-          title: "Contribution not recorded",
-          description: userErrorMessage(error, "Please try again."),
-          variant: "destructive",
-        });
-      }
+    } else if (fromAccount) {
+      // The expense and its link are one server write (#245, Astra round 2). A retry
+      // under the same key resends the first request; only the confirmation is fresh.
+      dateDefault.hold(); // sent with this key: a late zone must not move it
+      const attempt = retry ?? { goal: targetGoal, account: fromAccount, budgetCategory, asksOverfund, ...contributionRequestFor(null, contributionKey, () => ({
+        accountId: fromId,
+        amount: { amount: exactAmount, currency: sourceCurrency },
+        date: dateDefault.date,
+        reason: reason || undefined,
+        categoryId: isBudget ? budgetCategory?.id : undefined,
+        idempotencyKey: contributionKey,
+      })) };
+      const outcome = await contribution.send(attempt, overfundConfirmed);
+      if (outcome === "asksOverfund" && contribution.isCurrentDraft(contributionKey)) setConfirmOverfund(false);
+      if (outcome !== "recorded") return;
     }
+    // Cancelled and reopened, or edited, while this was on its way: the newer draft stays.
+    if (contribution.isCurrentDraft(contributionKey)) onClose();
   };
 
   return (
@@ -232,12 +213,15 @@ export function GoalTransferModal({
 
         <GoalTransferForm
           mode={mode}
-          onModeChange={setMode}
+          onModeChange={changeMode}
           goals={goals}
-          accounts={accounts}
-          availableTargets={availableTargets}
+          accounts={withSent(payingAccounts, retry?.account)}
+          availableTargets={withSent(availableTargets, retry?.goal)}
           fromId={fromId}
-          onFromChange={setFromId}
+          onFromChange={(id) => {
+            setFromId(id);
+            setFromCurrency(accounts.find((account) => account.id === id)?.currency);
+          }}
           toGoalId={toGoalId}
           onToGoalChange={setToGoalId}
           amount={amount}
@@ -266,10 +250,10 @@ export function GoalTransferModal({
             disabled={
               !canSubmit ||
               transferMutation.isPending ||
-              contributeFromAccount.isPending
+              contribution.isPending
             }
           >
-            {transferMutation.isPending || contributeFromAccount.isPending
+            {transferMutation.isPending || contribution.isPending
               ? "Transferring..."
               : "Transfer"}
           </Button>

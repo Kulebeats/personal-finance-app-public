@@ -301,6 +301,11 @@ describe("Auth Validation Tests", () => {
         expect(result.success).toBe(true);
       });
 
+      it("refuses a fullName made only of spaces (NEW-33)", () => {
+        const result = registerSchema.safeParse({ ...validRegistration, fullName: " \t " });
+        expect(result.success ? [] : result.error.issues.map(({ path, message }) => [path[0], message])).toEqual([["fullName", "Name is required"]]);
+      });
+
       it("should handle fullName with Unicode characters", () => {
         const result = registerSchema.safeParse({
           ...validRegistration,

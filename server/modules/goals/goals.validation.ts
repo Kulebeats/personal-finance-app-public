@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requiredName } from "../../core/validation/required-name";
 import {
   nonNegativeMoneyDtoSchema,
   positiveMoneyDtoSchema,
@@ -69,7 +70,7 @@ const positiveMoneyAmountSchema = positiveMoneyDtoSchema.transform(
 
 // Create Save Up Goal
 export const createSaveUpGoalSchema = z.object({
-  name: z.string().min(1).max(255),
+  name: requiredName(255),
   type: z.literal("save_up"),
   goalType: z.string().min(1).max(50),
   description: z.string().max(1000).optional().nullable(),
@@ -90,7 +91,7 @@ export const createSaveUpGoalSchema = z.object({
 
 // Create Pay Down Goal
 export const createPayDownGoalSchema = z.object({
-  name: z.string().min(1).max(255),
+  name: requiredName(255),
   type: z.literal("pay_down"),
   goalType: z.string().min(1).max(50),
   debtAccountId: z.string().uuid(),
@@ -111,7 +112,7 @@ export const createPayDownGoalSchema = z.object({
 
 // Create Investment Goal
 export const createInvestmentGoalSchema = z.object({
-  name: z.string().min(1).max(255),
+  name: requiredName(255),
   type: z.literal("investment"),
   goalType: z.string().min(1).max(50),
   description: z.string().max(1000).optional().nullable(),

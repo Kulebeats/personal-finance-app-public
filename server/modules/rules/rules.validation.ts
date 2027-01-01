@@ -1,5 +1,6 @@
 import { ruleSplitConfigError } from "../../services/rule/split-allocation";
 import { z } from "zod";
+import { requiredName } from "../../core/validation/required-name";
 import { moneyAmountStringSchema } from "../../core/validation/money";
 import { CONDITION_TYPES, ALL_OPERATORS, ACTION_TYPES, REMOVED_ACTION_LABELS } from "@shared/ruleConditions";
 import { checkRegexSafety } from "../../core/safeRegex";
@@ -95,7 +96,7 @@ export const actionSchema = z.object({
 });
 
 export const createRuleSchema = z.object({
-  name: z.string().min(1).max(255),
+  name: requiredName(255),
   conditions: z.array(conditionSchema).min(1),
   conditionLogic: z.enum(["all", "any"]).default("all"),
   actions: z.array(actionSchema).min(1),

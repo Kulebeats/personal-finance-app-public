@@ -60,7 +60,7 @@ describe("household calendar year and month (NEW-15)", () => {
 
   it("the dashboard annual summary asks for the household year and the one before", () => {
     render(<AnnualSummaryWidget />);
-    expect(annual).toHaveBeenLastCalledWith({ year: 2027, compareYear: 2026 });
+    expect(annual).toHaveBeenLastCalledWith({ year: 2027, compareYear: 2026 }, undefined, { retainConfirmedDuringRefresh: true });
   });
 
   it("updates mounted category stats at Lusaka midnight while UTC is still in the previous month", () => {
@@ -78,9 +78,9 @@ describe("household calendar year and month (NEW-15)", () => {
   it("moves a mounted annual widget from the old year on the household's New Year", () => {
     vi.setSystemTime(new Date("2026-12-31T09:59:59.900Z"));
     render(<AnnualSummaryWidget />);
-    expect(annual).toHaveBeenLastCalledWith({ year: 2026, compareYear: 2025 });
+    expect(annual).toHaveBeenLastCalledWith({ year: 2026, compareYear: 2025 }, undefined, { retainConfirmedDuringRefresh: true });
     act(() => { vi.advanceTimersByTime(100); });
-    expect(annual).toHaveBeenLastCalledWith({ year: 2027, compareYear: 2026 });
+    expect(annual).toHaveBeenLastCalledWith({ year: 2027, compareYear: 2026 }, undefined, { retainConfirmedDuringRefresh: true });
   });
 
   it("resynchronizes on focus after the clock moves past the pending timer", () => {

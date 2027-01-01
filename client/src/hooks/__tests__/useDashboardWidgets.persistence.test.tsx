@@ -22,16 +22,19 @@ function deferred() {
 }
 const advance = async (ms = 1000) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
 const acknowledgement = (call = 0) => mocks.save.mock.calls[call][0];
+const privateDiagnostic = "Private dashboard request diagnostic";
+const unconfirmedSave = "We couldn’t confirm your dashboard changes. Choose Retry Save to try again.";
 beforeEach(() => { vi.useFakeTimers(); mocks.save.mockReset(); mocks.settings = { dashboardWidgets: null }; mocks.loadError = null; mocks.refetch.mockReset(); });
 afterEach(() => { cleanup(); retireOperationLifetime(); vi.useRealTimers(); });
 
 describe("dashboard durable layout", () => {
   it("surfaces an initial layout load failure and retries without allowing default writes", async () => {
     mocks.settings = undefined;
-    mocks.loadError = new Error("Layout loading unavailable");
+    mocks.loadError = new Error(privateDiagnostic);
     const { result, rerender } = renderHook(useDashboardWidgets);
     expect(result.current.isLoading).toBe(false);
-    expect(result.current.loadError).toBe("Layout loading unavailable");
+    expect(result.current.loadError).toMatch(/try again|retry|refresh/i);
+    expect(result.current.loadError).not.toContain(privateDiagnostic);
     act(() => result.current.toggleWidget("accounts")); await advance(2000);
     expect(mocks.save).not.toHaveBeenCalled();
     act(() => result.current.retryLoad());
@@ -49,7 +52,7 @@ describe("dashboard durable layout", () => {
     const { result } = renderHook(useDashboardWidgets);
     act(() => result.current.toggleWidget("accounts")); await advance();
     expect(result.current.saveStatus).toBe("error");
-    expect(result.current.saveError).toMatch(/acknowledg/i);
+    expect(result.current.saveError).toBe(unconfirmedSave);
     expect(result.current.isDirty).toBe(true);
     await act(async () => { result.current.retrySave(); });
     expect(mocks.save).toHaveBeenCalledTimes(2);
@@ -81,9 +84,10 @@ describe("dashboard durable layout", () => {
     const { result } = renderHook(useDashboardWidgets);
     act(() => result.current.toggleWidget("accounts")); await advance();
     act(() => result.current.toggleWidget("goals"));
-    await act(async () => { first.reject(new Error("Layout unavailable")); });
+    await act(async () => { first.reject(new Error(privateDiagnostic)); });
     expect(result.current.saveStatus).toBe("error");
-    expect(result.current.saveError).toBe("Layout unavailable");
+    expect(result.current.saveError).toBe(unconfirmedSave);
+    expect(result.current.saveError).not.toContain(privateDiagnostic);
     expect(result.current.isDirty).toBe(true);
     await advance(10000);
     expect(mocks.save).toHaveBeenCalledTimes(1);

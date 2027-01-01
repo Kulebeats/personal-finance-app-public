@@ -11,7 +11,8 @@ const money = (value: number, currency: string = "USD") => ({
 });
 
 // Mock the remaining Nivo Sankey component.
-vi.mock("@nivo/sankey", () => ({
+vi.mock("@nivo/sankey", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@nivo/sankey")>()),
   ResponsiveSankey: () => <div data-testid="sankey-chart">Sankey Chart</div>,
 }));
 

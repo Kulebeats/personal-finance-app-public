@@ -146,6 +146,7 @@ describe("useCashFlowData", () => {
           source: "synthetic:income",
           target: "categoryGroup:expenses",
           value: 100,
+          amount: mockSankeyData.sankey.links[0].value,
         },
       ],
     });

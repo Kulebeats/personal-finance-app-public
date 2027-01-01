@@ -999,6 +999,31 @@ describe("Reports Integration Tests", () => {
       expect(mockReportsService.executeCustomChart).not.toHaveBeenCalled();
     });
 
+    it.each([true, false])("forwards comparison %s without altering the selected metric, period, or visibility scope", async showComparison => {
+      mockReportsService.executeCustomChart.mockResolvedValue({ data: [] });
+      const chart = {
+        chartType: "line", primaryMetric: "income", secondaryMetric: "expenses", scope: "mine",
+        from: "2026-01-01", to: "2026-12-31", period: "monthly",
+      };
+      await request(app).get("/api/reports/custom").query({ ...chart, showComparison: String(showComparison) }).expect(200);
+      await request(app).post("/api/reports/custom").send({ ...chart, showComparison }).expect(200);
+
+      const expected = expect.objectContaining({ from: chart.from, to: chart.to, scope: "mine",
+        config: expect.objectContaining({ primaryMetric: "income", secondaryMetric: "expenses", period: "monthly", showComparison }) });
+      expect(mockReportsService.executeCustomChart).toHaveBeenNthCalledWith(1, "house-123", "user-123", expected);
+      expect(mockReportsService.executeCustomChart).toHaveBeenNthCalledWith(2, "house-123", "user-123", expected);
+    });
+
+    it("rejects invalid comparison flags and opt-in partial-year ranges on both verbs", async () => {
+      const chart = { chartType: "bar", primaryMetric: "expenses", from: "2026-01-01", to: "2026-12-31" };
+      await request(app).get("/api/reports/custom").query({ ...chart, showComparison: "1" }).expect(400);
+      await request(app).post("/api/reports/custom").send({ ...chart, showComparison: "false" }).expect(400);
+      const partial = { ...chart, to: "2026-03-31" };
+      await request(app).get("/api/reports/custom").query({ ...partial, showComparison: "true" }).expect(400);
+      await request(app).post("/api/reports/custom").send({ ...partial, showComparison: true }).expect(400);
+      expect(mockReportsService.executeCustomChart).not.toHaveBeenCalled();
+    });
+
     it.each([
       { primaryMetric: "netWorth", groupBy: "category" },
       { primaryMetric: "savingsContributions" },

@@ -1,5 +1,7 @@
 // MerchantsSection: top-merchants bar chart and merchant-category pie.
 import { BarChart, Bar, PieChart, Pie, Cell, XAxis, YAxis, CartesianGrid } from "recharts";
+import type { MoneyValue } from "@shared/money";
+import { WidgetErrorState } from "@/components/dashboard/WidgetErrorState";
 import {
   ChartContainer,
   ChartTooltip,
@@ -8,14 +10,19 @@ import {
 } from "@/components/ui/chart";
 import { PRIMARY_CHART_COLOR } from "../../../utils/chartTheme";
 import { formatCurrency, formatAxisValue } from "../../../utils/reportFormatters";
+import type { MerchantPanelRead } from "../../merchants.types";
 
 interface MerchantsChartsRowProps {
-  barData: Array<{ merchant: string; spend: number }>;
+  barData: Array<{ merchant: string; spend: number; amount: MoneyValue }>;
   barChartConfig: ChartConfig;
-  pieData: Array<{ id: string; label: string; value: number; color: string }>;
+  pieData: Array<{ id: string; label: string; value: number; color: string; amount: MoneyValue }>;
   pieChartConfig: ChartConfig;
   isCategoryLoading: boolean;
-  currency: string | null;
+  categoryRead?: MerchantPanelRead;
+}
+
+function formatHoverAmount(amount: MoneyValue | null | undefined): string {
+  return amount == null ? "Amount unavailable" : formatCurrency(amount, null);
 }
 
 export function MerchantsChartsRow({
@@ -24,8 +31,9 @@ export function MerchantsChartsRow({
   pieData,
   pieChartConfig,
   isCategoryLoading,
-  currency,
+  categoryRead,
 }: MerchantsChartsRowProps) {
+  const categoryStatus = categoryRead?.status ?? (isCategoryLoading ? "loading" : "ready");
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
       {/* Bar Chart */}
@@ -41,6 +49,7 @@ export function MerchantsChartsRow({
             <CartesianGrid vertical={false} />
             <XAxis
               dataKey="merchant"
+              allowDuplicatedCategory
               tickLine={false}
               axisLine={false}
               angle={-35}
@@ -55,7 +64,7 @@ export function MerchantsChartsRow({
             <ChartTooltip
               content={
                 <ChartTooltipContent
-                  formatter={(value) => formatCurrency(Number(value), currency)}
+                  formatter={(_value, _name, point) => formatHoverAmount(point.payload?.amount)}
                 />
               }
             />
@@ -70,9 +79,18 @@ export function MerchantsChartsRow({
           Spend by merchant category
         </p>
         <div className="flex-1 min-h-[220px]">
-          {isCategoryLoading ? (
-            <div className="flex items-center justify-center h-full text-sm text-muted-foreground">
-              Loading...
+          {categoryStatus === "error" ? (
+            <WidgetErrorState
+              title="Unable to load merchant categories"
+              message="Merchant categories could not be loaded for this range."
+              onRetry={categoryRead?.retry}
+              className="border-none shadow-none"
+            />
+          ) : categoryStatus === "loading" || categoryStatus === "paused" ? (
+            <div role="status" className="flex items-center justify-center h-full text-sm text-muted-foreground">
+              {categoryStatus === "paused"
+                ? "Waiting for a connection to load merchant categories."
+                : "Loading merchant categories…"}
             </div>
           ) : pieData.length > 0 ? (
             <ChartContainer
@@ -97,9 +115,7 @@ export function MerchantsChartsRow({
                   content={
                     <ChartTooltipContent
                       nameKey="id"
-                      formatter={(value) =>
-                        formatCurrency(Number(value), currency)
-                      }
+                      formatter={(_value, _name, point) => formatHoverAmount(point.payload?.amount)}
                     />
                   }
                 />

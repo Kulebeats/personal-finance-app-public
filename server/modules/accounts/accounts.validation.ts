@@ -8,6 +8,7 @@
 
 import { strictBooleanSchema } from "../../core/validation/query-boolean";
 import { z } from "zod";
+import { requiredName } from "../../core/validation/required-name";
 import Decimal from "decimal.js";
 
 // ============================================================================
@@ -101,7 +102,7 @@ const dateStringSchema = z
   );
 
 const accountBaseSchema = z.object({
-  name: z.string().min(1).max(100),
+  name: requiredName(100),
   type: accountTypeSchema,
   subtype: accountSubtypeSchema,
   currency: z.string().length(3).default("ZMW"),
@@ -137,7 +138,8 @@ export const updateAccountSchema = accountBaseSchema
   .extend({
     isArchived: z.boolean().optional(),
     displayOrder: z.coerce.number().int().optional(),
-    updatedAt: z.coerce.date().optional(),
+    // The version as it was read, kept as text because a Date would drop its microseconds.
+    updatedAt: z.string().datetime().optional(),
   })
   .transform((data) => {
     const { apr, ...rest } = data;
@@ -196,7 +198,11 @@ export const balanceHistoryImportSchema = z.object({
   data: z.array(
     z.object({
       date: dateStringSchema,
-      amount: amountSchema,
+      // numeric(15, 2) allows 13 integer digits after removing leading zeros.
+      amount: amountSchema.pipe(z.string().refine((amount) => {
+        const [whole] = amount.split(".", 1);
+        return whole.replace(/^-?0*/, "").length <= 13;
+      }, { message: "Amount must be between -9999999999999.99 and 9999999999999.99" })),
     }),
   ),
 });

@@ -67,6 +67,18 @@ export class CashflowSeriesRepository extends BaseReportRepository {
       { isolationLevel: "repeatable read", accessMode: "read only" });
   }
 
+  /**
+   * The range's cash flow under buckets the caller names for each day. The days are added up exactly and
+   * each bucket is rounded once, as in getCashflow. Only `series` and `totals` describe the named buckets.
+   */
+  async getCashflowByDay(
+    householdId: string, query: Omit<QueryWithUser<ReportsCashflowQuery>, "interval">, bucketOf: (day: string) => string,
+  ): Promise<ReportsCashflowResponse> {
+    return db.transaction(
+      async tx => (await this.readCashflow(tx, householdId, { ...query, interval: "day" }, undefined, bucketOf)).report,
+      { isolationLevel: "repeatable read", accessMode: "read only" });
+  }
+
   protected async readCashflowUnits(tx: TransactionType, currency: string, rateSources: ReturnType<typeof sql>) {
     const { rows: [units] } = await tx.execute<{ has_unknown_unit: boolean; has_foreign_currency: boolean }>(sql`
       SELECT COALESCE(bool_or(currency IS NULL), false) AS has_unknown_unit,
@@ -81,6 +93,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
   /** The report with the household date it counted to, so a caller reading more never asks the clock again. */
   protected async readCashflow(
     tx: TransactionType, householdId: string, query: QueryWithUser<ReportsCashflowQuery>, knownToday?: string,
+    bucketOf: (periodStart: string) => string = periodStart => periodStart,
   ): Promise<{ report: ReportsCashflowResponse; today: string }> {
     const {
       from,
@@ -227,7 +240,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
 
     // Bucket keys are the SQL's calendar days as text: never parsed into a host-zone Date.
     for (const row of regularRows) {
-      const key = row.period_start;
+      const key = bucketOf(row.period_start);
       const current = dataByPeriod.get(key) || { income: zero, expenses: zero, debt: zero };
       current.income = current.income.add(moneyFromValue(row.income, currency));
       current.expenses = current.expenses.add(moneyFromValue(row.expenses, currency));
@@ -236,7 +249,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
     }
 
     for (const row of orphanRows) {
-      const key = row.period_start;
+      const key = bucketOf(row.period_start);
       const current = dataByPeriod.get(key) || { income: zero, expenses: zero, debt: zero };
       current.income = current.income.add(moneyFromValue(row.income, currency));
       dataByPeriod.set(key, current);
@@ -259,7 +272,7 @@ export class CashflowSeriesRepository extends BaseReportRepository {
     // calendar, and add only those periods, never future ones.
     const elapsed = { periods: 0, income: Money.zero(currency), expenses: Money.zero(currency), savings: Money.zero(currency) };
 
-    for (const key of bucketKeys(from, to, interval)) {
+    for (const key of new Set(bucketKeys(from, to, interval).map(bucketOf))) {
       const raw = dataByPeriod.get(key) || { income: zero, expenses: zero, debt: zero };
       const data = { income: toCents(raw.income), expenses: toCents(raw.expenses), debt: toCents(raw.debt) };
 

@@ -19,6 +19,7 @@ import { exactKwacha } from "./utils/observe";
 import { moneyValue, sameValue, valueText } from "./utils/money-value";
 
 const YEAR = 2024;
+const VIEWER_CURRENCY = "USD";
 /** Distinct amounts, so a value shown under the wrong month cannot pass. */
 const MONTHS = [
   { label: "Jan", periodStart: "2024-01-01", date: "2024-01-12", income: "2130.45", expenses: "120.50", shownIncome: "2,130.45" },
@@ -31,6 +32,9 @@ type AnnualMonth = ReportsAnnualResponse["monthly"][number];
 async function seedTwoMonths(householdId: string, userId: string): Promise<void> {
   const accountId = randomUUID();
   await withFixtureClient(async (client) => {
+    const display = await client.query("UPDATE user_display_settings SET currency = $1 WHERE user_id = $2",
+      [VIEWER_CURRENCY, userId]);
+    expect(display.rowCount).toBe(1);
     await client.query(`INSERT INTO accounts (id, household_id, owner_user_id, name, type, balance, currency, is_private)
       VALUES ($1, $2, $3, 'Synthetic chart account', 'checking', 1000, 'ZMW', false)`, [accountId, householdId, userId]);
     for (const month of MONTHS) {
@@ -79,6 +83,10 @@ test("the trends chart shows each seeded month, and the quarter, as the annual A
   await seedTwoMonths(fixture.householdId, fixture.userId);
   await signInAs(page, fixture);
   const monthly = await openReports(page);
+  const display = await page.request.get("/api/settings/display",
+    { headers: { "x-capital-subject": fixture.userId, "x-capital-household": fixture.householdId } });
+  expect(display.status()).toBe(200);
+  expect(await display.json()).toMatchObject({ success: true, data: { settings: { userId: fixture.userId, currency: VIEWER_CURRENCY } } });
 
   // API read-back: each seeded month sits at its own ISO period with its own values.
   for (const month of MONTHS) {

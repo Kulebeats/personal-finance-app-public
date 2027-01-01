@@ -3,7 +3,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { NotificationsForm } from "../NotificationsForm";
-import { useUpdateNotificationPreferences, type NotificationPreference } from "@/hooks/use-settings";
+import { notificationPreferencesKey, useUpdateNotificationPreferences, type NotificationPreference } from "@/hooks/use-settings";
 import { activateOperationLifetime, createOperationLifetime, retireOperationLifetime } from "@/lib/operation-lifetime";
 import { createDataQueryClient, retireDataClient } from "@/lib/queryClient";
 
@@ -329,6 +329,104 @@ describe("notification preference partial saves", () => {
     expect(mockApiCall).toHaveBeenCalledTimes(1);
   });
 
+  async function refreshFromElsewhere(preference: NotificationPreference) {
+    mockFetch.mockResolvedValueOnce(Response.json({ data: { preferences: [preference] } }));
+    await act(async () => {
+      await client.refetchQueries({ queryKey: notificationPreferencesKey, exact: true });
+    });
+    expect(client.getQueryData(notificationPreferencesKey)).toEqual([preference]);
+  }
+
+  it("shows a refreshed toggle after it is changed back and saves only an unrelated toggle", async () => {
+    const initial = row("large_transaction");
+    const refreshed = { ...initial, emailEnabled: true };
+    const { ready } = mount([initial]);
+    await ready();
+    expect(email()).toHaveAttribute("data-state", "unchecked");
+    fireEvent.click(email());
+    expect(email()).toHaveAttribute("data-state", "checked");
+    fireEvent.click(email());
+    expect(email()).toHaveAttribute("data-state", "unchecked");
+
+    await refreshFromElsewhere(refreshed);
+    await waitFor(() => expect(email()).toHaveAttribute("data-state", "checked"));
+    expect(mockApiCall).not.toHaveBeenCalled();
+    fireEvent.click(push());
+    mockApiCall.mockResolvedValueOnce({ data: { preferences: [{ ...refreshed, pushEnabled: true }] } });
+    save();
+    await waitFor(() => expect(successToast).toHaveBeenCalledOnce());
+    expect(mockApiCall).toHaveBeenCalledOnce();
+    expect(JSON.parse(mockApiCall.mock.calls[0][1].body)).toEqual({
+      preferences: [{ notificationType: "large_transaction", pushEnabled: true }],
+    });
+    expect(email()).toHaveAttribute("data-state", "checked");
+  });
+
+  it.each([
+    { name: "blank", initial: null, reverted: "", initialControl: null, refreshed: "36.50", refreshedControl: 36.5 },
+    { name: "zero", initial: "0.00", reverted: "0", initialControl: 0, refreshed: null, refreshedControl: null },
+  ])("shows the refreshed threshold after it is changed back to $name and saves only the edited channel", async ({
+    initial, reverted, initialControl, refreshed, refreshedControl,
+  }) => {
+    const starting = row("large_transaction", { thresholdAmount: initial });
+    const fromElsewhere = { ...starting, thresholdAmount: refreshed };
+    const { ready } = mount([starting]);
+    await ready();
+    expect(amount()).toHaveValue(initialControl);
+    fireEvent.change(amount(), { target: { value: "18.25" } });
+    expect(amount()).toHaveValue(18.25);
+    fireEvent.change(amount(), { target: { value: reverted } });
+    expect(amount()).toHaveValue(initialControl);
+
+    await refreshFromElsewhere(fromElsewhere);
+    await waitFor(() => expect(amount()).toHaveValue(refreshedControl));
+    expect(mockApiCall).not.toHaveBeenCalled();
+    fireEvent.click(email());
+    mockApiCall.mockResolvedValueOnce({ data: { preferences: [{ ...fromElsewhere, emailEnabled: true }] } });
+    save();
+    await waitFor(() => expect(successToast).toHaveBeenCalledOnce());
+    expect(mockApiCall).toHaveBeenCalledOnce();
+    expect(JSON.parse(mockApiCall.mock.calls[0][1].body)).toEqual({
+      preferences: [{ notificationType: "large_transaction", emailEnabled: true }],
+    });
+    expect(amount()).toHaveValue(refreshedControl);
+  });
+
+  it("drops a reverted toggle that was not part of the in-flight save", async () => {
+    const initial = row("large_transaction");
+    const saved = { ...initial, emailEnabled: true };
+    const saving = Promise.withResolvers<{ data: { preferences: NotificationPreference[] } }>();
+    mockApiCall.mockReturnValueOnce(saving.promise);
+    const { ready } = mount([initial]);
+    const saveButton = await ready();
+    fireEvent.click(email());
+    save();
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledOnce());
+    expect(saveButton).toBeDisabled();
+    expect(JSON.parse(mockApiCall.mock.calls[0][1].body)).toEqual({
+      preferences: [{ notificationType: "large_transaction", emailEnabled: true }],
+    });
+    fireEvent.click(push());
+    expect(push()).toHaveAttribute("data-state", "checked");
+    fireEvent.click(push());
+    expect(push()).toHaveAttribute("data-state", "unchecked");
+    await act(async () => { saving.resolve({ data: { preferences: [saved] } }); });
+    await waitFor(() => expect(saveButton).toBeEnabled());
+
+    const refreshed = { ...saved, pushEnabled: true };
+    await refreshFromElsewhere(refreshed);
+    await waitFor(() => expect(push()).toHaveAttribute("data-state", "checked"));
+    fireEvent.change(amount(), { target: { value: "12.50" } });
+    mockApiCall.mockResolvedValueOnce({ data: { preferences: [{ ...refreshed, thresholdAmount: "12.50" }] } });
+    save();
+    await waitFor(() => expect(successToast).toHaveBeenCalledTimes(2));
+    expect(mockApiCall).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(mockApiCall.mock.calls[1][1].body)).toEqual({
+      preferences: [{ notificationType: "large_transaction", thresholdAmount: "12.50" }],
+    });
+    expect(push()).toHaveAttribute("data-state", "checked");
+  });
+
   it("sends explicit null to clear a threshold and preserves zero", async () => {
     mount([row("large_transaction", { thresholdAmount: "10" })]);
     await screen.findByRole("button", { name: "Save notification preferences" });
@@ -343,6 +441,28 @@ describe("notification preference partial saves", () => {
     save();
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(2));
     expect(JSON.parse(mockApiCall.mock.calls[1][1].body)).toEqual({ preferences: [{ notificationType: "large_transaction", thresholdAmount: "0" }] });
+  });
+
+  it("keeps the raw zero editable while entering a fractional threshold", async () => {
+    const initial = row("large_transaction", { thresholdAmount: "0.00" });
+    const { ready } = mount([initial]);
+    await ready();
+    const input = amount();
+    if (!(input instanceof HTMLInputElement)) throw new Error("Expected a native number input for the threshold");
+    expect(input.value).toBe("0.00");
+    fireEvent.change(input, { target: { value: "0" } });
+    expect(input.value).toBe("0");
+    fireEvent.change(input, { target: { value: "0.25" } });
+    expect(input.value).toBe("0.25");
+    expect(mockApiCall).not.toHaveBeenCalled();
+
+    mockApiCall.mockResolvedValueOnce({ data: { preferences: [{ ...initial, thresholdAmount: "0.25" }] } });
+    save();
+    await waitFor(() => expect(successToast).toHaveBeenCalledOnce());
+    expect(mockApiCall).toHaveBeenCalledOnce();
+    expect(JSON.parse(mockApiCall.mock.calls[0][1].body)).toEqual({
+      preferences: [{ notificationType: "large_transaction", thresholdAmount: "0.25" }],
+    });
   });
 
   it("creates a missing row with only the edited field", async () => {
@@ -376,6 +496,136 @@ describe("notification preference partial saves", () => {
     save();
     await waitFor(() => expect(mockApiCall).toHaveBeenCalledTimes(2));
     expect(JSON.parse(mockApiCall.mock.calls[1][1].body)).toEqual({ preferences: [{ notificationType: "large_transaction", emailEnabled: false, pushEnabled: true }] });
+  });
+
+  it.each(["before", "after"] as const)("preserves a checkbox reversed %s the lost save reply settles", async order => {
+    const initial = row("large_transaction");
+    const committed = { ...initial, emailEnabled: true };
+    const pending = Promise.withResolvers<{ data: { preferences: NotificationPreference[] } }>();
+    mockApiCall.mockReturnValueOnce(pending.promise);
+    const { ready } = mount([initial], createDataQueryClient());
+    const saveButton = await ready();
+    fireEvent.click(email());
+    save();
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledOnce());
+    expect(JSON.parse(mockApiCall.mock.calls[0][1].body)).toEqual({
+      preferences: [{ notificationType: "large_transaction", emailEnabled: true }],
+    });
+    expect(saveButton).toBeDisabled();
+    const reverse = () => {
+      expect(email()).toHaveAttribute("data-state", "checked");
+      fireEvent.click(email());
+      expect(email()).toHaveAttribute("data-state", "unchecked");
+    };
+    if (order === "before") reverse();
+
+    await act(async () => { pending.reject(new TypeError("Response lost after dispatch")); });
+    await waitFor(() => expect(errorToast).toHaveBeenCalledOnce());
+    expect(successToast).not.toHaveBeenCalled();
+    expect(mockApiCall).toHaveBeenCalledOnce();
+    if (order === "after") {
+      await waitFor(() => expect(saveButton).toBeEnabled());
+      expect(mockFetch).toHaveBeenCalledOnce();
+      reverse();
+    }
+    await refreshFromElsewhere(committed);
+    await waitFor(() => expect(saveButton).toBeEnabled());
+    expect(email()).toHaveAttribute("data-state", "unchecked");
+
+    mockApiCall.mockResolvedValueOnce({ data: { preferences: [initial] } });
+    save();
+    await waitFor(() => expect(successToast).toHaveBeenCalledOnce());
+    expect(mockApiCall).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(mockApiCall.mock.calls[1][1].body)).toEqual({
+      preferences: [{ notificationType: "large_transaction", emailEnabled: false }],
+    });
+    expect(email()).toHaveAttribute("data-state", "unchecked");
+
+    await waitFor(() => expect(saveButton).toBeEnabled());
+    expect(client.getQueryData(notificationPreferencesKey)).toEqual([initial]);
+    fireEvent.click(email());
+    reverse();
+    await refreshFromElsewhere(committed);
+    await waitFor(() => expect(email()).toHaveAttribute("data-state", "checked"));
+    expect(mockApiCall).toHaveBeenCalledTimes(2);
+  });
+
+  it("retires the reversal when a read started after the lost reply confirms the intended value", async () => {
+    const initial = row("large_transaction");
+    const pending = Promise.withResolvers<never>();
+    mockApiCall.mockReturnValueOnce(pending.promise);
+    const { ready } = mount([initial], createDataQueryClient());
+    const saveButton = await ready();
+    fireEvent.click(email());
+    save();
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledOnce());
+    expect(JSON.parse(mockApiCall.mock.calls[0][1].body)).toEqual({
+      preferences: [{ notificationType: "large_transaction", emailEnabled: true }],
+    });
+
+    await act(async () => { pending.reject(new TypeError("Response lost after dispatch")); });
+    await waitFor(() => expect(errorToast).toHaveBeenCalledOnce());
+    await waitFor(() => expect(saveButton).toBeEnabled());
+    expect(mockFetch).toHaveBeenCalledOnce();
+    expect(email()).toHaveAttribute("data-state", "checked");
+    fireEvent.click(email());
+    expect(email()).toHaveAttribute("data-state", "unchecked");
+
+    await refreshFromElsewhere(initial);
+    expect(email()).toHaveAttribute("data-state", "unchecked");
+    await act(async () => { save(); });
+    expect(mockApiCall).toHaveBeenCalledOnce();
+    expect(successToast).not.toHaveBeenCalled();
+
+    const refreshed = { ...initial, emailEnabled: true };
+    await refreshFromElsewhere(refreshed);
+    await waitFor(() => expect(email()).toHaveAttribute("data-state", "checked"));
+    fireEvent.click(push());
+    mockApiCall.mockResolvedValueOnce({ data: { preferences: [{ ...refreshed, pushEnabled: true }] } });
+    save();
+    await waitFor(() => expect(successToast).toHaveBeenCalledOnce());
+    expect(mockApiCall).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(mockApiCall.mock.calls[1][1].body)).toEqual({
+      preferences: [{ notificationType: "large_transaction", pushEnabled: true }],
+    });
+    expect(email()).toHaveAttribute("data-state", "checked");
+  });
+
+  it("preserves the reversal when a matching read started before the lost reply", async () => {
+    const initial = row("large_transaction");
+    const pending = Promise.withResolvers<never>();
+    mockApiCall.mockReturnValueOnce(pending.promise);
+    const { ready } = mount([initial], createDataQueryClient());
+    await ready();
+    fireEvent.click(email());
+    save();
+    await waitFor(() => expect(mockApiCall).toHaveBeenCalledOnce());
+    expect(JSON.parse(mockApiCall.mock.calls[0][1].body)).toEqual({
+      preferences: [{ notificationType: "large_transaction", emailEnabled: true }],
+    });
+
+    const earlyRead = Promise.withResolvers<Response>();
+    mockFetch.mockReturnValueOnce(earlyRead.promise);
+    let refreshing: Promise<void> | undefined;
+    act(() => { refreshing = client.refetchQueries({ queryKey: notificationPreferencesKey, exact: true }); });
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(2));
+    expect(client.getQueryState(notificationPreferencesKey)?.fetchStatus).toBe("fetching");
+    await act(async () => { pending.reject(new TypeError("Response lost after dispatch")); });
+    await waitFor(() => expect(errorToast).toHaveBeenCalledOnce());
+    expect(email()).toHaveAttribute("data-state", "checked");
+    fireEvent.click(email());
+    expect(email()).toHaveAttribute("data-state", "unchecked");
+
+    await act(async () => {
+      earlyRead.resolve(Response.json({ data: { preferences: [initial] } }));
+      await refreshing;
+    });
+    expect(email()).toHaveAttribute("data-state", "unchecked");
+    expect(mockApiCall).toHaveBeenCalledOnce();
+    await refreshFromElsewhere({ ...initial, emailEnabled: true, thresholdAmount: "42.50" });
+    await waitFor(() => expect(amount()).toHaveValue(42.5));
+    expect(email()).toHaveAttribute("data-state", "unchecked");
+    expect(mockApiCall).toHaveBeenCalledOnce();
   });
 
   it("retains drafts after a failed save for a changed-field retry", async () => {

@@ -1,25 +1,28 @@
 import { cn } from "@/lib/utils";
-import { toMoneyNumber } from "@/lib/money";
+import type { MoneyValue } from "@/lib/money";
 import { formatCurrency } from "../utils/reportFormatters";
+import { formatMerchantShare } from "./merchantShare";
 import type { MerchantItem } from "./merchants.types";
 
 type MerchantsTablesProps = {
+  showCategories?: boolean;
   items: MerchantItem[];
   categoryItems: MerchantItem[];
   selectedMerchantId: string | null;
   onMerchantSelect: (id: string) => void;
-  totalValue: number;
-  categoryTotalValue: number;
+  total: MoneyValue;
+  categoryTotal: MoneyValue;
   currency: string | null;
 };
 
 export function MerchantsTables({
+  showCategories = true,
   items,
   categoryItems,
   selectedMerchantId,
   onMerchantSelect,
-  totalValue,
-  categoryTotalValue,
+  total,
+  categoryTotal,
   currency,
 }: MerchantsTablesProps) {
   return (
@@ -50,10 +53,7 @@ export function MerchantsTables({
                   {formatCurrency(item.value, currency)}
                 </td>
                 <td className="py-2 text-right text-muted-foreground">
-                  {(
-                    totalValue === 0 ? 0 : (toMoneyNumber(item.value) / totalValue) * 100
-                  ).toFixed(1)}
-                  %
+                  {formatMerchantShare(item.value, total)}%
                 </td>
               </tr>
             ))}
@@ -61,7 +61,7 @@ export function MerchantsTables({
         </table>
       </div>
 
-      <div className="overflow-x-auto">
+      {showCategories && <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="text-xs text-muted-foreground uppercase">
             <tr className="border-b border-border">
@@ -80,17 +80,13 @@ export function MerchantsTables({
                   {formatCurrency(item.value, currency)}
                 </td>
                 <td className="py-2 text-right text-muted-foreground">
-                  {(
-                    (toMoneyNumber(item.value) / (categoryTotalValue || 1)) *
-                    100
-                  ).toFixed(1)}
-                  %
+                  {formatMerchantShare(item.value, categoryTotal)}%
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
-      </div>
+      </div>}
     </div>
   );
 }

@@ -55,6 +55,8 @@ export default function Budget() {
     budgets: budgetData.apiBudgets,
     householdId: budgetData.householdId,
     defaultApplyScope: budgetData.defaultApplyScope,
+    confirmedBudgetSystem: budgetData.confirmedBudgetSystem,
+    canMoveOnSettings: budgetData.canMoveOnSettings,
     householdCurrency: budgetData.householdCurrency,
     unavailableBudgets: budgetData.unavailableBudgets,
     canCommitProgress: budgetData.canCommitProgress,
@@ -263,6 +265,7 @@ export default function Budget() {
         onClose={modals.closeMoveMoneyModal}
         options={budgetData.moveMoneyOptions}
         initialFromId={modals.moveMoneyState?.fromBudgetId}
+        initialToId={modals.moveMoneyState?.toBudgetId}
         initialAmount={modals.moveMoneyState?.amount}
         defaultApplyScope={modals.moveMoneyState?.defaultApplyScope ?? budgetData.defaultApplyScope}
         disabledReason={budgetData.moveMoneyDisabledReason}

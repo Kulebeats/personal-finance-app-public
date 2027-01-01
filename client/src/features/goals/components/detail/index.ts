@@ -1,4 +1,4 @@
-export { useGoalDetailData, getScenarioData } from "./useGoalDetailData";
+export { useGoalDetailData } from "./useGoalDetailData";
 export type { UseGoalDetailDataProps } from "./useGoalDetailData";
 export { useGoalDetailState } from "./useGoalDetailState";
 

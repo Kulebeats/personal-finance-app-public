@@ -6,13 +6,13 @@
 
 import { useState, useMemo, useEffect } from "react";
 import {
-  useReportsSpendingBreakdown,
-  useReportsSpendingTrend,
   useCurrentMonthRange,
   useLastNMonthsRange,
 } from "@/hooks/use-reports";
 import { useMerchants } from "@/hooks/use-settings";
 import { DEFAULT_MERCHANT_LIMIT } from "../constants";
+import { useMerchantBreakdownRead } from "./useMerchantBreakdownRead";
+import { useMerchantCategories, useSelectedMerchantTrend } from "./useMerchantPanelReads";
 import {
   sumMoneyDto,
   toMoneyNumber,
@@ -79,35 +79,10 @@ export function useMerchantFilters({
   }, [range, customFrom, customTo, monthRange, quarterRange, yearRange]);
 
   // API calls
-  const { data: merchantBreakdown, isLoading: isLoadingMerchants, isError: isMerchantError } =
-    useReportsSpendingBreakdown(
-      { from: dateRange.from, to: dateRange.to, groupBy: "merchant", limit },
-      { enabled }
-    );
+  const primary = useMerchantBreakdownRead({ ...dateRange, limit }, enabled);
+  const merchantBreakdown = primary.data;
 
-  const { data: categoryBreakdown, isLoading: isLoadingCategories } =
-    useReportsSpendingBreakdown(
-      {
-        from: dateRange.from,
-        to: dateRange.to,
-        groupBy: "merchantCategory",
-        limit: 12,
-      },
-      { enabled }
-    );
-
-  const trendMerchantId =
-    selectedMerchantId === NO_MERCHANT_ID ? null : selectedMerchantId;
-  const { data: trendData, isLoading: isLoadingTrend } =
-    useReportsSpendingTrend(
-      {
-        from: dateRange.from,
-        to: dateRange.to,
-        interval: "month",
-        merchantId: trendMerchantId ?? undefined,
-      },
-      { enabled: enabled && Boolean(trendMerchantId) }
-    );
+  const { data: categoryBreakdown, read: categoryRead } = useMerchantCategories(dateRange, enabled);
 
   // Derived data
   const categoryMap = useMemo(() => {
@@ -175,6 +150,12 @@ export function useMerchantFilters({
     );
   }, [filteredItems, selectedMerchantId]);
 
+  const visibleSelection = selectedMerchant ? selectedMerchantId : null;
+  const noMerchantSelected = visibleSelection === NO_MERCHANT_ID;
+  const { data: trendData, read: trendRead } = useSelectedMerchantTrend(
+    dateRange, noMerchantSelected ? null : visibleSelection, enabled,
+  );
+
   const usesFilteredTotal =
     search.trim().length > 0 ||
     maxValue !== undefined ||
@@ -201,17 +182,18 @@ export function useMerchantFilters({
     return sumIn(categoryItems.map((item) => item.value), baseCurrency);
   }, [categoryItems, categoryBreakdown, merchantBreakdown]);
   const formattedTrendData = useMemo(() => {
-    if (!trendData?.series?.length) return [];
+    if (!merchantBreakdown || !trendData?.series?.length) return [];
     return [
       {
         id: selectedMerchant?.label || "Merchant spend",
         data: trendData.series.map((point) => ({
           x: point.date,
           y: toMoneyNumber(point.current),
+          amount: point.current,
         })),
       },
     ];
-  }, [trendData, selectedMerchant]);
+  }, [trendData, selectedMerchant, merchantBreakdown]);
 
   // Effects
   useEffect(() => {
@@ -221,6 +203,7 @@ export function useMerchantFilters({
   }, [range, monthRange.from, monthRange.to]);
 
   useEffect(() => {
+    if (!merchantBreakdown) return;
     if (filteredItems.length === 0) {
       setSelectedMerchantId(null);
       return;
@@ -235,7 +218,7 @@ export function useMerchantFilters({
         ) ?? filteredItems[0];
       setSelectedMerchantId(first.entityId || first.id);
     }
-  }, [filteredItems, selectedMerchantId]);
+  }, [filteredItems, merchantBreakdown, selectedMerchantId]);
 
   return {
     // Filter state
@@ -269,13 +252,20 @@ export function useMerchantFilters({
     categoryTotal,
     dateRange,
     // Selection
-    selectedMerchantId,
+    selectedMerchantId: visibleSelection,
     selectedMerchantLabel: selectedMerchant?.label || null,
+    noMerchantSelected,
     onMerchantSelect: setSelectedMerchantId,
     // Loading states
-    merchantBreakdownAvailable: merchantBreakdown !== undefined && !isMerchantError,
-    isLoading: isLoadingMerchants,
-    isCategoryLoading: isLoadingCategories,
-    isTrendLoading: isLoadingTrend,
+    merchantBreakdownAvailable: merchantBreakdown !== undefined,
+    merchantBreakdownStatus: primary.status,
+    canExportCurrentView: primary.canExport,
+    retryMerchantBreakdown: primary.retry,
+    isLoading: primary.status === "loading" || primary.status === "paused",
+    categoryRead,
+    trendRead,
+    isCategoryLoading: categoryRead.status === "loading" || categoryRead.status === "paused",
+    isTrendLoading: !noMerchantSelected && !!visibleSelection &&
+      (trendRead.status === "loading" || trendRead.status === "paused"),
   };
 }

@@ -22,6 +22,7 @@ import type { TransactionWithDetails } from "../types";
 import { TransactionAmountHeader } from "./TransactionAmountHeader";
 import { TransactionDetailHeader } from "./TransactionDetailHeader";
 import { TransactionDetailCategory } from "./TransactionDetailCategory";
+import { TransactionDetailNotes } from "./TransactionDetailNotes";
 import { TransactionDetailTags } from "./TransactionDetailTags";
 import { TransactionRefundSection } from "./TransactionRefundSection";
 
@@ -211,19 +212,11 @@ export function TransactionDetailModal({
             <TransactionDetailTags editor={tagEditor} />
 
             {/* Notes */}
-            <div className="space-y-2">
-              <Label>Notes</Label>
-              <Input
-                aria-label="Notes"
-                defaultValue={transaction.notes || ""}
-                placeholder="Add a note..."
-                onBlur={(e) => {
-                  // Only leaving the box is not a change to save.
-                  if (e.target.value === (transaction.notes ?? "")) return;
-                  onUpdate(transaction.id, { notes: e.target.value });
-                }}
-              />
-            </div>
+            <TransactionDetailNotes
+              key={transaction.id}
+              notes={transaction.notes}
+              onSave={(notes) => onUpdate(transaction.id, { notes })}
+            />
           </div>
         </div>
 

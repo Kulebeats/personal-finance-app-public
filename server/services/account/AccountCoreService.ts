@@ -5,7 +5,7 @@ import {
   accountTypeEnum,
 } from "@shared/schema";
 import { Money } from "../../core/money";
-import { accountRepository } from "../../repositories/AccountRepository";
+import { accountRepository, type VersionedAccount } from "../../repositories/AccountRepository";
 import { householdRepository } from "../../repositories/HouseholdRepository";
 import { transactionRepository } from "../../repositories/TransactionRepository";
 import {
@@ -61,8 +61,8 @@ export class AccountCoreService {
     id: string,
     householdId: string,
     userId: string,
-  ): Promise<Account> {
-    const account = await accountRepository.findByIdWithVisibility(
+  ): Promise<VersionedAccount> {
+    const account = await accountRepository.findVersionedWithVisibility(
       id,
       householdId,
       userId,
@@ -199,7 +199,7 @@ export class AccountCoreService {
     data: Partial<Account>,
     householdId: string,
     userId: string,
-    expectedUpdatedAt?: Date,
+    expectedUpdatedAt?: string,
     tx?: TransactionType,
   ): Promise<Account> {
     // First verify visibility/access

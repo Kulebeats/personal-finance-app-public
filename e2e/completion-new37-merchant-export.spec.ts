@@ -201,3 +201,107 @@ testWithMutants("exports the filtered Merchants view through the real browser do
   expect(stored.audits).toEqual([{ action: "PROCESS", details: { exportType: "spending", fileFormat: "csv",
     recordCount: 1, dateRangeStart: RANGE.start, dateRangeEnd: RANGE.end, fileName: CSV_NAME } }]);
 });
+
+const TOOLTIP_MERCHANT = "Synthetic Exact Spend Merchant";
+const TOOLTIP_RANGE = { start: "2025-10-01", end: "2025-11-30" };
+const TOOLTIP_BUCKETS = [
+  { period: "2025-10", total: { amount: "19.25", currency: "USD" }, count: 1 },
+  { period: "2025-11", total: { amount: "90071992547409.93", currency: "USD" }, count: 10 },
+];
+
+async function merchantTooltipFixture() {
+  const household = await createCompletionFixture();
+  const merchantId = randomUUID();
+  const postings = [
+    { date: "2025-10-15", amount: "19.25" },
+    ...Array.from({ length: 9 }, () => ({ date: "2025-11-15", amount: "9007199254740.99" })),
+    { date: "2025-11-15", amount: "9007199254741.02" },
+  ];
+  await withFixtureClient(async (client) => {
+    await client.query("BEGIN");
+    try {
+      const base = await client.query("UPDATE households SET currency='USD' WHERE id=$1", [household.householdId]);
+      const display = await client.query("UPDATE user_display_settings SET currency='ZMW' WHERE user_id=$1", [household.userId]);
+      if (base.rowCount !== 1 || display.rowCount !== 1) throw new Error("Expected synthetic household and viewer currencies");
+      await client.query("INSERT INTO merchants (id, household_id, name) VALUES ($1, $2, $3)",
+        [merchantId, household.householdId, TOOLTIP_MERCHANT]);
+      for (const [index, posting] of postings.entries()) {
+        const accountId = randomUUID();
+        await client.query(`INSERT INTO accounts
+          (id, household_id, name, type, currency, initial_balance, balance, is_private, hide_transactions)
+          VALUES ($1, $2, $3, 'checking', 'USD', $4, 0, false, false)`,
+        [accountId, household.householdId, `Tooltip fixture checking ${index + 1}`, posting.amount]);
+        await client.query(`INSERT INTO transactions
+          (household_id, account_id, owner_user_id, category_id, merchant_id, name, date, amount, currency, type,
+           status, is_pending, is_private, posted_balance_delta, posted_account_is_asset, posting_mode)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, 'USD', 'expense',
+                  'cleared', false, false, -($8::numeric), true, 'posted')`,
+        [household.householdId, accountId, household.userId, household.expenseCategoryId,
+          merchantId, TOOLTIP_MERCHANT, posting.date, posting.amount]);
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    }
+  });
+  return { household, merchantId };
+}
+
+testWithMutants("NEW-35 Merchant Spend tooltips keep each signed USD bucket's exact cents", {}, async (page) => {
+  const { household, merchantId } = await merchantTooltipFixture();
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await signInAs(page, household);
+  await page.goto("/settings/merchants");
+  const display = await page.request.get("/api/settings/display");
+  expect(display.status()).toBe(200);
+  expect(await display.json()).toMatchObject({ success: true, data: { settings: { userId: household.userId, currency: "ZMW" } } });
+
+  const merchant = page.getByRole("listitem").filter({ has: page.getByText(TOOLTIP_MERCHANT, { exact: true }) });
+  await merchant.press("Enter");
+  const dialog = page.getByRole("dialog", { name: TOOLTIP_MERCHANT, exact: true });
+  await expect(dialog).toBeVisible();
+  const dates = dialog.locator('input[type="date"]');
+  await expect(dates).toHaveCount(2);
+  await dates.nth(0).fill(TOOLTIP_RANGE.start);
+  const analytics = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return response.request().method() === "GET" && url.pathname === `/api/merchants/${merchantId}/analytics` &&
+      url.searchParams.get("startDate") === TOOLTIP_RANGE.start && url.searchParams.get("endDate") === TOOLTIP_RANGE.end &&
+      url.searchParams.get("groupBy") === "month";
+  });
+  await dates.nth(1).fill(TOOLTIP_RANGE.end);
+  const response = await analytics;
+  expect(response.status()).toBe(200);
+  expect(await response.request().headerValue("x-capital-subject")).toBe(household.userId);
+  expect(await response.request().headerValue("x-capital-household")).toBe(household.householdId);
+  expect(await response.json()).toMatchObject({
+    success: true,
+    data: { transactionCount: 11, totalSpent: { amount: "90071992547429.18", currency: "USD" }, trend: TOOLTIP_BUCKETS },
+  });
+
+  // Localize the literal exact amounts using the browser's USD affix without rounding through Number.
+  const expectedAmounts = await page.evaluate((amounts) => {
+    const usd = new Intl.NumberFormat("en-ZM", { style: "currency", currency: "USD" });
+    return amounts.map((amount) => {
+      const [whole, cents] = amount.split(".");
+      return usd.formatToParts(BigInt(whole)).map((part) => part.type === "fraction" ? cents : part.value).join("");
+    });
+  }, TOOLTIP_BUCKETS.map((bucket) => bucket.total.amount));
+  const chart = dialog.locator("[data-chart]");
+  const dots = chart.locator(".recharts-line-dots circle.recharts-line-dot");
+  const tooltip = chart.locator(".recharts-tooltip-wrapper");
+  await expect(dots).toHaveCount(TOOLTIP_BUCKETS.length);
+  for (const [index, bucket] of TOOLTIP_BUCKETS.entries()) {
+    await chart.scrollIntoViewIfNeeded();
+    await expect(chart).toBeInViewport({ ratio: 1 });
+    // The line's r=3 dots sit on the plot's horizontal edges. Hover just inside the plot.
+    await dots.nth(index).hover({ position: { x: index === 0 ? 4 : 2, y: 2 } });
+    await expect(tooltip).toBeVisible();
+    await expect(tooltip.getByText(bucket.period, { exact: true })).toBeVisible();
+    const shown = tooltip.getByText(/\.\d{2}$/);
+    await expect(shown).toBeVisible();
+    await expect(shown).toBeInViewport();
+    await expect(shown, `visible Spend for ${bucket.period} in signed USD`).toHaveText(expectedAmounts[index]);
+  }
+});

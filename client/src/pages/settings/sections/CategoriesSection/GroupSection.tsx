@@ -75,7 +75,8 @@ export const GroupSection: React.FC<GroupSectionProps> = ({
         <Button
           variant="ghost"
           size="sm"
-          className="h-6 text-xs text-muted-foreground opacity-0 group-hover/header:opacity-100 transition-opacity"
+          className="h-6 text-xs text-muted-foreground opacity-0 max-md:min-h-11 max-md:min-w-11 max-md:opacity-100 group-hover/header:opacity-100 focus-visible:opacity-100 transition-opacity"
+          aria-label={`Edit ${group.name} group`}
           onClick={() => onEditGroup(group)}
         >
           Edit

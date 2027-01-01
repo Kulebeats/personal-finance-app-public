@@ -4,6 +4,7 @@ import {
   COUNTRY_CODE_PATTERN,
   FIRST_NAME_REQUIRED_MESSAGE,
   LAST_NAME_REQUIRED_MESSAGE,
+  isNotOnlySpaces,
   NRC_FORMAT_MESSAGE,
   NRC_MAX_LENGTH,
   NRC_PATTERN,
@@ -66,16 +67,19 @@ export const profileSchema = z.object({
   fullName: z
     .string()
     .min(1, "Full name is required")
-    .max(PROFILE_FULL_NAME_MAX_LENGTH, "Name cannot exceed 100 characters"),
+    .max(PROFILE_FULL_NAME_MAX_LENGTH, "Name cannot exceed 100 characters")
+    .refine(isNotOnlySpaces, "Full name is required"),
 
   firstName: z
     .string()
     .min(1, FIRST_NAME_REQUIRED_MESSAGE)
-    .max(PROFILE_NAME_MAX_LENGTH, "First name cannot exceed 50 characters"),
+    .max(PROFILE_NAME_MAX_LENGTH, "First name cannot exceed 50 characters")
+    .refine(isNotOnlySpaces, FIRST_NAME_REQUIRED_MESSAGE),
   lastName: z
     .string()
     .min(1, LAST_NAME_REQUIRED_MESSAGE)
-    .max(PROFILE_NAME_MAX_LENGTH, "Last name cannot exceed 50 characters"),
+    .max(PROFILE_NAME_MAX_LENGTH, "Last name cannot exceed 50 characters")
+    .refine(isNotOnlySpaces, LAST_NAME_REQUIRED_MESSAGE),
   displayName: z
     .string()
     .max(PROFILE_NAME_MAX_LENGTH, "Display name cannot exceed 50 characters")

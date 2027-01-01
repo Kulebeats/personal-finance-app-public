@@ -1,6 +1,7 @@
 import { render, screen, fireEvent } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReportsCashflowResponse } from "@shared/reports";
 import DashboardBudgetWidget from "../DashboardBudgetWidget";
 
 // Mock the hooks
@@ -27,15 +28,27 @@ vi.mock("@/hooks/use-reports", () => ({
   })),
 }));
 
-vi.mock("@/contexts/SettingsContext", () => ({
-  useFormatters: () => ({
-    formatCurrency: (val: number) => `$${val.toLocaleString()}`,
-  }),
-}));
+vi.mock("@/contexts/SettingsContext", async () => {
+  const { formatCurrency } = await import("@/lib/format");
+  return { useFormatters: () => ({ formatCurrency: (amount: number | `${number}`, currency = "ZMW") =>
+    formatCurrency(amount, currency, "US") }) };
+});
 
 // Get the mocked hook for manipulation in tests
 import { useReportsCashflow } from "@/hooks/use-reports";
 const mockedUseReportsCashflow = vi.mocked(useReportsCashflow);
+const usd = (amount: string) => ({ amount, currency: "USD" });
+
+function mockCashflow(income: string, expenses: string, savings: string, savingsRate: number) {
+  const data: ReportsCashflowResponse = {
+    range: { from: "2026-01-01", to: "2026-01-31", interval: "month", baseCurrency: "USD" },
+    totals: { income: usd(income), expenses: usd(expenses), savings: usd(savings), savingsRate, debt: usd("0.00") },
+    series: [],
+  };
+  mockedUseReportsCashflow.mockReturnValue({
+    data, isLoading: false, error: null, refetch: mockRefetch,
+  } as unknown as ReturnType<typeof useReportsCashflow>);
+}
 
 const createWrapper = () => {
   const queryClient = new QueryClient({
@@ -83,62 +96,29 @@ describe("DashboardBudgetWidget", () => {
   });
 
   it("renders budget data with income and expenses", () => {
-    mockedUseReportsCashflow.mockReturnValue({
-      data: {
-        totals: {
-          income: { amount: "5000.00", currency: "USD" },
-          expenses: { amount: "-3500.00", currency: "USD" },
-        },
-        series: [],
-      },
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsCashflow>);
+    mockCashflow("5000.00", "3500.00", "1500.00", 30);
 
     render(<DashboardBudgetWidget />, { wrapper: createWrapper() });
 
     expect(screen.getByText("Budget")).toBeInTheDocument();
-    expect(screen.getByText("$5,000")).toBeInTheDocument();
+    expect(screen.getByText("$5,000.00")).toBeInTheDocument();
     expect(screen.getByText("earned")).toBeInTheDocument();
-    expect(screen.getByText("$3,500")).toBeInTheDocument();
+    expect(screen.getByText("$3,500.00")).toBeInTheDocument();
     expect(screen.getByText("spent")).toBeInTheDocument();
   });
 
-  it("calculates net cashflow correctly", () => {
-    mockedUseReportsCashflow.mockReturnValue({
-      data: {
-        totals: {
-          income: { amount: "5000.00", currency: "USD" },
-          expenses: { amount: "-3500.00", currency: "USD" },
-        },
-        series: [],
-      },
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsCashflow>);
+  it("displays the reported net cashflow", () => {
+    mockCashflow("5000.00", "3500.00", "1500.00", 30);
 
     render(<DashboardBudgetWidget />, { wrapper: createWrapper() });
 
     // Net should be 5000 - 3500 = 1500
-    expect(screen.getByText("+$1,500")).toBeInTheDocument();
+    expect(screen.getByText("+$1,500.00")).toBeInTheDocument();
     expect(screen.getByText("Net cashflow")).toBeInTheDocument();
   });
 
   it("calculates savings rate correctly", () => {
-    mockedUseReportsCashflow.mockReturnValue({
-      data: {
-        totals: {
-          income: { amount: "5000.00", currency: "USD" },
-          expenses: { amount: "-3500.00", currency: "USD" },
-        },
-        series: [],
-      },
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsCashflow>);
+    mockCashflow("5000.00", "3500.00", "1500.00", 30);
 
     render(<DashboardBudgetWidget />, { wrapper: createWrapper() });
 
@@ -148,84 +128,40 @@ describe("DashboardBudgetWidget", () => {
   });
 
   it("shows negative net cashflow with red color", () => {
-    mockedUseReportsCashflow.mockReturnValue({
-      data: {
-        totals: {
-          income: { amount: "3000.00", currency: "USD" },
-          expenses: { amount: "-4000.00", currency: "USD" },
-        },
-        series: [],
-      },
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsCashflow>);
+    mockCashflow("3000.00", "4000.00", "-1000.00", -33.33);
 
     render(<DashboardBudgetWidget />, { wrapper: createWrapper() });
 
     // Net should be negative: 3000 - 4000 = -1000
-    const netElement = screen.getByText("$-1,000");
+    const netElement = screen.getByText("-$1,000.00");
     expect(netElement).toBeInTheDocument();
     expect(netElement.className).toContain("text-rose-600");
   });
 
   it("handles zero income correctly", () => {
-    mockedUseReportsCashflow.mockReturnValue({
-      data: {
-        totals: {
-          income: { amount: "0.00", currency: "USD" },
-          expenses: { amount: "-500.00", currency: "USD" },
-        },
-        series: [],
-      },
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsCashflow>);
+    mockCashflow("0.00", "500.00", "-500.00", 0);
 
     render(<DashboardBudgetWidget />, { wrapper: createWrapper() });
 
-    expect(screen.getByText("$0")).toBeInTheDocument();
-    expect(screen.getByText("$500")).toBeInTheDocument();
+    expect(screen.getByText("$0.00")).toBeInTheDocument();
+    expect(screen.getByText("$500.00")).toBeInTheDocument();
     // Savings rate should be 0 when income is 0
     expect(screen.getByText("0%")).toBeInTheDocument();
   });
 
   it("handles empty data gracefully", () => {
-    mockedUseReportsCashflow.mockReturnValue({
-      data: {
-        totals: {
-          income: { amount: "0.00", currency: "USD" },
-          expenses: { amount: "0.00", currency: "USD" },
-        },
-        series: [],
-      },
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsCashflow>);
+    mockCashflow("0.00", "0.00", "0.00", 0);
 
     render(<DashboardBudgetWidget />, { wrapper: createWrapper() });
 
     expect(screen.getByText("Budget")).toBeInTheDocument();
     // Should display zero values for income and expenses
-    const zeroAmounts = screen.getAllByText("$0");
+    const zeroAmounts = screen.getAllByText("$0.00");
     expect(zeroAmounts.length).toBeGreaterThan(0);
   });
 
   it("switches between range options", () => {
-    mockedUseReportsCashflow.mockReturnValue({
-      data: {
-        totals: {
-          income: { amount: "5000.00", currency: "USD" },
-          expenses: { amount: "-3000.00", currency: "USD" },
-        },
-        series: [],
-      },
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsCashflow>);
+    mockCashflow("5000.00", "3000.00", "2000.00", 40);
 
     render(<DashboardBudgetWidget />, { wrapper: createWrapper() });
 
@@ -238,18 +174,7 @@ describe("DashboardBudgetWidget", () => {
   });
 
   it("links to the budgets page so the widget is not a dead end (audit v2 P2)", () => {
-    mockedUseReportsCashflow.mockReturnValue({
-      data: {
-        totals: {
-          income: { amount: "5000.00", currency: "USD" },
-          expenses: { amount: "-3500.00", currency: "USD" },
-        },
-        series: [],
-      },
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsCashflow>);
+    mockCashflow("5000.00", "3500.00", "1500.00", 30);
 
     render(<DashboardBudgetWidget />, { wrapper: createWrapper() });
 
@@ -258,18 +183,7 @@ describe("DashboardBudgetWidget", () => {
   });
 
   it("handles MoneyDto amounts correctly", () => {
-    mockedUseReportsCashflow.mockReturnValue({
-      data: {
-        totals: {
-          income: { amount: "1234.56", currency: "USD" },
-          expenses: { amount: "-987.65", currency: "USD" },
-        },
-        series: [],
-      },
-      isLoading: false,
-      error: null,
-      refetch: mockRefetch,
-    } as unknown as ReturnType<typeof useReportsCashflow>);
+    mockCashflow("1234.56", "-987.65", "246.91", 20);
 
     render(<DashboardBudgetWidget />, { wrapper: createWrapper() });
 

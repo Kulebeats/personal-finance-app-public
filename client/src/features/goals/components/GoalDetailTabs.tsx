@@ -1,10 +1,9 @@
 import type { Dispatch, SetStateAction } from "react";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { PayoffScenario } from "@/hooks/useGoals";
 import type { MoneyDto } from "@/lib/api";
 
-import type { ScenarioKey, StrategyRow } from "./GoalDetailTypes";
+import type { DebtStrategies } from "./detail/useDebtStrategies";
 import {
   GoalOverviewTab,
   GoalAssignmentsTab,
@@ -13,6 +12,7 @@ import {
   GoalTransactionsTab,
 } from "./detail";
 import type { GoalDetailData } from "./detail/useGoalDetailData";
+import type { PayoffPlans } from "./detail/usePayoffPlans";
 import { GoalDependentRead } from "./detail/GoalDependentRead";
 
 type GoalDetailTabsProps = {
@@ -28,24 +28,8 @@ type GoalDetailTabsProps = {
   targetAmount: number;
   remainingAmount: number;
   usesHoldings: boolean;
-  scenarioDescriptions: Record<ScenarioKey, string>;
-  scenarioKey: ScenarioKey;
-  setScenarioKey: Dispatch<SetStateAction<ScenarioKey>>;
-  payoffScenarios: GoalDetailData["payoffScenarios"];
-  availableScenarioKeys: ScenarioKey[];
-  scenarioLabels: Record<ScenarioKey, string>;
-  scenarioData: PayoffScenario | null;
-  customPayment: string;
-  setCustomPayment: Dispatch<SetStateAction<string>>;
-  customOneTime: string;
-  setCustomOneTime: Dispatch<SetStateAction<string>>;
-  handleCustomPayoff: () => void;
-  calculatePayoff: GoalDetailData["calculatePayoff"];
-  handleRunStrategies: () => void;
-  canRunStrategies: boolean;
-  debtStrategy: GoalDetailData["debtStrategy"];
-  snowballRows: StrategyRow[];
-  avalancheRows: StrategyRow[];
+  payoffPlans: PayoffPlans;
+  debtStrategies: DebtStrategies;
   contributionEnabled: boolean;
   hasAutoSyncAssignments: boolean;
   canContribute: boolean;
@@ -97,24 +81,8 @@ export function GoalDetailTabs({
   targetAmount,
   remainingAmount,
   usesHoldings,
-  scenarioDescriptions,
-  scenarioKey,
-  setScenarioKey,
-  payoffScenarios,
-  availableScenarioKeys,
-  scenarioLabels,
-  scenarioData,
-  customPayment,
-  setCustomPayment,
-  customOneTime,
-  setCustomOneTime,
-  handleCustomPayoff,
-  calculatePayoff,
-  handleRunStrategies,
-  canRunStrategies,
-  debtStrategy,
-  snowballRows,
-  avalancheRows,
+  payoffPlans,
+  debtStrategies,
   contributionEnabled,
   hasAutoSyncAssignments,
   canContribute,
@@ -196,24 +164,8 @@ export function GoalDetailTabs({
           targetAmount={targetAmount}
           remainingAmount={remainingAmount}
           usesHoldings={!!usesHoldings}
-          scenarioDescriptions={scenarioDescriptions}
-          scenarioKey={scenarioKey}
-          setScenarioKey={setScenarioKey}
-          payoffScenarios={payoffScenarios}
-          availableScenarioKeys={availableScenarioKeys}
-          scenarioLabels={scenarioLabels}
-          scenarioData={scenarioData}
-          customPayment={customPayment}
-          setCustomPayment={setCustomPayment}
-          customOneTime={customOneTime}
-          setCustomOneTime={setCustomOneTime}
-          handleCustomPayoff={handleCustomPayoff}
-          calculatePayoff={calculatePayoff}
-          handleRunStrategies={handleRunStrategies}
-          canRunStrategies={canRunStrategies}
-          debtStrategy={debtStrategy}
-          snowballRows={snowballRows}
-          avalancheRows={avalancheRows}
+          payoffPlans={payoffPlans}
+          debtStrategies={debtStrategies}
           contributionEnabled={contributionEnabled}
           hasAutoSyncAssignments={hasAutoSyncAssignments}
           canContribute={canContribute}

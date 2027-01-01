@@ -7,6 +7,7 @@
  */
 
 import { z } from "zod";
+import { requiredName } from "../../core/validation/required-name";
 
 export const FilterContextSchema = z.enum([
   "transactions",
@@ -16,10 +17,7 @@ export const FilterContextSchema = z.enum([
 ]);
 
 export const CreateFilterPresetSchema = z.object({
-  name: z
-    .string()
-    .min(1, "Name is required")
-    .max(100, "Name must be 100 characters or less"),
+  name: requiredName(100, "Name must be 100 characters or less"),
   context: FilterContextSchema,
   filters: z.record(z.unknown()),
   isDefault: z.boolean().optional().default(false),
@@ -27,7 +25,7 @@ export const CreateFilterPresetSchema = z.object({
 });
 
 export const UpdateFilterPresetSchema = z.object({
-  name: z.string().min(1).max(100).optional(),
+  name: requiredName(100).optional(),
   filters: z.record(z.unknown()).optional(),
   isDefault: z.boolean().optional(),
   isShared: z.boolean().optional(),

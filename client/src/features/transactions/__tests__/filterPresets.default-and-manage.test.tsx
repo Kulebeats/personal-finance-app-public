@@ -7,9 +7,9 @@
  * default stops applying. Requests go through the real hooks to a stubbed
  * fetch that answers like the server's /api/filter-presets routes.
  */
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Router } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
@@ -17,8 +17,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import { clearCsrfToken } from "@/lib/api";
 import { FilterPresetSelector } from "../components/FilterPresetSelector";
+import { TransactionSearch } from "../components/TransactionSearch";
+import { transactionFiltersToPreset } from "../filterPresetFilters";
 import { filterPresetKeys, useDefaultFilterPreset, type FilterPreset } from "../hooks/useFilterPresets";
 import { useTransactionFiltersWithPresets } from "../hooks/useTransactionFiltersWithPresets";
+import { defaultFilters } from "../types";
 
 vi.mock("@/hooks/use-settings", () => ({ useProfile: () => ({ data: { id: "user-1" } }) }));
 
@@ -63,28 +66,63 @@ function stubServer() {
   }));
 }
 
-function Harness() {
-  const { filters, resetFilters, applyFilters } = useTransactionFiltersWithPresets();
+const SEARCH_DEBOUNCE_MS = 300;
+
+interface HarnessOptions {
+  withSearch?: boolean;
+  onDefaultSettled?: (preset: FilterPreset) => void;
+}
+
+function Harness({ withSearch, onDefaultSettled }: HarnessOptions) {
+  const { filters, setFilters, resetFilters, applyFilters, onSearchEdit } = useTransactionFiltersWithPresets();
   const { data: defaultPreset, isSuccess } = useDefaultFilterPreset("transactions");
+  useEffect(() => {
+    // This runs after the default-application effect registered in the same component.
+    if (isSuccess && defaultPreset) onDefaultSettled?.(defaultPreset);
+  }, [isSuccess, defaultPreset, onDefaultSettled]);
+
   return <>
+    {withSearch && (
+      <TransactionSearch
+        value={filters.search}
+        onChange={(search) => setFilters({ search })}
+        onSearchEdit={onSearchEdit}
+        debounceMs={SEARCH_DEBOUNCE_MS}
+      />
+    )}
     <FilterPresetSelector context="transactions" currentFilters={filters} onSelectPreset={applyFilters} />
     <button type="button" onClick={resetFilters}>Reset filters</button>
     <output aria-label="Default preset">{isSuccess ? defaultPreset?.name ?? "none" : "loading"}</output>
   </>;
 }
 
-function renderAt(path: string) {
+function renderAt(path: string, options: HarnessOptions = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   const location = memoryLocation({ path, record: true });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}><Router hook={location.hook} searchHook={location.searchHook}>{children}</Router></QueryClientProvider>
   );
-  render(<Harness />, { wrapper });
+  render(<Harness {...options} />, { wrapper });
   const query = () => Object.fromEntries(new URLSearchParams(location.history!.at(-1)!.split("?")[1] ?? ""));
   return { location, query, queryClient };
 }
 
 const DEFAULT_QUERY = { categoryId: "cat-1", tags: "tag-1", from: "2026-11-01", type: "expense" };
+const DEFAULT_KEY = filterPresetKeys.default("transactions");
+
+function deferViewerDefault() {
+  const viewerDefault = preset({});
+  const pending = Promise.withResolvers<Response>();
+  const onDefaultSettled = vi.fn();
+  server.defaultRead = () => pending.promise;
+  return {
+    onDefaultSettled,
+    async deliver() {
+      await act(async () => { pending.resolve(json({ success: true, data: viewerDefault })); });
+      await waitFor(() => expect(onDefaultSettled).toHaveBeenCalledExactlyOnceWith(viewerDefault));
+    },
+  };
+}
 const openMenuItem = async (user: ReturnType<typeof userEvent.setup>, name: string | RegExp) => {
   await user.click(screen.getByRole("button", { name: "Filter presets" }));
   await user.click(await screen.findByRole("menuitem", { name }));
@@ -104,7 +142,7 @@ describe("Transactions filter presets (R11)", () => {
   });
 
   it("applies the default preset when the page opens with no filters, and reset returns to it", async () => {
-    const { location, query } = renderAt("/transactions");
+    const { location, query } = renderAt("/transactions", { withSearch: true });
     await waitFor(() => expect(query()).toEqual(DEFAULT_QUERY));
 
     act(() => location.navigate("/transactions?q=coffee", { replace: true }));
@@ -121,6 +159,96 @@ describe("Transactions filter presets (R11)", () => {
 
     await openMenuItem(user, /^Groceries/);
     expect(query()).toEqual(DEFAULT_QUERY);
+  });
+
+  it("keeps an explicitly selected unfiltered preset when the first saved default arrives late", async () => {
+    server.presets.push(preset({
+      id: "p2", name: "All transactions", filters: transactionFiltersToPreset(defaultFilters), isDefault: false,
+    }));
+    const deferred = deferViewerDefault();
+    const user = userEvent.setup();
+    const { query, queryClient } = renderAt("/transactions?accountId=acc-9&q=coffee", {
+      onDefaultSettled: deferred.onDefaultSettled,
+    });
+    await waitFor(() => expect(queryClient.getQueryState(filterPresetKeys.list("transactions"))).toMatchObject({
+      status: "success", fetchStatus: "idle",
+    }));
+    expect(query()).toEqual({ accountId: "acc-9", q: "coffee" });
+
+    await openMenuItem(user, "All transactions");
+    await waitFor(() => expect(query()).toEqual({}));
+    expect(queryClient.getQueryState(DEFAULT_KEY)).toMatchObject({ status: "pending", fetchStatus: "fetching" });
+    expect(deferred.onDefaultSettled).not.toHaveBeenCalled();
+
+    await deferred.deliver();
+    expect(query()).toEqual({});
+    await user.click(screen.getByRole("button", { name: "Reset filters" }));
+    await waitFor(() => expect(query()).toEqual(DEFAULT_QUERY));
+  });
+
+  it("keeps the last search cleared when the first saved default arrives late", async () => {
+    const deferred = deferViewerDefault();
+    const user = userEvent.setup();
+    const { query, queryClient } = renderAt("/transactions?q=coffee", {
+      withSearch: true, onDefaultSettled: deferred.onDefaultSettled,
+    });
+    await waitFor(() => expect(queryClient.getQueryState(DEFAULT_KEY)).toMatchObject({
+      status: "pending", fetchStatus: "fetching",
+    }));
+    const search = screen.getByRole("textbox", { name: "Search transactions" });
+    expect(search).toHaveValue("coffee");
+    expect(query()).toEqual({ q: "coffee" });
+
+    await user.click(screen.getByRole("button", { name: "Clear search" }));
+    await waitFor(() => expect(query()).toEqual({}));
+    expect(search).toHaveValue("");
+    expect(queryClient.getQueryState(DEFAULT_KEY)).toMatchObject({ status: "pending", fetchStatus: "fetching" });
+    expect(deferred.onDefaultSettled).not.toHaveBeenCalled();
+
+    await deferred.deliver();
+    expect(query()).toEqual({});
+    expect(search).toHaveValue("");
+    await user.click(screen.getByRole("button", { name: "Reset filters" }));
+    await waitFor(() => expect(query()).toEqual(DEFAULT_QUERY));
+  });
+
+  it("preserves a new search draft when the first default settles before the debounce", async () => {
+    const saved = preset({ filters: { search: "saved groceries", type: "expense" } });
+    const pending = Promise.withResolvers<Response>();
+    const onDefaultSettled = vi.fn();
+    server.defaultRead = () => pending.promise;
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { query, queryClient } = renderAt("/transactions", { withSearch: true, onDefaultSettled });
+      const search = screen.getByRole("textbox", { name: "Search transactions" });
+      expect(search).toHaveValue("");
+      expect(queryClient.getQueryState(DEFAULT_KEY)).toMatchObject({ status: "pending", fetchStatus: "fetching" });
+
+      fireEvent.change(search, { target: { value: "coffee" } });
+      expect(search).toHaveValue("coffee");
+      expect(query()).toEqual({});
+      expect(onDefaultSettled).not.toHaveBeenCalled();
+
+      await act(async () => {
+        pending.resolve(json({ success: true, data: saved }));
+        await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS - 1);
+      });
+      expect(onDefaultSettled).toHaveBeenCalledExactlyOnceWith(saved);
+      expect(query()).toEqual({});
+      expect(search).toHaveValue("coffee");
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS); });
+      expect(query()).toEqual({ q: "coffee" });
+      expect(search).toHaveValue("coffee");
+
+      fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
+      expect(query()).toEqual({ q: "saved groceries", type: "expense" });
+      expect(search).toHaveValue("saved groceries");
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 
   it("rejects an owned preset marked non-default for both initial load and Reset", async () => {

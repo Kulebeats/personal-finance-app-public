@@ -44,6 +44,11 @@ vi.mock("../../DebtPayoffCalculator", () => ({
   debtPayoffCalculator: mockDebtPayoffCalculator,
 }));
 
+vi.mock("../../householdCalendarToday", async (original) => ({
+  ...(await original<typeof import("../../householdCalendarToday")>()),
+  householdToday: vi.fn(async () => "2026-01-31"),
+}));
+
 // Mock the parent class
 vi.mock("./GoalContributionService", () => ({
   GoalContributionService: vi.fn().mockImplementation(() => mockGoalContributionService),
@@ -102,7 +107,8 @@ describe("GoalDebtService", () => {
         5000, // balance (absolute value)
         18.99, // APR
         400, // monthly payment
-        500 // one-time payment
+        500, // one-time payment
+        "2026-01-31", // the household's own day
       );
     });
 
@@ -145,7 +151,8 @@ describe("GoalDebtService", () => {
         5000,
         0, // zero APR
         300,
-        0
+        0,
+        "2026-01-31", // the household's own day
       );
     });
 
@@ -173,7 +180,8 @@ describe("GoalDebtService", () => {
         5000,
         0, // null converted to 0
         300,
-        0
+        0,
+        "2026-01-31", // the household's own day
       );
     });
 
@@ -198,7 +206,8 @@ describe("GoalDebtService", () => {
         5000,
         expect.any(Number),
         400,
-        0
+        0,
+        "2026-01-31", // the household's own day
       );
     });
   });
@@ -302,6 +311,7 @@ describe("GoalDebtService", () => {
         minimumPayment: 150,
         currentPayment: 300,
         oneTimePayment: 0,
+        today: "2026-01-31",
       });
     });
 
@@ -326,6 +336,7 @@ describe("GoalDebtService", () => {
         minimumPayment: 150,
         currentPayment: 300,
         oneTimePayment: 500,
+        today: "2026-01-31",
       });
     });
   });
@@ -344,11 +355,11 @@ describe("GoalDebtService", () => {
         { debtId: "debt-3", payoffOrder: 3, payoffDate: "2028-06-01" },
       ]);
 
-      const result = await service.calculateDebtStrategy("snowball", mockDebts);
+      const result = await service.calculateDebtStrategy(ACTOR.householdId, "snowball", mockDebts);
 
       expect(result[0].debtId).toBe("debt-2"); // Lowest balance
       expect(result[0].payoffOrder).toBe(1);
-      expect(mockDebtPayoffCalculator.calculateSnowball).toHaveBeenCalledWith(mockDebts);
+      expect(mockDebtPayoffCalculator.calculateSnowball).toHaveBeenCalledWith(mockDebts, "2026-01-31");
     });
 
     it("should calculate avalanche strategy (highest rate first)", async () => {
@@ -358,11 +369,11 @@ describe("GoalDebtService", () => {
         { debtId: "debt-2", payoffOrder: 3, payoffDate: "2028-06-01" },
       ]);
 
-      const result = await service.calculateDebtStrategy("avalanche", mockDebts);
+      const result = await service.calculateDebtStrategy(ACTOR.householdId, "avalanche", mockDebts);
 
       expect(result[0].debtId).toBe("debt-3"); // Highest rate
       expect(result[0].payoffOrder).toBe(1);
-      expect(mockDebtPayoffCalculator.calculateAvalanche).toHaveBeenCalledWith(mockDebts);
+      expect(mockDebtPayoffCalculator.calculateAvalanche).toHaveBeenCalledWith(mockDebts, "2026-01-31");
     });
 
     it("should handle single debt", async () => {
@@ -371,7 +382,7 @@ describe("GoalDebtService", () => {
         { debtId: "debt-1", payoffOrder: 1, payoffDate: "2027-06-01" },
       ]);
 
-      const result = await service.calculateDebtStrategy("snowball", singleDebt);
+      const result = await service.calculateDebtStrategy(ACTOR.householdId, "snowball", singleDebt);
 
       expect(result).toHaveLength(1);
       expect(result[0].payoffOrder).toBe(1);
@@ -380,7 +391,7 @@ describe("GoalDebtService", () => {
     it("should handle empty debt list", async () => {
       mockDebtPayoffCalculator.calculateSnowball.mockReturnValue([]);
 
-      const result = await service.calculateDebtStrategy("snowball", []);
+      const result = await service.calculateDebtStrategy(ACTOR.householdId, "snowball", []);
 
       expect(result).toHaveLength(0);
     });
@@ -459,6 +470,7 @@ describe("GoalDebtService", () => {
         minimumPayment: 0, // null converted to 0
         currentPayment: 100,
         oneTimePayment: 0,
+        today: "2026-01-31",
       });
     });
 
@@ -489,6 +501,7 @@ describe("GoalDebtService", () => {
         minimumPayment: 50,
         currentPayment: 0, // null converted to 0
         oneTimePayment: 0,
+        today: "2026-01-31",
       });
     });
 

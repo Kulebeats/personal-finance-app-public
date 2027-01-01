@@ -19,6 +19,7 @@ import {
 } from "../../core/scheduling/scheduledJob";
 import { db } from "../../db";
 import { recurringRepository } from "../../repositories/RecurringRepository";
+import { householdToday } from "../../services/householdCalendarToday";
 import { recurringService } from "../../services/RecurringService";
 import { DENOMINATION_ACTION, recordRecurringDenomination } from "../../services/recurring/RecurringDenomination";
 
@@ -36,7 +37,11 @@ beforeAll(async () => {
   app = await getTestApp();
 }, TEST_TIMEOUT_MS);
 
-beforeEach(() => {
+beforeEach(async () => {
+  // Starting a slot can supersede a running attempt of this job in any period.
+  expect(await db.select({ id: jobs.id }).from(jobs).where(and(
+    eq(jobs.name, SCHEDULED_RUN_PREFIX + JOB_NAME), eq(jobs.status, "running"),
+  )).limit(1), "no unrelated runs may be active").toEqual([]);
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.stubEnv("CRON_SECRET", CRON_SECRET);
 });
@@ -103,14 +108,21 @@ function occurrence(day: string) {
 type Occurrence = ReturnType<typeof occurrence>;
 type FinancialState = Awaited<ReturnType<Occurrence["read"]>>;
 
-async function inPeriod(day: string, exercise: (period: Period, fixture: Occurrence, baseline: FinancialState) => Promise<void>) {
+async function inPeriod(
+  day: string,
+  exercise: (period: Period, fixture: Occurrence, baseline: FinancialState) => Promise<void>,
+  takeoverDay?: string,
+) {
   const period = journalFor(day);
-  expect(await period.read(), "reserved journal period must start empty").toEqual([]);
+  const reservedPeriods = takeoverDay ? [period, journalFor(takeoverDay)] : [period];
+  for (const reserved of reservedPeriods) {
+    expect(await reserved.read(), `reserved period ${reserved.key} must start empty`).toEqual([]);
+  }
   // At 01:05 UTC every household's local date is at most the UTC date.
   // Old fixture dates leave other suites' rules outside this whole-database job.
   expect(await db.select({ id: recurringTransactions.id }).from(recurringTransactions).where(and(
     eq(recurringTransactions.isActive, true), eq(recurringTransactions.isPaused, false),
-    lte(recurringTransactions.nextDueDate, day),
+    lte(recurringTransactions.nextDueDate, takeoverDay ?? day),
   )).limit(1), "no unrelated rules may be due").toEqual([]);
 
   const fixture = occurrence(day);
@@ -131,12 +143,12 @@ async function inPeriod(day: string, exercise: (period: Period, fixture: Occurre
   } finally {
     vi.setSystemTime(previousTime);
     await db.transaction(async (tx) => {
-      // This exact job and slot were empty before the test owned them.
-      await tx.delete(jobs).where(period.scope);
+      // These exact job periods were empty before the test owned them.
+      for (const reserved of reservedPeriods) await tx.delete(jobs).where(reserved.scope);
       await tx.delete(auditLogs).where(fixture.auditScope);
       await tx.delete(households).where(eq(households.id, fixture.householdId));
     });
-    expect(await period.read(), "journal after cleanup").toEqual([]);
+    for (const reserved of reservedPeriods) expect(await reserved.read(), `journal after cleanup for ${reserved.key}`).toEqual([]);
     expect(await fixture.read(), "financial rows after cleanup")
       .toEqual({ rule: [], balance: [], ledger: [], audit: [], links: [], history: [] });
     expect(await db.select().from(households).where(eq(households.id, fixture.householdId))).toEqual([]);
@@ -363,6 +375,82 @@ describe("POST /api/cron/recurring late loser (OPS-013, real Postgres)", () => {
         process.mockRestore();
       }
     });
+  }, TEST_TIMEOUT_MS);
+
+  it("fences yesterday's HTTP run before the next daily slot books the original occurrence", async () => {
+    const nextDay = "2003-05-29";
+    const nextPeriod = journalFor(nextDay);
+    await inPeriod("2003-05-28", async (period, fixture, baseline) => {
+      const original = holdBeforeWrite();
+      const replacement = holdBeforeWrite();
+      const gates = [original, replacement];
+      const realProcess = recurringService.processRecurring;
+      const process = vi.spyOn(recurringService, "processRecurring").mockImplementation(async function (
+        this: typeof recurringService, ...args: Parameters<typeof realProcess>
+      ) {
+        if (args[0] === fixture.householdId) await gates.shift()?.pause();
+        return realProcess.apply(this, args);
+      });
+      const started: Promise<unknown>[] = [];
+
+      try {
+        expect(await householdToday(db, fixture.householdId)).toBe(fixture.day);
+        const loser = Promise.resolve(signedPost());
+        started.push(loser);
+        await original.waitForEntry(loser, "previous day's HTTP run");
+        const initial = await period.read();
+        expect(initial).toHaveLength(1);
+        expectPeriodRow(period, initial[0], "running", null);
+        expect(await nextPeriod.read()).toEqual([]);
+        expect(await fixture.read()).toEqual(baseline);
+
+        vi.setSystemTime(nextPeriod.now);
+        expect(await householdToday(db, fixture.householdId)).toBe(nextDay);
+        const winner = runScheduledJob(recurringJob, unlocked, nextPeriod.now);
+        started.push(winner);
+        await replacement.waitForEntry(winner, "next day's run");
+        const retired = await period.read();
+        const active = await nextPeriod.read();
+        expect(retired).toHaveLength(1);
+        expect(active).toHaveLength(1);
+        expectPeriodRow(period, retired[0], "failed", "RUN_SUPERSEDED");
+        expect(retired[0]).toMatchObject({ id: initial[0].id, result: null, completedAt: expect.any(Date) });
+        expectPeriodRow(nextPeriod, active[0], "running", null);
+
+        original.release();
+        const response = await loser;
+        expect(response.status).toBe(500);
+        expect(response.body).toMatchObject({ success: false, jobs: [{
+          name: JOB_NAME, status: "failed", errorCode: "RUN_SUPERSEDED", periodCompleted: false, summary: null,
+        }] });
+        expect(await period.read()).toEqual(retired);
+        expect(await nextPeriod.read()).toEqual(active);
+        expect(await fixture.read()).toEqual(baseline);
+
+        replacement.release();
+        const summary = { processed: 1, failed: 0 };
+        expect(await winner).toEqual({ status: "completed", summary });
+        const completed = await nextPeriod.read();
+        expect(completed).toHaveLength(1);
+        expectPeriodRow(nextPeriod, completed[0], "completed", null);
+        expect(completed[0]).toMatchObject({ id: active[0].id, result: summary });
+        expect(await period.read()).toEqual(retired);
+        const booked = await expectBooked(fixture, baseline);
+
+        const replay = await signedPost().expect(200);
+        expect(replay.body).toMatchObject({
+          success: true, jobs: [{ name: JOB_NAME, status: "skipped", reason: "PERIOD_DONE" }],
+        });
+        expect(await period.read()).toEqual(retired);
+        expect(await nextPeriod.read()).toEqual(completed);
+        expect(await fixture.read()).toEqual(booked);
+      } finally {
+        original.release();
+        replacement.release();
+        await Promise.allSettled(started);
+        process.mockRestore();
+      }
+    }, nextDay);
   }, TEST_TIMEOUT_MS);
 
   it("returns a bounded 500 for a write failure and lets a same-period retry book once", async () => {

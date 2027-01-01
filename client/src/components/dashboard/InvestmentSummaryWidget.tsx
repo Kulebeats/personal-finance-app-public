@@ -5,11 +5,12 @@ import { TrendingUp, TrendingDown, Briefcase } from "lucide-react";
 import { Link } from "wouter";
 import { Skeleton } from "@/components/ui/skeleton";
 import { WidgetErrorState } from "./WidgetErrorState";
-import { isNegative, toMoneyNumber } from "@/lib/money";
+import { isZero, moneyValueToDecimal } from "@/lib/money";
 import { formatCurrency } from "@/lib/format";
+import type { MoneyDto } from "@shared/money";
 
 export default function InvestmentSummaryWidget() {
-  const { data: summary, isLoading, error, refetch } = usePortfolioSummary();
+  const { data: summary, isLoading, isError, refetch } = usePortfolioSummary();
   const { numberFormat } = useFormatters();
 
   if (isLoading) {
@@ -29,19 +30,19 @@ export default function InvestmentSummaryWidget() {
     );
   }
 
-  if (error) {
+  if (isError || !summary || !Number.isSafeInteger(summary.holdingsCount) || summary.holdingsCount < 0) {
     return (
       <WidgetErrorState
         title="Unable to load investments"
         message="We couldn't fetch your portfolio summary."
-        onRetry={() => refetch()}
+        onRetry={() => { void refetch({ cancelRefetch: false }); }}
         className="h-full"
       />
     );
   }
 
-  // Handle empty state gracefully
-  if (!summary || summary.holdingsCount === 0) {
+  const { holdingsCount, totalValue, totalCostBasis, totalGainLoss, totalGainLossPercent } = summary;
+  if (holdingsCount === 0) {
     return (
       <Card>
         <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
@@ -52,7 +53,7 @@ export default function InvestmentSummaryWidget() {
         </CardHeader>
         <CardContent>
           <div className="text-sm text-muted-foreground">
-            No active investments.
+            No holdings
           </div>
           <Link
             href="/investments"
@@ -65,9 +66,18 @@ export default function InvestmentSummaryWidget() {
     );
   }
 
-  const isPositive = summary.totalGainLoss != null && !isNegative(summary.totalGainLoss);
-  const TrendIcon = isPositive ? TrendingUp : TrendingDown;
-  const trendColor = isPositive ? "text-green-500 dark:text-green-400" : "text-red-500 dark:text-red-400";
+  const formatMoney = ({ amount, currency }: MoneyDto) =>
+    formatCurrency(amount as `${number}`, currency, numberFormat);
+  const gain = totalCostBasis != null && totalGainLoss != null
+    ? { value: totalGainLoss, percent: isZero(totalCostBasis) ? null : totalGainLossPercent }
+    : null;
+  const direction = gain ? moneyValueToDecimal(gain.value).comparedTo(0) : 0;
+  const trendColor = direction > 0 ? "text-green-500 dark:text-green-400"
+    : direction < 0 ? "text-red-500 dark:text-red-400" : "";
+  const TrendIcon = direction > 0 ? TrendingUp : TrendingDown;
+  const percentFormat = new Intl.NumberFormat(numberFormat === "EU" ? "de-DE" : "en-US", {
+    minimumFractionDigits: 2, maximumFractionDigits: 2,
+  });
 
   return (
     <Link href="/investments">
@@ -79,24 +89,24 @@ export default function InvestmentSummaryWidget() {
           <Briefcase className="h-4 w-4 text-muted-foreground" />
         </CardHeader>
         <CardContent>
+          <p className="text-xs text-muted-foreground">Current holdings value</p>
           <div className="text-2xl font-bold">
-            {formatCurrency(toMoneyNumber(summary.totalValue), summary.totalValue.currency, numberFormat)}
+            {formatMoney(totalValue)}
           </div>
-          <p className="text-xs text-muted-foreground flex items-center gap-1 mt-1">
-            {summary.totalGainLoss == null || summary.totalGainLossPercent == null ? "Gain/loss unavailable" : (
+          <p className="mt-1 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+            {gain ? (
               <>
-                <span className={`${trendColor} flex items-center`}>
-                  <TrendIcon className="h-3 w-3 mr-1" />
-                  {isPositive ? "+" : ""}
-                  {formatCurrency(toMoneyNumber(summary.totalGainLoss), summary.totalGainLoss.currency, numberFormat)} (
-                  {summary.totalGainLossPercent.toFixed(2)}%)
+                <span>Gain/loss vs. cost basis</span>
+                <span className={`flex items-center gap-1 ${trendColor}`}>
+                  {direction !== 0 && <TrendIcon className="h-3 w-3" aria-hidden="true" />}
+                  <span>{`${direction > 0 ? "+" : ""}${formatMoney(gain.value)}`}</span>
+                  {gain.percent != null && <span>{`(${percentFormat.format(gain.percent)}%)`}</span>}
                 </span>
-                <span className="opacity-70">all time</span>
               </>
-            )}
+            ) : "Gain/loss unavailable"}
           </p>
           <div className="mt-3 text-xs text-muted-foreground">
-            {summary.holdingsCount} active holdings
+            {holdingsCount} {holdingsCount === 1 ? "holding" : "holdings"}
           </div>
         </CardContent>
       </Card>

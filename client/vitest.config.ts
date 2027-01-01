@@ -18,6 +18,7 @@ const LUSAKA_TZ_SPECS = [
 ];
 // Specs that must also run in a UTC- zone (same forked-child reason).
 const NEW_YORK_TZ_SPECS = [
+  "client/src/features/goals/__tests__/payoff-dates.calendar-zone.test.tsx",
   BIRTHDAY_TZ_SPEC,
   "client/src/features/reports/__tests__/chartSeries.month-labels.test.ts",
   "client/src/lib/__tests__/householdMonthRange.test.ts",

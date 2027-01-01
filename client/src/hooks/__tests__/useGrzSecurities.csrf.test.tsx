@@ -1,8 +1,8 @@
 /**
  * GRZ securities mutations must carry x-csrf-token.
  *
- * These hooks go through apiRequest (lib/queryClient.ts), not apiCall, and the
- * server enforces double-submit CSRF on all mutating routes — without the
+ * Bond and T-bill creation use apiRequest; coupon confirmation uses apiCall.
+ * The server enforces double-submit CSRF on all mutating routes; without the
  * header every bond/T-bill/coupon recording is rejected 403. GRZ is the
  * highest-risk money path (CLAUDE.md Rule 1), so each mutation hook gets an
  * explicit header assertion.
@@ -59,6 +59,15 @@ describe("GRZ securities mutations send x-csrf-token", () => {
           return jsonResponse({ csrfToken: "test-csrf" });
         }
         calls.push({ url, init });
+        if (url === "/api/grz/payments/pay-1/pay") {
+          return jsonResponse({ success: true, data: {
+            id: "pay-1", paymentDate: "2026-07-01", paymentType: "coupon", status: "paid",
+            grossAmount: { amount: "625.00", currency: "ZMW" },
+            withholdingTax: { amount: "93.75", currency: "ZMW" },
+            netAmount: { amount: "531.25", currency: "ZMW" }, actualPaymentDate: "2026-07-01",
+            incomeTransactionId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          } });
+        }
         return jsonResponse({ success: true, data: {} });
       }),
     );

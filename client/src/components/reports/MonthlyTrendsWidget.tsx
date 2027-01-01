@@ -1,17 +1,31 @@
 import { useState, useMemo } from "react";
 import { TrendingUp } from "lucide-react";
+import { isCurrencyCode } from "@shared/denomination";
+import type { MoneyDto } from "@shared/money";
+import type { ReportsAnnualResponse } from "@shared/reports";
 import { useReportsAnnual, useCurrentYearRange } from "@/hooks/use-reports";
 import { WidgetCard } from "./shared/WidgetCard";
 import { ChartTypeSwitcher, ChartType } from "./shared/ChartTypeSwitcher";
 import { useFormatters } from "@/contexts/SettingsContext";
 import { AggregationLevel } from "./AggregationFilter";
-import { toMoneyNumber } from "@/lib/money";
 import { MonthlyTrendsChart } from "./MonthlyTrendsChart";
-import { groupByPeriod, sumField } from "./annualPeriods";
+import { groupByPeriod, sumField, type PeriodBucket } from "./annualPeriods";
+import { readElapsedMonths, startedAnnualMonths } from "./startedAnnualMonths";
 
 interface MonthlyTrendsWidgetProps {
   aggregation?: AggregationLevel;
   onHide?: () => void;
+}
+
+type AnnualMonth = ReportsAnnualResponse["monthly"][number];
+const ANNUAL_AMOUNT = /^-?\d+(?:\.\d{1,2})?$/;
+
+function sumTrendField(bucket: PeriodBucket<AnnualMonth>, currency: string, pick: (row: AnnualMonth) => MoneyDto) {
+  if (!isCurrencyCode(currency) || !bucket.rows.every(row => {
+    const value = pick(row);
+    return value?.currency === currency && typeof value.amount === "string" && ANNUAL_AMOUNT.test(value.amount);
+  })) return null;
+  return sumField(bucket, pick);
 }
 
 export default function MonthlyTrendsWidget({
@@ -23,46 +37,30 @@ export default function MonthlyTrendsWidget({
   const [chartType, setChartType] = useState<ChartType>("bar");
   const { formatCurrency } = useFormatters();
 
-  // R12.3: buckets come from each month's periodStart; sums are Decimal-exact.
-  const chartData = useMemo(() => {
-    if (aggregation !== "monthly" && aggregation !== "quarterly" && aggregation !== "biannual" && aggregation !== "annual") return [];
-    return groupByPeriod(data?.monthly ?? [], aggregation).map((bucket) => ({
+  const buckets = useMemo(() => {
+    if (!data || aggregation === "weekly" || aggregation === "custom") return [];
+    const elapsedMonths = readElapsedMonths(data);
+    if (elapsedMonths === 0) return [];
+    const months = Array.isArray(data.monthly) ? data.monthly : [];
+    const started = startedAnnualMonths(months, year, elapsedMonths);
+    if (!started.complete) return null;
+    return groupByPeriod(started.rows.filter(row => row !== null), aggregation).map((bucket) => ({
+      periodStart: bucket.periodStart,
       label: bucket.label,
-      income: toMoneyNumber(sumField(bucket, (m) => m.income)),
-      expenses: toMoneyNumber(sumField(bucket, (m) => m.expenses)),
-      savings: toMoneyNumber(sumField(bucket, (m) => m.savingsContributions)),
+      income: sumTrendField(bucket, data.baseCurrency, (m) => m.income),
+      expenses: sumTrendField(bucket, data.baseCurrency, (m) => m.expenses),
+      savings: sumTrendField(bucket, data.baseCurrency, (m) => m.netSavings),
     }));
-  }, [data, aggregation]);
+  }, [data, aggregation, year]);
 
-  const lineData = useMemo(() => {
-    if (!chartData.length) return [];
-    return [
-      {
-        id: "income",
-        data: chartData.map((d) => ({ x: d.label, y: d.income })),
-        color: "#10b981",
-      },
-      {
-        id: "expenses",
-        data: chartData.map((d) => ({ x: d.label, y: d.expenses })),
-        color: "#f43f5e",
-      },
-      {
-        id: "savings",
-        data: chartData.map((d) => ({ x: d.label, y: d.savings })),
-        color: "#3b82f6",
-      },
-    ];
-  }, [chartData]);
-
-  const isEmpty = !isLoading && chartData.length === 0;
+  const isEmpty = !isLoading && buckets?.length === 0;
 
   return (
     <WidgetCard
       title={`${
         aggregation.charAt(0).toUpperCase() + aggregation.slice(1)
       } Trends`}
-      description="Income vs Expenses vs Savings"
+      description="Income, expenses, and net savings over time"
       icon={<TrendingUp className="h-4 w-4 text-primary" />}
       isLoading={isLoading}
       error={error}
@@ -76,15 +74,18 @@ export default function MonthlyTrendsWidget({
       }
     >
       <div className="h-[340px] w-full">
-        {isEmpty ? (
+        {buckets === null ? (
+          <p className="flex h-full items-center justify-center text-sm text-muted-foreground">
+            Monthly data unavailable for this period.
+          </p>
+        ) : isEmpty ? (
           <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
             No data for this year. Add transactions or change the year.
           </div>
         ) : (
           <MonthlyTrendsChart
             chartType={chartType}
-            chartData={chartData}
-            lineData={lineData}
+            buckets={buckets}
             formatCurrency={formatCurrency}
           />
         )}

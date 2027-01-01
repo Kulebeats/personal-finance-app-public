@@ -74,6 +74,16 @@ describe("Forecasting Utility", () => {
       }
     });
 
+    it.each([
+      { points: 1, predicted: 10, trend: 0 },
+      { points: 2, predicted: 30, trend: 10 },
+    ])("gives no range from $points month(s) of history", ({ points, predicted, trend }) => {
+      const values = [{ x: 0, y: 10 }, { x: 1, y: 20 }].slice(0, points);
+      const result = generateForecast(values, 1, 0.95, "2026-01-31");
+      expect(result.baseline).toMatchObject({ months: points, trend });
+      expect(result.projection).toEqual([{ month: "2026-01", predicted, lowerBound: null, upperBound: null }]);
+    });
+
     it("calculates confidence intervals", () => {
       const values = [
         { x: 0, y: 10 },

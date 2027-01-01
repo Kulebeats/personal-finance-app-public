@@ -313,3 +313,145 @@ test("exports only the requester's visible data from Security and refuses the sa
     page.off("response", recordSubmit);
   }
 });
+
+test("opens an older ready personal export from history and downloads the same signed ZIP", async ({ page }) => {
+  const fixture = await createCompletionFixture();
+  await signInAs(page, fixture);
+  const [initial] = await Promise.all([
+    page.waitForResponse(response => isResponse(response, "GET", LIST)), page.goto("/settings/security"),
+  ]);
+  expect(initial.status()).toBe(200);
+  expectSigned(initial, fixture);
+  expect(await initial.json()).toEqual({ success: true, data: [] });
+
+  let exportRequests = 0;
+  page.on("request", request => {
+    const { pathname, search } = new URL(request.url());
+    if (request.method() === "POST" && pathname + search === REQUEST) exportRequests += 1;
+  });
+  const submittedStatuses: number[] = [];
+  page.on("response", response => {
+    if (isResponse(response, "POST", REQUEST)) submittedStatuses.push(response.status());
+  });
+  const [challenge] = await Promise.all([
+    page.waitForResponse(response => isResponse(response, "POST", REQUEST)),
+    page.getByRole("button", { name: "Export my data", exact: true }).click(),
+  ]);
+  expect(challenge.status()).toBe(401);
+  expectSigned(challenge, fixture);
+  expect(await challenge.json()).toMatchObject({ requiresStepUp: true, level: "SETTINGS", error: { code: "STEP_UP_REQUIRED" } });
+
+  const confirmation = page.getByRole("dialog", { name: "Confirm it's you" });
+  await confirmation.getByLabel("Password", { exact: true }).fill(fixture.password);
+  const acceptedRequest = page.waitForResponse(response => isResponse(response, "POST", REQUEST) && response.status() === 202)
+    .then(async response => ({ response, body: await response.json() as Envelope<PersonalExportItem> }));
+  const readyList = page.waitForResponse(async response => {
+    if (!isResponse(response, "GET", LIST) || response.status() !== 200) return false;
+    const { body } = await acceptedRequest;
+    const { data } = await response.json() as Envelope<PersonalExportItem[]>;
+    return data.some(item => item.id === body.data.id && item.status === "ready");
+  });
+  void readyList.catch(() => undefined);
+  const [verified, accepted] = await Promise.all([
+    page.waitForResponse(response => isResponse(response, "POST", STEP_UP)), acceptedRequest,
+    confirmation.getByRole("button", { name: "Confirm", exact: true }).click(),
+  ]);
+  expect(verified.status()).toBe(200);
+  expectSigned(verified, fixture);
+  expectSigned(accepted.response, fixture);
+  expect(accepted.response.request().postDataJSON()).toEqual({});
+  expect(accepted.body).toMatchObject({ success: true, data: { status: "queued", fileFormat: "zip", downloadUrl: null } });
+  const id = accepted.body.data.id;
+  const downloadPath = `${LIST}/${id}/download`;
+  const ready = await readyList;
+  expectSigned(ready, fixture);
+  const readyBody = await ready.json() as Envelope<PersonalExportItem[]>;
+  const stored = await ownedExport(fixture.userId);
+  const manifest = stored.parameters;
+  expect(stored).toMatchObject({ id, user_id: fixture.userId, status: "ready", file_format: "zip", file_url: downloadPath,
+    parameters: { kind: PERSONAL_EXPORT_TYPE, version: PERSONAL_EXPORT_ARCHIVE_VERSION, householdId: fixture.householdId } });
+  expect(manifest.sha256).toMatch(/^[0-9a-f]{64}$/);
+  expect(readyBody).toMatchObject({ success: true, data: [{
+    id, status: "ready", fileFormat: "zip", downloadUrl: downloadPath, recordCount: stored.record_count, sizeBytes: manifest.sizeBytes,
+  }] });
+  const beforeDownload = await exportAudits(id);
+  expect(beforeDownload.map(row => row.action).sort()).toEqual(["CREATE", "UPDATE"]);
+
+  const failedIds = Array.from({ length: 5 }, () => randomUUID());
+  // Only the failed entries are fixtures. The older file and its ready row came from the application.
+  const inserted = await withFixtureClient(client => client.query<{ id: string }>(`INSERT INTO data_exports
+    (id, user_id, export_type, file_format, status, created_at)
+    SELECT recent.id, published.user_id, published.export_type, 'zip', 'failed',
+      published.created_at + (6 - recent.position) * interval '1 millisecond'
+    FROM data_exports published CROSS JOIN unnest($4::uuid[]) WITH ORDINALITY AS recent(id, position)
+    WHERE published.id = $1 AND published.user_id = $2 AND published.export_type = $3
+      AND published.status = 'ready' AND published.file_format = 'zip' RETURNING id`,
+  [id, fixture.userId, PERSONAL_EXPORT_TYPE, failedIds]));
+  expect(inserted.rows.map(row => row.id).sort()).toEqual([...failedIds].sort());
+
+  const [reopened] = await Promise.all([
+    page.waitForResponse(response => isResponse(response, "GET", LIST)), page.reload(),
+  ]);
+  expect(reopened.status()).toBe(200);
+  expectSigned(reopened, fixture);
+  const history = await reopened.json() as Envelope<PersonalExportItem[]>;
+  expect(history).toMatchObject({ success: true, data: [
+    ...failedIds.map(failedId => ({ id: failedId, status: "failed", downloadUrl: null })),
+    { id, status: "ready", fileFormat: "zip", downloadUrl: downloadPath, sizeBytes: manifest.sizeBytes },
+  ] });
+
+  const rows = page.getByRole("list", { name: "Your data exports" }).getByRole("listitem");
+  const downloadName = /^Download the export requested /;
+  await expect(rows).toHaveCount(5);
+  await expect(rows.getByText("Failed", { exact: true })).toHaveCount(5);
+  await expect(rows.getByRole("button", { name: downloadName })).toHaveCount(0);
+  const expand = page.getByRole("button", { name: "Show more exports", exact: true });
+  await expand.focus();
+  await expect(expand).toBeFocused();
+  await expand.press("Enter");
+  await expect(rows).toHaveCount(6);
+  const older = rows.nth(5);
+  await expect(older.getByText("Ready", { exact: true })).toBeVisible();
+  const downloadButton = older.getByRole("button", { name: downloadName });
+  await expect(downloadButton).toBeEnabled();
+
+  const observer = await observeDownloadResponse(page, downloadPath);
+  let downloaded: Download | undefined;
+  try {
+    const [served, download] = await Promise.all([
+      page.waitForResponse(response => isResponse(response, "GET", downloadPath)),
+      page.waitForEvent("download"), downloadButton.click(),
+    ]);
+    downloaded = download;
+    const filename = `personal-data-export-${id}.zip`;
+    expect(served.status()).toBe(200);
+    expectSigned(served, fixture);
+    expect(served.headers()["content-type"]).toMatch(/^application\/zip\b/);
+    expect(served.headers()["content-disposition"]).toBe(`attachment; filename="${filename}"`);
+    expect(served.headers()["cache-control"]).toBe("no-store");
+    expect(download.suggestedFilename()).toBe(filename);
+    const bytes = await readFile(await download.path());
+    const original = await observer.evaluate(capture => capture.read());
+    expect(original.url).toBe(served.url());
+    expect(bytes.equals(Buffer.from(original.bytes))).toBe(true);
+    expect(bytes.byteLength).toBe(manifest.sizeBytes);
+    expect(sha256(bytes)).toBe(manifest.sha256);
+  } finally {
+    try { await observer.evaluate(capture => capture.restore()); }
+    finally {
+      await observer.dispose();
+      await downloaded?.delete();
+    }
+  }
+
+  const audits = await exportAudits(id);
+  expect(audits.filter(row => row.action !== "PROCESS")).toEqual(beforeDownload);
+  expect(audits.filter(row => row.action === "PROCESS")).toEqual([expect.objectContaining({
+    user_id: fixture.userId, household_id: null, details: {
+      event: "download", exportType: PERSONAL_EXPORT_TYPE, sourceHouseholdId: fixture.householdId,
+      sha256: manifest.sha256, sizeBytes: manifest.sizeBytes,
+    },
+  })]);
+  expect(submittedStatuses).toEqual([401, 202]);
+  expect(exportRequests).toBe(2);
+});

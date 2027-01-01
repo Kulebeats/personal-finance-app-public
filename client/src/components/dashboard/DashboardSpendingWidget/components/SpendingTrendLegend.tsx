@@ -1,8 +1,9 @@
-// DashboardSpendingWidget: legend under the spending trend chart.
-export function SpendingTrendLegend({ showCompare }: { showCompare: boolean }) {
+import type { ComparisonAvailability } from "../spendingTrend";
+
+export function SpendingTrendLegend({ comparison }: { comparison: ComparisonAvailability }) {
   return (
-    <div className="flex justify-center gap-6 mt-4">
-      {showCompare && (
+    <div className="mt-4 flex flex-wrap justify-center gap-x-6 gap-y-2">
+      {(comparison === "available" || comparison === "partial") && (
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <div
             className="w-3 h-1 rounded-full"
@@ -18,6 +19,12 @@ export function SpendingTrendLegend({ showCompare }: { showCompare: boolean }) {
         ></div>
         Selected period
       </div>
+      {comparison === "unavailable" && (
+        <p className="w-full text-center text-xs text-muted-foreground">Previous period unavailable.</p>
+      )}
+      {comparison === "partial" && (
+        <p className="w-full text-center text-xs text-muted-foreground">Some previous-period values are unavailable.</p>
+      )}
     </div>
   );
 }

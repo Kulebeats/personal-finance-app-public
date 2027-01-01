@@ -23,9 +23,9 @@ import {
 let householdTimeZone: string | null = null;
 let displayTimeZone: string | null = null;
 const listeners = new Set<() => void>();
-const monthListeners = new Set<() => void>();
+const dayListeners = new Map<() => string, Set<() => void>>();
 const DAY_MS = 24 * 60 * 60 * 1000;
-let monthTimer: ReturnType<typeof setTimeout> | undefined;
+let dayTimer: ReturnType<typeof setTimeout> | undefined;
 
 function browserTimeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -60,7 +60,7 @@ function updateZone(apply: (zone: string | null) => void, zone: string | null | 
   if (getCalendarTimeZone() === before && getHouseholdCalendarTimeZone() === householdBefore) return;
   queueMicrotask(() => {
     listeners.forEach(listener => listener());
-    refreshCalendarMonth();
+    refreshCalendarDay();
   });
 }
 
@@ -91,55 +91,78 @@ export function useHouseholdCalendarTimeZone(): string {
   return useSyncExternalStore(subscribeCalendarTimeZone, getHouseholdCalendarTimeZone, getHouseholdCalendarTimeZone);
 }
 
-function monthAt(timestamp: number, zone: string): string {
-  return householdCalendarDate(new Date(timestamp), zone).slice(0, 7);
-}
-
 function getCalendarMonth(): string {
-  return monthAt(Date.now(), getCalendarTimeZone());
+  return calendarToday().slice(0, 7);
 }
 
-/** Check daily until the next month boundary is in range, then find its
- * first instant in the effective zone without assuming a fixed UTC offset. */
-function monthCheckDelay(now: number, zone: string): number {
-  const month = monthAt(now, zone);
-  let first = now, last = now + DAY_MS;
-  if (monthAt(last, zone) === month) return DAY_MS;
+/** Find the next local day boundary. On a long DST day, check again within 24 hours. */
+function dayCheckDelay(now: number, zone: string): number {
+  const day = householdCalendarDate(new Date(now), zone);
+  let first = now;
+  let last = now + DAY_MS;
+  if (householdCalendarDate(new Date(last), zone) === day) return DAY_MS;
   while (last - first > 1) {
     const middle = first + Math.floor((last - first) / 2);
-    if (monthAt(middle, zone) === month) first = middle;
+    if (householdCalendarDate(new Date(middle), zone) === day) first = middle;
     else last = middle;
   }
   return last - now;
 }
 
-function refreshCalendarMonth(): void {
-  clearTimeout(monthTimer);
-  monthTimer = undefined;
-  if (!monthListeners.size) return;
-  monthTimer = setTimeout(refreshCalendarMonth, monthCheckDelay(Date.now(), getCalendarTimeZone()));
-  monthListeners.forEach(listener => listener());
+function refreshCalendarDay(): void {
+  clearTimeout(dayTimer);
+  dayTimer = undefined;
+  if (!dayListeners.size) return;
+  const now = Date.now();
+  const zones = new Set(Array.from(dayListeners.keys(), readZone => readZone()));
+  const delay = Math.min(...Array.from(zones, zone => dayCheckDelay(now, zone)));
+  dayTimer = setTimeout(refreshCalendarDay, delay);
+  dayListeners.forEach(subscribers => subscribers.forEach(listener => listener()));
 }
 
 function onCalendarVisible(): void {
-  if (document.visibilityState === "visible") refreshCalendarMonth();
+  if (document.visibilityState === "visible") refreshCalendarDay();
 }
 
-function subscribeCalendarMonth(listener: () => void): () => void {
-  monthListeners.add(listener);
-  if (monthListeners.size === 1) {
-    window.addEventListener("focus", refreshCalendarMonth);
+function subscribeCalendarDay(listener: () => void, readZone = getCalendarTimeZone): () => void {
+  const subscribers = dayListeners.get(readZone) ?? new Set<() => void>();
+  const firstForZone = subscribers.size === 0;
+  if (!dayListeners.size) {
+    window.addEventListener("focus", refreshCalendarDay);
+    window.addEventListener("pageshow", refreshCalendarDay);
     document.addEventListener("visibilitychange", onCalendarVisible);
-    refreshCalendarMonth();
+  }
+  subscribers.add(listener);
+  if (firstForZone) {
+    dayListeners.set(readZone, subscribers);
+    refreshCalendarDay();
   }
   return () => {
-    monthListeners.delete(listener);
-    if (!monthListeners.size) {
-      window.removeEventListener("focus", refreshCalendarMonth);
+    subscribers.delete(listener);
+    if (subscribers.size) return;
+    dayListeners.delete(readZone);
+    if (!dayListeners.size) {
+      window.removeEventListener("focus", refreshCalendarDay);
+      window.removeEventListener("pageshow", refreshCalendarDay);
       document.removeEventListener("visibilitychange", onCalendarVisible);
-      refreshCalendarMonth();
     }
+    refreshCalendarDay();
   };
+}
+
+/** Today's date ("YYYY-MM-DD") in the effective calendar zone, updated at rollover. */
+export function useCalendarDay(): string {
+  return useSyncExternalStore(subscribeCalendarDay, calendarToday, calendarToday);
+}
+
+const subscribeHouseholdCalendarDay = (listener: () => void) => subscribeCalendarDay(listener, getHouseholdCalendarTimeZone);
+const subscribeNoCalendarDay = () => () => {};
+const getNoCalendarDay = () => undefined;
+
+/** Opt-in household day, updated at rollover using the server's UTC fallback for legacy households. */
+export function useHouseholdCalendarDay(enabled: boolean): string | undefined {
+  const snapshot = enabled ? householdCalendarToday : getNoCalendarDay;
+  return useSyncExternalStore(enabled ? subscribeHouseholdCalendarDay : subscribeNoCalendarDay, snapshot, snapshot);
 }
 
 /**
@@ -147,7 +170,7 @@ function subscribeCalendarMonth(listener: () => void): () => void {
  * server for "this month" or "this year".
  */
 export function useCalendarYearMonth(): { year: number; month: number } {
-  const calendarMonth = useSyncExternalStore(subscribeCalendarMonth, getCalendarMonth, getCalendarMonth);
+  const calendarMonth = useSyncExternalStore(subscribeCalendarDay, getCalendarMonth, getCalendarMonth);
   return useMemo(() => {
     const [year, month] = calendarMonth.split("-").map(part => Number.parseInt(part, 10));
     return { year, month };

@@ -60,6 +60,14 @@ export const TRANSACTION_FILTER_PARAM_KEYS: Record<keyof TransactionFilters, str
 
 export const TRANSACTIONS_PATH = "/transactions";
 
+// An empty shared view skips the personal default preset. It adds no transaction filter.
+const allVisibleViewQuery = "sharedView=all";
+export const ALL_VISIBLE_TRANSACTIONS_URL = `${TRANSACTIONS_PATH}?${allVisibleViewQuery}`;
+
+export function isExplicitAllTransactionsView(search: string): boolean {
+  return new URLSearchParams(search).toString() === allVisibleViewQuery;
+}
+
 const TYPE_VALUES: ReadonlyArray<TransactionFilters["type"]> = [
   "all",
   "income",

@@ -7,15 +7,14 @@ import {
   type ChartConfig,
 } from "@/components/ui/chart";
 import { Loader2 } from "lucide-react";
+import { WidgetErrorState } from "@/components/dashboard/WidgetErrorState";
+import { userErrorMessage } from "@/lib/errorCopy";
 import { useState } from "react";
-import {
-  useReportsSpendingBreakdown,
-  useCurrentYearRange,
-  useReportsAnnual,
-} from "@/hooks/use-reports";
-import { formatCurrency, toMoneyNumber } from "@/lib/money";
+import { useReportsSpendingBreakdown, useCurrentYearRange } from "@/hooks/use-reports";
+import { cn } from "@/lib/utils";
 import { ChartA11yToggle } from "./shared/ChartA11yToggle";
 import { ChartDataTable } from "./shared/ChartDataTable";
+import { TargetActivityBreakdown } from "./TargetActivityBreakdown";
 import { CHART_COLORS } from "@/features/reports";
 
 // Nivo pie data item type
@@ -26,10 +25,15 @@ interface PieDataItem {
   color: string;
 }
 
+const invalidBreakdown = new Error("Invalid breakdown response");
+
 const ModernPie = ({
   data,
   title,
   isLoading,
+  isPaused,
+  error,
+  onRetry,
   formatter,
   emptyMessage,
   widgetId,
@@ -37,6 +41,9 @@ const ModernPie = ({
   data: PieDataItem[];
   title: string;
   isLoading?: boolean;
+  isPaused: boolean;
+  error?: Error | null;
+  onRetry: () => void;
   formatter?: (value: number) => string;
   emptyMessage?: string;
   widgetId: string;
@@ -71,7 +78,7 @@ const ModernPie = ({
         <CardTitle className="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
           {title}
         </CardTitle>
-        {data.length > 0 && !isLoading && (
+        {data.length > 0 && !isLoading && !error && (
           <ChartA11yToggle
             showTable={showTable}
             onToggle={setShowTable}
@@ -80,10 +87,19 @@ const ModernPie = ({
         )}
       </CardHeader>
       <CardContent className="h-[240px] overflow-auto">
-        {isLoading ? (
+        {isPaused ? (
+          <p role="status" className="p-4 text-center text-sm text-muted-foreground">Waiting for a connection to load this report.</p>
+        ) : isLoading ? (
           <div className="flex items-center justify-center h-full">
             <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
           </div>
+        ) : error ? (
+          <WidgetErrorState
+            title="Unable to load breakdown"
+            message={userErrorMessage(error, "The report could not be loaded. Try again.")}
+            onRetry={onRetry}
+            className="border-none shadow-none"
+          />
         ) : data.length === 0 ? (
           <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
             {emptyMessage ?? "No data for the selected period"}
@@ -120,6 +136,7 @@ const ModernPie = ({
                   content={
                     <ChartTooltipContent
                       nameKey="id"
+                      labelKey="id"
                       formatter={(value) =>
                         formatter ? formatter(Number(value)) : String(value)
                       }
@@ -149,30 +166,32 @@ const ModernPie = ({
 // Color palette for categories
 // Using imported CHART_COLORS from constants
 
-export default function CategoryBreakdownWidget() {
-  const { from, to, year } = useCurrentYearRange();
+export default function CategoryBreakdownWidget({
+  showSavingsBreakdown = true,
+}: { showSavingsBreakdown?: boolean }) {
+  const { from, to } = useCurrentYearRange();
 
-  const { data: expensesData, isLoading: expensesLoading } =
-    useReportsSpendingBreakdown({
-      from,
-      to,
-      groupBy: "categoryGroup",
-      limit: 8,
-    });
-
-  // Transform API data to Nivo pie format
-  const { data: incomeData, isLoading: incomeLoading } =
-    useReportsSpendingBreakdown({
-      from,
-      to,
-      type: "income",
-      groupBy: "categoryGroup",
-      limit: 8,
-    });
-
-  const { data: annualData, isLoading: annualLoading } = useReportsAnnual({
-    year,
+  const expenses = useReportsSpendingBreakdown({
+    from,
+    to,
+    groupBy: "categoryGroup",
+    limit: 8,
   });
+  const income = useReportsSpendingBreakdown({
+    from,
+    to,
+    type: "income",
+    groupBy: "categoryGroup",
+    limit: 8,
+  });
+  const expensesLoading = expenses.isLoading || expenses.isFetching || expenses.isPaused;
+  const incomeLoading = income.isLoading || income.isFetching || income.isPaused;
+  const expensesError = expenses.error ??
+    (!expensesLoading && !Array.isArray(expenses.data?.items) ? invalidBreakdown : null);
+  const incomeError = income.error ??
+    (!incomeLoading && !Array.isArray(income.data?.items) ? invalidBreakdown : null);
+  const expensesData = expensesLoading || expensesError ? undefined : expenses.data;
+  const incomeData = incomeLoading || incomeError ? undefined : income.data;
 
   const expensePieData =
     expensesData?.items.map((item, index) => ({
@@ -190,49 +209,18 @@ export default function CategoryBreakdownWidget() {
       color: item.color || CHART_COLORS[index % CHART_COLORS.length],
     })) ?? [];
 
-  const annualTotals = annualData?.totals;
-  const expensesValue = Math.max(toMoneyNumber(annualTotals?.expenses ?? 0), 0);
-  const savingsValue = Math.max(
-    toMoneyNumber(annualTotals?.savingsContributions ?? 0),
-    0,
-  );
-  const savingsContributionsValue = toMoneyNumber(
-    annualTotals?.savingsContributions ?? 0,
-  );
-  const shortfallValue =
-    savingsContributionsValue < 0 ? Math.abs(savingsContributionsValue) : 0;
-
-  const savingsPieData =
-    expensesValue === 0 && savingsValue === 0 && shortfallValue === 0
-      ? []
-      : [
-          {
-            id: "expenses",
-            label: "Expenses",
-            value: expensesValue,
-            color: "hsl(350, 70%, 60%)",
-          },
-          shortfallValue > 0
-            ? {
-                id: "shortfall",
-                label: "Shortfall",
-                value: shortfallValue,
-                color: "hsl(25, 80%, 55%)",
-              }
-            : {
-                id: "savings",
-                label: "Savings",
-                value: savingsValue,
-                color: "hsl(160, 70%, 40%)",
-              },
-        ];
-
   return (
-    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+    <div className={cn(
+      "grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2",
+      showSavingsBreakdown ? "col-span-full xl:grid-cols-3" : "md:col-span-2",
+    )}>
       <ModernPie
         data={expensePieData}
         title="Expenses Breakdown"
         isLoading={expensesLoading}
+        isPaused={expenses.isPaused}
+        error={expensesError}
+        onRetry={() => void expenses.refetch()}
         formatter={(v) => `${v.toFixed(1)}%`}
         emptyMessage="No expense data for this period"
         widgetId="expenses-breakdown"
@@ -241,18 +229,20 @@ export default function CategoryBreakdownWidget() {
         data={incomePieData}
         title="Income Breakdown"
         isLoading={incomeLoading}
+        isPaused={income.isPaused}
+        error={incomeError}
+        onRetry={() => void income.refetch()}
         formatter={(v) => `${v.toFixed(1)}%`}
         emptyMessage="No income data for this period"
         widgetId="income-breakdown"
       />
-      <ModernPie
-        data={savingsPieData}
-        title="Savings Breakdown"
-        isLoading={annualLoading}
-        formatter={(v) => formatCurrency(v, annualData?.baseCurrency ?? "")}
-        emptyMessage="No savings data for this period"
-        widgetId="savings-breakdown"
-      />
+      {showSavingsBreakdown && (
+        <TargetActivityBreakdown
+          metric="savingsContributions"
+          title="Savings Breakdown"
+          className="min-w-0 md:col-span-2 xl:col-span-1"
+        />
+      )}
     </div>
   );
 }

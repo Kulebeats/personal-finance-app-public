@@ -13,7 +13,8 @@ interface Alias {
 
 interface MerchantAliasSectionProps {
   aliases: Alias[];
-  onAddAlias: (aliasName: string) => void;
+  /** Calls `onAdded` once the alias is saved; a refused alias stays in the field. */
+  onAddAlias: (aliasName: string, onAdded: () => void) => void;
   onDeleteAlias: (aliasId: string) => void;
   isAddPending: boolean;
   isDeletePending: boolean;
@@ -30,8 +31,9 @@ export function MerchantAliasSection({
 
   const handleAddAlias = () => {
     if (!aliasInput.trim()) return;
-    onAddAlias(aliasInput.trim());
-    setAliasInput("");
+    onAddAlias(aliasInput.trim(), () =>
+      setAliasInput((current) => (current === aliasInput ? "" : current)),
+    );
   };
 
   return (
@@ -67,6 +69,7 @@ export function MerchantAliasSection({
                 type="button"
                 variant="ghost"
                 size="sm"
+                aria-label={`Remove alias ${alias.aliasName}`}
                 onClick={() => onDeleteAlias(alias.id)}
                 disabled={isDeletePending}
               >

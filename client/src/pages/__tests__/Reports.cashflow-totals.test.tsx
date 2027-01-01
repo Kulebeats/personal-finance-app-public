@@ -28,6 +28,7 @@ vi.mock("@/hooks/use-report-widget-preferences", () => ({
   useWidgetOnboarding: () => ({ hasCompletedSetup: true, isLoading: false }),
 }));
 vi.mock("@/hooks/use-drilldown", () => ({ useDrillDown: () => ({ drillDown: vi.fn() }) }));
+vi.mock("@/features/reports/components/MerchantsFilters", () => ({ MerchantsFilters: () => null }));
 vi.mock("@/features/reports/hooks/useMerchantFilters", () => ({ useMerchantFilters: () => ({}) }));
 vi.mock("@/features/reports/components/MerchantsSection", () => ({ MerchantsSection: () => null }));
 vi.mock("@/components/ui/chart", async importOriginal => ({

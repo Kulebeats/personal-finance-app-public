@@ -275,7 +275,7 @@ export function CustomChartBuilderModal({
               <CustomChartWidget config={previewConfig} />
             </div>
             <p className="text-xs text-muted-foreground mt-2 text-center">
-              Preview based on current year data
+              Preview for the selected year
             </p>
           </div>
         </fieldset>

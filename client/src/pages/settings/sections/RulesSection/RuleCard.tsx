@@ -130,7 +130,7 @@ export function RuleCard({
       )}
     >
       {/* Header Row */}
-      <div className="flex items-center justify-between mb-3">
+      <div className="flex items-center justify-between mb-3 max-md:flex-wrap max-md:gap-2">
         <div className="flex items-center gap-3">
           <Switch
             checked={rule.enabled}
@@ -157,7 +157,7 @@ export function RuleCard({
             <Button
               variant="ghost"
               size="icon"
-              className="h-5 w-5 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-20"
+              className="h-5 w-5 max-md:size-11 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-20"
               onClick={onMoveUp}
               onKeyDown={(e) => {
                 if (e.key === "ArrowUp" && onMoveUp && !isFirst) {
@@ -174,7 +174,7 @@ export function RuleCard({
             <Button
               variant="ghost"
               size="icon"
-              className="h-5 w-5 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-20"
+              className="h-5 w-5 max-md:size-11 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-20"
               onClick={onMoveDown}
               onKeyDown={(e) => {
                 if (e.key === "ArrowDown" && onMoveDown && !isLast) {
@@ -192,7 +192,7 @@ export function RuleCard({
           <Button
             variant="ghost"
             size="icon"
-            className="h-8 w-8"
+            className="h-8 w-8 max-md:size-11"
             onClick={onTest}
             disabled={isTesting}
             title="Test rule"
@@ -203,7 +203,7 @@ export function RuleCard({
           <Button
             variant="ghost"
             size="icon"
-            className="h-8 w-8"
+            className="h-8 w-8 max-md:size-11"
             onClick={onEdit}
             title="Edit rule"
             aria-label="Edit rule"
@@ -213,7 +213,7 @@ export function RuleCard({
           <Button
             variant="ghost"
             size="icon"
-            className="h-8 w-8 text-destructive hover:text-destructive"
+            className="h-8 w-8 max-md:size-11 text-destructive hover:text-destructive"
             onClick={onDelete}
             disabled={isDeleting}
             title="Delete rule"

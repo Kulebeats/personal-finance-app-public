@@ -72,24 +72,30 @@ export function useRecurringPageData() {
   const [deleteConfirm, setDeleteConfirm] =
     useState<RecurringTransaction | null>(null);
   const [editItem, setEditItemState] = useState<RecurringTransaction | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
   const editVersion = useRef(0);
+  const inFlightEditSave = useRef<{ version: number } | null>(null);
   const setEditItem = useCallback((item: SetStateAction<RecurringTransaction | null>) => {
     // Closing or opening is a new edit session, including the same rule again.
     editVersion.current++;
+    setIsSavingEdit(false);
     setEditItemState(item);
   }, []);
-  useEffect(() => () => { editVersion.current++; }, []);
-  const [editForm, setEditForm] = useState<RecurringEditForm>({
+  useEffect(() => () => { inFlightEditSave.current = null; }, []);
+  const [editForm, setEditFormState] = useState<RecurringEditForm>({
     name: "",
     amount: "",
     frequency: "",
   });
+  const setEditForm = (form: SetStateAction<RecurringEditForm>) => {
+    if (inFlightEditSave.current?.version !== editVersion.current) setEditFormState(form);
+  };
   const { currency: defaultCurrency } = useFormatters();
 
   // API hooks
   const {
     data: recurringData, isLoading, error, fetchStatus: rulesFetchStatus, refetch: refetchRecurring,
-  } = useRecurring();
+  } = useRecurring({ includePaused: true });
   const upcomingQuery = useUpcomingBills(30);
   const online = useSyncExternalStore(
     subscribeHouseholdConnectivity, isHouseholdActionOnline, isHouseholdActionOnline,
@@ -140,14 +146,12 @@ export function useRecurringPageData() {
     id, day: Number(date.slice(8)), name: rule.name, amount, status, isPaused: rule.isPaused, raw: rule,
   }));
 
-  // Totals - MoneyDto precision, and only amounts proven in the display
-  // currency (FIN-05); the rest are counted so the page can say so.
-  const rules = recurringData ?? [];
-  const allRules = sumInCurrency(rules.map((r) => r.amount), defaultCurrency);
-  const totalRecurring = allRules.total;
-  const excludedFromTotals = allRules.excludedCount;
-  const billsTotal = sumInCurrency(rules.filter((r) => r.type === "expense").map((r) => r.amount), defaultCurrency).total;
-  const incomeTotal = sumInCurrency(rules.filter((r) => r.type === "income").map((r) => r.amount), defaultCurrency).total;
+  // The management list includes paused rules. Totals and scheduled counts use active rules.
+  const activeRules = (recurringData ?? []).filter((rule) => !rule.isPaused);
+  const { total: totalRecurring, excludedCount: excludedFromTotals } =
+    sumInCurrency(activeRules.map((rule) => rule.amount), defaultCurrency);
+  const billsTotal = sumInCurrency(activeRules.filter((rule) => rule.type === "expense").map((rule) => rule.amount), defaultCurrency).total;
+  const incomeTotal = sumInCurrency(activeRules.filter((rule) => rule.type === "income").map((rule) => rule.amount), defaultCurrency).total;
   const upcomingCount = upcomingBills?.length || 0;
   const upcoming = sumInCurrency((upcomingBills ?? []).map((r) => r.amount), defaultCurrency);
   const upcomingTotal = upcoming.total;
@@ -168,7 +172,7 @@ export function useRecurringPageData() {
     }
   };
   const handleEdit = (item: RecurringTransaction) => {
-    setEditForm({
+    setEditFormState({
       name: item.name,
       amount: item.amount.amount,
       expectedDefinition: item.definitionToken,
@@ -182,23 +186,35 @@ export function useRecurringPageData() {
     setEditItem(item);
   };
   const handleSaveEdit = () => {
-    if (!editItem) return;
+    if (!editItem || inFlightEditSave.current || updateRecurring.isPending) return;
     const data = getEditUpdates(editItem, editForm);
     if (!data) return;
     if (Object.keys(data).length === 0) {
       setEditItem(null);
       return;
     }
-    const saveVersion = ++editVersion.current;
-    const isCurrentEdit = () => editVersion.current === saveVersion;
+    // The request stays in flight after closing, while only its original form is locked.
+    const attempt = { version: editVersion.current };
+    inFlightEditSave.current = attempt;
+    setIsSavingEdit(true);
+    const finishEditSave = () => {
+      if (inFlightEditSave.current !== attempt) return false;
+      inFlightEditSave.current = null;
+      if (editVersion.current !== attempt.version) return false;
+      setIsSavingEdit(false);
+      return true;
+    };
     updateRecurring.mutate(
       { id: editItem.id, data },
-      { onSuccess: () => { if (isCurrentEdit()) setEditItem(null); }, onError: () => {
-        if (!isCurrentEdit() || !editForm.confirmDenomination) return;
-        setEditForm(current => ({ ...current, amount: "", confirmDenomination: false, expectedDefinition: undefined }));
-        setEditItem(null);
-        void refetchRecurring();
-      } },
+      {
+        onSuccess: () => { if (finishEditSave()) setEditItem(null); },
+        onError: () => {
+          if (!finishEditSave() || !editForm.confirmDenomination) return;
+          setEditFormState(current => ({ ...current, amount: "", confirmDenomination: false, expectedDefinition: undefined }));
+          setEditItem(null);
+          void refetchRecurring();
+        },
+      },
     );
   };
 
@@ -214,6 +230,7 @@ export function useRecurringPageData() {
     setEditItem,
     editForm,
     setEditForm,
+    isSavingEdit,
     recurringData,
     isLoading,
     error,
@@ -231,6 +248,7 @@ export function useRecurringPageData() {
     today,
     isCurrentMonth,
     totalRecurring,
+    activeRecurringCount: activeRules.length,
     excludedFromTotals,
     billsTotal,
     incomeTotal,

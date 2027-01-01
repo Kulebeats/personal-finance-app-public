@@ -175,6 +175,13 @@ describe("profileSchema", () => {
   });
 
   describe("required fields", () => {
+    it.each([["fullName", "Full name is required"], ["firstName", "First name is required"], ["lastName", "Last name is required"]])(
+      "refuses a %s made only of spaces, once, and keeps outer spaces", (field, message) => {
+        const blank = profileSchema.safeParse({ ...validProfileData, [field]: " \t " });
+        expect(blank.success ? [] : blank.error.issues.map((issue) => [issue.path[0], issue.message])).toEqual([[field, message]]);
+        expect(profileSchema.parse({ ...validProfileData, [field]: " Ada " })).toMatchObject({ [field]: " Ada " });
+      });
+
     it("requires firstName", () => {
       const { firstName, ...data } = validProfileData;
       const result = profileSchema.safeParse(data);

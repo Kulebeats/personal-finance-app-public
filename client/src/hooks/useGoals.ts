@@ -5,8 +5,10 @@
  */
 
 import { userErrorMessage } from "@/lib/errorCopy";
+import { refreshGoalContributionReports } from "@/lib/goal-contribution-report-refresh";
 import { goalDetailWriteRefresh, invalidateGoalsAfterWrite } from "@/lib/goal-detail-freshness";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { captureOperationLifetime } from "@/lib/operation-lifetime";
+import { useQuery, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
 import type { MoneyDto } from "@shared/money";
 import { normalizeGoal, normalizeGoalResult, type GoalWire } from "@/features/goals/goalMoney";
@@ -168,7 +170,8 @@ export interface GoalsSummaryResponse {
     total: number;
     totalDebt: MoneyDto;
     totalPaid: MoneyDto;
-    projectedInterest: MoneyDto;
+    /** Null when a debt has no recorded rate or payment, or its payment never clears it. */
+    projectedInterest: MoneyDto | null;
     onTrack: number;
     behind: number;
     excludedCount?: number;
@@ -207,7 +210,7 @@ export interface PayoffScenario {
   totalInterest: number;
   totalPayment: number;
   monthsToPayoff: number | null;
-  interestSavedVsMinimum: number;
+  interestSavedVsMinimum: number | null;
   schedule: PaymentScheduleItem[];
 }
 
@@ -349,6 +352,7 @@ interface ApiResponse<T> {
 
 // CSRF-aware API helper (attaches x-csrf-token + self-heals on stale token).
 import { apiCall, type ApiError } from "@/lib/api";
+import { noteGoalListRefusal } from "./goal-list-refusals";
 
 // Query keys
 export const goalKeys = {
@@ -378,8 +382,8 @@ export const goalKeys = {
     [...goalKeys.all, "activity", id, options] as const,
   projection: (id: string) => [...goalKeys.all, "projection", id] as const,
   payoff: (id: string) => [...goalKeys.all, "payoff", id] as const,
-  payoffScenarios: (id: string) =>
-    [...goalKeys.all, "payoff-scenarios", id] as const,
+  payoffScenarios: (id: string, terms?: string) =>
+    [...goalKeys.all, "payoff-scenarios", id, ...(terms === undefined ? [] : [terms])] as const,
 };
 
 // Hooks
@@ -389,9 +393,10 @@ export function useGoals(params?: {
   type?: GoalType;
   status?: GoalStatus;
 }) {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: goalKeys.list(params),
-    queryFn: async () => {
+    queryFn: async ({ queryKey }) => {
       const query = new URLSearchParams();
       if (params?.includeArchived) query.set("includeArchived", "true");
       if (params?.includeCompleted) query.set("includeCompleted", "true");
@@ -400,7 +405,10 @@ export function useGoals(params?: {
       const queryStr = query.toString();
       const res = await apiCall<ApiResponse<GoalWire[]>>(
         `/goals${queryStr ? `?${queryStr}` : ""}`
-      );
+      ).catch((error: unknown) => {
+        noteGoalListRefusal(queryClient, queryKey, error);
+        throw error;
+      });
       return res.data.map(normalizeGoal);
     },
     staleTime: 30_000,
@@ -790,7 +798,9 @@ export function useAddContribution() {
       });
       return normalizeGoalResult(res.data);
     },
-    onSuccess: (result, { id }) => {
+    onMutate: captureOperationLifetime,
+    onSuccess: (result, { id }, operation) => {
+      refreshGoalContributionReports(queryClient, operation, result.goal.type === "save_up");
       void invalidateGoalsAfterWrite(queryClient, goalKeys.detail(id));
       queryClient.invalidateQueries({ queryKey: goalKeys.contributions(id) });
       queryClient.invalidateQueries({ queryKey: goalKeys.activityRoot(id) });
@@ -1064,7 +1074,9 @@ export function useTransferBetweenGoals() {
       const { fromGoal, toGoal } = res.data;
       return { ...res.data, fromGoal: normalizeGoal(fromGoal), toGoal: normalizeGoal(toGoal) };
     },
-    onSuccess: (_, variables) => {
+    onMutate: captureOperationLifetime,
+    onSuccess: (_, variables, operation) => {
+      refreshGoalContributionReports(queryClient, operation, true);
       queryClient.invalidateQueries({ queryKey: goalKeys.transfers() });
       queryClient.invalidateQueries({
         queryKey: goalKeys.transfersForGoal(variables.fromGoalId),
@@ -1108,7 +1120,9 @@ export function useLinkTransaction(goalId: string) {
       });
       return normalizeGoalResult(res.data);
     },
-    onSuccess: (_, variables) => {
+    onMutate: captureOperationLifetime,
+    onSuccess: (_, variables, operation) => {
+      refreshGoalContributionReports(queryClient, operation, true);
       queryClient.invalidateQueries({
         queryKey: goalKeys.transactions(goalId),
       });
@@ -1150,7 +1164,9 @@ export function useUnlinkTransaction(goalId: string) {
       );
       return "goal" in res.data ? normalizeGoalResult(res.data) : res.data;
     },
-    onSuccess: (_, transactionId) => {
+    onMutate: captureOperationLifetime,
+    onSuccess: (_, transactionId, operation) => {
+      refreshGoalContributionReports(queryClient, operation, true);
       queryClient.invalidateQueries({
         queryKey: goalKeys.transactions(goalId),
       });
@@ -1196,7 +1212,9 @@ export function useUnlinkTransactionFromGoal() {
       );
       return "goal" in res.data ? normalizeGoalResult(res.data) : res.data;
     },
-    onSuccess: (_, variables) => {
+    onMutate: captureOperationLifetime,
+    onSuccess: (_, variables, operation) => {
+      refreshGoalContributionReports(queryClient, operation, true);
       queryClient.invalidateQueries({
         queryKey: goalKeys.transactions(variables.goalId),
       });
@@ -1305,13 +1323,24 @@ export function useDeleteGoal() {
   });
 }
 
+/** No plan means the member cannot see all of the debt's progress, whatever payments were asked about. */
+async function withholdPayoffScenarios(client: QueryClient, goalId: string) {
+  const queryKey = goalKeys.payoffScenarios(goalId);
+  await client.cancelQueries({ queryKey });
+  client.setQueriesData({ queryKey }, null);
+  void invalidateGoalsAfterWrite(client);
+}
+
 export function useCalculatePayoff(goalId: string) {
+  const queryClient = useQueryClient();
   return useMutation({
+    // Here rather than on the call, so it still runs if the goal is closed first.
+    onSuccess: (plan) => plan ? undefined : withholdPayoffScenarios(queryClient, goalId),
     mutationFn: async (data: {
       monthlyPayment: number;
       oneTimePayment?: number;
     }) => {
-      const res = await apiCall<ApiResponse<PayoffScenario>>(
+      const res = await apiCall<ApiResponse<PayoffScenario | null>>(
         `/goals/${goalId}/calculate-payoff`,
         {
           method: "POST",
@@ -1323,16 +1352,17 @@ export function useCalculatePayoff(goalId: string) {
   });
 }
 
-export function usePayoffScenarios(goalId: string) {
+/** `terms` identifies the debt's current terms; there is nothing to read until they are known. */
+export function usePayoffScenarios(goalId: string, terms: string | undefined) {
   return useQuery({
-    queryKey: goalKeys.payoffScenarios(goalId),
+    queryKey: goalKeys.payoffScenarios(goalId, terms),
     queryFn: async () => {
-      const res = await apiCall<ApiResponse<PayoffScenariosResponse>>(
+      const res = await apiCall<ApiResponse<PayoffScenariosResponse | null>>(
         `/goals/${goalId}/payoff-scenarios`
       );
       return res.data;
     },
-    enabled: !!goalId,
+    enabled: !!goalId && terms !== undefined,
   });
 }
 

@@ -31,7 +31,7 @@ import request from "supertest";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { Express } from "express";
 import { db } from "../../../db";
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 import {
   users,
   households,
@@ -507,6 +507,31 @@ describe("Accounts REAL-DB Integration (R15)", () => {
         )) as AuditRow[];
       expect(audit).toBeDefined();
       expect(audit.userId).toBe(userAId);
+    });
+
+    it("accepts the exact version it served, and refuses it after a change in the same millisecond", async () => {
+      const seedId = randomUUID();
+      await db.insert(accounts).values({
+        id: seedId, householdId, name: "Versioned", type: "checking", balance: "10.00", currency: "ZMW", isAsset: true,
+      });
+      const stamp = (value: string) => db.execute(sql`UPDATE accounts SET updated_at = ${value}::timestamp WHERE id = ${seedId}`);
+      const version = async () => (await request(app).get(`/api/accounts/${seedId}`).set("Cookie", authCookieA).expect(200))
+        .body.data.updatedAt as string;
+      const rename = (name: string, updatedAt: string) => request(app).put(`/api/accounts/${seedId}`)
+        .set("Cookie", authCookieA).send({ name, updatedAt });
+
+      await stamp("2026-12-01 10:00:00.123456");
+      const first = await version();
+      expect(first).toBe("2026-12-01T10:00:00.123456Z");
+
+      await stamp("2026-12-01 10:00:00.123457");
+      expect((await rename("Late", first)).status).toBe(409);
+      expect((await accountRow(seedId)).name).toBe("Versioned");
+
+      const saved = await rename("Renamed", await version()).expect(200);
+      // The version a save returns must work for the next save without another read.
+      await rename("Renamed again", saved.body.data.updatedAt).expect(200);
+      expect((await accountRow(seedId)).name).toBe("Renamed again");
     });
 
     it("rejects direct balance modification via PUT (must use adjust-balance)", async () => {

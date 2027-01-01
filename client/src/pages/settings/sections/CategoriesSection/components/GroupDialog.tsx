@@ -29,6 +29,9 @@ interface GroupDialogProps {
   onDelete?: () => void;
   onRestore?: () => void;
   editingGroup: CategoryGroup | null;
+  /** What is missing, once the user has tried to save. */
+  issue: string | null;
+  isSaving: boolean;
 }
 
 export function GroupDialog({
@@ -40,6 +43,8 @@ export function GroupDialog({
   onDelete,
   onRestore,
   editingGroup,
+  issue,
+  isSaving,
 }: GroupDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -66,6 +71,8 @@ export function GroupDialog({
                 }))
               }
               placeholder="e.g. Housing & Utilities"
+              aria-invalid={!!issue && !formState.name.trim()}
+              aria-describedby={issue ? "group-issue" : undefined}
             />
           </div>
 
@@ -120,6 +127,10 @@ export function GroupDialog({
           </div>
         </div>
 
+        {issue && (
+          <p id="group-issue" role="alert" className="text-sm text-destructive">{issue}</p>
+        )}
+
         <DialogFooter className="flex justify-between sm:justify-between">
           {editingGroup ? (
             editingGroup.isArchived ? (
@@ -143,8 +154,8 @@ export function GroupDialog({
             >
               Cancel
             </Button>
-            <Button type="button" onClick={onSubmit}>
-              Save
+            <Button type="button" onClick={onSubmit} disabled={isSaving}>
+              {isSaving ? "Saving..." : "Save"}
             </Button>
           </div>
         </DialogFooter>

@@ -14,6 +14,7 @@
  *   endpoints, which validate the file and own the stored path.
  */
 import { z } from "zod";
+import { requiredName } from "../../core/validation/required-name";
 import {
   COUNTRY_CODE_MESSAGE,
   COUNTRY_CODE_PATTERN,
@@ -151,9 +152,9 @@ const socialLinksSchema = z
 export function profileUpdateSchemaFor(nrcMode: ProfileFieldMode) {
   return z
     .object({
-      fullName: z.string().min(1).max(PROFILE_FULL_NAME_MAX_LENGTH).optional(),
-      firstName: z.string().min(1, FIRST_NAME_REQUIRED_MESSAGE).max(PROFILE_NAME_MAX_LENGTH).optional(),
-      lastName: z.string().min(1, LAST_NAME_REQUIRED_MESSAGE).max(PROFILE_NAME_MAX_LENGTH).optional(),
+      fullName: requiredName(PROFILE_FULL_NAME_MAX_LENGTH).optional(),
+      firstName: requiredName(PROFILE_NAME_MAX_LENGTH, undefined, FIRST_NAME_REQUIRED_MESSAGE).optional(),
+      lastName: requiredName(PROFILE_NAME_MAX_LENGTH, undefined, LAST_NAME_REQUIRED_MESSAGE).optional(),
       displayName: z.string().max(PROFILE_NAME_MAX_LENGTH).optional(),
       birthday: birthdaySchema.nullable().optional(),
       birthdayHideYear: z.boolean().optional(),

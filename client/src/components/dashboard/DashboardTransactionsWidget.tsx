@@ -18,9 +18,9 @@ import { useFormatters } from "@/contexts/SettingsContext";
 import { useTransactions } from "@/hooks/useTransactions";
 import { useState } from "react";
 import type { Transaction } from "@/lib/api";
-import { toMoneyNumber } from "@/lib/money";
 import { TransactionDetailModal } from "./TransactionDetailModal";
 import { WidgetErrorState } from "./WidgetErrorState";
+import { dashboardTransferDirection, formatDashboardTransactionAmount } from "./dashboardTransactionDisplay";
 
 const ICON_MAP: Record<string, LucideIcon> = {
   Entertainment: Video,
@@ -77,9 +77,9 @@ export default function DashboardTransactionsWidget() {
 
   return (
     <>
-      <Card className="shadow-sm border-border/50 bg-card h-full">
+      <Card className="flex h-full min-h-0 flex-col shadow-sm border-border/50 bg-card">
       {/* UX-02: wraps, so "All transactions" drops below the title on a narrow card instead of leaving it. */}
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-4 space-y-0">
+      <CardHeader className="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 pb-4 space-y-0">
         <div className="flex items-baseline gap-2">
           <CardTitle className="text-lg font-bold text-foreground">
             Transactions
@@ -93,7 +93,9 @@ export default function DashboardTransactionsWidget() {
           All transactions <ChevronRight className="w-3 h-3 rotate-90" />
         </Link>
       </CardHeader>
-      <CardContent className="p-0">
+      <CardContent className="min-h-0 flex-1 overflow-y-auto p-0" onPointerDown={event => {
+        if (event.pointerType === "touch") event.stopPropagation();
+      }}>
         <div className="divide-y divide-border/40">
           {transactions.length === 0 ? (
             <div className="p-6 text-center text-muted-foreground text-sm">
@@ -101,10 +103,9 @@ export default function DashboardTransactionsWidget() {
             </div>
           ) : (
             transactions.map((t) => {
-              const Icon = getIcon(t.categoryName || undefined);
-              const amount = toMoneyNumber(t.amount);
-              const displayAmount =
-                t.type === "expense" ? -amount : amount;
+              const direction = dashboardTransferDirection(t);
+              const Icon = direction ? Receipt : getIcon(t.categoryName || undefined);
+              const displayAmount = formatDashboardTransactionAmount(t, formatCurrency);
               const isIncome = t.type === "income";
               const isExpense = t.type === "expense";
 
@@ -113,11 +114,14 @@ export default function DashboardTransactionsWidget() {
                   key={t.id}
                   type="button"
                   onClick={() => setSelectedTransaction(t)}
-                  className="flex items-center justify-between px-6 py-4 hover:bg-muted/20 transition-colors cursor-pointer group w-full text-left"
-                  aria-label={`View transaction ${t.name}`}
+                  className={cn(
+                    "group flex w-full cursor-pointer items-center justify-between py-4 text-left transition-colors hover:bg-muted/20",
+                    direction ? "gap-2 px-3 sm:px-6" : "px-6"
+                  )}
+                  aria-label={`View transaction ${t.name}${direction ? `, ${direction}, ${displayAmount}` : ""}`}
                 >
                   {/* Left: Icon + Name */}
-                  <div className="flex items-center gap-4 w-[40%]">
+                  <div className={cn("flex min-w-0 items-center", direction ? "flex-1 gap-2 sm:gap-4" : "w-[40%] gap-4")}>
                     <div
                       className={cn(
                         "w-8 h-8 rounded-full flex items-center justify-center transition-colors flex-shrink-0",
@@ -126,24 +130,28 @@ export default function DashboardTransactionsWidget() {
                     >
                       <Icon className="w-4 h-4" />
                     </div>
-                    <span className="font-semibold text-foreground text-sm truncate">
-                      {t.name}
-                    </span>
+                    {direction ? (
+                      <div className="min-w-0 [overflow-wrap:anywhere]">
+                        <span className="block text-sm font-semibold text-foreground">{t.name}</span>
+                        <span className="block text-xs text-muted-foreground">{direction}</span>
+                      </div>
+                    ) : <span className="font-semibold text-foreground text-sm truncate">{t.name}</span>}
                   </div>
 
                   {/* Center: Category Icon + Name */}
-                  <div className="flex items-center gap-2 w-[30%] text-muted-foreground">
+                  {!direction && <div className="flex items-center gap-2 w-[30%] text-muted-foreground">
                     <Icon className="w-3 h-3" />
                     <span className="text-sm truncate">
                       {t.categoryName || "Uncategorized"}
                     </span>
-                  </div>
+                  </div>}
 
                   {/* Right: Amount + Arrow */}
-                  <div className="flex items-center justify-end gap-3 w-[30%]">
+                  <div className={cn("flex items-center justify-end", direction ? "min-w-0 max-w-[45%] gap-2" : "w-[30%] gap-3")}>
                     <span
                       className={cn(
-                        "font-bold text-sm",
+                        "min-w-0 font-bold text-sm [overflow-wrap:anywhere]",
+                        direction && "text-right",
                         isIncome
                           ? "text-emerald-600 dark:text-emerald-400"
                           : isExpense
@@ -151,10 +159,9 @@ export default function DashboardTransactionsWidget() {
                           : "text-muted-foreground"
                       )}
                     >
-                      {isIncome ? "+" : ""}
-                      {formatCurrency(displayAmount, t.amount.currency)}
+                      {displayAmount}
                     </span>
-                    <ChevronRight className="w-4 h-4 text-muted-foreground/50" />
+                    <ChevronRight className={cn("w-4 h-4 text-muted-foreground/50", direction && "shrink-0")} />
                   </div>
                 </button>
               );

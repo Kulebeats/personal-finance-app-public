@@ -5,6 +5,7 @@
  */
 
 import { z } from "zod";
+import { requiredName } from "../../core/validation/required-name";
 import { passwordPolicySchema } from "./auth.password-policy";
 
 const emailAddressSchema = z.string().trim().email("Invalid email address");
@@ -51,7 +52,7 @@ export const registerSchema = z
         "Username can only contain letters, numbers, underscores, and hyphens",
       ),
     password: registrationPasswordSchema,
-    fullName: z.string().min(1).max(100).optional(),
+    fullName: requiredName(100).optional(),
   })
   .refine((data) => data.password.toLowerCase() !== data.email.toLowerCase(), {
     message: "Password cannot be the same as your email",

@@ -9,6 +9,7 @@
  */
 import { readFileSync } from "node:fs";
 import type { Server } from "node:http";
+import { posix } from "node:path";
 import type { NextFunction, Request, Response } from "express";
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
@@ -110,6 +111,43 @@ function envVar(key: string): YamlMap {
   if (matches.length !== 1) throw new Error(`expected one ${key} env var, found ${matches.length}`);
   return matches[0];
 }
+
+function absolutePosixPath(value: string, where: string): string {
+  expect(posix.isAbsolute(value), `${where} must be an absolute POSIX path`).toBe(true);
+  expect(value.split("/"), `${where} contains a parent-directory segment`).not.toContain("..");
+  return posix.resolve(value);
+}
+
+function isWithin(parent: string, child: string): boolean {
+  const relative = posix.relative(parent, child);
+  return relative !== ".." && !relative.startsWith("../");
+}
+
+it("declares separate durable storage directories on the web disk (OPS-001)", () => {
+  const disk = asMap(web.disk, "web disk");
+  const mount = absolutePosixPath(text(disk.mountPath, "disk.mountPath"), "disk.mountPath");
+  const storageDriver = envVars.some((entry) => entry.key === "STORAGE_DRIVER")
+    ? text(envVar("STORAGE_DRIVER").value, "STORAGE_DRIVER")
+    : "";
+  const keys = ["AUTHORITY_LOG_DIR", "PERSONAL_EXPORT_DIR"];
+  if (storageDriver === "s3") {
+    expect(envVars.some((entry) => entry.key === "STORAGE_LOCAL_DIR")).toBe(false);
+  } else {
+    expect(storageDriver.trim() || "local").toBe("local");
+    keys.push("STORAGE_LOCAL_DIR");
+  }
+
+  const roots = new Map<string, string>();
+  for (const key of keys) {
+    const value = text(envVar(key).value, key);
+    const root = absolutePosixPath(key === "STORAGE_LOCAL_DIR" ? value.trim() : value, key);
+    expect(root !== mount && isWithin(mount, root), `${key} must be below disk.mountPath`).toBe(true);
+    for (const [otherKey, otherRoot] of roots) {
+      expect(isWithin(root, otherRoot) || isWithin(otherRoot, root), `${key} overlaps ${otherKey}`).toBe(false);
+    }
+    roots.set(key, root);
+  }
+});
 
 describe("render.yaml declares the deployment the scheduler and readiness code expect (OPS-003)", () => {
   it("has exactly one web service, on one instance", () => {

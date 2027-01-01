@@ -13,29 +13,15 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Label } from "@/components/ui/label";
-import { Loader2, CheckCircle2, History } from "lucide-react";
-import { GrzBond, useMarkGrzPaymentPaid } from "@/hooks/useGrzSecurities";
+import { CheckCircle2 } from "lucide-react";
+import type { GrzBond } from "@/hooks/useGrzSecurities";
 import { useFormat } from "@/hooks/use-format";
-import { useAccounts } from "@/hooks/useAccounts";
-import { toMoneyNumber } from "@/lib/money";
+import { useHouseholdCalendarToday } from "@/lib/calendarZone";
 import { formatDisplayDate } from "@/lib/dates";
-import { useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type SetStateAction } from "react";
 import { PrincipalReceiptAction } from "./PrincipalReceiptForm";
+import { CouponReceiptAction, formatBondPaymentMoney, type CouponDraft } from "./CouponReceiptAction";
 
 interface BondScheduleDialogProps {
   bond: GrzBond | null;
@@ -49,36 +35,34 @@ export function BondScheduleDialog({
   onOpenChange,
 }: BondScheduleDialogProps) {
   const { formatCurrency } = useFormat();
-  const { data: accounts } = useAccounts();
-  const markPaid = useMarkGrzPaymentPaid();
+  const today = useHouseholdCalendarToday();
+  const [couponDraft, setCouponDraft] = useState<CouponDraft | null>(null);
+  const currentDraft = useRef<CouponDraft | null>(null);
+  const replaceDraft = useCallback((action: SetStateAction<CouponDraft | null>) => {
+    const previous = currentDraft.current;
+    const next = typeof action === "function" ? action(previous) : action;
+    if (previous === next) return;
+    if (previous) previous.active = false;
+    currentDraft.current = next;
+    setCouponDraft(next);
+  }, []);
 
-  const [selectedAccountId, setSelectedAccountId] = useState<string>("");
-  const [popoverOpen, setPopoverOpen] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (!open || (couponDraft && couponDraft.bondId !== bond?.id)) replaceDraft(null);
+  }, [bond?.id, couponDraft, open, replaceDraft]);
 
   if (!bond) return null;
 
-  const sortedPayments = bond.payments?.sort(
+  const sortedPayments = [...(bond.payments ?? [])].sort(
     (a, b) =>
       new Date(a.paymentDate).getTime() - new Date(b.paymentDate).getTime()
   );
 
-  const handleMarkPaid = async (paymentId: string) => {
-    if (!selectedAccountId) return;
-
-    try {
-      await markPaid.mutateAsync({
-        id: paymentId,
-        accountId: selectedAccountId,
-      });
-      setPopoverOpen(null);
-      setSelectedAccountId("");
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={next => {
+      if (!next) replaceDraft(null);
+      onOpenChange(next);
+    }}>
       <DialogContent className="sm:max-w-[700px] max-h-[80vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Payment Schedule: {bond.bondName}</DialogTitle>
@@ -89,7 +73,7 @@ export function BondScheduleDialog({
           <div className="grid grid-cols-2 gap-4 text-sm">
             <div>
               <span className="text-muted-foreground">Face Value (ZMW):</span>{" "}
-              {formatCurrency(toMoneyNumber(bond.faceValue), "ZMW")}
+              {formatBondPaymentMoney(bond.faceValue, formatCurrency)}
             </div>
             <div>
               <span className="text-muted-foreground">Coupon Rate:</span>{" "}
@@ -114,7 +98,7 @@ export function BondScheduleDialog({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {sortedPayments?.map((payment) => (
+              {sortedPayments.map((payment) => (
                 <TableRow key={payment.id}>
                   <TableCell>
                     {formatDisplayDate(payment.paymentDate)}
@@ -129,13 +113,13 @@ export function BondScheduleDialog({
                     {payment.paymentType}
                   </TableCell>
                   <TableCell className="text-right">
-                    {formatCurrency(toMoneyNumber(payment.grossAmount), "ZMW")}
+                    {formatBondPaymentMoney(payment.grossAmount, formatCurrency)}
                   </TableCell>
                   <TableCell className="text-right text-red-500">
-                    {payment.withholdingTax ? `-${formatCurrency(toMoneyNumber(payment.withholdingTax), "ZMW")}` : "Not recorded"}
+                    {formatBondPaymentMoney(payment.withholdingTax, formatCurrency, true)}
                   </TableCell>
                   <TableCell className="text-right font-medium">
-                    {formatCurrency(toMoneyNumber(payment.netAmount), "ZMW")}
+                    {formatBondPaymentMoney(payment.netAmount, formatCurrency)}
                   </TableCell>
                   <TableCell>
                     <Badge
@@ -153,62 +137,9 @@ export function BondScheduleDialog({
                   </TableCell>
                   <TableCell className="text-right">
                     {payment.paymentType === "principal" && <PrincipalReceiptAction payment={payment} active={bond.status === "active"} />}
-                    {/* The server pays only a scheduled coupon of an active bond; a sale cancels later ones. */}
-                    {payment.status === "scheduled" && bond.status === "active" && payment.paymentType === "coupon" && (
-                      <Popover
-                        open={popoverOpen === payment.id}
-                        onOpenChange={(isOpen) =>
-                          setPopoverOpen(isOpen ? payment.id : null)
-                        }
-                      >
-                        <PopoverTrigger asChild>
-                          <Button size="sm" variant="outline">
-                            Mark Paid
-                          </Button>
-                        </PopoverTrigger>
-                        <PopoverContent className="w-80" align="end">
-                          <div className="space-y-4">
-                            <h4 className="font-medium leading-none">
-                              Confirm Payment
-                            </h4>
-                            <p className="text-sm text-muted-foreground">
-                              Select account to deposit{" "}
-                              {formatCurrency(toMoneyNumber(payment.netAmount), "ZMW")}
-                            </p>
-                            <div className="grid gap-2">
-                              <Label htmlFor="account">Account</Label>
-                              <Select
-                                value={selectedAccountId}
-                                onValueChange={setSelectedAccountId}
-                              >
-                                <SelectTrigger id="account">
-                                  <SelectValue placeholder="Select account" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {accounts?.map((acc) => (
-                                    <SelectItem key={acc.id} value={acc.id}>
-                                      {acc.name} (
-                                      {formatCurrency(toMoneyNumber(acc.balance), acc.currency)})
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </div>
-                            <Button
-                              className="w-full"
-                              onClick={() => handleMarkPaid(payment.id)}
-                              disabled={
-                                !selectedAccountId || markPaid.isPending
-                              }
-                            >
-                              {markPaid.isPending && (
-                                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                              )}
-                              Confirm Income
-                            </Button>
-                          </div>
-                        </PopoverContent>
-                      </Popover>
+                    {open && payment.paymentType === "coupon" && (
+                      <CouponReceiptAction bond={bond} payment={payment} today={today}
+                        draft={couponDraft} setDraft={replaceDraft} />
                     )}
                     {payment.status === "paid" && (
                       <CheckCircle2 className="mx-3 h-4 w-4 text-emerald-500" aria-hidden="true" />
@@ -216,7 +147,7 @@ export function BondScheduleDialog({
                   </TableCell>
                 </TableRow>
               ))}
-              {!sortedPayments?.length && (
+              {!sortedPayments.length && (
                 <TableRow>
                   <TableCell
                     colSpan={7}

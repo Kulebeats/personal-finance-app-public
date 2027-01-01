@@ -4,10 +4,12 @@
  * Modal for editing account properties including visibility toggles.
  */
 
-import { useState, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
@@ -16,13 +18,15 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { AlertCircle, Loader2 } from "lucide-react";
 import {
+  accountKeys,
   useUpdateAccount,
   useUpdateAccountSettings,
   useDeleteAccount,
   useArchiveAccount,
-} from "@/hooks";
-import type { Account, UpdateAccountInput } from "@/lib/api";
-import { parseMoneyString } from "@/lib/money";
+} from "@/hooks/useAccounts";
+import { accountsApi, type Account, type ApiError } from "@/lib/api";
+import { userErrorMessage } from "@/lib/errorCopy";
+import { accountChanges, draftOf, visibilityChanges, type AccountDraft } from "../accountDraft";
 import { AccountBasicInfoFields } from "./form/AccountBasicInfoFields";
 import { AccountVisibilityFields } from "./form/AccountVisibilityFields";
 import { AccountActionsSection } from "./form/AccountActionsSection";
@@ -31,159 +35,126 @@ interface EditAccountModalProps {
   account: Account;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** The account is gone, so its own page has nothing left to show. */
+  onDeleted: () => void;
 }
 
-export function EditAccountModal({
-  account,
-  open,
-  onOpenChange,
-}: EditAccountModalProps) {
-  const [name, setName] = useState(account.name);
-  const [type, setType] = useState(account.type);
-  const [institution, setInstitution] = useState(account.institution || "");
-  const [estimatedValue, setEstimatedValue] = useState(
-    account.estimatedValue || "",
+/** A closed editor keeps nothing: each opening starts from the saved account, with delete unconfirmed. */
+export function EditAccountModal({ open, onDeleted, ...props }: EditAccountModalProps) {
+  // Held here, not in the dialog, so closing the dialog mid-delete still leaves the page afterwards.
+  const deleteAccount = useDeleteAccount();
+  if (!open) return null;
+  return (
+    <EditAccountDialog
+      key={props.account.id}
+      {...props}
+      isDeleting={deleteAccount.isPending}
+      onDelete={(onError) => deleteAccount.mutate(props.account.id, { onSuccess: onDeleted, onError })}
+    />
   );
-  const [purchaseDate, setPurchaseDate] = useState(account.purchaseDate || "");
-  const [address, setAddress] = useState(account.address || "");
-  const [isHidden, setIsHidden] = useState(account.isHidden);
-  const [excludeFromNetWorth, setExcludeFromNetWorth] = useState(
-    account.excludeFromNetWorth || false
-  );
-  const [hideTransactions, setHideTransactions] = useState(
-    account.hideTransactions || false
-  );
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+}
 
+type EditAccountDialogProps = Omit<EditAccountModalProps, "open" | "onDeleted"> & {
+  isDeleting: boolean;
+  onDelete: (onError: (error: Error) => void) => void;
+};
+
+function EditAccountDialog({ account, onOpenChange, isDeleting, onDelete }: EditAccountDialogProps) {
+  // The account as it was read for this edit. A background refresh must not replace what is being typed;
+  // its version goes with the save, so a change made elsewhere is refused rather than overwritten.
+  const [base, setBase] = useState(account);
+  const [draft, setDraft] = useState(() => draftOf(account));
+  const [failure, setFailure] = useState<{ message: string; stale: boolean } | null>(null);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [isLoadingLatest, setIsLoadingLatest] = useState(false);
+  const isMounted = useRef(true);
+  useEffect(() => {
+    isMounted.current = true;
+    return () => { isMounted.current = false; };
+  }, []);
+
+  const queryClient = useQueryClient();
   const updateAccount = useUpdateAccount();
   const updateSettings = useUpdateAccountSettings();
-  const deleteAccount = useDeleteAccount();
   const archiveAccount = useArchiveAccount();
 
-  // Reset form when account changes
-  useEffect(() => {
-    setName(account.name);
-    setType(account.type);
-    setInstitution(account.institution || "");
-    setEstimatedValue(account.estimatedValue || "");
-    setPurchaseDate(account.purchaseDate || "");
-    setAddress(account.address || "");
-    setIsHidden(account.isHidden);
-    setExcludeFromNetWorth(account.excludeFromNetWorth || false);
-    setHideTransactions(account.hideTransactions || false);
-  }, [account]);
+  const edit = (change: Partial<AccountDraft>) => setDraft((current) => ({ ...current, ...change }));
+  const fail = (error: unknown) => {
+    const stale = (error as ApiError | undefined)?.status === 409;
+    setFailure({
+      stale,
+      message: stale
+        ? draft.type !== base.type
+          ? "The account changed elsewhere, or it already has activity and its type can no longer change."
+          : "This account changed elsewhere, so your edits were not saved."
+        : userErrorMessage(error, "Your changes could not be saved. Please try again."),
+    });
+  };
+  // A save can outlive this dialog. It must not close one the member has opened since.
+  const close = () => { if (isMounted.current) onOpenChange(false); };
 
   const handleSave = async () => {
-    const updateData: UpdateAccountInput = {
-      updatedAt: account.updatedAt,
-    };
-
-    if (name !== account.name) {
-      updateData.name = name;
-    }
-    if (type !== account.type) {
-      updateData.type = type;
-    }
-    if (institution !== (account.institution || "")) {
-      updateData.institution = institution || undefined;
-    }
-
-    const wasPropertyOrVehicle =
-      account.type === "real_estate" || account.type === "vehicle";
-    const isPropertyOrVehicle =
-      type === "real_estate" || type === "vehicle";
-    const nextEstimatedValue = estimatedValue.trim();
-    const nextPurchaseDate = purchaseDate.trim();
-    const nextAddress = address.trim();
-
-    if (isPropertyOrVehicle) {
-      if (nextEstimatedValue !== (account.estimatedValue || "")) {
-        updateData.estimatedValue = nextEstimatedValue
-          ? parseMoneyString(nextEstimatedValue).toFixed(2)
-          : null;
+    setFailure(null);
+    try {
+      const changes = accountChanges(base, draft);
+      if (Object.keys(changes).length > 0) {
+        // The settings below can still fail. A retry then continues from the version just saved.
+        setBase(await updateAccount.mutateAsync({ id: base.id, data: { ...changes, updatedAt: base.updatedAt } }));
       }
-      if (nextPurchaseDate !== (account.purchaseDate || "")) {
-        updateData.purchaseDate = nextPurchaseDate || null;
+      const settings = visibilityChanges(base, draft);
+      if (Object.keys(settings).length > 0) {
+        await updateSettings.mutateAsync({ id: base.id, settings });
       }
-      if (type === "real_estate") {
-        if (nextAddress !== (account.address || "")) {
-          updateData.address = nextAddress || null;
-        }
-      } else if (account.address) {
-        updateData.address = null;
-      }
-    } else if (wasPropertyOrVehicle) {
-      updateData.estimatedValue = null;
-      updateData.purchaseDate = null;
-      updateData.address = null;
+      close();
+    } catch (error) {
+      fail(error);
     }
-
-    const hasUpdates = Object.keys(updateData).length > 1;
-    if (hasUpdates) {
-      await updateAccount.mutateAsync({
-        id: account.id,
-        data: updateData,
-      });
-    }
-
-    // Update visibility settings
-    if (
-      isHidden !== account.isHidden ||
-      excludeFromNetWorth !== (account.excludeFromNetWorth || false) ||
-      hideTransactions !== (account.hideTransactions || false)
-    ) {
-      await updateSettings.mutateAsync({
-        id: account.id,
-        settings: {
-          isHidden,
-          excludeFromNetWorth,
-          hideTransactions,
-        },
-      });
-    }
-
-    onOpenChange(false);
-  };
-
-  const handleDelete = async () => {
-    await deleteAccount.mutateAsync(account.id);
-    onOpenChange(false);
   };
 
   const handleArchive = async () => {
-    await archiveAccount.mutateAsync({
-      id: account.id,
-      archive: !account.isArchived,
-    });
-    onOpenChange(false);
+    setFailure(null);
+    try {
+      await archiveAccount.mutateAsync({ id: base.id, archive: !base.isArchived });
+      close();
+    } catch (error) {
+      fail(error);
+    }
   };
 
-  const isSaving =
-    updateAccount.isPending ||
-    updateSettings.isPending ||
-    deleteAccount.isPending ||
-    archiveAccount.isPending;
+  const loadLatest = async () => {
+    setIsLoadingLatest(true);
+    const detail = { queryKey: accountKeys.detail(base.id), exact: true };
+    try {
+      // Read outside the page's own query. A brief failure there would replace the page, and this edit with it.
+      const latest = await accountsApi.get(base.id);
+      if (!isMounted.current) return;
+      await queryClient.cancelQueries(detail);
+      queryClient.setQueryData(detail.queryKey, latest);
+      setBase(latest);
+      setDraft(draftOf(latest));
+      setFailure(null);
+    } catch (error) {
+      const { status } = error as ApiError;
+      // Deleted, or no longer shared with this member: the page must stop showing it.
+      if (status === 403 || status === 404) void queryClient.invalidateQueries(detail);
+      setFailure({ stale: true, message: userErrorMessage(error, "The latest details could not be loaded. Please try again.") });
+    } finally {
+      setIsLoadingLatest(false);
+    }
+  };
 
-  const hasError =
-    updateAccount.isError ||
-    updateSettings.isError ||
-    deleteAccount.isError ||
-    archiveAccount.isError;
-
-  const errorMessage =
-    updateAccount.error?.message ||
-    updateSettings.error?.message ||
-    deleteAccount.error?.message ||
-    archiveAccount.error?.message;
+  const isSaving = updateAccount.isPending || updateSettings.isPending || archiveAccount.isPending
+    || isDeleting || isLoadingLatest;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[500px]">
         <DialogHeader>
           <DialogTitle>Edit Account</DialogTitle>
+          <DialogDescription>Change this account's details and where it appears.</DialogDescription>
         </DialogHeader>
 
-        {hasError && (
+        {failure && (
           <div
             role="alert"
             className="p-3 rounded-md bg-destructive/10 border border-destructive/20 flex items-start gap-2"
@@ -191,55 +162,63 @@ export function EditAccountModal({
             <AlertCircle className="w-4 h-4 text-destructive mt-0.5 flex-shrink-0" aria-hidden="true" />
             <div className="text-sm text-destructive">
               <p className="font-medium">Operation failed</p>
-              <p className="text-destructive/80">
-                {errorMessage || "An unexpected error occurred. Please try again."}
-              </p>
+              <p className="text-destructive/80">{failure.message}</p>
+              {failure.stale && (
+                <Button variant="outline" size="sm" className="mt-2" disabled={isSaving} onClick={() => void loadLatest()}>
+                  Load latest details
+                </Button>
+              )}
             </div>
           </div>
         )}
 
-        <div className="space-y-6 py-4">
+        {/* A finished save closes this window, so nothing may be typed into it meanwhile. */}
+        <fieldset disabled={isSaving} className="min-w-0 space-y-6 py-4">
           {/* Basic Info */}
           <AccountBasicInfoFields
-            name={name}
-            onNameChange={setName}
-            type={type}
-            onTypeChange={setType}
-            institution={institution}
-            onInstitutionChange={setInstitution}
-            estimatedValue={estimatedValue}
-            onEstimatedValueChange={setEstimatedValue}
-            purchaseDate={purchaseDate}
-            onPurchaseDateChange={setPurchaseDate}
-            address={address}
-            onAddressChange={setAddress}
+            disabled={isSaving}
+            name={draft.name}
+            onNameChange={(name) => edit({ name })}
+            type={draft.type}
+            onTypeChange={(type) => edit({ type })}
+            institution={draft.institution}
+            onInstitutionChange={(institution) => edit({ institution })}
+            estimatedValue={draft.estimatedValue}
+            onEstimatedValueChange={(estimatedValue) => edit({ estimatedValue })}
+            purchaseDate={draft.purchaseDate}
+            onPurchaseDateChange={(purchaseDate) => edit({ purchaseDate })}
+            address={draft.address}
+            onAddressChange={(address) => edit({ address })}
           />
 
           <Separator />
 
           {/* Visibility Settings */}
           <AccountVisibilityFields
-            isHidden={isHidden}
-            onIsHiddenChange={setIsHidden}
-            excludeFromNetWorth={excludeFromNetWorth}
-            onExcludeFromNetWorthChange={setExcludeFromNetWorth}
-            hideTransactions={hideTransactions}
-            onHideTransactionsChange={setHideTransactions}
+            isHidden={draft.isHidden}
+            onIsHiddenChange={(isHidden) => edit({ isHidden })}
+            excludeFromNetWorth={draft.excludeFromNetWorth}
+            onExcludeFromNetWorthChange={(excludeFromNetWorth) => edit({ excludeFromNetWorth })}
+            hideTransactions={draft.hideTransactions}
+            onHideTransactionsChange={(hideTransactions) => edit({ hideTransactions })}
           />
 
           <Separator />
 
           {/* Actions */}
           <AccountActionsSection
-            isArchived={account.isArchived}
+            isArchived={base.isArchived}
             isSaving={isSaving}
-            isDeleting={deleteAccount.isPending}
+            isDeleting={isDeleting}
             showDeleteConfirm={showDeleteConfirm}
             onShowDeleteConfirmChange={setShowDeleteConfirm}
-            onArchive={handleArchive}
-            onDelete={handleDelete}
+            onArchive={() => void handleArchive()}
+            onDelete={() => {
+              setFailure(null);
+              onDelete(fail);
+            }}
           />
-        </div>
+        </fieldset>
 
         <DialogFooter>
           <Button
@@ -250,8 +229,8 @@ export function EditAccountModal({
             Cancel
           </Button>
           <Button
-            onClick={handleSave}
-            disabled={isSaving || !name.trim()}
+            onClick={() => void handleSave()}
+            disabled={isSaving || !draft.name.trim()}
           >
             {isSaving ? (
               <>

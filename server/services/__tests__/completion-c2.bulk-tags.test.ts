@@ -49,18 +49,22 @@ describe("C2 existing bulk tag caller uses the atomic tag writer (UNIT)", () => 
     await expect(addTagsToTransaction("transaction", ["tag"], "household", "user")).rejects.toThrow("reconciliation");
     expect(mocks.insert).not.toHaveBeenCalled();
   });
-  it("passes IP to each atomic writer and never emits a second requested-delta audit", async () => {
+  it("passes IP and the server batch size to each atomic writer without a second audit", async () => {
     mocks.member.mockResolvedValue({ role: "member" });
     mocks.audit.mockResolvedValue(undefined);
     mocks.write.mockResolvedValueOnce({ added: 1, removed: 0 })
       .mockResolvedValueOnce({ added: 0, removed: 0 }).mockRejectedValueOnce(new Error("audit rollback"));
     const json = vi.fn();
     await bulkAddTags({ householdContext: { householdId: "household", userId: "user" },
-      body: { transactionIds: ["first", "retry", "failed"], tagIds: ["tag", "tag"] } } as Request, { json } as unknown as Response);
+      body: {
+        transactionIds: ["first", "retry", "failed"], tagIds: ["tag", "tag"],
+        batchSize: 99, metadata: { batchSize: 98, operation: "client-supplied" },
+      } } as Request, { json } as unknown as Response);
     expect(mocks.audit).not.toHaveBeenCalled();
+    expect(mocks.write).toHaveBeenCalledTimes(3);
     for (const transactionId of ["first", "retry", "failed"]) expect(mocks.write).toHaveBeenCalledWith(
       { householdId: "household", userId: "user", role: "member" },
-      { operation: "add", transactionId, tagIds: ["tag", "tag"] }, "192.0.2.1");
+      { operation: "add", transactionId, tagIds: ["tag", "tag"], batchSize: 3 }, "192.0.2.1");
     expect(json).toHaveBeenCalledWith(expect.objectContaining({ data: { successCount: 2, totalCount: 3,
       results: [{ id: "first", success: true }, { id: "retry", success: true }, { id: "failed", success: false }] } }));
   });

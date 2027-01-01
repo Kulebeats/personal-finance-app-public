@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import bcrypt from "bcryptjs";
+import type { Request } from "@playwright/test";
 import type { HouseholdMemberDto, InvitableRole } from "@shared/household-members";
 import type { SessionStatus } from "@shared/session-status";
 import { expect, test, type Page } from "./protected-test";
@@ -18,6 +19,7 @@ const INVITATIONS = "/api/household/invitations";
 const ACCEPT = "/api/household/invite/accept";
 const MEMBERS = "/api/household/members";
 const OWNER_NAME = "Synthetic Golden A";
+const adminInviteChoices = ["View Only", "Professional", "Member"] as const;
 
 const journeys = [
   { title: "an owner invites an Admin and the intended recipient joins", step: "invite-admin-role",
@@ -161,6 +163,46 @@ async function expectRoster(page: Page, owner: CompletionFixture, invitee: Invit
   else await expect(add).toHaveCount(0);
 }
 
+async function expectInviteChoices(page: Page, labels: readonly string[]) {
+  const listbox = page.getByRole("listbox");
+  await expect(listbox).toBeVisible();
+  await expect(listbox.getByRole("option")).toHaveCount(labels.length);
+  for (const label of labels) {
+    const option = listbox.getByRole("option", { name: new RegExp(`^${label} - `) });
+    await expect(option).toBeVisible();
+    await expect(option).toBeEnabled();
+  }
+  return listbox;
+}
+
+async function expectAdminInviteChoices(page: Page) {
+  let invitePosts = 0;
+  const observeInvite = (request: Request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === INVITE) invitePosts += 1;
+  };
+  page.on("request", observeInvite);
+  try {
+    await page.getByRole("button", { name: "Add Member", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Invite a household member", exact: true });
+    const role = dialog.getByRole("combobox", { name: "Select role for new member", exact: true });
+    for (const label of adminInviteChoices) {
+      const name = new RegExp(`^${label} - `);
+      await role.click();
+      const listbox = await expectInviteChoices(page, adminInviteChoices);
+      await listbox.getByRole("option", { name }).click();
+      await expect(role).toHaveText(name);
+    }
+
+    await expect(dialog.getByLabel("Email address", { exact: true })).toHaveValue("");
+    await expect(dialog.getByRole("button", { name: "Send invitation", exact: true })).toBeDisabled();
+    await dialog.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    expect(invitePosts).toBe(0);
+  } finally {
+    page.off("request", observeInvite);
+  }
+}
+
 for (const journey of journeys) {
   const step: SubmitStep = {
     name: journey.step, method: "POST", path: INVITE, corruptField: "role",
@@ -184,6 +226,7 @@ for (const journey of journeys) {
         const dialog = ownerPage.getByRole("dialog", { name: "Invite a household member" });
         await dialog.getByLabel("Email address", { exact: true }).fill(recipient.email);
         await dialog.getByRole("combobox", { name: "Select role for new member", exact: true }).click();
+        if (journey.role === "admin") await expectInviteChoices(ownerPage, ["Admin", ...adminInviteChoices]);
         await ownerPage.getByRole("option", { name: new RegExp(`^${journey.label} - `) }).click();
 
         const invited = await submitStep(ownerPage, step,
@@ -219,6 +262,7 @@ for (const journey of journeys) {
           const inviteePage = await inviteeContext.newPage();
           await acceptInBrowser(inviteePage, recipient, owner, invitationId, journey.role);
           await expectRoster(inviteePage, owner, recipient, journey, false);
+          if (journey.role === "admin") await expectAdminInviteChoices(inviteePage);
         } finally {
           await inviteeContext.close();
         }

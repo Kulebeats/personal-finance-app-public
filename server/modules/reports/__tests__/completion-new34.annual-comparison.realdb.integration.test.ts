@@ -1,6 +1,6 @@
 import request from "supertest";
 import { describe, expect, it, vi } from "vitest";
-import type { ReportsAnnualResponse } from "@shared/reports";
+import type { ReportsAnnualResponse, ReportsCustomResponse } from "@shared/reports";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import {
@@ -18,6 +18,21 @@ async function annual(actor: SignedHousehold,
     .query({ year, compareYear: year - 1, scope: "household", includePending, includeTransfers }).expect(200);
   return response.body.data;
 }
+
+async function customChart(actor: SignedHousehold, method: "GET" | "POST",
+  { year, primaryMetric, groupBy, showComparison = true }: {
+    year: number; primaryMetric: string; groupBy?: string; showComparison?: boolean;
+  }): Promise<ReportsCustomResponse> {
+  const params = { from: `${year}-01-01`, to: `${year}-12-31`, chartType: "line", primaryMetric, groupBy, showComparison };
+  const req = method === "GET"
+    ? request(actor.app).get("/api/reports/custom").query(params)
+    : request(actor.app).post("/api/reports/custom").send(params);
+  const response = await req.set(actor.headers).expect(200);
+  expect(response.body.success).toBe(true);
+  return response.body.data;
+}
+
+const ownKwacha = (amount: string) => ({ amount, currency: "ZMW" });
 
 describe("NEW-34 the annual report's comparison with last year", () => {
   it("says when last year has nothing to compare with, and counts the same rows in both years", async () => {
@@ -53,6 +68,17 @@ describe("NEW-34 the annual report's comparison with last year", () => {
       expect(withPending.totals.income.amount).toBe("200.00");
       expect(withPending.comparison?.incomeChangePct).toBe(0);
       expect(withPending.breakdown.income.map(({ value }) => value.amount)).toEqual(["200.00"]);
+
+      const grouped = await customChart(actor, "GET", { year: 2026, primaryMetric: "income", groupBy: "merchant" });
+      expect(grouped.data).toEqual([{ label: "No merchant", primary: 150, groupKey: "no-merchant" }]);
+      expect(grouped.money).toEqual({
+        points: [{ label: "No merchant", primary: ownKwacha("150.00"), groupKey: "no-merchant" }],
+        totals: { primary: ownKwacha("150.00"), average: ownKwacha("150.00") },
+      });
+      expect(grouped.comparison).toEqual({ metric: "income", currency: "ZMW",
+        current: { from: "2026-01-01", to: "2026-09-29", value: ownKwacha("150.00") },
+        previous: { from: "2025-01-01", to: "2025-09-29", value: ownKwacha("100.00") },
+      });
     } finally {
       clock.mockRestore();
       await actor.cleanup();
@@ -103,6 +129,13 @@ describe("NEW-34 the annual report's comparison with last year", () => {
       expect((await at("2027-09-29T12:00:00Z", 2026))?.noBasis).toContain("netWorth");
       // A year that has not begun has nothing to compare.
       expect(await at("2026-09-29T12:00:00Z", 2027)).toBeUndefined();
+
+      clock.mockReturnValue(new Date("2028-02-29T12:00:00Z"));
+      const elapsed = await customChart(actor, "POST", { year: 2028, primaryMetric: "income" });
+      expect(elapsed.comparison).toEqual({ metric: "income", currency: "ZMW",
+        current: { from: "2028-01-01", to: "2028-02-29", value: ownKwacha("150.00") },
+        previous: { from: "2027-01-01", to: "2027-02-28", value: ownKwacha("20.00") },
+      });
     } finally {
       clock.mockRestore();
       await actor.cleanup();
@@ -128,6 +161,22 @@ describe("NEW-34 the annual report's comparison with last year", () => {
       expect(comparison?.noBasis).not.toContain("netWorth");
       expect(totals.netWorth.amount).toBe("150.00");
       expect(cumulativeSeries.find(({ id }) => id === "NetWorth")?.data.map(({ y }) => y.amount)).toEqual(["150.00"]);
+
+      const chart = await customChart(actor, "GET", { year: 2026, primaryMetric: "netWorth" });
+      expect(chart.comparison).toEqual({ metric: "netWorth", currency: "ZMW",
+        current: { from: "2026-01-01", to: "2026-09-29", asOf: "2026-09-29", value: ownKwacha("150.00") },
+        previous: { from: "2025-01-01", to: "2025-09-29", asOf: "2025-09-29", value: ownKwacha("100.00") },
+      });
+      expect(chart.data).toEqual([{ label: "2026-09-29", primary: 150 }]);
+      expect(chart.money).toEqual({
+        points: [{ label: "2026-09-29", primary: ownKwacha("150.00") }],
+        totals: { primary: ownKwacha("150.00"), average: ownKwacha("150.00") },
+      });
+      const plainChart = await customChart(actor, "POST", { year: 2026, primaryMetric: "netWorth", showComparison: false });
+      expect(plainChart.data).toEqual(chart.data);
+      expect(plainChart.money).toEqual(chart.money);
+      expect(plainChart.netWorth).toMatchObject({ status: "recorded", asOf: "2026-09-29", value: ownKwacha("150.00") });
+      expect(plainChart).not.toHaveProperty("comparison");
     } finally {
       clock.mockRestore();
       await actor.cleanup();
@@ -137,8 +186,8 @@ describe("NEW-34 the annual report's comparison with last year", () => {
   it("never shows today's net worth as another year's, and says when it is today's", async () => {
     const actor = await createSignedHousehold("new34-annual-net-worth", "ZMW");
     const clock = vi.spyOn(calendarClock, "now").mockReturnValue(new Date("2026-09-29T23:59:59Z"));
-    const readNetWorth = NetWorthReportRepository.prototype.getNetWorth;
-    const netWorth = vi.spyOn(NetWorthReportRepository.prototype, "getNetWorth");
+    const readNetWorth = NetWorthReportRepository.prototype.getNetWorthComparison;
+    const netWorth = vi.spyOn(NetWorthReportRepository.prototype, "getNetWorthComparison");
     const none = { status: "not_recorded", asOf: null, value: null, change: null };
     const kwacha = (amount: string) => expect.objectContaining({ amount, currency: "ZMW" });
     try {
@@ -154,6 +203,9 @@ describe("NEW-34 the annual report's comparison with last year", () => {
         return readNetWorth.apply(this, args);
       });
       expect((await annual(actor)).netWorthInYear).toEqual(none);
+      expect(netWorth).toHaveBeenLastCalledWith(actor.householdId,
+        { from: "2026-01-01", to: "2026-09-29", interval: "month", scope: "household", userId: actor.userId },
+        { from: "2025-01-01", to: "2025-09-29" });
 
       const capture = (date: string, amount: string) => ({
         date, netWorth: amount, totalAssets: amount, totalLiabilities: "0.00", householdId: actor.householdId, currency: "ZMW",

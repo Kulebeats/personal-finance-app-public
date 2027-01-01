@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useEffect, useState, useMemo } from "react";
 import {
   Dialog,
   DialogContent,
@@ -38,6 +38,8 @@ export function BulkCategoryPickerModal({
   const { data: categoriesData } = useCategories();
   const categories = categoriesData?.categories ?? [];
   const [categoryId, setCategoryId] = useState<string>("");
+
+  useEffect(() => { if (!open) setCategoryId(""); }, [open]);
 
   // Group categories by group type
   const groupedCategories = useMemo(() => {

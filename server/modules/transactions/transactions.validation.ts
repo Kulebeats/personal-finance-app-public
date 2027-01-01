@@ -7,6 +7,7 @@
  */
 
 import { z } from "zod";
+import { requiredName } from "../../core/validation/required-name";
 import { positiveMoneyDtoSchema } from "../../core/validation/money";
 
 // ============================================================================
@@ -58,7 +59,7 @@ const timestampSchema = z
   .union([z.string(), z.date()])
   .transform((value) => (value instanceof Date ? value.toISOString() : value));
 
-const transactionNameSchema = z.string().min(1).max(255);
+const transactionNameSchema = requiredName(255);
 
 const ownerUserIdBodySchema = z.preprocess((value) => {
   if (value === null || value === undefined) return value;

@@ -25,6 +25,7 @@ import { Button } from "@/components/ui/button";
 import { CustomChartConfig } from "@shared/reports";
 import { AggregationLevel } from "./AggregationFilter";
 import { CORE_WIDGETS, OPTIONAL_WIDGETS } from "./AnnualDashboardRegistry";
+import { compareOptionalWidgetOrder } from "./widgetConstants";
 import { ReportEmptyState } from "@/features/reports/components/ReportEmptyState";
 import { useReportPreferenceAction } from "@/hooks/use-report-preference-action";
 import { userErrorMessage } from "@/lib/errorCopy";
@@ -93,10 +94,10 @@ export function AnnualDashboard({
     }
 
     return Object.entries(preferences.optionalWidgets)
-      .filter(([, config]) => config.enabled)
-      .sort((a, b) => a[1].order - b[1].order)
-      .map(([id]) => id)
-      .filter((id) => id in OPTIONAL_WIDGETS);
+      .filter(([id, config]) => config.enabled && Object.hasOwn(OPTIONAL_WIDGETS, id))
+      .map(([id, config]) => ({ id, order: config.order }))
+      .sort(compareOptionalWidgetOrder)
+      .map(({ id }) => id);
   }, [preferences?.optionalWidgets]);
 
   if (prefsLoading) {
@@ -190,6 +191,9 @@ export function AnnualDashboard({
                         runAction(() => toggleWidget("optionalWidgets", widgetId, false))
                       }
                       aggregation={aggregation}
+                      {...(widgetId === "categoryBreakdown" && {
+                        showSavingsBreakdown: !enabledOptionalWidgets.includes("savingsSubcategory"),
+                      })}
                     />
                   </WidgetErrorBoundary>
                 );

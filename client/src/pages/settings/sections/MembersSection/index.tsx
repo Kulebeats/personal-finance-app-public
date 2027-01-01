@@ -1,8 +1,9 @@
-import { Suspense, useEffect, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ErrorBoundary } from "@/features/settings/components/ErrorBoundary";
 import { LoadingSection } from "@/features/settings/components/LoadingSection";
 import { SettingsCard } from "@/features/settings/components/SettingsCard";
 import { Button } from "@/components/ui/button";
+import { isHouseholdActionOnline, subscribeHouseholdConnectivity } from "@/hooks/household-action-online";
 import { useHouseholdMembers, useProfile } from "@/hooks/use-settings";
 import { userErrorMessage } from "@/lib/errorCopy";
 import { SharedViewsCard } from "@/features/settings/saved-views/SharedViewsCard";
@@ -49,19 +50,23 @@ export default function MembersSection() {
   const membersQuery = useHouseholdMembers();
   const { data: members, isLoading, isError: hasLoadFailed } = membersQuery;
   const { data: profile } = useProfile();
+  const online = useSyncExternalStore(subscribeHouseholdConnectivity, isHouseholdActionOnline, isHouseholdActionOnline);
+  const paused = membersQuery.fetchStatus === "paused";
 
   const currentUserRole = members?.find((m) => m.userId === profile?.id)?.role;
   const canManageRoles = currentUserRole === "owner" || currentUserRole === "admin";
-  const rosterNotice = hasLoadFailed && (
+  const rosterNotice = hasLoadFailed ? (
     <div role="alert" className="flex items-center gap-2 text-sm text-destructive">
       <span>
         Could not load members. {userErrorMessage(membersQuery.error, "Please try again.")}
       </span>
-      <Button type="button" variant="outline" size="sm" disabled={membersQuery.isFetching}
-        onClick={() => { void membersQuery.refetch({ cancelRefetch: false }); }}>
+      <Button type="button" variant="outline" size="sm" disabled={!online || paused || membersQuery.isFetching}
+        onClick={() => { if (isHouseholdActionOnline()) void membersQuery.refetch({ cancelRefetch: false }); }}>
         Retry
       </Button>
     </div>
+  ) : members === undefined && (paused || !online) && (
+    <p role="status" className="text-sm text-muted-foreground">Waiting for a connection to load members.</p>
   );
 
   return (
@@ -78,8 +83,8 @@ export default function MembersSection() {
           }
         >
           {rosterNotice}
-          {(!hasLoadFailed || members !== undefined) && (
-            <MemberList members={members ?? []} currentUserId={profile?.id} />
+          {members !== undefined && (
+            <MemberList members={members} currentUserId={profile?.id} />
           )}
 
           <PendingInvitations

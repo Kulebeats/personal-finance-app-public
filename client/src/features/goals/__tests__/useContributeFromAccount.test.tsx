@@ -1,5 +1,5 @@
-import { act, renderHook } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
@@ -30,9 +30,71 @@ describe("useContributeFromAccount", () => {
         goal: { id: "goal-1", currency: "USD", currentAmount: "10.00", targetAmount: "100.00" } });
     });
     expect(apiCall).toHaveBeenCalledTimes(1);
-    expect(apiCall).toHaveBeenCalledWith("/goals/goal-1/contributions/from-account", {
+    expect(apiCall.mock.calls[0].slice(0, 2)).toEqual(["/goals/goal-1/contributions/from-account", {
       method: "POST", body: JSON.stringify({ ...input, confirmOverfund: true }),
-    });
+    }]);
+  });
+
+  it("refuses an offline contribution when the selected goal changes before reconnect", async () => {
+    const wasOnline = onlineManager.isOnline();
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+    function Harness({ children }: { children: ReactNode }) {
+      return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    }
+
+    const onlineInput = {
+      ...input, accountId: "acc-2", amount: { amount: "25.00", currency: "USD" },
+      idempotencyKey: "22222222-2222-4222-8222-222222222222",
+    };
+    apiCall.mockReset().mockResolvedValue({ success: true, data: {
+      transactionId: "txn-2", replayed: false,
+      goal: { id: "goal-2", currency: "USD", currentAmount: onlineInput.amount, targetAmount: "100.00" },
+    } });
+
+    let unmount: (() => void) | undefined;
+    try {
+      onlineManager.setOnline(false);
+      const hook = renderHook(({ goalId }) => useContributeFromAccount(goalId), {
+        wrapper: Harness, initialProps: { goalId: "goal-1" },
+      });
+      unmount = hook.unmount;
+
+      let offlineOutcome: "resolved" | "refused" | undefined;
+      await act(async () => {
+        void hook.result.current.mutateAsync(input).then(
+          () => { offlineOutcome = "resolved"; },
+          () => { offlineOutcome = "refused"; },
+        );
+      });
+      // Refused here at once, not paused until the connection returns.
+      await waitFor(() => expect(offlineOutcome).toBeDefined());
+      expect(apiCall).not.toHaveBeenCalled();
+
+      hook.rerender({ goalId: "goal-2" });
+      act(() => { onlineManager.setOnline(true); });
+      await waitFor(() => {
+        expect(offlineOutcome).toBeDefined();
+        expect(client.isMutating()).toBe(0);
+      });
+      expect(apiCall).not.toHaveBeenCalled();
+      expect(offlineOutcome).toBe("refused");
+
+      await act(async () => {
+        expect(await hook.result.current.mutateAsync(onlineInput)).toMatchObject({
+          transactionId: "txn-2", goal: { id: "goal-2", currentAmount: "25.00" },
+        });
+      });
+      expect(apiCall).toHaveBeenCalledTimes(1);
+      const [endpoint, request] = apiCall.mock.calls[0]!;
+      expect(endpoint).toBe("/goals/goal-2/contributions/from-account");
+      expect(request.method).toBe("POST");
+      expect(JSON.parse(request.body)).toEqual(onlineInput);
+    } finally {
+      unmount?.();
+      client.clear();
+      onlineManager.setOnline(wasOnline);
+      apiCall.mockReset();
+    }
   });
 
   it("tells the over-fund 409 apart from the constant hidden-goal refusal", () => {

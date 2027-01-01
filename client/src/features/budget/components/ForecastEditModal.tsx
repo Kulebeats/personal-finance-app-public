@@ -148,7 +148,7 @@ export function ForecastEditModal({
                 step="0.01"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
-                className="mt-2 w-full px-3 py-2 rounded-md border border-border bg-background dark:bg-card focus:border-primary focus:ring-1 focus:ring-primary outline-none text-sm"
+                className="mt-2 w-full px-3 py-2 max-md:min-h-11 rounded-md border border-border bg-background dark:bg-card focus:border-primary focus:ring-1 focus:ring-primary outline-none text-sm"
                 placeholder="0.00"
               />
               {amountError && <p id="forecast-amount-error" role="alert" className="mt-1 text-sm text-destructive">{amountError}</p>}
@@ -160,7 +160,7 @@ export function ForecastEditModal({
                 aria-invalid={Boolean(currencyError)}
                 aria-describedby={currencyError ? "forecast-currency-error" : !data.currency ? "forecast-currency-help" : undefined}
                 readOnly={Boolean(data.currency)} onChange={event => setCurrency(event.target.value.toUpperCase())}
-                className="mt-2 w-full px-3 py-2 rounded-md border border-border bg-background text-sm"
+                className="mt-2 w-full px-3 py-2 max-md:min-h-11 rounded-md border border-border bg-background text-sm"
                 placeholder="e.g. USD" />
               {currencyError && <p id="forecast-currency-error" role="alert" className="mt-1 text-sm text-destructive">{currencyError}</p>}
               {!data.currency && !currencyError && <p id="forecast-currency-help" className="mt-1 text-sm text-muted-foreground">Choose the currency for this monthly limit.</p>}

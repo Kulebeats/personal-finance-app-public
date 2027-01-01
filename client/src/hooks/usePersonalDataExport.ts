@@ -8,6 +8,7 @@ import { toastActionError } from "@/lib/actionErrorToast";
 import { useCallback, useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { onlineManager, useIsMutating, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { z } from "zod";
 import { apiCall } from "@/lib/api";
 import { captureOperationLifetime, StaleOperationError, type OperationLifetime } from "@/lib/operation-lifetime";
 import { downloadProtectedResource } from "@/lib/protected-media";
@@ -23,8 +24,12 @@ export const PERSONAL_EXPORT_POLL_MS = 2000;
 
 interface Envelope<T> { success: boolean; data: T }
 
-const isInProgress = (items: PersonalExportItem[] | undefined) =>
-  items?.some((item) => item.status === "queued" || item.status === "running") ?? false;
+export type PersonalExportHistoryItem = Pick<PersonalExportItem,
+  "id" | "status" | "fileFormat" | "createdAt" | "expiresAt" | "recordCount" | "downloadUrl"
+>;
+
+const isInProgress = (items: PersonalExportHistoryItem[] | undefined) =>
+  Array.isArray(items) && items.some((item) => item?.status === "queued" || item?.status === "running");
 
 function listNeedsRefresh(queryClient: QueryClient): boolean {
   const state = queryClient.getQueryState(PERSONAL_EXPORTS_QUERY_KEY);
@@ -81,6 +86,33 @@ const exportIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const isExportDate = (value: unknown) => value === null || (typeof value === "string" && Number.isFinite(Date.parse(value)));
 const isExportCount = (value: unknown) => value === null || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
 
+function isReadyDownload(item: PersonalExportHistoryItem): item is PersonalExportHistoryItem & { downloadUrl: string } {
+  return item.status === "ready" && (item.fileFormat === "json" || item.fileFormat === "zip") &&
+    typeof item.id === "string" && item.id.length === 36 && exportIdPattern.test(item.id) &&
+    item.downloadUrl === `/api/settings/privacy/exports/${item.id}/download`;
+}
+
+const historyDate = z.string().datetime({ offset: true }).nullable();
+// The server retains the original format on historical failed rows.
+const historyItem = z.object({
+  id: z.string().length(36).regex(exportIdPattern),
+  status: z.enum(["queued", "running", "ready", "failed", "expired", "revoked"]),
+  fileFormat: z.string(),
+  createdAt: historyDate,
+  expiresAt: historyDate,
+  recordCount: z.number().int().safe().nonnegative().nullable(),
+  downloadUrl: z.string().nullable(),
+}).passthrough().refine(item => item.status === "ready" ? isReadyDownload(item) : item.downloadUrl === null);
+
+const historyResponse = z.object({ success: z.literal(true), data: z.array(historyItem) }).refine(({ data }) =>
+  new Set(data.map(item => item.id.toLowerCase())).size === data.length);
+
+function readExportHistory(response: unknown): PersonalExportHistoryItem[] {
+  const parsed = historyResponse.safeParse(response);
+  if (!parsed.success) throw new Error("Your previous exports could not be loaded.");
+  return parsed.data.data;
+}
+
 function readExportAcknowledgement(response: Envelope<PersonalExportItem> | undefined): PersonalExportItem {
   const item = response?.data;
   if (response?.success !== true || !item || typeof item !== "object" ||
@@ -131,16 +163,17 @@ function startExportAction(origin: ReturnType<typeof useExportOrigin>, execute: 
   });
 }
 
-function currentReadyExport(queryClient: QueryClient, item: PersonalExportItem) {
-  const current = queryClient.getQueryData<PersonalExportItem[]>(PERSONAL_EXPORTS_QUERY_KEY)?.find(({ id }) => id === item.id);
-  return current?.status === "ready" && current.downloadUrl === item.downloadUrl ? current : undefined;
+function currentReadyExport(queryClient: QueryClient, item: PersonalExportHistoryItem) {
+  const history = queryClient.getQueryData<PersonalExportHistoryItem[]>(PERSONAL_EXPORTS_QUERY_KEY);
+  const current = Array.isArray(history) ? history.find(row => row?.id === item.id) : undefined;
+  return current && isReadyDownload(current) && current.downloadUrl === item.downloadUrl ? current : undefined;
 }
 
 export function usePersonalExports() {
   const queryClient = useQueryClient();
   const list = useQuery({
     queryKey: PERSONAL_EXPORTS_QUERY_KEY,
-    queryFn: async () => (await apiCall<Envelope<PersonalExportItem[]>>("/settings/privacy/exports")).data,
+    queryFn: async () => readExportHistory(await apiCall<unknown>("/settings/privacy/exports")),
     refetchInterval: (query) => (isInProgress(query.state.data) ? PERSONAL_EXPORT_POLL_MS : false),
   });
   // Invalidation can outlive a mutation or occur while this card is unmounted.
@@ -167,7 +200,7 @@ export function useRequestPersonalExport() {
       if (!isCurrentSession(operation)) return;
       toast.success("Your data export is being prepared. It will appear below when it is ready");
       // Seed polling without clearing a failed list read. Only the next GET can verify the list.
-      const list = queryClient.getQueryCache().find<PersonalExportItem[]>(listFilter);
+      const list = queryClient.getQueryCache().find<PersonalExportHistoryItem[]>(listFilter);
       list?.setState({ data: [item, ...(list.state.data ?? []).filter((existing) => existing.id !== item.id)] });
       void queryClient.invalidateQueries(listFilter);
     },
@@ -204,11 +237,11 @@ export function useDownloadPersonalExport() {
     networkMode: "always",
     retry: false,
     meta: { suppressErrorToast: true },
-    mutationFn: async ({ item, intent }: { item: PersonalExportItem; intent: ExportIntent }) => {
+    mutationFn: async ({ item, intent }: { item: PersonalExportHistoryItem; intent: ExportIntent }) => {
       intent.assertBeforeSend();
-      if (listNeedsRefresh(queryClient) || !currentReadyExport(queryClient, item)) return;
-      if (!item.downloadUrl) throw new Error("This export can no longer be downloaded");
-      await downloadProtectedResource(item.downloadUrl);
+      if (listNeedsRefresh(queryClient)) return;
+      const current = currentReadyExport(queryClient, item);
+      if (current) await downloadProtectedResource(current.downloadUrl);
     },
     onError: async (error, { intent }) => {
       if (!isCurrentSession(intent.operation) || error instanceof StaleOperationError) return;
@@ -227,7 +260,7 @@ export function useDownloadPersonalExport() {
   const isPending = useIsMutating(downloadMutationFilter) > 0;
   return {
     isPending,
-    download: (item: PersonalExportItem) => {
+    download: (item: PersonalExportHistoryItem) => {
       // A click can arrive before the refreshed list or disabled buttons render.
       if (listNeedsRefresh(queryClient) || queryClient.isMutating(downloadMutationFilter) > 0) return;
       const current = currentReadyExport(queryClient, item);

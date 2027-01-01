@@ -690,8 +690,20 @@ describe("Goals Integration", () => {
   describe("Transfers", () => {
     it("should list household transfers with money mapping", async () => {
       mockGoalTransferService.getTransfers.mockResolvedValue([
-        { id: "transfer-1", amount: "25.00", amountVisible: true },
-        { id: "transfer-2", amount: "30.00", amountVisible: false },
+        {
+          id: "transfer-1",
+          amount: "25.00",
+          amountVisible: true,
+          fromGoalCurrency: "ZMW",
+          toGoalCurrency: "ZMW",
+        },
+        {
+          id: "transfer-2",
+          amount: "30.00",
+          amountVisible: false,
+          fromGoalCurrency: "ZMW",
+          toGoalCurrency: "ZMW",
+        },
       ]);
 
       const res = await request(app).get("/api/goals/transfers");
@@ -703,12 +715,22 @@ describe("Goals Integration", () => {
       });
       // A transfer touching a goal whose progress the caller cannot see keeps no amount.
       expect(res.body.data[1].amount).toBeNull();
-      expect(res.body.data[1]).not.toHaveProperty("amountVisible");
+      for (const transfer of res.body.data) {
+        expect(transfer).not.toHaveProperty("amountVisible");
+        expect(transfer).not.toHaveProperty("fromGoalCurrency");
+        expect(transfer).not.toHaveProperty("toGoalCurrency");
+      }
     });
 
     it("should list goal transfers with money mapping", async () => {
       mockGoalTransferService.getTransfersForGoal.mockResolvedValue([
-        { id: "transfer-1", amount: "15.00", amountVisible: true },
+        {
+          id: "transfer-1",
+          amount: "15.00",
+          amountVisible: true,
+          fromGoalCurrency: "ZMW",
+          toGoalCurrency: "ZMW",
+        },
       ]);
       mockGoalService.getGoalById.mockResolvedValue({
         id: goalId,
@@ -722,6 +744,9 @@ describe("Goals Integration", () => {
         amount: "15.00",
         currency: "ZMW",
       });
+      expect(res.body.data[0]).not.toHaveProperty("amountVisible");
+      expect(res.body.data[0]).not.toHaveProperty("fromGoalCurrency");
+      expect(res.body.data[0]).not.toHaveProperty("toGoalCurrency");
     });
 
     it("should create a transfer, leaving its audit row to the service transaction (A-23)", async () => {
@@ -935,6 +960,7 @@ describe("Goals Integration", () => {
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
       expect(mockGoalService.calculateDebtStrategy).toHaveBeenCalledWith(
+        expect.any(String),
         "snowball",
         [{ id: debtId, balance: 1000, rate: 12, minPayment: 50 }]
       );

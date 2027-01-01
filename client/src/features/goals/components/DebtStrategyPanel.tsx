@@ -1,11 +1,4 @@
-import { format } from "date-fns";
-
-function formatDateHelper(value?: string | null) {
-  if (!value) return "";
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  return parsed.toLocaleDateString();
-}
+import { calendarDateAsLocalDate } from "@/lib/calendarZone";
 
 type StrategyRow = {
   id: string;
@@ -48,7 +41,7 @@ export function DebtStrategyPanel({
                 ) : null}
               </div>
               <span className="text-muted-foreground">
-                {row.payoffDate ? formatDateHelper(row.payoffDate) : "N/A"}
+                {row.payoffDate ? calendarDateAsLocalDate(row.payoffDate).toLocaleDateString() : "N/A"}
               </span>
             </div>
           ))}

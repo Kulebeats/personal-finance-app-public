@@ -5,7 +5,7 @@
  * CSV Format: Date (YYYY-MM-DD), Amount
  */
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useLayoutEffect, useRef } from "react";
 import {
   Dialog,
   DialogContent,
@@ -17,20 +17,15 @@ import {
 import { Button } from "@/components/ui/button";
 import { Upload, FileText, AlertCircle, Loader2, X } from "lucide-react";
 import { useImportBalanceHistory } from "@/hooks";
-import { parseMoneyInputNumber } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { BalanceHistoryPreviewTable, BalanceCsvFormatInfo } from "./ImportBalanceHistoryModal/components/BalanceHistoryPreview";
+import { isCsvFile, parseBalanceCsv, type BalanceHistoryRow } from "./parseBalanceCsv";
 
 interface ImportBalanceHistoryModalProps {
   accountId: string;
   accountName: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-}
-
-interface ParsedBalanceEntry {
-  date: string;
-  amount: string;
 }
 
 export function ImportBalanceHistoryModal({
@@ -40,83 +35,46 @@ export function ImportBalanceHistoryModal({
   onOpenChange,
 }: ImportBalanceHistoryModalProps) {
   const [file, setFile] = useState<File | null>(null);
-  const [parsedData, setParsedData] = useState<ParsedBalanceEntry[]>([]);
+  const [parsedData, setParsedData] = useState<BalanceHistoryRow[]>([]);
   const [parseError, setParseError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
   const importBalanceHistory = useImportBalanceHistory();
 
-  const parseCSV = useCallback((text: string): ParsedBalanceEntry[] => {
-    const lines = text.trim().split("\n");
-    if (lines.length < 2) {
-      throw new Error("CSV file must contain a header row and at least one data row");
-    }
+  // Each chosen file is a draft; an answer to an earlier one must not touch the file on screen.
+  const draftVersion = useRef(0);
 
-    // Skip header row
-    const dataLines = lines.slice(1);
-    const entries: ParsedBalanceEntry[] = [];
-    const seenDates = new Set<string>();
-
-    for (let i = 0; i < dataLines.length; i++) {
-      const line = dataLines[i].trim();
-      if (!line) continue;
-
-      // Parse CSV line
-      const fields = line.split(",").map((f) => f.trim().replace(/^"|"$/g, ""));
-
-      if (fields.length < 2) {
-        throw new Error(`Row ${i + 2}: Expected at least 2 columns (Date, Amount)`);
-      }
-
-      const [date, amount] = fields;
-
-      // Validate date format (YYYY-MM-DD)
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-        throw new Error(`Row ${i + 2}: Invalid date format "${date}". Use YYYY-MM-DD`);
-      }
-
-      // Check for duplicate dates
-      if (seenDates.has(date)) {
-        throw new Error(`Row ${i + 2}: Duplicate date "${date}". Each date must be unique`);
-      }
-      seenDates.add(date);
-
-      const parsedAmount = parseMoneyInputNumber(amount);
-      if (parsedAmount === null) {
-        throw new Error(`Row ${i + 2}: Invalid amount format "${amount}"`);
-      }
-
-      entries.push({ date, amount: parsedAmount.toFixed(2) });
-    }
-
-    // Sort by date (oldest first)
-    entries.sort((a, b) => a.date.localeCompare(b.date));
-
-    return entries;
+  const replaceFile = useCallback((next: File | null) => {
+    setFile(next);
+    setParseError(null);
+    setParsedData([]);
+    return ++draftVersion.current;
   }, []);
+
+  // A file belongs to the account and opening it was chosen in.
+  useLayoutEffect(() => {
+    replaceFile(null);
+    return () => { ++draftVersion.current; };
+  }, [accountId, open, replaceFile]);
 
   const handleFileSelect = useCallback(
     (selectedFile: File) => {
-      setFile(selectedFile);
-      setParseError(null);
-      setParsedData([]);
-
+      const version = replaceFile(selectedFile);
       const reader = new FileReader();
       reader.onload = (e) => {
+        if (version !== draftVersion.current) return;
         try {
-          const text = e.target?.result as string;
-          const data = parseCSV(text);
-          setParsedData(data);
+          setParsedData(parseBalanceCsv(String(e.target?.result ?? "")));
         } catch (error) {
           setParseError(error instanceof Error ? error.message : "Failed to parse CSV");
         }
       };
       reader.onerror = () => {
-        setParseError("Failed to read file");
+        if (version === draftVersion.current) setParseError("Failed to read file");
       };
       reader.readAsText(selectedFile);
     },
-    [parseCSV]
+    [replaceFile]
   );
 
   const handleDrop = useCallback(
@@ -125,18 +83,20 @@ export function ImportBalanceHistoryModal({
       setIsDragging(false);
 
       const droppedFile = e.dataTransfer.files[0];
-      if (droppedFile && droppedFile.type === "text/csv") {
+      if (isCsvFile(droppedFile)) {
         handleFileSelect(droppedFile);
       } else {
+        replaceFile(null);
         setParseError("Please upload a CSV file");
       }
     },
-    [handleFileSelect]
+    [handleFileSelect, replaceFile]
   );
 
   const handleImport = async () => {
     if (parsedData.length === 0) return;
 
+    const version = draftVersion.current;
     try {
       // The server validates dates against the household calendar at submission.
       await importBalanceHistory.mutateAsync({ id: accountId, data: parsedData });
@@ -145,16 +105,11 @@ export function ImportBalanceHistoryModal({
       return;
     }
 
-    // Reset and close
-    setFile(null);
-    setParsedData([]);
-    onOpenChange(false);
+    if (version === draftVersion.current) handleClose();
   };
 
   const handleClose = () => {
-    setFile(null);
-    setParsedData([]);
-    setParseError(null);
+    replaceFile(null);
     onOpenChange(false);
   };
 
@@ -205,11 +160,7 @@ export function ImportBalanceHistoryModal({
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => {
-                    setFile(null);
-                    setParsedData([]);
-                    setParseError(null);
-                  }}
+                  onClick={() => replaceFile(null)}
                 >
                   <X className="w-4 h-4 mr-1" />
                   Remove

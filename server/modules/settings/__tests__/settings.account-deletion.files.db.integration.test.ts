@@ -252,7 +252,8 @@ async function seedHouseholdWithUploads(
   });
 
   // Pending receipt (receipt/upload.service.ts convention: relative path).
-  const receiptId = randomUUID();
+  // Include a hex letter so the uppercase receipt ID in audit details differs.
+  const receiptId = `a${randomUUID().slice(1)}`;
   const receiptFilename = `${receiptId}.jpg`;
   const receiptRelPath = path.join(
     "uploads",
@@ -390,6 +391,14 @@ describe("Right-to-Erasure Disk File Cleanup (R13 / audit v2 finding D2)", () =>
       id: randomUUID(), householdId: null, userId: null, entityType: "receipt", action: "LINK", entityId,
       details: { transactionId }, ...overrides,
     });
+    const matchUpdateAudit = (entityId: string | null, receiptId: string, {
+      operation = "receiptMatch", ...overrides
+    }: Partial<Pick<typeof auditLogs.$inferInsert, "action" | "entityType" | "householdId" | "userId">> & {
+      operation?: string;
+    } = {}) => ({
+      id: randomUUID(), householdId: null, userId: null, entityType: "transaction", action: "UPDATE", entityId,
+      details: { operation, receiptId }, ...overrides,
+    });
     const purgedAudits = [
       linkAudit(receipt.id, erased.transactionId, { userId: erased.userId }),
       // A deleted receipt can still have a surviving posting, and an older posting can already be gone.
@@ -397,6 +406,10 @@ describe("Right-to-Erasure Disk File Cleanup (R13 / audit v2 finding D2)", () =>
       linkAudit(randomUUID(), erased.transactionId.toUpperCase(), { userId: erased.userId }),
       linkAudit(receipt.id, randomUUID()),
       linkAudit(receipt.id, erased.transactionId, { householdId: erased.householdId, userId: erased.userId }),
+      matchUpdateAudit(erased.transactionId, receipt.id, { userId: erased.userId }),
+      matchUpdateAudit(erased.transactionId, randomUUID()),
+      matchUpdateAudit(randomUUID(), receipt.id.toUpperCase()),
+      matchUpdateAudit(erased.transactionId, receipt.id, { householdId: erased.householdId }),
     ];
     const retainedAudits = [
       linkAudit(bystander.receiptId, bystander.transactionId, { userId: bystander.userId }),
@@ -406,6 +419,17 @@ describe("Right-to-Erasure Disk File Cleanup (R13 / audit v2 finding D2)", () =>
       linkAudit(randomUUID(), "not-a-uuid", { userId: erased.userId }),
       linkAudit(receipt.id, erased.transactionId, { action: "UPDATE" }),
       linkAudit(receipt.id, erased.transactionId, { entityType: "transaction" }),
+      matchUpdateAudit(bystander.transactionId, bystander.receiptId, { userId: bystander.userId }),
+      matchUpdateAudit(bystander.transactionId, receipt.id),
+      matchUpdateAudit(erased.transactionId, bystander.receiptId.toUpperCase()),
+      matchUpdateAudit(randomUUID(), bystander.receiptId),
+      matchUpdateAudit(randomUUID(), randomUUID(), { userId: erased.userId }),
+      matchUpdateAudit(randomUUID(), "not-a-uuid"),
+      matchUpdateAudit(null, receipt.id),
+      matchUpdateAudit(erased.transactionId, receipt.id, { householdId: bystander.householdId }),
+      matchUpdateAudit(erased.transactionId, receipt.id, { action: "DELETE" }),
+      matchUpdateAudit(erased.transactionId, receipt.id, { entityType: "receipt" }),
+      matchUpdateAudit(erased.transactionId, receipt.id, { operation: "manualEdit" }),
     ];
     const fixtureAudits = [...purgedAudits, ...retainedAudits];
     auditFixtureIds.push(...fixtureAudits.map(({ id }) => id));

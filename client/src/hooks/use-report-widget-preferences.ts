@@ -12,6 +12,7 @@ import {
 import { apiCall } from "@/lib/api";
 import { assertOperationLifetime, captureOperationLifetime } from "@/lib/operation-lifetime";
 import { reportPreferencesPatchResponse, reportPreferencesResetResponse, reportPreferencesResponse } from "@/lib/report-preference-response";
+import { CORE_WIDGET_METADATA, OPTIONAL_WIDGET_METADATA } from "@/components/reports/widgetConstants";
 
 // ============================================================================
 // TYPES
@@ -135,6 +136,7 @@ export function useResetReportWidgetPreferences() {
 export function useWidgetToggle() {
   const { mutateAsync: mutate } = useUpdateReportWidgetPreferences();
   const { data: preferences } = useReportWidgetPreferences();
+  const queryClient = useQueryClient();
 
   const toggleWidget = useCallback(
     (
@@ -142,18 +144,25 @@ export function useWidgetToggle() {
       widgetId: string,
       enabled: boolean
     ) => {
-      if (!preferences) return Promise.reject(new Error("Widget preferences are not loaded. Please retry."));
+      const current = queryClient.getQueryData<ReportWidgetPreferences>(reportPreferencesKey);
+      if (!current) return Promise.reject(new Error("Widget preferences are not loaded. Please retry."));
 
-      const widget = preferences[section][widgetId];
-      if (!widget) return Promise.reject(new Error("Widget preferences are unavailable. Please reload."));
+      const metadata = section === "coreWidgets" ? CORE_WIDGET_METADATA : OPTIONAL_WIDGET_METADATA;
+      if (!Object.hasOwn(metadata, widgetId)) {
+        return Promise.reject(new Error("Widget preferences are unavailable. Please reload."));
+      }
+      const stored = Object.hasOwn(current[section], widgetId);
+      if (!stored && (section !== "optionalWidgets" || !enabled)) {
+        return Promise.reject(new Error("Widget preferences are unavailable. Please reload."));
+      }
 
       return mutate({
         [section]: {
-          [widgetId]: { enabled },
+          [widgetId]: stored ? { enabled } : { enabled, order: metadata[widgetId].defaultOrder, chartType: "default" },
         },
       });
     },
-    [mutate, preferences]
+    [mutate, queryClient]
   );
 
   const reorderWidget = useCallback(

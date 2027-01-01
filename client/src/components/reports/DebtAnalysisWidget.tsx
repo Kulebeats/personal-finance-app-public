@@ -24,7 +24,7 @@ import {
 import { CreditCard } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toMoneyNumber } from "@/lib/money";
-import { useFormatters } from "@/contexts/SettingsContext";
+import { useReportMoney } from "./useReportMoney";
 
 // ============================================================================
 // CHART COLORS
@@ -62,12 +62,13 @@ export function DebtAnalysisWidget({
 }) {
   const yearRange = useCurrentYearRange();
   const { data, isLoading, error } = useReportsDebt(yearRange);
-  const { formatCurrency } = useFormatters();
+  const formatMoney = useReportMoney();
 
   const pieData =
     data?.debtByType.map((item, i) => ({
       name: item.type,
       value: toMoneyNumber(item.balance),
+      money: item.balance,
       fill: COLORS[i % COLORS.length],
     })) || [];
   const totalDebtValue = toMoneyNumber(data?.totalDebt ?? 0);
@@ -88,14 +89,20 @@ export function DebtAnalysisWidget({
           <div className="text-center">
             <p className="text-xs text-muted-foreground">Total Debt</p>
             <p className="text-2xl font-bold text-destructive">
-              {formatCurrency(totalDebtValue)}
+              {formatMoney(data.totalDebt)}
             </p>
           </div>
 
           {/* Pie Chart */}
           <ChartContainer config={chartConfig} className="h-[140px] w-full">
             <PieChart width={249} height={140}>
-              <ChartTooltip content={<ChartTooltipContent />} />
+              <ChartTooltip
+                content={
+                  <ChartTooltipContent
+                    formatter={(_value, name, item) => `${name}: ${formatMoney(item.payload.money)}`}
+                  />
+                }
+              />
               <Pie
                 data={pieData}
                 cx="50%"
@@ -122,7 +129,7 @@ export function DebtAnalysisWidget({
                 />
                 <span className="text-xs capitalize">{item.name}</span>
                 <span className="text-xs text-muted-foreground">
-                  ({formatCurrency(item.value)})
+                  ({formatMoney(item.money)})
                 </span>
               </div>
             ))}
@@ -136,7 +143,7 @@ export function DebtAnalysisWidget({
                 <div key={account.id} className="flex justify-between text-sm">
                   <span className="truncate">{account.name}</span>
                   <span className="font-medium text-destructive">
-                    {formatCurrency(toMoneyNumber(account.balance))}
+                    {formatMoney(account.balance)}
                   </span>
                 </div>
               ))}

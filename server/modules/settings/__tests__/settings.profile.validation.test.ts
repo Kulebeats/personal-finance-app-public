@@ -95,6 +95,12 @@ describe("rules shared with the client form (shared/profile-policy.ts)", () => {
     expect(messageFor({ firstName: "Ada", lastName: "Banda" })).toBeNull();
   });
 
+  it("refuses names made only of spaces, as the form does (NEW-33)", () => {
+    expect(messageFor({ fullName: "  ", firstName: " \t", lastName: " " }))
+      .toEqual(["Name is required", "First name is required", "Last name is required"]);
+    expect(messageFor({ fullName: " Ada Banda " })).toBeNull();
+  });
+
   it("refuses a future or under-18 birthday by calendar day", () => {
     vi.useFakeTimers();
     // 12:00Z on 15 June: the latest calendar day anywhere (UTC+14) is 16 June.
